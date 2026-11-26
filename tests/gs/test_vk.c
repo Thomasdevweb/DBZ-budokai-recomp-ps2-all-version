@@ -904,6 +904,7 @@ static void textures(void) {
 }
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, NULL, _IONBF, 0); /* the CI shows how far it went when the driver crashes */
     char err[256];
     int only_textures = argc > 1 && strcmp(argv[1], "textures") == 0; /* quicker runs while developing */
     /* lavapipe by default (reproducible); PS2_VK_HARDWARE=1 selects the GPU */

@@ -8,12 +8,12 @@
 #include <string.h>
 #include <time.h>
 
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <direct.h>
 #define MKDIR(p) _mkdir(p)
 #define SEP '\\'
 #else
-#include <sys/stat.h>
 #define MKDIR(p) mkdir((p), 0755)
 #define SEP '/'
 #endif
@@ -50,9 +50,11 @@ static int make_dirs(const char* dir) {
     memcpy(p, dir, len + 1);
     for (size_t i = 1; i <= len; ++i) {
         if (p[i] != '/' && p[i] != '\\' && p[i] != 0) continue;
+        if (i == 2 && p[1] == ':') continue; /* Windows drive ("C:") */
         char ch = p[i];
         p[i] = 0;
-        if (MKDIR(p) != 0 && errno != EEXIST) return 0;
+        struct stat st;
+        if (MKDIR(p) != 0 && errno != EEXIST && !(stat(p, &st) == 0 && S_ISDIR(st.st_mode))) return 0;
         p[i] = ch;
     }
     return 1;

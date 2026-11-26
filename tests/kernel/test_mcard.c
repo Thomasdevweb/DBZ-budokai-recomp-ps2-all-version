@@ -209,9 +209,21 @@ static long fsize(const char* p) {
     return stat(p, &st) == 0 ? (long)st.st_size : -1;
 }
 
+#ifdef _WIN32
+#include <direct.h>
+static char* make_tmpdir(char* buf, size_t n) { /* Windows has no mkdtemp */
+    const char* t = getenv("TEMP");
+    snprintf(buf, n, "%s\\ps2-mcard-XXXXXX", t ? t : ".");
+    if (_mktemp_s(buf, strlen(buf) + 1) != 0 || _mkdir(buf) != 0) return NULL;
+    return buf;
+}
+#else
+static char* make_tmpdir(char* buf, size_t n) { snprintf(buf, n, "/tmp/ps2-mcard-XXXXXX"); return mkdtemp(buf); }
+#endif
+
 static void test_store(void) {
-    char tmpl[] = "/tmp/ps2-mcard-XXXXXX";
-    char* root = mkdtemp(tmpl);
+    char tmpl[300];
+    char* root = make_tmpdir(tmpl, sizeof tmpl);
     CHECK(root != NULL);
     if (!root) return;
     char dir[512], path[600], tmp[700];
