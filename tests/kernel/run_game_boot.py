@@ -92,12 +92,15 @@ FRONTIER = f"runner: stopped at VBLANK {VBLANKS} (PS2_RUNNER_VBLANKS)"
 # 0x0a and 9, 5.36, DEC-051), then plays sound-effect sequences through the
 # native MODSESQ (AMSOUND 7, 5.37, DEC-052: 253 sequences, each ended by ff,
 # 253 records to output port 1), reads its Z buffer back 2 050 times, gets a
-# block for its MIDI data (AMSOUND 0x11 amMidiReadySq, 5.38, DEC-053) and
-# stops after 6 145 VBLANKs on AMSOUND function 0x12, amMidiSetSq (ISSUE-084).
+# block for its MIDI data (AMSOUND 0x11 amMidiReadySq, 5.38, DEC-053) and hands
+# it to the native MODMIDI (AMSOUND 0x12 amMidiSetSq, 5.39, DEC-054: loaded,
+# block 0 selected at time 0, nothing played yet). It then reaches no
+# unimplemented service before 7 000 VBLANKs: the run is stopped there.
 PRESS = "start@1300"
-FRONTIER_PRESS = "runner: iop fault: AMSOUND: function not implemented yet (server/command 00000011, function 18)"
+VBLANKS_PRESS = 7000
+FRONTIER_PRESS = f"runner: stopped at VBLANK {VBLANKS_PRESS} (PS2_RUNNER_VBLANKS)"
 EXPECT_PRESS = [
-    "runner: cdvd searches=3 misses=0 last_miss=- scmd: 01 x2 04 x220 22 x1 | reads=221 sectors=18881 ncmd: 01 x221 0e x221",
+    "runner: cdvd searches=3 misses=0 last_miss=- scmd: 01 x2 04 x244 22 x1 | reads=245 sectors=20353 ncmd: 01 x245 0e x245",
     "runner: am sesq_stop calls=18 seq_stops=0 stop_alls=23",
     "runner: am sound_off calls=36 ignored=0 port15=10 se: 24 12 12 12 12 12 12 10 10 10 10 10 10 10 10",
     "runner: spr dma from_spr=0/0 to_spr=2558/327424",
@@ -108,6 +111,7 @@ EXPECT_PRESS = [
     "runner: am sesq_play calls=253 refused=0 selects=253 ends=253 cuts=0 unknown=0 out: 1:253/0",
     "runner: am midi stops=10 play_switch_offs=0 playing=0",
     "runner: am midi_ready calls=1 refused=0 block=yes",
+    "runner: am midi seq set=1 play=0 refused=0 ends=0 loops=0 volume=0 tempo=0 | flags=1 block=0 now=0 tempo_us=500000 | out msgs=0 bytes=0 sysex=0 overruns=0",
     "runner: presses scripted=1 applied=6",
     "runner: am port_volume calls=1 ignored=0 set=8000 vol: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 100",
 ]
@@ -185,8 +189,7 @@ def main():
         # second run: the player presses START (scripted, PS2_RUNNER_PRESS), as the
         # user did in the live window: the game takes another path (5.29)
         shutil.rmtree(p("memcards"), ignore_errors=True)
-        env2 = dict(env, PS2_RUNNER_PRESS=PRESS)
-        del env2["PS2_RUNNER_VBLANKS"]
+        env2 = dict(env, PS2_RUNNER_PRESS=PRESS, PS2_RUNNER_VBLANKS=str(VBLANKS_PRESS))
         proc2 = subprocess.run([p("runner"), p("image.bin"), rep["entry"]], capture_output=True, text=True, timeout=600, env=env2)
     print(proc.stdout, end="")
     print(proc.stderr, end="")

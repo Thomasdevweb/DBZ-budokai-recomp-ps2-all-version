@@ -8,7 +8,7 @@ Aucune compatibilité ne doit être annoncée sans test reproductible.
 | Extraction | Non testé | Partiel | Non testé | images synthétiques uniquement ; pas encore lancée sur l'ISO réelle |
 | Désassemblage | Non testé | Réussi | Non testé | 56 tests + oracles LLVM et GNU mips:5900 + référence SLPS-25174, 2026-11-22 |
 | Compilation native (EE : entier, 10 MMI, FPU COP1) | Non testé | Partiel | Non testé | 470 431 vérifications d'exécution ; 4 536 fonctions SLPS-25174 compilées sans avertissement (depuis 5.17), chacune commençant par son bloc d'entrée (5.19, ISSUE-057) ; 9 fonctions libc correctes sur 1000 entrées ; jeu non exécutable (FPU/VU/noyau absents), 2026-11-22 |
-| Noyau EE natif (threads sur fibres, interruptions, VSync) | Non testé (fibres Windows non écrites) | Partiel | Non testé | test `kernel` (254 vérifications) + homebrew `vsync` de -O0 à -O3 ; SLPS-25174 s'arrête avant son init graphique, sur SIF (`game-boot`) ; 2026-11-22 |
+| Noyau EE natif (threads sur fibres, interruptions, VSync) | Partiel (test `kernel` réussi en CI, MinGW x86-64 et x86) | Partiel | Partiel (test `kernel` réussi en CI, Debian ARM64 et Windows ARM64) | test `kernel` (254 vérifications) + homebrew `vsync` de -O0 à -O3 ; SLPS-25174 s'arrête avant son init graphique, sur SIF (`game-boot`) ; 2026-11-22 |
 | SIF/IOP natifs (commandes, RPC, redémarrage, loadfile, tas, cdvdfsv) | Non testé | Partiel | Non testé | test `iop` (1584 vérifications) ; SLPS-25174 franchit son initialisation SIF/IOP (`game-boot`) ; 2026-11-22 |
 | Pilote CRI ADX côté IOP (DTX, SJ, SJX, IOPRNA, sortie PSM à 48 kHz) | Non testé | Partiel | Non testé | test `iop-cri` (615 vérifications, mutations 32/32 puis PSM 19/22, 3 équivalentes) ; SLPS-25174 joue sa musique ADX (`game-boot`, 1 500 VBLANK) ; 2026-11-23 |
 | Sortie audio de l'hôte (`platform/ps2_audio`, SDL3 48 kHz S16 stéréo, file bornée à 200 ms) | Non testé | Testé (pilote SDL « dummy », test `audio`) | Non testé | aucune écoute humaine encore ⚠ ; 2026-11-23 |
@@ -28,3 +28,17 @@ Aucune compatibilité ne doit être annoncée sans test reproductible.
 | Présentation en direct (fenêtre SDL3, cadence) | Non testé | Partiel | Non testé | test `live` (45, pilote offscreen) + `vsync` en direct dans `homebrew-selftest` ; aucun bureau réel testé automatiquement ; 2026-11-23 |
 
 Utiliser les états : Non testé, En cours, Réussi, Échec, Partiel.
+
+## Compilation par la CI GitHub (DEC-055, 2026-11-26)
+
+| Cible | Compilation | Tests (`ctest`, sans ISO) |
+|---|---|---|
+| Arch Linux x86-64 | Réussie | 21/22 : `gs-vulkan` plante dans lavapipe (ISSUE-085) |
+| Debian x86-64 | Réussie | 20/22 : `gs-vulkan`, `homebrew-selftest` (ISSUE-085) |
+| Debian x86 (32 bits, `-m32`) | Réussie | 17/17 (sans SDL3 ni Vulkan) |
+| Debian ARM64 | Réussie | 20/22 : `gs-vulkan`, `homebrew-selftest` (ISSUE-085) |
+| Windows x86-64 (MinGW GCC) | Réussie | 22/22 |
+| Windows x86 (MinGW GCC, 32 bits) | Réussie | 17/17 (sans SDL3 ni Vulkan) |
+| Windows ARM64 (Clang) | Réussie | 21/22 : `homebrew-selftest` (ISSUE-085) |
+
+Les tests du jeu (`game-boot`, `vu-game`, `recomp-game-probe`) sont ignorés en CI : aucune ISO n'y est disponible. Le jeu n'a été exécuté que sous Linux x86-64.

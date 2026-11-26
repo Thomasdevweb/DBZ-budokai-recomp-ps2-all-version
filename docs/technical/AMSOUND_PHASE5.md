@@ -378,3 +378,46 @@ Résultat : 5 732 vérifications sans échec. Mutations : 15/16 au premier passa
 **Le jeu**, avec START pressé : il obtient un bloc, puis s'arrête juste après, toujours à 6 145 VBLANK, sur la **fonction 0x12, `amMidiSetSq`** (ISSUE-084). Entre les deux appels, l'EE envoie ses données MIDI.
 - `amMidiSetSq` (0x33a8), requête `{id, -, -, données (+0xc)}` : elle libère les données précédentes, garde les nouvelles, appelle `sceMidi_Load(ctx, id)` (résultat ignoré), règle les flux de sortie du contexte MIDI (0x15300 + 0x228 × id ; flux 0x15530 + 0x408 × id), puis `sceMidi_SelectMidi(ctx, id, 0)` et `sceMidi_MidiSetLocation(ctx, id, 0)`. Elle répond NULL.
 - Il faudra donc réécrire MODMIDI en C, comme MODSESQ (DEC-052).
+
+## Jalon 5.39 — séquenceur MIDI MODMIDI natif (fonctions 0x12, 0x13, 0x15, 0x16)
+
+Demande de l'utilisateur : « Tout le chemin MIDI » (DEC-054). L'analyse est dans `MODMIDI_ANALYSIS.md`.
+
+- **`engine/runtime/ps2_iop_midi.c`** réécrit en C le chemin MIDI de MODMIDI :
+  - les exports Init, ATick, Load, SelectMidi, PlaySwitch, SetLocation, VolumeChange et 17 (second volume) ;
+  - les cinq fonctions de tempo (19 à 24) ;
+  - l'interpréteur avec la table Ax, les boucles NRPN, F0/F7 et les métas 2f/51 ;
+  - les « notes off » de fin et le renvoi de l'état des canaux.
+
+  La partie « Song » n'est pas écrite : AMSOUND ne l'importe pas.
+- **AMSOUND :**
+  - **0x12 `amMidiSetSq`** : libère le bloc précédent (même s'il est identique), garde les nouvelles données et les charge. Il dirige ensuite tous les canaux et le SysEx vers le flux de la séquence, sélectionne le bloc 0 et se place à l'instant 0.
+  - **0x13 `amMidiPlaySq`** : répond {0} pendant un transfert BD sur un port des canaux. Sinon il revient au bloc 0 à l'instant 0 et appelle PlaySwitch(1) : {1} et l'octet « en lecture » posé, ou {0}.
+  - **0x15 `amMidiSetVolume`** : volume d'un canal (−1 : tous) ; −1 en `id` vise la séquence 0.
+  - **0x16 `amMidiSetTempo`** : seulement si l'octet « en lecture » est posé ; il n'est pas effacé par 0x12.
+  - **`amMidiCheckSqEnd`** et le tic MIDI, à leur place dans le tic de 240 Hz : MIDI, SESQ, fin MIDI, fin SESQ, transfert de voix.
+  - `amMidiStopAll` (0x11, 0x14) appelle le vrai PlaySwitch(0).
+- **Fautes visibles :**
+  - neuvième boucle ;
+  - division du bloc, tempo relatif ou BPM nul ;
+  - pas MIDI nul au tic ;
+  - `id` ≠ 0 pour 0x12 et 0x13, ou ≠ 0 et −1 pour 0x16.
+
+Tests (`iop` scénario J5, 6 909 vérifications) :
+- six blocs synthétiques : tous les types d'événements, la table Ax, une boucle répétée deux fois, une boucle sans fin, des fins anormales et neuf débuts de boucle ;
+- SetLocation en avant, en arrière et au-delà de la fin ;
+- le renvoi de l'état, les volumes, les tempos et les débordements du flux (messages et SysEx, à l'octet près) ;
+- le chargement (chaque étiquette), les fonctions d'AMSOUND et la fin de séquence vue au tic ;
+- huit cas de faute.
+
+Mutations : **92/96**. Les 4 restantes sont équivalentes :
+- l'effacement de « sans délai » est toujours réécrit avant d'être lu ;
+- le Midi absent mène de toute façon à une étiquette fausse ;
+- SetLocation(0) juste après la sélection ne fait rien ;
+- le canal −1 devient 0xff dans les deux cas.
+
+**Disque :** un programme ponctuel, hors du dépôt, joue les 119 séquences MIDI de `DATA_JP.AFS` au rythme du tic. Les 119 vont jusqu'à `ff 2f`, sans faute ni débordement : 80 minutes au total, 185 s pour la plus longue. Les 5 956 messages de canal envoyés égalent les statuts du décodage statique.
+
+**Le jeu**, avec START pressé : il franchit la fonction 0x12 (données chargées, bloc 0 sélectionné) et n'atteint plus de service non écrit avant 7 000 VBLANK. Il ne lance aucune séquence MIDI (pas de 0x13) avant cette limite, ni avant 12 000 VBLANK. `game-boot` arrête maintenant la seconde exécution à 7 000 VBLANK.
+
+Aucun son MIDI : les messages vont dans un flux enregistré, que MODHSYN (non écrit, ISSUE-061) lirait.

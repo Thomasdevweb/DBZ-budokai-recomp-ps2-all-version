@@ -703,6 +703,13 @@ int main(int argc, char** argv) {
             if (a->midi_readies || a->midi_ready_refused)
                 fprintf(stderr, "runner: am midi_ready calls=%llu refused=%llu block=%s\n", (unsigned long long)a->midi_readies,
                         (unsigned long long)a->midi_ready_refused, a->midi_ready ? "yes" : "none");
+            if (a->midi_set_calls || a->midi_play_calls)
+                fprintf(stderr, "runner: am midi seq set=%llu play=%llu refused=%llu ends=%llu loops=%llu volume=%llu tempo=%llu | flags=%x block=%d now=%u tempo_us=%u | out msgs=%llu bytes=%llu sysex=%llu overruns=%llu\n",
+                        (unsigned long long)a->midi_set_calls, (unsigned long long)a->midi_play_calls, (unsigned long long)a->midi_play_refused,
+                        (unsigned long long)a->midi_ends, (unsigned long long)a->midi_loops, (unsigned long long)a->midi_volume_calls,
+                        (unsigned long long)a->midi_tempo_calls, a->midi.flags, a->midi.block, a->midi.now, a->midi.tempo,
+                        (unsigned long long)a->midi_out.msgs, (unsigned long long)a->midi_out.bytes, (unsigned long long)a->midi_out.sysex,
+                        (unsigned long long)a->midi_out.overruns);
             for (int c = 0; c < 2; ++c)
                 if (a->effect[c].set) {
                     const struct Ps2AmEffect* e = &a->effect[c];
