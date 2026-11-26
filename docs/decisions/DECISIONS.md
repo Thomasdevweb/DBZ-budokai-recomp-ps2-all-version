@@ -1,0 +1,715 @@
+# Registre des décisions techniques
+
+Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, Décision, Justification, Conséquences, Preuves. Ne pas modifier rétroactivement une décision sans expliquer pourquoi. Détails : `docs/technical/ETUDE_TECHNIQUE.md`.
+
+## DEC-001 — Langage principal : C++20
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Options :** C++20 ; Rust ; C ; mélange.
+- **Décision :** C++20 pour moteur/outils/runtime, Python uniquement pour scripts ponctuels.
+- **Justification :** Vulkan/SDL/ImGui natifs, SIMD, GCC 15 et CMake déjà installés, MSVC/Clang sous Windows. Rust non installé et doublerait la chaîne d'outils.
+- **Conséquences :** sûreté mémoire via lecteurs bornés, ASan/UBSan, fuzzing obligatoires sur les parseurs.
+
+## DEC-002 — Recompilation statique vers C, compilateur C comme backend machine
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Options :** C généré ; LLVM IR ; backend x86-64 maison ; traduction dynamique (rejetée : CLAUDE.md §2).
+- **Décision :** frontend, IR et optimiseur maison ; émission C11 ; compilation par GCC/Clang/MSVC.
+- **Justification :** portabilité x86-64/ARM64 immédiate, approche éprouvée (N64Recomp, XenonRecomp), effort concentré sur la sémantique PS2.
+- **Conséquences :** le projet ne contient pas d'assembleur x86 propre au départ ; l'IR permet d'en ajouter un plus tard si une mesure le justifie.
+
+## DEC-003 — Aucun repli interpréteur pour le code non découvert
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Décision :** une adresse de saut inconnue provoque un arrêt avec diagnostic ; la correction passe par l'analyse ou le profil du jeu.
+- **Justification :** un interpréteur de secours serait de l'émulation et masquerait les lacunes.
+
+## DEC-004 — Graphismes : traduction des flux GIF vers Vulkan (niveau A) 
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Contexte :** le code du jeu produit des paquets GIF (données, pas instructions). Les afficher impose de reproduire la sémantique du GS (formats, blending, Z, mémoire 4 Mo).
+- **Options :** (A) traducteur GIF → Vulkan ; (B) remplacer d'emblée les fonctions de rendu du jeu par un renderer natif (nécessite la décompilation manuelle du moteur 3D du jeu, beaucoup plus long) ; (A puis B).
+- **Décision :** A puis B progressivement.
+- **Point d'honnêteté :** A reproduit des comportements du GS ; ce n'est pas un interpréteur de code mais c'est une réimplémentation de la sémantique d'un composant matériel.
+
+## DEC-005 — IOP : aucun code IRX exécuté, services réimplémentés au niveau RPC SIF
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Justification :** évite d'avoir à traiter un second processeur (R3000) ; les services utilisés par SLPS-25174 sont identifiés (ADX, libsd, séquenceurs, pad, memory card).
+
+## DEC-006 — Oracle de validation 
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Contexte :** pour vérifier qu'une fonction recompilée se comporte comme l'original, il faut une référence.
+- **Options :** (1) spécifications + résultats calculés indépendamment + homebrew auto-vérifiant (par défaut) ; (2) traces capturées sur une console PS2 réelle (si l'utilisateur en possède une) ; (3) traces produites par un émulateur externe, utilisé uniquement comme outil de test hors du projet, jamais intégré ni distribué.
+- **Décision :** option 1. Les options 2 et 3 restent soumises à un nouvel accord explicite.
+
+## DEC-007 — Bibliothèques : SDL3 + Vulkan
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Décision :** SDL3 (fenêtre, entrées, manettes, audio), Vulkan + Volk + VMA, Dear ImGui, Catch2/GoogleTest, nlohmann/json.
+- **Conséquences :** paquets de développement installés le 2026-11-22 sous Linux (Ubuntu 26.04) : `libsdl3-dev` 3.4.2, `glslang-tools` 16.2.0 (GLSL → SPIR-V à la compilation), `vulkan-validationlayers` et `vulkan-tools` 1.4.341 (développement et tests uniquement). Volk, VMA et Dear ImGui ne sont pas encore intégrés : ils le seront seulement quand le code en aura besoin. Windows : à faire (ISSUE-010).
+
+## DEC-008 — Jeu de référence et ordre des cibles
+- **Date :** 2026-11-22 — **Statut :** Acceptée (validée par l’utilisateur le 2026-11-22)
+- **Décision :** homebrew de test d'abord, puis SLPS-25174 (ISO fournie par l'utilisateur) comme premier jeu commercial.
+- **Justification :** SLPS-25174 est mono-ELF avec bibliothèques standard, mais 3D avec VU1 : pas une première cible de validation.
+
+## DEC-009 — Aucune dépendance externe pour P0
+- **Date :** 2026-11-22 — **Statut :** Acceptée (découle de DEC-001/007, pas de nouvelle option structurante)
+- **Contexte :** Catch2, GoogleTest et nlohmann/json ne sont pas installés ; les télécharger n'est pas nécessaire pour P0.
+- **Décision :** P0 utilise un mini-framework de test interne (`tests/test.hpp`) et un écrivain JSON interne (sortie seulement). SHA-256 implémenté localement et vérifié par vecteurs de test FIPS 180-4.
+- **Conséquences :** remplacement possible par Catch2/nlohmann en phase 4+ si le besoin apparaît (parsing JSON, tests paramétrés).
+
+## DEC-010 — Découverte de code : provenance explicite et heuristiques limitées aux pointeurs
+- **Date :** 2026-11-22 — **Statut :** Acceptée (implémentation de DEC-003, aucune option structurante nouvelle)
+- **Contexte :** l'ELF de SLPS-25174 n'a pas de symboles ; code et données partagent un même segment.
+- **Décision :** chaque fonction porte son origine (`entry`, `call`, `code-pointer`, `data-pointer`). Les cibles d'appels directs sont acceptées sans heuristique ; les candidats issus de pointeurs doivent passer des filtres documentés (`docs/technical/EE_ANALYSIS.md`). Un saut indirect non résolu est signalé, jamais deviné.
+- **Preuves :** 0 rejet d'appel direct, 0 saut indirect non résolu sur SLPS-25174 ; 4 faux positifs détectés dans la zone de données puis éliminés par le filtre `$zero`.
+
+## DEC-011 — Runtime de recompilation : état invité borné, sémantique fixée dans des fonctions d'aide C
+- **Date :** 2026-11-22 — **Statut :** Acceptée (implémentation de DEC-002/003, aucune option structurante nouvelle)
+- **Contexte :** le C généré a besoin d'un état invité (GPR 128 bits, LO/HI, RAM 32 Mio, scratchpad) et de règles pour les cas que MIPS laisse indéfinis.
+- **Décision :**
+  - L'IR fixe la sémantique et le runtime (`engine/runtime/ps2_runtime.h`, C11) l'implémente sous forme de fonctions d'aide portables, sans conversion dépendante de l'implémentation.
+  - Chaque accès mémoire invité est borné aux tampons RAM et scratchpad ; un accès hors de ces tampons provoque une faute.
+  - Le code recompilé ne peut donc jamais lire ni écrire la mémoire hôte hors de ces tampons (bac à sable, cf. CLAUDE.md §20).
+  - Les jeux d'essai peuvent borner les boucles par un budget de blocs (`PS2_BUDGET`).
+  - Les cas non définis (division par zéro, INT_MIN/−1, bits hauts de `lwr`) suivent le comportement EE supposé, documenté dans `docs/technical/RECOMP_PHASE3.md` et marqué « à confirmer ».
+  - Retour de fonction = `return` C, ce qui suppose la discipline d'appel standard.
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction n'est décodée ni interprétée à l'exécution ; il n'y a pas de boucle fetch/decode. La carte d'adresses est un modèle mémoire minimal, nécessaire à toute recompilation statique de code qui manipule des adresses brutes ; elle ne reproduit aucun composant matériel.
+- **Conséquences :** les registres matériels (GS, DMA, VIF…) ne sont pas mappés. Ils seront remplacés par des services natifs (phases 4+), jamais par un modèle du matériel.
+
+## DEC-012 — Noyau EE et registres matériels : remplacement natif par service, faute sinon
+- **Date :** 2026-11-22 — **Statut :** Acceptée (implémentation de DEC-002 et DEC-011, aucune option structurante nouvelle)
+- **Contexte :** le homebrew de phase 4 appelle des services du noyau (`SetupThread`, `SetupHeap`, `FlushCache`, `Exit`) et écrit sur le port série de débogage.
+- **Décision :**
+  - Un `syscall` est routé vers une fonction C (`engine/runtime/ps2_kernel.c`) choisie par le numéro de service, qui implémente le contrat visible du service.
+  - Un service non implémenté provoque une faute, jamais un effet supposé.
+  - Les écritures vers les registres matériels passent par un crochet `io_store`. Seuls les registres dont la fonction est remplacée nativement y répondent : pour l'instant, l'émission du port série devient la sortie texte de l'hôte. Tout autre accès matériel provoque une faute.
+- **Pourquoi ce n'est pas de l'émulation :**
+  - Aucun BIOS n'est chargé.
+  - Aucun ordonnanceur, contrôleur d'interruptions ou périphérique n'est modélisé.
+  - Un registre n'existe dans le runtime que comme point d'entrée d'un service natif. Son état matériel (FIFO, drapeaux, temporisation) n'est pas reproduit.
+- **Conséquences :** chaque service ajouté doit être documenté et testé. Les services du jeu seront inventoriés avant d'être implémentés.
+
+## DEC-013 — COP0 : seuls les registres ayant un sens natif sont traduits
+- **Date :** 2026-11-22 — **Statut :** Acceptée (prolonge DEC-012, aucune option structurante nouvelle)
+- **Contexte :** la libkernel liée au jeu lit Status (bit EIE) autour de `di`/`ei`, lit TagLo après des instructions `cache` et écrit Wired pendant l'initialisation de la TLB.
+- **Décision :**
+  - `di`/`ei` commandent un drapeau natif de délivrance des interruptions, destiné aux futurs rappels natifs.
+  - `mfc0 Status` ne renvoie que ce drapeau (bit 16).
+  - TagLo vaut 0, faute de cache natif.
+  - Wired est sans effet, faute de TLB.
+  - Tout autre accès à COP0 est rejeté à la recompilation et apparaît dans le rapport.
+- **Pourquoi ce n'est pas de l'émulation :** aucun registre COP0 n'est modélisé comme matériel. Il n'y a ni TLB, ni cache, ni compteur, ni exceptions : seules les valeurs nécessaires à un service natif existent.
+- **Conséquences :** chaque nouveau registre COP0 rencontré demande une justification et un test.
+
+## DEC-014 — DMA et GIF : transfert synchrone, registres matériels par crochets natifs
+- **Date :** 2026-11-22 — **Statut :** Acceptée (mise en œuvre de DEC-004 et DEC-012, révisable par jeu)
+- **Contexte :** le jeu alimente le GS par le DMA canal 2 (chaînes de DMAtags en RAM) et par les registres privilégiés du GS, qu'il écrit puis relit (STR de CHCR, CSR).
+- **Décision :**
+  - Les registres matériels utiles sont remplacés par des fonctions natives, appelées par les crochets `io_store`/`io_load` du runtime (`ps2_hw.c`).
+  - Un transfert DMA est exécuté entièrement au moment où STR est écrit ; le canal se lit ensuite comme terminé.
+  - Les données vont au chemin GS natif (`ps2_gs.c`).
+  - Tout registre ou mode non pris en charge provoque une faute, ou est compté et affiché.
+- **Pourquoi ce n'est pas de l'émulation :**
+  - aucun cycle, bus ni FIFO n'est simulé ;
+  - la chaîne de DMAtags est une structure de données lue avec des bornes vérifiées ;
+  - aucune instruction invitée n'est interprétée.
+- **Risque :** un code qui compte sur un transfert encore en cours, ou sur un ordre précis entre chemins (PATH1/2/3), se comporterait autrement. À traiter au cas par cas, avec un test.
+
+## DEC-015 — Rendu GS : la mémoire locale reste la référence, pipeline pixel dans le shader
+- **Date :** 2026-11-22 — **Statut :** Acceptée (mise en œuvre de DEC-004 niveau A, révisable en phase 11 pour les performances)
+- **Contexte :** l'affichage, les transferts et, plus tard, les textures lisent la mémoire locale du GS. Le mélange du GS, `((A − B) × C >> 7) + D` avec saturation, et ses tests en entier sur 32 bits ne s'expriment pas exactement avec le mélange fixe ni avec le Z flottant de Vulkan.
+- **Options :**
+  - (1) cibles Vulkan classiques (couleur UNORM, Z flottant), avec un résultat approché ;
+  - (2) images de stockage entières, le pipeline pixel écrit dans le shader, des barrières entre primitives qui se chevauchent, et la mémoire locale resynchronisée à chaque vidage.
+- **Décision :** option 2, pour la correction d'abord. Les mesures de performance décideront de l'optimisation (phase 11).
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction n'est interprétée. Le shader applique les règles de dessin du GS aux données reçues ; il reproduit le comportement d'un composant, comme prévu par DEC-004.
+
+## DEC-016 — Textures : lecture d'une copie de la mémoire locale dans le shader
+- **Date :** 2026-11-22 — **Statut :** Acceptée (suite de DEC-015, révisable en phase 11)
+- **Contexte :** une texture GS est une zone de la mémoire locale, dans l'un des 13 formats ; elle peut être écrite par un transfert ou par un dessin (rendu vers texture), et lue à travers une CLUT chargée au moment de l'écriture de TEX0.
+- **Options :**
+  - (1) décoder chaque texture sur le CPU vers une image Vulkan RGBA, avec un cache invalidé par les écritures ;
+  - (2) donner au shader une copie de toute la mémoire locale et de la CLUT, et décoder le texel (organisation, CLUT, TEXA) dans le shader.
+- **Décision :** option 2.
+  - **Un seul chemin :** le shader utilise les tables d'adresse de `ps2_gs.c` (générées), donc tous les formats passent par le même code.
+  - **Pas de cache à invalider :** la copie est prise à chaque vidage qui contient une texture.
+  - **Règles :** la CLUT vit dans l'état du GS, avec un vidage du renderer avant chaque chargement. Un vidage a aussi lieu quand une texture recouvre une zone en cours de dessin. Les sprites en UV sont échantillonnés par un calcul entier exact.
+- **Coût :** 4 Mio copiés par vidage texturé (ISSUE-031). Correct d'abord ; la phase 11 gardera la mémoire locale sur le GPU.
+- **Pourquoi ce n'est pas de l'émulation :** le shader lit des données (texels, palette) selon les règles du GS ; aucune instruction n'est interprétée (DEC-004).
+
+## DEC-017 — Microprogrammes VU1 : recompilation statique par image, exécution synchrone
+- **Date :** 2026-11-22 — **Statut :** Acceptée (jalon 5.4, révisable si un jeu dépend du parallélisme EE/VU1)
+- **Contexte :** les microprogrammes VU1 sont des données envoyées par VIF1 (`MPG`) puis lancés par `MSCAL`/`MSCNT`. Dans SLPS-25174, on trouve 92 images distinctes (51 357 instructions, environ 50 mnémoniques) dans les chaînes DMA statiques de l'exécutable. Trois effets de pipeline sont visibles dans ce code : `Q` lu 7 paires après `div` sans `waitq` (85 cas), drapeaux de clipping lus 3 ou 4 paires après `clipw` (232 cas), et `ibne` juste après l'`isubiu` qui modifie son registre (480 cas).
+- **Options :**
+  - (1) interpréter le microcode au moment de `MSCAL` : interdit (CLAUDE.md §2) ;
+  - (2) traduire dynamiquement le microcode chargé : interdit sans accord explicite, et ce ne serait pas une recompilation native ;
+  - (3) recompiler statiquement, à la construction, chaque image trouvée dans l'exécutable vers une fonction C, puis la retrouver à l'exécution en comparant les octets de la micro-mémoire.
+- **Décision :** option 3.
+  - **Unité :** une image = des `MPG` contigus d'une même chaîne DMA. `ps2-vurecomp` les trouve, les décode entièrement, puis émet une fonction C par image. Chaque instruction a une étiquette, pour `MSCAL`, `jr` et `jalr`.
+  - **À l'exécution :** `MSCAL`/`MSCALF`/`MSCNT` cherchent l'image dont les octets égalent la micro-mémoire (comparaison mise en cache jusqu'au `MPG` suivant). Un microprogramme inconnu est compté et n'est **jamais** interprété.
+  - **Exécution synchrone :** VU1 s'exécute en entier pendant la commande VIF, comme le DMA (DEC-014). `XGKICK` envoie le paquet GIF au moment de l'instruction.
+  - **Sémantique d'une paire :** l'instruction haute et la basse lisent l'état d'avant la paire ; la basse écrit d'abord, puis la haute (la haute gagne si elles écrivent le même champ, à confirmer).
+  - **Latences modélisées :**
+    - Les deux registres sans contrôle d'aléa ont un retard : `Q` (7 cycles après `div`/`sqrt`, 13 après `rsqrt`) et les drapeaux de clipping (4 cycles).
+    - Chaque paire a un coût fixé à la recompilation : 1 cycle, plus les blocages FMAC du bloc (latence 4, par champ).
+    - Un compteur de cycles et une petite file de résultats en attente donnent la valeur visible.
+    - Les branchements entiers lisent la valeur juste écrite (latence entière 1, ps2tek), à confirmer.
+  - **Non pris en charge (compté, arrêt du microprogramme) :** EFU, lecture des drapeaux MAC/statut (`fm*`, `fs*`), `R`, `opmula`/`opmsub`. Aucun de ces cas n'est utilisé par le jeu.
+- **Pourquoi ce n'est pas de l'émulation :** le microcode est traduit en C avant l'exécution, une fois, comme le code EE. À l'exécution, rien n'est décodé : on choisit seulement une fonction déjà compilée. Le compteur de cycles est un calcul statique du coût de chaque paire, ajouté par le code généré ; il sert à reproduire le résultat des registres sans contrôle d'aléa, pas à simuler le matériel.
+- **Limites :**
+  - Seul le code présent dans l'exécutable est couvert (ISSUE-032).
+  - Le parallélisme EE/VU1 n'est pas reproduit.
+  - Les blocages sont estimés bloc par bloc.
+
+## DEC-018 — Noyau EE natif : threads sur piles natives, horloge invitée, interruptions aux points d'événement
+- **Date :** 2026-11-22 — **Statut :** Acceptée (jalon 5.5)
+- **Contexte :**
+  - SLPS-25174 appelle une soixantaine de services du noyau : threads, sémaphores, gestionnaires INTC/DMAC, alarmes, SIF, et un correctif de noyau (TLB) installé par `SetSyscall`.
+  - Le code recompilé utilise la pile C : un thread invité qui se bloque au milieu d'une chaîne d'appels doit garder ses cadres natifs.
+  - Les interruptions (VBLANK, fin de DMA, alarmes) appellent des fonctions invitées à des moments que le code ne choisit pas.
+- **Options :**
+  - **Threads :**
+    - (a) un seul fil d'exécution, avec les services bloquants refusés : insuffisant pour le jeu ;
+    - (b) un thread système par thread invité, avec un verrou global : ordonnancement de l'OS non déterministe, coûts de synchronisation ;
+    - (c) une pile native par thread invité (fibre), avec des commutations explicites décidées par le noyau natif. C'est le choix retenu.
+  - **Temps :**
+    - (a) horloge murale : non déterministe ;
+    - (b) horloge invitée estimée à partir du code exécuté, avec un saut à l'événement suivant quand tout attend. C'est le choix retenu.
+  - **Délivrance des interruptions :**
+    - (a) signal asynchrone de l'hôte : l'état invité n'est pas cohérent à un point arbitraire du C généré ;
+    - (b) points d'événement où tout l'état invité est dans `Ps2Ctx`. C'est le choix retenu. Ces points sont le début de chaque bloc (`PS2_BLOCK`), chaque service du noyau et chaque écriture de registre matériel.
+- **Décision :**
+  - **Fibres :** `engine/platform/ps2_fiber.{h,c}`, avec `ucontext` sous Linux et les annotations ASan. Une pile native de 8 Mio est réservée paresseusement par thread invité. Une seule fibre s'exécute à la fois, sur le thread hôte appelant.
+  - **Ordonnancement (règles du noyau EE) :**
+    - priorités fixes 0–127, 0 étant la plus haute ;
+    - FIFO à priorité égale, sans tranche de temps ;
+    - commutation seulement dans un service, ou après des gestionnaires d'interruption (préemption reportée tant qu'un gestionnaire s'exécute).
+  - **Horloge :**
+    - `PS2_BLOCK(c, pc, n)` ajoute le nombre d'instructions du bloc à `Ps2Ctx.clock` : 1 cycle par instruction, une approximation à confirmer ;
+    - quand `clock >= deadline`, `ps2_tick` appelle le noyau ;
+    - les VBLANK suivent la période exacte : NTSC 294 912 000 × 1001 / 60000 cycles, PAL / 50 ;
+    - les alarmes sont exprimées en lignes ;
+    - quand aucun thread ne peut s'exécuter, l'horloge saute à l'événement suivant ;
+    - au-delà d'une minute invitée d'inactivité, le noyau signale `PS2_FAULT_DEADLOCK`.
+  - **Gestionnaires :** ce sont des fonctions recompilées. Elles sont appelées avec l'état interrompu sauvegardé puis restauré, sur une pile d'interruption en RAM réservée au noyau (0x74ff0), avec le `$gp` de l'appelant d'`AddIntcHandler`.
+  - **Correctifs de noyau du programme (`SetSyscall`) :**
+    - une adresse utilisateur désigne une fonction recompilée, appelée pour ce service ;
+    - une adresse noyau (code copié dans la RAM du noyau, jamais recompilé) impose une implémentation native ;
+    - `SetTLBEntry` vérifie que l'entrée correspond à la carte mémoire fixe du runtime.
+- **Pourquoi ce n'est pas de l'émulation :**
+  - Le noyau est une réimplémentation native des services, comme une bibliothèque de compatibilité. Aucun code du noyau de la console n'est utilisé.
+  - L'horloge est un compte d'instructions ajouté statiquement par le code généré ; elle ne simule ni pipeline ni cache.
+  - Les fibres sont un mécanisme d'exécution du code natif, pas une machine virtuelle.
+- **Limites :**
+  - Le coût de 1 cycle par instruction est une approximation : les durées invitées entre deux VBLANK diffèrent de la console.
+  - Les règles marquées « à confirmer » dans `ps2_kernel.{h,c}` (ordre des gestionnaires, valeur de retour, durée du VBLANK, priorité du premier thread, réserve de pile) sont documentées dans `docs/technical/KERNEL_PHASE5.md`.
+  - L'implémentation Windows des fibres n'est pas écrite.
+
+## DEC-019 — SIF et IOP natifs (jalon 5.6)
+- **Date :** 2026-11-22. **Statut :** acceptée (jalon SIF/IOP demandé par l'utilisateur).
+- **Contexte :** SLPS-25174 initialise SIF/RPC, redémarre l'IOP avec `IOPRP243.IMG` et charge `SIO2MAN.IRX` avant son initialisation graphique. Il s'arrêtait sur la lecture de D5_CHCR (`game-boot`). Côté EE, la bibliothèque SIF de Sony (recompilée) ne touche le matériel que par les services du noyau `sceSifSetDma` (0x77), `sceSifDmaStat` (0x76), `sceSifSetDChain` (0x78), `sceSifSetReg` (0x79), `sceSifGetReg` (0x7a) et `sceSifStopDma` (0x6b), plus D_STAT et D5_CHCR.
+- **Options :**
+  - (a) remplacer les fonctions `sceSif*` du jeu par des fonctions natives : il faudrait identifier chaque fonction dans chaque jeu (versions de bibliothèque différentes) ;
+  - (b) exécuter les modules IOP (`.IRX`, `IOPRP`) : c'est de l'émulation du processeur IOP, interdite ;
+  - (c) garder la bibliothèque SIF du jeu telle quelle (recompilée) et réimplémenter en C le **côté IOP du protocole** : réception des paquets de commande, serveurs RPC natifs, réponses écrites dans la mémoire EE comme le ferait le DMA SIF0. C'est le choix retenu.
+- **Décision :**
+  - `engine/runtime/ps2_iop.{h,c}` : registres SIF (MSCOM, SMCOM, MSFLG, SMFLG), registres logiciels du noyau, services 0x6b et 0x76–0x7a, mémoire IOP (2 Mio, simple tampon de données : destinations des transferts et tas), protocole de commandes SIF (INIT_CMD, CHANGE_SADDR, SET_SREG, RESET_CMD) et RPC (BIND, CALL, END).
+  - Serveurs RPC natifs, ajoutés seulement quand le jeu les atteint, chacun écrit en C à partir du protocole documenté : loadfile (0x80000006), tas IOP (0x80000003), cdvdfsv (0x80000592…), fileio (0x80000001).
+  - Charger un module (`LoadModule`) ne charge ni n'exécute aucun code : le runtime vérifie que le fichier existe sur le disque, l'enregistre et active les serveurs natifs qui lui correspondent. Un module sans équivalent natif est accepté mais compté. Le premier appel à l'un de ses services provoque alors une faute explicite.
+  - Toute liaison à un serveur sans implémentation native, ou tout appel à une fonction non implémentée, provoque une faute `iop` (adresse = identifiant du serveur, numéro de fonction conservé). Rien n'est deviné.
+  - Accès au disque par une interface C (`engine/iso/ps2_disc`) construite sur le lecteur ISO 9660 existant. Le runtime ne voit que des fonctions de rappel.
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction IOP n'est lue ni exécutée. Les services IOP sont réimplémentés comme des bibliothèques natives qui parlent le protocole SIF de la console. La mémoire IOP n'est qu'un espace de données où arrivent les transferts.
+- **Limites :** le protocole est tiré du SDK libre ps2sdk (côté EE), utilisé comme documentation. Le comportement du côté IOP (réponses, délais, codes d'erreur) est déduit du code client et reste à confirmer (règles ⚠ de `SIF_PHASE5.md`).
+
+## DEC-020 — Pilote son CRI ADX côté IOP, natif (jalon 5.8)
+- **Date :** 2026-11-22. **Statut :** acceptée (jalon CRI ADX demandé par l'utilisateur).
+- **Contexte :** après `sceGsResetPath`, SLPS-25174 charge `CRI_ADXI.IRX` (« CRI ADX Driver Ver.7.71 ») et lie son serveur RPC 0x7d000000. Aucune documentation publique de ce protocole n'est connue. Le module contient sa table de symboles (noms de fonctions et de variables).
+- **Options :**
+  - (a) exécuter le module : émulation du processeur IOP, interdite ;
+  - (b) répondre au jeu par des valeurs choisies pour qu'il continue : ce serait un faux système ;
+  - (c) établir le protocole par **analyse statique** du module (désassemblage hors ligne de ses fonctions, lu comme données, jamais chargé ni exécuté) et de la bibliothèque EE du jeu, puis le réimplémenter en C, fonction par fonction. C'est le choix retenu.
+- **Décision :** `engine/runtime/ps2_iop_cri.{h,c}`. Le module devient « natif » au `LoadModule` (arguments `thpri=`, `spucore=` lus). Sont réimplémentés le serveur DTX, les canaux DTX (échange en ping-pong à chaque VBLANK), les SJ (SJRBF, SJMEM, SJUNI), SJX et IOPRNA, avec les mêmes pools, les mêmes codes de retour et les mêmes erreurs. Les identifiants (uuid) des types de SJ sont recopiés du module : ce sont des constantes d'interface que la bibliothèque EE compare. La sortie son PSM n'est pas encore écrite : son démarrage donne une faute `iop` explicite.
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction IOP n'est exécutée, à l'exécution comme aux tests. Les objets du pilote sont des structures C, et les poignées rendues à l'EE sont des adresses IOP choisies par ce projet. Seules les données que l'EE écrit dans la mémoire IOP (blocs PCM, nœuds SJUNI) y résident, comme sur la console.
+- **Limites :** l'analyse porte sur le code tel qu'il est compilé ; les effets de concurrence entre fils IOP (verrous `SJCRS`, `RNACRS`) ne sont pas reproduits, car le pilote natif s'exécute d'un bloc à chaque point d'événement. Le rythme réel du fil principal (`WaitVblankEnd`) est approché par le compteur VBLANK du noyau EE ⚠. Le désassemblage a été fait avec `llvm-objdump`, comme outil d'étude seulement.
+
+## DEC-021 — Pilote son AMSOUND côté IOP, natif, frontière par fonction (jalon 5.9)
+- **Date :** 2026-11-22. **Statut :** acceptée (jalon AMSOUND demandé par l'utilisateur).
+- **Contexte :** après CRI ADX, SLPS-25174 charge les modules son CSL de Sony (MODHSYN, MODSESQ, MODSEIN, MODMIDI) et son pilote `AMSOUND.IRX`, puis lie le serveur RPC 0x11 de ce dernier. AMSOUND garde sa table de symboles ; les modules de Sony n'en ont pas. Le jeu utilise 25 des 34 fonctions du serveur. Chacune enveloppe un service CSL : banques HD/BD, séquenceurs, synthé.
+- **Options :**
+  - (a) exécuter les modules : interdit ;
+  - (b) répondre à toutes les fonctions par des valeurs choisies : ce serait un faux système, car les statuts de fin de séquence seraient inventés ;
+  - (c) réécrire en une fois AMSOUND et les services CSL, synthé compris : c'est un très gros chantier, et l'essentiel ne serait pas exercé par le jeu au démarrage ;
+  - (d) réimplémenter le serveur, le démarrage et la répartition du module. Ensuite, réécrire chaque fonction quand le jeu l'atteint, après analyse statique de la fonction et du service CSL qu'elle appelle. Une fonction pas encore écrite donne une faute qui porte son numéro. C'est le choix retenu.
+- **Décision :** `engine/runtime/ps2_iop_am.{h,c}`. Le module devient « natif » au `LoadModule`. Sont reproduits la règle de l'entrée 0 vide (« Illegal request », réponse NULL) et `amInitModules` (fonction 1). Un numéro hors de la table, où le module saute à une adresse sans signification, donne une faute. Les autres fonctions donnent la faute « function not implemented yet ».
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction IOP n'est exécutée. L'état du pilote est une structure C.
+- **Limites :** le fil à 240 Hz (`amSoundATick`) n'est pas reproduit : il est sans effet visible tant qu'aucune banque ni séquence n'est chargée. Une réponse attendue d'une fonction qui répond NULL donne une faute ⚠. La suite du démarrage passe par SDRDRV (serveur 0x80000701, accès à distance à LIBSD), sans symboles : ce sera un autre jalon.
+
+## DEC-022 — Pilote SDR (accès à distance à LIBSD) côté IOP, natif, frontière par commande (jalon 5.10)
+- **Date :** 2026-11-22. **Statut :** acceptée (jalon SDRDRV demandé par l'utilisateur).
+- **Contexte :** après `amInitModules`, SLPS-25174 lie le serveur RPC 0x80000701 de `SDRDRV.IRX`. Ce pilote Sony sans symboles donne à l'EE un accès direct à LIBSD (SPU2) par `sceSdRemote`. Pendant le démarrage, le jeu ne lui envoie aucune commande.
+- **Options :**
+  - (a) exécuter le module : interdit ;
+  - (b) écrire tout de suite les 22 services LIBSD : il faudrait un modèle natif du son, que le jeu n'exerce pas encore, et inventer les valeurs que l'EE relit (enveloppes, fins de voix) ;
+  - (c) réimplémenter le démarrage, l'aiguillage et les commandes que le module traite lui-même. Chaque service LIBSD donne une faute qui porte le numéro de la commande, comme pour AMSOUND (DEC-021). C'est le choix retenu.
+- **Décision :** `engine/runtime/ps2_iop_sdr.{h,c}`. Le module devient « natif » au `LoadModule`, et son argument `thpri=` est lu avec les mêmes règles. Sont reproduits les priorités (0x8f10), les commandes utilisateur (0x9000-0x90f0, aucune enregistrée), le fil de rappel (0xe620), les commandes inconnues et le mot de réponse.
+- **Noms des services :** le module n'a pas de symboles. Les numéros d'export de LIBSD qu'il importe sont rattachés aux noms grâce à `AMSOUND.IRX`, qui importe neuf des mêmes exports sous leur nom. Les autres noms viennent de la liste publique des exports de LIBSD ⚠ et ne servent qu'aux messages.
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction IOP n'est exécutée. L'état du pilote est une structure C.
+- **Limites :** la taille du tampon du serveur est prise à 0x40 octets, ce qu'envoie la bibliothèque EE ⚠. Les services LIBSD demandent un modèle natif du son (jalon audio), avec AMSOUND et PSM.
+
+## DEC-023 — Serveur de cartes mémoire MCSERV côté IOP, natif, stockage différé (jalon 5.11)
+- **Date :** 2026-11-22. **Statut :** acceptée (jalon cartes mémoire demandé par l'utilisateur). Le choix du stockage reste à prendre avec l'utilisateur.
+- **Contexte :** SLPS-25174 charge `MCMAN.IRX` et `MCSERV.IRX` (sans symboles) et lie le serveur RPC 0x80000400. Pendant le démarrage, il appelle seulement `sceMcInit` (0xfe) et deux tests de port (0x15).
+- **Options :**
+  - (a) exécuter les modules, ou reproduire le SIO2 et l'authentification des cartes : c'est de l'émulation, interdit ;
+  - (b) réimplémenter tout de suite toutes les fonctions sur un stockage choisi seul : ce choix concerne l'utilisateur (format, emplacement des sauvegardes), et le jeu ne l'exerce pas encore ;
+  - (c) réimplémenter l'aiguillage, `sceMcInit` et le test de port, avec les valeurs lues dans les modules. Chaque autre fonction donne une faute qui porte son numéro. Le stockage est décidé avec l'utilisateur quand une fonction d'accès aux cartes sera atteinte. C'est le choix retenu.
+- **Décision :** `engine/runtime/ps2_iop_mc.{h,c}`. Le module devient « natif » au `LoadModule` de MCSERV. MCMAN reste chargé sans service propre, car ses fonctions sont servies à travers MCSERV.
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction IOP n'est exécutée, et le bus SIO2 n'est pas reproduit. Le runtime rend directement ce que la chaîne MCSERV → MCMAN → SIO2MAN rend sans multitap.
+- **Limites :** les exports 24 et 53 de MCMAN, appelés après chaque fonction, ne sont pas reproduits ⚠. La taille du tampon (0x428) est déduite de la disposition de `.bss` ⚠.
+
+## DEC-024 — Pilote de manettes PADMAN côté IOP, natif, modèle de manette différé (jalon 5.12)
+- **Date :** 2026-11-22. **Statut :** acceptée (jalon manettes PADMAN demandé par l'utilisateur). Le modèle de manette présenté au jeu reste à décider avec l'utilisateur.
+- **Contexte :** SLPS-25174 charge `PADMAN.IRX` (sans symboles) et lie les serveurs RPC 0x80000100 et 0x80000101. Il lit la version (0x12), appelle `scePadInit` (0x10), puis `scePadPortOpen` (1).
+- **Options :**
+  - (a) exécuter le module, ou reproduire le bus SIO2 et le dialogue avec une manette physique : c'est de l'émulation, interdit ;
+  - (b) choisir seul l'état de la manette que le jeu relit à chaque trame : ce choix concerne l'utilisateur (aucune manette ou une DualShock 2 alimentée par l'hôte), et ce serait inventer des valeurs ;
+  - (c) réimplémenter l'aiguillage, la version, `scePadInit`, la commande 0x14, les codes invalides et le serveur « Extend », avec les valeurs lues dans le module. Chaque autre commande donne une faute qui porte son numéro, et `scePadPortOpen` attend la décision sur le modèle de manette. C'est le choix retenu.
+- **Décision :** `engine/runtime/ps2_iop_pad.{h,c}`. Le module devient « natif » au `LoadModule` de PADMAN.
+- **Pourquoi ce n'est pas de l'émulation :** aucune instruction IOP n'est exécutée, et le SIO2 n'est pas reproduit. Plus tard, l'état de la manette sera produit directement par le runtime à partir des entrées de l'hôte, sous la forme des trames que la bibliothèque EE lit.
+- **Limites :** les fils et les gestionnaires VBLANK créés par `scePadInit` ne sont pas reproduits. Sans port ouvert, ils n'ont pas d'effet visible de l'EE ⚠.
+
+## DEC-025 — Une DualShock 2 présentée au jeu, décrite par son protocole, et la logique de PADMAN réécrite en natif (jalon 5.13)
+- **Date :** 2026-11-23. **Statut :** acceptée. L'utilisateur a choisi « DualShock 2 » en réponse à la question de DEC-024 / ISSUE-050.
+- **Contexte :** les trames que PADMAN envoie à l'EE dépendent de ce que répond la manette, et des étapes que le module franchit pour la reconnaître. Le jeu, lui, attend l'état stable, lit les tables de modes et d'actionneurs, passe la manette en analogique et en mode pression (0x14ff20).
+- **Options :**
+  - (a) aucune manette : jeu injouable ;
+  - (b) fabriquer directement la trame stable d'une DualShock 2 : il faudrait inventer les états intermédiaires, les délais et les réactions aux commandes de mode, que le jeu observe ;
+  - (c) réécrire en C la logique de PADMAN (fils, boucle VBLANK, trames) et lui faire dialoguer avec une description native de la DualShock 2. Cette description donne, octet par octet, les réponses du protocole public (psx-spx, CuriousInventor). C'est le choix retenu.
+- **Décision :**
+  - `engine/input/ps2_ds2.{h,c}` décrit la manette (`Ps2Ds2`, `Ps2Ds2Input` : boutons, sticks, pressions ; moteurs en sortie) ;
+  - `engine/runtime/ps2_iop_pad.c` reproduit `scePadPortOpen`, la boucle VBLANK, la recherche, l'interrogation, les fils de commande (6, 7, 8, 0xa) et les trames, avec l'état des emplacements à la disposition du module en mémoire IOP ;
+  - le port 0 porte une DualShock 2, le port 1 et les emplacements 1 à 3 sont vides ;
+  - la manette démarre en numérique, comme une vraie : le jeu la passe lui-même en analogique.
+- **Pourquoi ce n'est pas de l'émulation :**
+  - aucune instruction IOP n'est exécutée ;
+  - ni les registres SIO2, ni le DMA IOP, ni le minutage du bus ne sont reproduits ;
+  - la manette est un périphérique externe à la console, décrit par son protocole documenté. Elle n'est pas un composant de la PS2.
+- **Limites :**
+  - les entrées de l'hôte ne sont pas encore branchées (ISSUE-052) ;
+  - points ⚠ dans `PAD_PHASE5.md` (sticks au repos, octet final de 0x41, commandes non documentées) ;
+  - rien n'est vérifié sur une vraie manette ni sur console.
+
+## DEC-026 — Écriture à +0x80 du canal DMA VIF1 acceptée sans effet (jalon 5.14)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « VIF1 DMA » demandé par l'utilisateur).
+- **Contexte :** la file DMA générique du jeu (0x14f4c0) écrit MADR, QWC, TADR et +0x80 (SADR) pour chaque canal. Sur le canal 1, l'adresse 0x10009080 n'est pas un registre documenté : SADR n'existe que sur les canaux 8 et 9 (manuel EE, ps2tek). Le jeu y écrit 0.
+- **Options :**
+  - (a) garder la faute : le jeu ne peut pas aller plus loin ;
+  - (b) donner à cette adresse un comportement (registre lisible, effet sur le transfert) : ce serait inventer ;
+  - (c) accepter l'écriture sans effet, la compter, et refuser la lecture. C'est le choix retenu.
+- **Décision :** `ps2_hw.c`, `PS2_HW_D1_SADR`, compteurs `d1_sadr_writes` et `d1_sadr_last`. La même règle sera étendue canal par canal quand le jeu les atteindra.
+- **Pourquoi ce n'est pas de l'émulation :** aucun matériel n'est reproduit. Une écriture que le transfert VIF1 n'utilise pas est seulement tolérée et tracée.
+- **Limites :** l'effet réel sur console n'est pas connu ⚠. Si une lecture ou une valeur non nulle apparaît, la question sera rouverte.
+
+## DEC-027 — Entrées de l'hôte vers la DualShock 2 : table sans SDL, lecture SDL3, rappel par VBLANK du pilote (jalon 5.15)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « entrées de l'hôte » demandé par l'utilisateur).
+- **Contexte :** la DualShock 2 décrite par DEC-025 lit `Ps2Ds2Input`, qui restait vide (ISSUE-052).
+- **Options :**
+  - (a) lire SDL directement dans le pilote de manettes : le runtime dépendrait de SDL ;
+  - (b) un rappel du runtime, une table de correspondance sans SDL, et une lecture SDL3 dans `platform`. C'est le choix retenu.
+- **Décision :**
+  - `engine/input/ps2_input.{h,c}` : `Ps2HostState`, `Ps2InputMap`, `ps2_input_apply`, `ps2_input_rumble`. Les codes de touche sont des codes d'usage USB HID, ce que SDL utilise. Les boutons suivent la disposition par position.
+  - `engine/platform/ps2_host_input.{h,c}` : clavier, première manette (branchement à chaud, lecture sans focus), vibrations.
+  - `Ps2Iop.pad_input` : appelé une fois par VBLANK de PADMAN, avant ses interrogations.
+  - Runner : `-DPS2_RUNNER_INPUT`.
+  - La correspondance par défaut est un choix, documenté dans `INPUT_PHASE5.md`.
+- **Pourquoi ce n'est pas de l'émulation :** il s'agit d'entrées de l'hôte converties en état d'un périphérique externe. Aucun matériel de la console n'est reproduit.
+- **Limites :**
+  - le clavier exige une fenêtre au premier plan pendant l'exécution (ISSUE-054, fenêtre en direct depuis DEC-028) ;
+  - pas de zone morte ⚠ ;
+  - le bouton ANALOG, le remappage par fichier et le multijoueur ne sont pas faits.
+
+## DEC-028 — Présentation en direct : image PCRTC à chaque VBLANK invité, cadence sans accélération, arrêt par l'utilisateur (jalon 5.16)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « fenêtre en direct » demandé par l'utilisateur).
+- **Contexte :**
+  - le runner n'ouvrait sa fenêtre qu'à la fin de l'exécution ;
+  - le clavier de l'hôte n'était donc jamais lu (ISSUE-054) ;
+  - l'horloge invitée (un cycle par instruction, attentes sautées) n'est pas le temps réel.
+- **Options :**
+  - (a) un thread de présentation séparé : il faudrait synchroniser la lecture de la mémoire locale du GS ;
+  - (b) un rappel côté hôte au début de chaque VBLANK du noyau, dans le thread du programme. C'est le choix retenu, sans verrou ni copie concurrente.
+- **Décision :**
+  - `Ps2Kernel.vblank_hook` est appelé à la fin de la pose de l'état VBLANK (INTC, CSR, SetVSyncFlag), avant le gestionnaire invité ;
+  - `engine/platform/ps2_live.{h,c}` : événements de la fenêtre, lecture PCRTC (noir sans circuit actif), cadence, présentation ;
+  - cadence : la trame n n'est pas montrée avant start + n / fréquence (60000/1001 Hz ⚠ ou 50 Hz). En retard de 3 trames ou plus, le calendrier repart de maintenant, sans rattrapage (CLAUDE.md §13). La VSync de la fenêtre est coupée pendant la cadence ;
+  - fermeture de la fenêtre : `PS2_FAULT_STOP`, qui donne le statut 5 du runner ;
+  - runner : `-DPS2_RUNNER_WINDOW` (fenêtre en direct, puis image finale gardée), `PS2_RUNNER_PACE=0`, `PS2_RUNNER_HOLD=0`.
+- **Pourquoi ce n'est pas de l'émulation :** c'est l'affichage de l'image que le programme recompilé a produite, et une attente côté hôte. Aucun circuit de la console n'est reproduit et aucune instruction n'est interprétée.
+- **Limites :**
+  - pas de présentation synchronisée à l'écran ;
+  - fréquence NTSC nominale ⚠ ;
+  - focus clavier non vérifié automatiquement (`LIVE_PHASE5.md`).
+
+## DEC-029 — Fonctions 3 et 0x22 d'AMSOUND en état enregistré, `iFlushCache`, début de fonction après « b » (jalon 5.17)
+- **Date :** 2026-11-23. **Statut :** acceptée (suite de la frontière du jeu, demandée par l'utilisateur).
+- **Contexte :** SLPS-25174 s'arrêtait sur la fonction 3 d'AMSOUND (ISSUE-053), puis, une fois celle-ci écrite, sur la fonction 0x22 et sur un gestionnaire VBLANK non recompilé (`call fault` à 0x1558b0).
+- **Décision :**
+  - **AMSOUND 3 et 0x22.** Elles sont reproduites d'après le code du module (`AMSOUND_PHASE5.md`). Ce qu'elles demandent à MODHSYN et LIBSD (carte des banques, réverbération, interrupteurs de mixage) est enregistré dans `Ps2IopAm`, pour le futur modèle son. Rien n'est inventé au-delà : aucun son, aucun effet produit.
+  - **`iFlushCache` (−0x68).** Il est traité comme `FlushCache` : sans effet, car le code natif n'a pas de cache. Le nom vient de l'ordre des stubs de libkernel ⚠.
+  - **Analyse.** Une cible de paire `lui`/`addiu` en code est acceptée comme début de fonction aussi après un « b » inconditionnel (`beq $zero, $zero`). Ce n'est pas le cas pour les mots en données : sur le jeu, cela ajoutait 229 cas de `switch`. Le jeu passe de 4 530 à 4 536 fonctions, vérifiées à la main.
+- **Pourquoi ce n'est pas de l'émulation :** il s'agit d'une réécriture en C de services du module IOP, d'un service du noyau et d'une découverte de code statique. Rien n'est interprété.
+- **Limites :**
+  - le comportement de MODHSYN (sans symboles) n'est pas reproduit ;
+  - le nom `SD_P_MMIX` du paramètre 0x800 et le sens de `_am_hsyn_spu_adrs[16]` sont à confirmer ⚠.
+
+## DEC-030 — Minuteurs EE natifs calculés à partir de l'horloge invitée (jalon 5.18)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « minuteurs » demandé par l'utilisateur).
+- **Contexte :** SLPS-25174 démarre le minuteur 0 (bus/256) et s'en sert pour mesurer des durées (ISSUE-055).
+- **Options :**
+  - (a) faire avancer un compteur à chaque bloc ou à chaque événement : c'est coûteux, et cela ressemble à une horloge matérielle reproduite ;
+  - (b) calculer la valeur au moment de l'accès, à partir de l'horloge invitée que le noyau tient déjà. C'est le choix retenu.
+- **Décision :**
+  - `engine/runtime/ps2_timer.{h,c}`, branché dans les accès mémoire du noyau (0x10000000 à 0x10001fff) ;
+  - ce que le jeu utilise est implémenté : horloges, activation, remise à zéro sur COMP, COUNT, MODE et COMP sur 32 bits ;
+  - ce qui n'est pas utilisé ou pas documenté est refusé avec une faute visible : interruptions, porte, HOLD, autres tailles ;
+  - les indicateurs non documentés sont lus à 0, et chaque lecture incertaine est comptée ;
+  - le détail est dans `TIMER_PHASE5.md`.
+- **Pourquoi ce n'est pas de l'émulation :** aucun circuit n'est reproduit cycle par cycle. Les registres sont un service natif calculé à partir du temps invité. La vitesse de simulation n'est pas changée.
+- **Limites :**
+  - l'horloge invitée compte un cycle par instruction (DEC-018), donc les durées mesurées par le jeu sont celles de ce modèle, pas celles de la console ⚠ ;
+  - la phase des lignes H-BLANK n'est pas alignée sur le VBLANK ⚠.
+
+## DEC-031 — Lecture disque native (`sceCdRead`) sans modèle du lecteur, bloc d'entrée en premier dans le recompilateur (jalon 5.19)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « disque » demandé par l'utilisateur).
+- **Contexte :** SLPS-25174 s'arrêtait sur des commandes de cdvdfsv : `sceCdStatus`, puis `sceCdDiskReady` et `sceCdRead` par le serveur N-command (ISSUE-056). Sa recherche de fichier utilise une requête de 0x128 octets.
+- **Options pour la lecture :**
+  - (a) reproduire le lecteur : vitesse de rotation, positionnement, délais. C'est du matériel reproduit, et le jeu n'en a pas besoin ;
+  - (b) lire les secteurs dans l'image au moment de l'appel et les écrire à leur destination EE. C'est le choix retenu.
+- **Décision :**
+  - `srv_cd` traite la S-command 0x0c, les N-commands 14 et 1, et les deux formats de recherche ;
+  - les secteurs vont directement dans le tampon EE ; les tailles de début et de fin du bloc de 0x90 octets valent 0 ;
+  - les formats de secteur autres que 2 048 octets et les requêtes invalides sont refusés avec une faute IOP qui donne la raison ;
+  - le détail est dans `CDVD_PHASE5.md`.
+- **Recompilateur :** le bloc d'entrée d'une fonction est toujours traduit en premier, et `ir::verify` l'exige (ISSUE-057). Les blocs placés sous l'entrée, atteints par un saut terminal, restent dans la fonction.
+- **Pourquoi ce n'est pas de l'émulation :** aucun code IOP n'est exécuté et le lecteur n'est pas reproduit. Le service est réécrit nativement et lit l'image par `ps2_disc`.
+- **Limites :**
+  - les lectures sont instantanées en temps invité ⚠ : un jeu qui mesure le temps de lecture verrait une différence ;
+  - `sceCdStatus` répond toujours « pause » ⚠ ;
+  - le mot +0x14 de la requête n'est pas écrit (le jeu ne le relit pas) ⚠.
+
+## DEC-032 — Banques AMSOUND : mémoire SPU2 native et tic rejoué à la demande (jalon 5.20)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « AMSOUND 0x17 » demandé par l'utilisateur).
+- **Contexte :** SLPS-25174 s'arrêtait sur la fonction 0x17 d'AMSOUND (ISSUE-058). Les fonctions 0x17 à 0x1b chargent une banque de sons : la HD (en-têtes) en mémoire IOP, le BD (échantillons) en mémoire SPU2, envoyé par blocs de 0x8000 octets que le thread de 240 Hz du pilote fait passer par deux tampons.
+- **Options pour le tic :**
+  - (a) un thread IOP natif réveillé toutes les 4 167 µs ;
+  - (b) rejouer les tics dus, à partir de l'horloge invitée, au début de chaque appel RPC. C'est le choix retenu : l'EE ne voit l'état du transfert que par ces appels, le résultat est donc le même, sans thread ni ordonnancement IOP.
+- **Décision :**
+  - les échantillons sont copiés dans une mémoire SPU2 native de 2 Mio, qui servira au futur mélangeur ;
+  - la copie est immédiate ; le chargement de la banque par MODHSYN est enregistré et réussit toujours ⚠ ;
+  - les numéros de banque ou de tampon hors des tables du module et les copies hors de la mémoire SPU2 donnent une faute IOP ;
+  - le détail est dans `AMSOUND_PHASE5.md`.
+- **Pourquoi ce n'est pas de l'émulation :** aucun code IOP n'est exécuté et aucun matériel n'est reproduit. La logique du module est réécrite en C ; la mémoire SPU2 est un simple tableau d'octets, sans registres ni DMA.
+- **Limites :** durée des transferts non modélisée ⚠ ; MODHSYN non reproduit (aucun son) ; placement d'`AllocSysMemory(1, …)` non reproduit ⚠.
+
+## DEC-033 — Séquences d'effets AMSOUND enregistrées, sans séquenceur (jalon 5.21)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « fonction 4 » demandé par l'utilisateur).
+- **Contexte :** SLPS-25174 s'arrêtait sur la fonction 4 d'AMSOUND (ISSUE-060). Elle ne fonctionne qu'avec la fonction 5, que le jeu appelle juste après avoir envoyé les données : 4 réserve le bloc IOP, 5 le rattache au groupe et le donne à MODSESQ.
+- **Décision :**
+  - les fonctions 4 et 5 sont écrites ensemble, sur le modèle des banques (DEC-032) ;
+  - les blocs viennent du tas IOP commun et suivent la durée de vie du module : la fonction 4 alloue, la fonction 5 libère le bloc précédent ;
+  - `sceSESq_Load` est enregistré ; l'arrêt des séquences (`amSesqStopAll`) n'a rien à faire tant qu'aucune séquence ne peut jouer ;
+  - un groupe ≥ 7, qui sort des tables du module, donne une faute IOP.
+- **Pourquoi ce n'est pas de l'émulation :** aucun code IOP n'est exécuté et MODSESQ n'est pas reproduit. Les données restent en mémoire IOP, pour un futur séquenceur natif.
+- **Limites :** aucun son (ISSUE-061) ; taille nulle non documentée ⚠.
+
+## DEC-034 — Volume général d'AMSOUND enregistré (jalon 5.22)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « fonction 0x1d » demandé par l'utilisateur).
+- **Décision :** la fonction 0x1d enregistre la valeur de 16 bits pour les deux côtés des deux cœurs SPU2, sans produire de son. Elle répond NULL, comme le module.
+- **Pourquoi ce n'est pas de l'émulation :** aucun code IOP n'est exécuté et aucun registre SPU2 n'est reproduit. C'est un état natif destiné au futur mélangeur.
+- **Limites :** sens exact des paramètres 0x980 / 0xa80 tiré de la numérotation de LIBSD ⚠ ; format du volume (bits de mode) non décodé.
+
+## DEC-035 — Cartes mémoire : image brute de 8 Mo (jalon 5.23)
+- **Date :** 2026-11-23. **Statut :** acceptée (choix de l'utilisateur : « Image brute 8 Mo »).
+- **Décision :** chaque carte est l'image brute de sa mémoire flash : 16 384 pages de 512 + 16 octets, avec l'ECC de MCMAN.
+  - Elle est stockée dans un fichier `card<port>.ps2` d'un répertoire de données de l'utilisateur : `$XDG_DATA_HOME` ou `~/.local/share` + `ps2-native/memcards` sous Linux, `%APPDATA%` sous Windows.
+  - Un fichier absent est remplacé par une carte vide formatée ; un fichier de taille fausse est refusé et laissé intact.
+  - La logique de la carte (`runtime/ps2_mcard`) est séparée des fichiers de l'hôte (`platform/ps2_mcard_store`).
+- **Pourquoi :** c'est le format de la carte elle-même. Il garde tout ce que le jeu peut relire (attributs, dates, espace libre, ECC) et pourra être échangé avec d'autres outils.
+- **Pourquoi ce n'est pas de l'émulation :** aucun code IOP n'est exécuté. Le protocole SIO2 et l'authentification de la carte ne sont pas reproduits. Les services de MCMAN sont réimplémentés en C sur l'image (formatage, contrôle, espace libre), comme pour les autres modules.
+- **Sources :** le MCMAN du jeu (analyse statique, table ECC comparée) ; les sources de MCMAN de ps2sdk, lues comme documentation (DEC-006, rien n'est copié).
+- **Limites :**
+  - drapeaux de carte 0x52 ⚠ ;
+  - valeur d'un octet effacé 0xff ⚠ ;
+  - champs du superbloc après 0x150 ⚠ ;
+  - date en JST ⚠ ;
+  - blocs de secours non contrôlés ⚠ ;
+  - remplacement du fichier non atomique sous Windows ⚠.
+
+## DEC-036 — Lecture des répertoires des cartes mémoire (jalon 5.24)
+- **Date :** 2026-11-23. **Statut :** acceptée (jalon « sceMcGetDir » demandé par l'utilisateur).
+- **Décision :** les fonctions de MCMAN qui lisent les répertoires sont réimplémentées en C sur l'image de carte (DEC-035), dans `runtime/ps2_mcard` :
+  - les chaînes de la FAT ;
+  - la résolution des chemins (0x630c, 0x66b0) ;
+  - les motifs (0x520) ;
+  - la liste d'un répertoire (0x8060).
+  L'état de la liste en cours est global au module, comme dans MCMAN. MCSERV 0x0d (0xabc) appelle cette liste entrée par entrée et envoie les entrées à l'EE.
+- **Pourquoi ce n'est pas de l'émulation :** aucun code IOP n'est exécuté et le matériel de la carte n'est pas reproduit. Le comportement observable de MCMAN (résultats, entrées, cas limites) est réécrit et testé.
+- **Sources :** désassemblage du MCMAN et du MCSERV du jeu ; ps2sdk comme documentation pour les noms (DEC-006).
+- **Limites :**
+  - répertoire courant = racine tant que sceMcChdir n'est pas écrit ⚠ ;
+  - composant « .. » non reproduit (faute) ;
+  - erreur de lecture de MCMAN inconnue : faute « image illisible » ⚠ ;
+  - carte jamais sondée : sondée comme par l'export 21 ⚠.
+
+## DEC-037 — Lecture du PCRTC en mode entrelacé « frame » (jalon 5.25)
+- **Date :** 2026-11-23. **Statut :** acceptée (demande de l'utilisateur : « Fix the half screen »).
+- **Décision :** avec SMODE2 INT = 1 et FFMD = 1, l'image a DH + 1 lignes, mais chaque trame lit les mêmes lignes du framebuffer. Le framebuffer en contient donc la moitié, et chaque ligne est montrée deux fois (une par trame). Avec FFMD = 0, ou sans entrelacement, toutes les lignes sont lues comme avant.
+- **Justification :** la configuration du jeu lui-même :
+  - SLPS-25174 écrit DH = 447 ;
+  - il dessine dans une zone de 640 × 224 (SCISSOR Y 0-223) ;
+  - son second tampon commence 0x46 pages plus loin, soit exactement 640 × 224 × 4 octets. Lire 448 lignes déborderait sur l'autre tampon (la moitié basse unie qu'on voyait).
+- **Sources :** ps2tek et la libgraph de ps2sdk ont été consultés comme documentation, mais ne décrivent pas ce point. PCSX2 n'a pas été lu (DEC-006).
+- **Limites :**
+  - la présentation est progressive : les deux trames d'une image sont montrées ensemble, sans décalage d'une demi-ligne ni scintillement ⚠ ;
+  - le mode FFMD = 0 n'a pas encore été vu dans un jeu ⚠.
+
+## DEC-038 — Coupure des notes d'AMSOUND enregistrée (jalon 5.26)
+- **Date :** 2026-11-23. **Statut :** acceptée (demande de l'utilisateur : « Yes, amSoundOff »).
+- **Décision :** la fonction 0x21 (`amHsynSoundOff`, 0x2ca0) enregistre, port par port, les coupures de notes que le module demande à MODHSYN, et répond NULL comme le module :
+  - port −1 : `sceHSyn_SEAllNoteOff` sur les ports 0 à 14, puis `sceHSyn_AllNoteOff` sur le port 15 ;
+  - port 0 à 14 : `sceHSyn_SEAllNoteOff` ; port 15 : `sceHSyn_AllNoteOff` ;
+  - port ≥ 16 ou < −1 : refusé par MODHSYN (sa recherche de port, 0x1b74, exige 2 × port + 1 < 0x20 en comparaison non signée ; la table de `_am_hsyn_ctx` a 0x20 entrées, deux par port), donc sans effet ; compté à part.
+- **Pourquoi ce n'est pas de l'émulation :** ni AMSOUND ni MODHSYN ne sont exécutés. Leurs règles sont lues dans le code (analyse statique) et réécrites en C. Aucune voix SPU2 n'est reproduite.
+- **Limites :**
+  - aucune voix ne sonne encore (ISSUE-061) : la coupure n'a donc rien à arrêter ; elle est enregistrée pour le futur synthétiseur ;
+  - `sceHSyn_SEAllNoteOff` ne fait rien si un bit de mode du port (env +2, bit 0) est à 0. Ce bit n'est pas suivi : la demande est enregistrée quand même ⚠.
+
+## DEC-039 — Attentes actives sautées sans changer ce que le jeu observe ; tampons de relecture Vulkan en mémoire cachée (ISSUE-068)
+- **Date :** 2026-11-23. **Statut :** acceptée (tâche « vitesse », ISSUE-068).
+- **Mesure (sans perf, interdit ici) :** horloge invitée échantillonnée toutes les ~1 000 cycles dans une copie de travail du noyau. Sur les 1 100 premiers VBLANK de SLPS-25174, 97 % du temps invité est passé dans deux blocs, 0x101f50 et 0x101f60. C'est l'attente VBLANK du jeu : il écrit 4 dans INTC_STAT, puis relit INTC_STAT & 4, ou un drapeau sur sa pile mis par son gestionnaire. Environ 10⁹ tours de 5 instructions, chacun passant par le chemin lent `io_load`. `idle=0` : aucun thread n'était jamais au repos. Les 1,8 million d'appels à `sceSifGetReg` (#122) ne pèsent presque rien.
+- **Décision 1, boucles d'attente (`engine/ir/idle.{hpp,cpp}`) :** le recompilateur repère statiquement les boucles « pures ». Dans une telle boucle :
+  - il n'y a que des calculs sur registres, des lectures mémoire et des sauts internes. Pas d'écriture mémoire, d'appel, d'appel système, de `ei`/`di`, de COP0, de LO/HI, de FPU, de MMI ni de VU0 ;
+  - aucune valeur ne passe d'un tour à l'autre : tout registre écrit dans la boucle est écrit avant d'être lu, sur tous les chemins depuis la tête (`movn`/`movz` lisent leur destination) ;
+  - il y a une seule tête, tout cycle passe par elle, et la boucle fait au plus 64 instructions.
+
+  Deux tours d'une telle boucle ne diffèrent donc que si la mémoire ou une valeur de périphérique lue a changé. L'émetteur C marque ses arêtes de retour (`PS2_IDLE`) et ses entrées (`PS2_IDLE_ENTER`). 30 boucles du jeu sont marquées : 0x101f50 (VBLANK), 0x103288 et des `b .` d'arrêt.
+- **Décision 2, au runtime (`ps2_idle`) :** l'horloge avance de tours entiers quand deux conditions sont réunies :
+  - deux arêtes de retour consécutives de la même boucle sont atteintes ;
+  - entre les deux, il n'y a eu ni point d'événement (`ps2_tick`), ni lecture d'un registre de périphérique dont la valeur peut suivre l'horloge (`idle_seq`).
+
+  L'écart d'horloge entre les deux arêtes vaut alors un tour. L'horloge avance des tours qui finissent avant l'échéance (`deadline`, le prochain événement). Le point d'événement suivant est donc atteint dans le même bloc, avec la même horloge que sans saut.
+
+  Une lecture de périphérique est « instable » par défaut. Seul le gestionnaire qui sait que sa valeur ne change qu'à un événement ou par une écriture du programme la déclare stable (`io_stable`) : aujourd'hui INTC_STAT et INTC_MASK. Une boucle sur un minuteur EE n'est jamais sautée. Avec `PS2_BUDGET` (harnais qui comptent les blocs), les marques sont vides.
+- **Pourquoi ce n'est pas de l'émulation ni une accélération :** aucune instruction n'est interprétée ; c'est la même règle que le repos du noyau (DEC-018), étendue à une attente prouvée sans effet. La simulation ne va pas plus vite que le temps réel : la fenêtre (DEC-028) cadence toujours à 60000/1001 Hz. Seul le temps de l'hôte passé à refaire des tours identiques disparaît.
+- **Décision 3, Vulkan :** les tampons que le CPU relit après le GPU (`fb_stage`, `zb_stage`) sont pris en mémoire `HOST_CACHED` si l'appareil en a. Sur la RTX 5060, le premier type « visible + cohérent » était de la mémoire vidéo non cachée (BAR) : `scatter` y passait 58,6 s sur 65,8 s.
+
+  L'attente à chaque vidage reste. La mémoire locale est la source de vérité (DEC-015) et doit recevoir le résultat avant toute lecture par le CPU. Une variante sans attente pour les 1 093 vidages internes (changement de cible), avec le résultat recopié avant le prochain accès à la mémoire locale, a été écrite et mesurée : 6,04 à 6,18 s contre 6,09 à 6,26 s sur le GPU, 14,88 contre 14,90 s sur llvmpipe. Aucun gain : elle n'a pas été gardée.
+- **Mesures (1 100 VBLANK, module du jeu et runtime à -O2, sans fenêtre ; temps réel ≈ 18,4 s) :**
+
+  | Rendu | Avant | Après |
+  |---|---|---|
+  | Sans rendu des primitives (build sans `PS2_RUNNER_VK` : primitives comptées, pas dessinées) | 54,4 s | 0,42 s |
+  | Vulkan, llvmpipe | — | 15,0 s |
+  | Vulkan, RTX 5060 | 65,8 s (avec le saut des attentes) | 6,1 s |
+
+  Démarrage complet jusqu'à la frontière actuelle (7 725 VBLANK, temps réel 128,9 s) : 548 s → 92,6 s.
+- **Vérification :**
+  - même horloge invitée, mêmes compteurs (interruptions, changements de thread, minuteurs, IOP, GS…), même sortie et même image finale, avec et sans saut : sur 7 725 VBLANK jusqu'à la frontière, et aux VBLANK 300, 700 et 1 100 ;
+  - Vulkan : images identiques à celles d'avant le changement (GPU et llvmpipe) ;
+  - tests `kernel` (scénario I et `ps2_idle` seul, mutations 9/10, 1 équivalente) et `unit` (détection, mutations 5/6, la limite de taille est équivalente) ;
+  - `game-boot` inchangé.
+- **Limites :**
+  - seules INTC_STAT et INTC_MASK sont déclarées stables. Une attente sur un autre registre (GS CSR, D_STAT, SIF) tourne encore tour par tour ;
+  - la boucle doit avoir la forme ci-dessus : une attente qui compte ses tours n'est pas sautée ;
+  - le rendu Vulkan coûte encore du temps à chaque vidage (copies VRAM ↔ GPU, DEC-015). Il n'existe pas de rasteriseur C : sans Vulkan, les primitives ne sont pas dessinées (suite : DEC-042).
+
+## DEC-040 — Arrêt des séquences MIDI d'AMSOUND (jalon 5.27)
+- **Date :** 2026-11-23. **Statut :** acceptée (demande de l'utilisateur : « Yes, amMidiStopSq »). DEC-039 est réservée à la session sur la vitesse (ISSUE-068).
+- **Décision :** la fonction 0x14 (`amMidiStopSq`, 0x37a0) reprend la règle du module et répond NULL. La requête est `{id, off}` :
+  - id −1 : `amMidiStopAll(0)`, puis buf[0] = 15 (réécrit dans le tampon du serveur IOP) et `amHsynSoundOff` sur le port 15 ;
+  - sinon : `amMidiStopAll(id)`, puis `amHsynSoundOff(id)` si off ≠ 0.
+  - `amMidiStopAll(id)` lit l'octet signé `_am_midi_sqid_num[id]` (gp − 0x7fb0, gp = 0xc540). S'il n'est pas nul, il appelle `sceMidi_MidiPlaySwitch(ctx, id, 0)` puis remet l'octet à 0. Cet octet est mis par `amMidiPlaySq` (0x13, pas encore écrite) et remis à 0 par `amMidiSetup` et `amMidiCheckSqEnd`.
+- **Choix de ce projet :** la table `_am_midi_sqid_num` n'a qu'un octet (une seule séquence MIDI). Un id autre que 0 ou −1 lirait les octets suivants du module : faute « MIDI sequence id ». La coupure des notes est commune avec la fonction 0x21 (`hsyn_sound_off`).
+- **Pourquoi ce n'est pas de l'émulation :** ni AMSOUND ni MODMIDI ne sont exécutés. L'arrêt de MODMIDI est enregistré, pas reproduit.
+- **Limites :** aucun séquenceur MIDI natif (ISSUE-061) : l'arrêt n'a rien à arrêter tant que 0x13 n'existe pas.
+
+## DEC-041 — Sortie son PSM de CRI ADX, premier son (jalon 5.28)
+- **Date :** 2026-11-23. **Statut :** acceptée (demande de l'utilisateur : « Yes, PSM output »).
+- **Décision :** la chaîne de sortie PSM du module CRI_ADXI est réécrite en C dans `ps2_iop_cri.c`. Elle reprend les règles lues dans le module : fentes de conversion RCV, mélangeur PSMMIX (`trans_blk2`, volumes, écrêtage) et sortie PSMOUT en demi-tampons de 512 échantillons. Le détail est dans `CRI_ADX_PHASE5.md`, section « Sortie PSM ».
+- **Horloge :** chaque demi-tampon tombe toutes les 3 145 728 cycles de l'EE invitée (512 / 48 000 s). Le son suit donc le temps simulé du jeu, jamais le temps de l'hôte. Le jeu ne peut pas aller plus vite que le temps réel à cause du son, et le son ne peut pas le presser.
+- **Sortie vers l'hôte :** la moitié jouée est donnée au crochet `audio_out` de l'IOP. `engine/platform/ps2_audio.{h,c}` l'envoie à SDL3 (48 000 Hz, S16 stéréo). Quand la file dépasse 200 ms, les trames en trop sont jetées et comptées ; on ne bloque pas. Le runner peut aussi écrire un WAV (`PS2_RUNNER_WAV`). Chaque envoi qui trouve la file vide, sauf le premier, est compté comme un « underrun » : c'est un trou audible, parce que le jeu a pris du retard sur le temps réel. `play_game.py --vblanks N` lance un test visible de durée fixe et affiche ce compteur à la fin (demande de l'utilisateur : une fenêtre ouverte pendant le test, pour voir les images et les cinématiques et entendre si le son saute). Le périphérique ne joue qu'à partir de 60 ms en file, au départ comme après chaque trou (`PS2_AUDIO_LEAD_MS`). Cela ajoute 60 ms de latence, mais absorbe les écarts de cadence : on est passé de 1 468 à 105 trous en 100 s (ISSUE-071).
+- **Volume général :** la moitié jouée est multipliée par le volume du cœur réglé par AMSOUND (fonction 0x1d). On suppose pour le SPU2 la règle de psx-spx (mode fixe : valeur 15 bits signée × 2) ⚠. Le mode balayage n'est pas reproduit ⚠ (plein volume).
+- **Correction :** `PSM_Create` crée un SJRBF par canal, et non un seul pour tout l'objet (erreur du jalon 5.8). Pour SLPS-25174, cela fait 24 SJ au lieu de 20.
+- **Pourquoi ce n'est pas de l'émulation :** aucun code IOP n'est exécuté et aucun SPU2 n'est reproduit. Pas de voix, de registres ni de DMA SPU2 : le mélange natif produit directement les échantillons PCM, qui partent vers l'API audio du PC.
+- **Limites :**
+  - seule la conversion RCV à 48 000 Hz est écrite ; toute autre fréquence donne une faute explicite (ISSUE-070) ;
+  - le son AMSOUND (séquences et effets via MODHSYN) n'est pas encore produit (ISSUE-061) ;
+  - aucune écoute humaine n'a encore validé le résultat, seulement des niveaux (RMS, crête) ⚠.
+
+## DEC-042 — Vitesse de la phase 3D : moins de vidages Vulkan, ordre par interlock, copies plus directes (ISSUE-068, ISSUE-071)
+- **Date :** 2026-11-25. **Statut :** acceptée en partie (demande de l'utilisateur : « Speed of the 3D phase ») ; l'objectif du temps réel n'est **pas** atteint (voir Limites).
+- **Mesure (sans perf, interdit ici) :** gprof en échantillonnage seul (objets sans `-pg`, édition des liens avec `-pg`), chronomètres dans des copies de travail de `ps2_vk.cpp` et du runner (temps hôte par trame). Ce sont les 6 000 premiers VBLANK de SLPS-25174 (100,1 s de jeu), sans fenêtre, sur la RTX 5060.
+  - Avant : 234,9 s avec Vulkan ; 40,5 s sans rendu des primitives.
+  - Vulkan : 126 257 vidages, dont 78 % causés par un chargement de CLUT (`clut_load` vidait tout dessin en attente). Il y avait 10,1 millions de groupes, soit une barrière et un `vkCmdBeginRendering` par primitive qui en chevauche une autre en attente. Chaque vidage texturé recopiait aussi les 4 Mio de la mémoire locale.
+- **Décisions (chacune vérifiée seule : même image finale, mêmes compteurs du runner à 1 100, 2 600 et 6 000 VBLANK) :**
+  1. **CLUT par primitive.** Le renderer garde une version de la CLUT par primitive texturée en attente (`Ps2Vk::cluts`, numéro dans `Prim.clut` du shader). Une nouvelle version est ajoutée quand `Ps2Gs::clut_loads` a changé. Le chargement d'une CLUT ne vide plus que si le dessin en attente peut écrire sa source : nouveau crochet facultatif `Ps2Gs::writes(lo, hi)`. Il répond par les blocs des lignes de pages du tampon de trame et du Z en attente, conservateur, avec le repli à la fin de la mémoire locale. Sans ce crochet, on vide comme avant. Effet : 31 731 → 8 819 vidages à 2 600 VBLANK.
+  2. **Ordre par interlock de pixels.** Si l'appareil a `VK_EXT_fragment_shader_interlock` (`fragmentShaderPixelInterlock`), le shader de fragments est compilé avec `PS2_INTERLOCK`. Tout son corps s'exécute alors entre `beginInvocationInterlockARB` et `endInvocationInterlockARB` en mode `pixel_interlock_ordered`. L'appareil exécute les fragments d'un même pixel dans l'ordre des primitives, donc un vidage n'est plus qu'un seul dessin, sans groupes ni barrières. Sans l'extension (certains pilotes AMD ne l'ont pas ⚠), on garde les groupes séparés par des barrières (DEC-015). `Ps2VkOptions.no_interlock` force ce chemin, et le test `gs-vulkan` passe sur les deux. C'est disponible sur la RTX 5060 et sur llvmpipe. Effet : 1,9 million → 8 819 groupes à 2 600 VBLANK.
+  3. **Copies VRAM ↔ GPU par table de page.** `gather` et `scatter` calculent l'adresse avec une table des 64×32 positions d'une page, tirée de `ps2_gs_word` lui-même, au lieu d'appeler la fonction générique à chaque pixel. Les adresses sont les mêmes, repli compris.
+  4. **Transferts hôte → mémoire locale rapides** (`ps2_gs.c`, PSMCT32, PSMT8, PSMT4). Le chemin rapide utilise la même règle d'adresse que `locate`, par une table de demi-octets d'une page construite avec `locate`. Les autres formats, et un flux qui commence au milieu d'un pixel, gardent le chemin bit à bit. Le jeu envoie 715 Mo d'images PSMT8 en 3 300 VBLANK.
+  5. **Envoi au GPU des seules pages lues par les textures.** Au vidage, seules les pages de 8 Kio que les textures en attente peuvent lire sont copiées, et non les 4 Mio. La plage d'une texture tient compte de REGION_CLAMP et REGION_REPEAT, qui peuvent lire jusqu'à MINU/MAXU (1 023) quel que soit TW. Elle tient aussi compte de la géométrie de page du format : T8H, T4HL et T4HH sont rangés comme du 32 bits.
+  6. **Cœur flottant en ligne.** `ps2_float.h` regroupe les fonctions d'addition, de multiplication et de comparaison, déplacées sans changement depuis `ps2_fpu.c`. `ps2_vu_arith` est forcée en ligne dans le code VU1 recompilé. Effet : 40,5 → 38,3 s sans rendu.
+- **Corrections au passage (défauts antérieurs) :** la détection du rendu vers texture (DEC-016) utilisait une plage fausse pour T8H/T4HL/T4HH et ignorait REGION_* et le repli de fin de mémoire. Elle utilise maintenant la même plage que l'envoi des pages. Sur les 6 000 VBLANK du jeu, cela ne change ni le nombre de vidages ni l'image.
+- **Essayé puis retiré :** un chemin rapide de l'addition et de la multiplication flottantes par des `double` de l'hôte (exact : mêmes résultats et mêmes drapeaux que le modèle entier sur 20 millions de paires). Il n'apporte aucun gain mesurable (38,3 à 38,7 s), et forcé en ligne il fait passer la compilation de `vu1.c` de 2 à 5 minutes.
+- **Mesures (6 000 VBLANK = 100,1 s de jeu, sans fenêtre) :**
+
+  | Étape | Vulkan, RTX 5060 | Sans rendu |
+  |---|---|---|
+  | Avant | 234,9 s | 40,5 s |
+  | + CLUT par primitive et interlock | 81,2 s | — |
+  | + copies par table de page | 56,8 s | 38,3 s (+ VU en ligne) |
+  | + transferts rapides | 53,6 s | 36,0 s |
+  | + pages de texture seules | 50,0 s | 36,0 s |
+
+  Temps hôte par trame, médiane (le budget est de 16,7 ms) :
+
+  | VBLANK | Vulkan avant | Vulkan après | Sans rendu, après |
+  |---|---|---|---|
+  | 2 300 à 2 600 | 30,5 ms | 25,8 ms | 20,9 ms |
+  | 5 250 à 5 500 | 29,9 ms | 25,5 ms | 18,1 ms |
+
+  ⚠ Sans rendu, le jeu ne suit pas le même chemin qu'avec rendu après les logos : les chiffres « sans rendu » mesurent le coût CPU, pas le jeu tel qu'on le voit. Le critère pertinent est la ligne Vulkan.
+
+  Dans la fenêtre (`play_game.py --vblanks 6000`, 100 s de jeu, son SDL3, sans touche pressée) :
+
+  | Rendu | Avant | Après |
+  |---|---|---|
+  | Sans rendu (`--no-render`) | 159 resynchronisations, 105 trous de son | 82 resynchronisations, 61 trous |
+  | Vulkan (par défaut) | non mesuré (≈ 2,3 fois plus lent que le temps réel sans fenêtre) | 198 resynchronisations, 125 trous |
+- **Vérification :**
+  - image finale et sortie du runner identiques à celles d'avant aux VBLANK 1 100, 2 600 et 6 000 (Vulkan, RTX 5060), et à 6 000 sans rendu ;
+  - `gs-vulkan` (deux passes, interlock puis barrières, sur llvmpipe et sur la RTX) :
+    - nouveaux tests : deux CLUT dans un seul vidage, source de CLUT dessinée, 33 couches opaques (la dernière gagne), repli d'un tampon de trame en fin de mémoire, texture REGION_* hors 2^TW modifiée entre deux vidages, texture en fin de mémoire ;
+    - mutations : CLUT unique ou crochet `writes` inerte, 2/2 ; adresse Z ou repli dans `gather`/`scatter`, 2/2 ; plages REGION, repli des pages et géométrie T8H, 4/4 ;
+    - shader sans interlock dans un seul dessin : course vue sur la RTX ; sur llvmpipe la mutation est équivalente, car le rasteriseur CPU traite les primitives dans l'ordre ;
+  - `gs` : 600 transferts aléatoires (CT32, T8, T4 ; positions qui se replient à 2 048, bases en fin de mémoire, largeurs impaires ; mémoire aléatoire ; données par quadword ou d'un bloc) identiques mot pour mot à `ps2_gs_write_pixel`. Mutations : 6/6.
+- **Pourquoi ce n'est pas de l'émulation :** rien n'est interprété. Ce sont des choix de rendu sur l'hôte, comme l'interlock, et des chemins plus directs vers les mêmes règles d'adresse et de calcul.
+- **Limites (le temps réel n'est pas atteint) :**
+  - même sans rendu, les passages lourds coûtent 18 à 21 ms de CPU par trame. Le temps va surtout au cœur flottant VU1 (≈ 25 % des échantillons), à VIF1, aux transferts et à l'analyse GIF ;
+  - Vulkan ajoute encore 5 à 8 ms par trame lourde : attente du GPU à chaque vidage, `gather`/`scatter` de la zone dessinée. DEC-015 (la mémoire locale reste côté CPU) en est la cause ;
+  - les pistes suivantes changent l'architecture et demandent l'accord de l'utilisateur : mémoire locale résidente sur le GPU (révision de DEC-015), ou VU1 et GS sur un autre fil que l'EE avec synchronisation aux points où le jeu observe le GS.
+
+## DEC-043 — Volume des ports HSYN d'AMSOUND et entrées scriptées (jalon 5.29)
+- **Date :** 2026-11-25. **Statut :** acceptée (demande de l'utilisateur : « Yes, 0x1f »). DEC-042 est réservée à la session sur la vitesse de la phase 3D.
+- **Décision :** la fonction 0x1f (`amHsynSetVolume`) reprend la règle du module et de MODHSYN (export 10). Le volume de 16 bits de chaque port HSYN accepté est enregistré ; un port refusé est sans effet ; la réponse est NULL. La recherche de port de MODHSYN est reproduite sur 32 bits (`hsyn_port`) et sert aussi à 0x21.
+- **Entrées scriptées :** `PS2_RUNNER_PRESS` simule des appuis sur la manette du port 0 à des VBLANK donnés, ajoutés aux entrées de l'hôte. Le chemin que l'utilisateur a ouvert en jouant devient ainsi un test reproductible (`game-boot`, deuxième exécution). Seuls les boutons sont posés, pas les pressions ⚠.
+- **Pourquoi ce n'est pas de l'émulation :** ni AMSOUND ni MODHSYN ne sont exécutés ; le volume est enregistré pour le futur synthétiseur natif.
+- **Limites :** pas encore de son HSYN (ISSUE-061) ; la fonction 8 (`amSesqStopSq`) est la suivante (ISSUE-073).
+
+## DEC-044 — Arrêt des séquences d'effets d'AMSOUND (jalon 5.30)
+- **Date :** 2026-11-25. **Statut :** acceptée (demande de l'utilisateur : « Yes, function 8 »).
+- **Décision :** la fonction 8 (`amSesqStopSq`) reprend la règle du module (voir `AMSOUND_PHASE5.md`, jalon 5.30), y compris :
+  - l'écriture des ports dans le tampon du serveur ;
+  - le masque sur 5 bits des ports déjà coupés.
+- **Choix de ce projet :** aucune séquence ne peut jouer tant que la fonction 7 n'est pas écrite. `sceSESq_SeqIsInPlay` vaut donc 0 et l'arrêt d'une séquence est seulement compté. Quand les fonctions 6 et 7 seront écrites, ce point devra être revu.
+- **Pourquoi ce n'est pas de l'émulation :** ni AMSOUND ni MODSESQ ne sont exécutés ; l'arrêt est enregistré.
+- **Limites :** pas de séquenceur d'effets natif (ISSUE-061).
+
+## DEC-045 — Horloge de la console : date de départ fixe (jalon 5.31)
+- **Date :** 2026-11-25. **Statut :** acceptée (choix de l'utilisateur : « Fixed date », contre l'horloge du PC en heure du Japon).
+- **Décision :** `sceCdReadClock` (S-command 1 de cdvdfsv) rend une date de départ fixe, à laquelle s'ajoute le temps invité écoulé (`clock / PS2_EE_HZ`). La date de départ par défaut est le 2003-01-01 12:00:00, en heure du Japon comme la console ⚠. C'est un choix de ce projet ; elle peut être changée par `Ps2Iop.clock_epoch`.
+- **Pourquoi :** les exécutions restent reproductibles (tests figés, entrées scriptées), sans figer l'heure.
+- **Pourquoi ce n'est pas de l'émulation :** cdvdfsv et la puce d'horloge ne sont pas reproduits ; la réponse du service est écrite en C (`CDVD_PHASE5.md`, jalon 5.31).
+- **Limites :** la date ne correspond pas au jour réel ; une option pour l'horloge du PC reste possible si l'utilisateur la demande.
+
+
+## DEC-046 — VIF1/VU1 et GS sur des fils de l'hôte (ISSUE-068, ISSUE-071)
+- **Date :** 2026-11-26. **Statut :** acceptée (étude `docs/technical/THREADS_STUDY.md`, réponse de l'utilisateur : « Yes, implement »).
+- **Constat :** dans les passages 3D lourds, presque tout le temps hôte d'une trame est passé dans des étages que le jeu ne fait que lancer :
+  - VU1 : ≈ 9,5 ms ;
+  - VIF1 : ≈ 4 ms ;
+  - GS et Vulkan : ≈ 12,5 ms ;
+  - le code de l'EE : ≈ 3,8 ms.
+- **Décision :** le travail lancé par le DMA s'exécute sur deux fils de l'hôte (`runtime/ps2_pipe.{h,c}`, `platform/ps2_thread.h`), avec deux files à un seul producteur et un seul consommateur :
+  - **fil EE :** le parcours des chaînes DMA (étiquettes, MADR/TADR, CHCR, D_STAT) reste sur ce fil, et les données sont copiées dans la file ;
+  - **fil VIF1 :** VIF1, MPG, UNPACK, microprogrammes VU1 recompilés. Il relaie tout ce qui va au GS : PATH2/3, registres privilégiés, paquets XGKICK et DIRECT copiés ;
+  - **fil GS :** flux GIF, transferts, rendu Vulkan (tous les appels Vulkan se font sur ce seul fil), lecture PCRTC aux marques de VBLANK.
+- **Exactitude :** une valeur lue par le jeu est celle du chemin synchrone.
+  - **Registres VIF1 :** une lecture attend le fil VIF1.
+  - **CSR :** le fil VIF1 repère SIGNAL et FINISH dans les paquets qu'il relaie (`Ps2GifScan.events`, écritures A+D 0x60/0x61, les seules qui les lèvent). Une lecture du CSR attend donc le fil VIF1, mais pas le rendu.
+  - **Bits posés par le noyau :** VSINT et FIELD (`Ps2Gs.csr_sys`, `csr_field`) et IMR restent sur le fil EE.
+  - **Autres registres privilégiés :** une lecture attend les deux fils.
+  - **Fronts d'interruption GS :** un journal des changements de SIGNAL/FINISH, repéré par enregistrement, répond sans attente quand ils sont masqués (`ps2_hw_gs_irq`).
+  - Aucune fonction des fils ne fait de `ps2_fault`.
+- **Pourquoi ce n'est pas de l'émulation :** les mêmes fonctions natives tournent sur d'autres fils du PC, et le jeu observe leurs effets aux mêmes points qu'en synchrone. Rien n'est interprété, et le parallélisme de la PS2 n'est pas reproduit.
+- **Mise en service :** `PS2_RUNNER_THREADS=1`. Le mode synchrone reste la référence et le défaut du runner (tests). `scripts/play_game.py` active les fils par défaut depuis le 2026-11-26, à la demande de l'utilisateur (« Yes, make default ») ; `PS2_RUNNER_THREADS=0` les coupe.
+  - La fenêtre montre l'image d'un VBLANK au VBLANK suivant : une image de retard, une seule image d'avance permise.
+  - `PS2_RUNNER_FRAME_SUMS=fichier` écrit une somme par VBLANK, pour comparer les deux modes image par image.
+- **Validation :**
+  - **Test `pipe`** : `ps2_gif_scan` est comparé à `ps2_gs_gif` (fins de paquet et événements). Deux systèmes complets, synchrone et à fils, reçoivent les mêmes 6 000 opérations aléatoires ; lectures, fronts, primitives et état final sont identiques. Le test est propre sous ThreadSanitizer, et 15 mutations sur 16 sont attrapées ; la seizième (pas de remise des données en fin de DMA) ne change que la latence.
+  - **SLPS-25174, 6 000 VBLANK :** les sommes des 6 000 images, l'image finale et toutes les lignes du runner sont identiques entre les deux modes. Les tests homebrew passent dans les deux modes.
+  - **Vitesse sans fenêtre** (RTX 5060, Vulkan) : 49,9 s → 31,5 s.
+  - **Fenêtre, `play_game.py --vblanks 6000`** : 200 → 7 resynchronisations et 127 → 4 trous de son (`underruns`).
+- **Limites :**
+  - les fils Win32 sont écrits mais pas testés ⚠ ;
+  - TSan n'a pas tourné sur le jeu entier (fibres ucontext) ;
+  - si un jeu démasque SIGNAL/FINISH dans IMR, chaque point d'événement attend le fil VIF1 (exact, plus lent) ;
+  - le temps réel reste juste dans les trames les plus lourdes : les étages VU1 et GS restent à accélérer séparément.
+
+## DEC-047 — DMA du scratchpad, canaux 8 et 9 (jalon 5.32)
+- **Date :** 2026-11-25. **Statut :** acceptée (demande de l'utilisateur : « Yes, scratchpad DMA »). DEC-046 est réservée à la session sur la vitesse (fils VIF1/VU1 et GS).
+- **Constat (analyse statique) :** le jeu passe par sa file DMA générique (`0x14f320` met en file, `0x14f4c0` lance). Deux enveloppes l'utilisent pour le scratchpad :
+  - `0x14f260` : canal 9 (RAM → scratchpad), mode normal ;
+  - `0x14f2c0` : canal 8 (scratchpad → RAM), mode normal.
+  La routine écrit MADR, QWC, TADR et SADR (+0x80), efface CIS du canal dans D_STAT, puis écrit CHCR = (CHCR & 0xffff0000) | DIR | MOD << 2 | TTE | STR. La fin du transfert est attendue par interruption DMAC (drapeau `gp-0x76d0` remis par le gestionnaire). Exemple d'usage : `0x13d0f0` traite un tampon de 0x8c000 octets par blocs de 4 Kio en double tampon dans le scratchpad.
+- **Décision :** les canaux 8 et 9 sont réécrits comme des copies synchrones entre la RAM et le scratchpad de 16 Kio (`start_spr` dans `ps2_hw.c`) :
+  - le sens est fixé par le canal (CHCR.DIR est ignoré) ;
+  - QWC quadwords copiés ; MADR en RAM physique, contrôlé (faute `address` hors limites) ; SADR est un décalage dans le scratchpad, aligné sur 16 octets, qui se replie à 16 Kio ⚠ (manuel EE) ;
+  - à la fin : MADR et SADR avancés, QWC = 0, STR effacé, CIS8 ou CIS9 à 1 dans D_STAT (le noyau natif appelle alors le gestionnaire DMAC du jeu) ;
+  - les modes chaîne et entrelacé, et un MADR avec le bit 31 (scratchpad des deux côtés), ne copient rien et sont comptés (`PS2_HWU_DMA_SPR`).
+- **Pourquoi ce n'est pas de l'émulation :** il n'y a pas de contrôleur DMA cadencé ; un transfert est une copie mémoire en C au moment où le programme écrit STR, comme pour les canaux 1 et 2 (DEC-011).
+- **Limites :** pas de durée de transfert ⚠ (un code qui observerait le canal encore actif se comporterait autrement) ; le mode chaîne du canal 9 et le mode entrelacé ne sont pas écrits, faute d'usage observé ; MFIFO non concerné.
+
+## DEC-048 — Notes d'effet SEIN d'AMSOUND (jalon 5.33)
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « oui », pour la fonction 0x0f).
+- **Décision :** la fonction 0x0f (`amSeinNoteOn`) reprend la règle d'AMSOUND et de MODSEIN, exports 7 et 8 (voir `AMSOUND_PHASE5.md`, jalon 5.33). Le message 0xA0 et ses 3 octets supplémentaires sont enregistrés par port SEIN, avec l'`id`. Un port ≥ 6 est refusé. La réponse est NULL.
+- **Pourquoi ce n'est pas de l'émulation :** ni AMSOUND ni MODSEIN ne sont exécutés ; la note est enregistrée pour le futur synthétiseur natif.
+- **Limites :** aucun son (ISSUE-061) ; le remplissage des flux SEIN, vidés par MODHSYN, n'est pas reproduit ⚠.
+
+## DEC-049 — Sens de la FIFO VIF1, VIF1_STAT.FDR (jalon 5.34)
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « Oui, VIF1_STAT »).
+- **Constat (analyse statique) :** pour lire la mémoire du GS (0x13cb.. à 0x13cd6c), le jeu met FDR à 1 (lecture, OU du bit 23, réécriture), BUSDIR à 1, puis lance le canal 1 « vers la mémoire » avec `w × h × 4 / 16` quadwords. La routine 0x13cda0 termine la lecture : elle attend la file DMA, remet BUSDIR à 0 et efface FDR (ET 0xff7fffff). Elle sert aussi de point de synchronisation sans lecture (0x16e118).
+- **Décision :** une écriture 32 bits de VIF1_STAT ne change que FDR (bit 23), le seul bit modifiable d'après le manuel EE ; les autres bits sont ignorés. FDR est rendu à la lecture de STAT. Il est gardé dans `Ps2Hw`, côté EE : il ne passe ni par `Ps2Vif1` ni par la file des fils de DEC-046.
+- **Ce qui n'est pas écrit :** la lecture GS → EE elle-même. Le canal 1 « vers la mémoire » reste refusé (`PS2_HWU_DMA_MODE`), TRXDIR = 1 aussi (`PS2_GSU_TRX_DIR`). La mémoire de destination n'est pas remplie (ISSUE-079).
+- **Pourquoi ce n'est pas de l'émulation :** un bit d'état est enregistré ; rien n'est interprété.
+- **Limites :** FDR est gardé par FBRST.RST ⚠ ; l'effet de FDR = 1 sur les données que l'EE écrirait dans la FIFO n'est pas reproduit (le jeu n'en écrit pas pendant la lecture ⚠).
+
+## DEC-050 — Lecture de la mémoire du GS par l'EE (jalon 5.35)
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « GS readback »).
+- **Constat (analyse statique) :** la routine 0x13cad0 du jeu lit un rectangle de la mémoire du GS. Elle prend une destination, un mode (2 : tampon de profondeur PSMZ32 à 0x1180, sinon l'image affichée en PSMCT32) et un rectangle (640 × 224 par défaut). Elle envoie FINISH et attend CSR.FINISH, puis envoie BITBLTBUF/TRXPOS/TRXREG/TRXDIR = 1 par le canal 1. Ensuite elle met FDR = 1 et BUSDIR = 1, et lance le canal 1 « vers la mémoire » avec `w × h × 4 / 16` quadwords. Deux appelants :
+  - 0x13d0f0 : image entière (0x8c000 octets), traitée ensuite par blocs dans le scratchpad (effet d'écran ⚠) ;
+  - 0x16df00 (lu ensuite par 0x16e0d0) : 4 × 8 pixels du tampon de profondeur à la position d'un point 3D projeté. Le premier mot sert de test de visibilité, uniquement si le point est dans l'écran. Quand le point sort à gauche ou en haut, la position est tronquée sur 11 bits et sort de l'espace 2048 × 2048, mais le jeu n'utilise pas ces données (ISSUE-083).
+- **Décision :**
+  - **Côté GS** (`ps2_gs_trx_read`) : TRXDIR = 1 ouvre une lecture si SPSM est défini et le rectangle non vide. Les pixels sont rendus ligne par ligne depuis (SSAX, SSAY), en flux de bits petit-boutiste comme le transfert hôte → local, et le dernier quadword est complété par des zéros. Tous les formats sont acceptés ; un pixel de 24 bits peut être à cheval sur deux quadwords.
+  - **Côté DMA** : le canal 1 en mode normal, sens « vers la mémoire », avec FDR = 1, copie les quadwords du GS à MADR (RAM contrôlée). Si le GS en a moins que QWC, le transfert s'arrête et c'est compté (`PS2_HWU_DMA_READ`). Avec les fils de DEC-046, les deux fils de travail sont d'abord vidés (`ps2_pipe_sync`) : le GS a ainsi vu TRXDIR et tout ce qui a été envoyé avant. Le test `pipe` (`readback`) compare 40 lectures entre l'exécution synchrone et l'exécution avec fils : RAM, données envoyées et compteurs sont identiques. Il est propre sous TSan. Sans `ps2_pipe_sync`, on observe environ 210 échecs et des courses TSan.
+  - Avec le rendu Vulkan, l'écriture de TRXDIR vide déjà les dessins en attente vers la mémoire locale (DEC-015).
+- **Pourquoi ce n'est pas de l'émulation :** il n'y a pas de FIFO ni de bus simulés ; la lecture est une copie en C de la mémoire locale, faite au moment où le programme lance le canal.
+- **Limites :**
+  - le mode chaîne vers la mémoire n'est pas écrit ;
+  - TRXPOS.DIR ≠ 0 est ignoré pour la lecture ⚠ ;
+  - le contenu lu dépend du rendu (sans rendu, la mémoire locale ne contient que les transferts d'images) ;
+  - aucune durée.
+
+## DEC-051 — Volume des groupes de séquences d'effets d'AMSOUND (jalon 5.36)
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « Oui, 0x0a » ; la fonction 9, appelée juste après, est traitée dans le même jalon).
+- **Décision :** les fonctions 0x0a (`amSesqGetVolume`) et 9 (`amSesqSetVolume`) reprennent la règle d'AMSOUND (voir `AMSOUND_PHASE5.md`, jalon 5.36). Le volume est l'octet env +4 du groupe, déjà tenu par la fonction 5. La fonction 9 écrit l'octet bas, pour un groupe ou pour les 7 (−1), et répond NULL. La fonction 0x0a le renvoie dans `_am_sesq_ret`. Un groupe hors de la table est une faute visible (comportement indéfini dans le module).
+- **Pourquoi ce n'est pas de l'émulation :** AMSOUND n'est pas exécuté ; la valeur est tenue dans l'état natif du pilote.
+- **Limites :** aucun son (ISSUE-061) ; le volume ne sert encore à rien, puisqu'aucune séquence ne joue (fonction 7, ISSUE-081).
+
+## DEC-052 — Séquenceur d'effets MODSESQ natif et fonction 7 d'AMSOUND (jalon 5.37)
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « Oui, fonction 7 », puis choix « Native sequencer » parmi : séquenceur natif, ou statut de fin inventé).
+- **Décision :** MODSESQ (séquenceur d'effets CSL de Sony, sans symboles) est réécrit en C dans `engine/runtime/ps2_iop_sesq.c` : chargement (`Load`), choix d'un emplacement (`SelectSeq`, 32 emplacements, tourniquet partagé), lecture et arrêt (`SeqPlaySwitch`), statut, et l'interpréteur appelé à chaque tic de 240 Hz (temps, messages 9x/Ax/Bx/Cx/Fx, volume et panoramique, fin par `ff`). Les messages sortent sous la forme exacte des enregistrements du module (`fe 01`, identifiant, message) vers 9 flux de sortie, qui sont comptés. La fonction 7 (`amSesqPlaySq`), la fin des séquences (`amSesqCheckSqEnd`) et l'arrêt d'un groupe (fonctions 4 et 8) passent par ce séquenceur. Le comportement indéfini du module (échelle de temps 0, emplacement ≥ 32, message de plus de 16 octets, groupe hors de la table) est une faute visible.
+- **Pourquoi ce n'est pas de l'émulation :** MODSESQ n'est ni chargé ni exécuté. Ses règles ont été établies par analyse statique, puis écrites en C sur un état natif. Le temps vient de l'horloge du runtime (rattrapage des tics dus), sans accélération.
+- **Alternative écartée :** répondre « séquence finie » sans interpréter les données. Le jeu lit le statut à chaque tic : un statut inventé changerait la durée des effets et ne prouverait rien.
+- **Limites :** aucun son. Les enregistrements devraient aller à MODHSYN (synthé, ISSUE-061), qui n'existe pas encore : les flux sont vidés à la fin de chaque tic ⚠ (MODHSYN les lit dans le même tic, à confirmer). Rien n'est vérifié sur console.
+
+## DEC-053 — Bloc des données MIDI d'AMSOUND (jalon 5.38)
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « Oui, fonction 0x11 »).
+- **Décision :** la fonction 0x11 (`amMidiReadySq`, 0x32e8) reprend la règle d'AMSOUND. Pendant un transfert BD, elle répond −1 et ne fait rien d'autre. Sinon, elle arrête la séquence MIDI 0, alloue la taille demandée dans le tas IOP et répond l'adresse dans `_am_midi_ret`, un tampon distinct de celui des séquences d'effets. Le bloc précédent n'est pas libéré ici. L'arrêt (`amMidiStopAll`, 0x3b04) devient une fonction commune avec 0x14. Un identifiant autre que 0 lit hors de la table d'un octet du module : faute visible.
+- **Pourquoi ce n'est pas de l'émulation :** AMSOUND n'est pas exécuté ; l'allocation passe par le tas IOP natif.
+- **Limites :** la fonction 0x12 (`amMidiSetSq`), qui donne ces données à MODMIDI, n'est pas écrite (ISSUE-084). Aucun son.

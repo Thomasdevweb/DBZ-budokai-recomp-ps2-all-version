@@ -1,0 +1,380 @@
+# Jalon 5.9 — Pilote son AMSOUND côté IOP, natif (initialisation)
+
+Date : 2026-11-22. Plateforme : Linux x86-64. Décision : DEC-021.
+
+| Partie | Statut |
+|---|---|
+| Serveur 0x11 et `amInitModules` | **Testé** |
+| Fonction 3 `amHsynSetSpuMap` (carte des banques en mémoire SPU2) et valeurs par défaut posées par `amHsynSetup` | **Testé** (jalon 5.17) |
+| Fonction 0x22 `amHsynSetEffectAttr` (réverbération des deux cœurs) | **Testé** pour l'état enregistré (jalon 5.17). Aucun effet sonore produit, car il n'y a pas encore de modèle SPU2 |
+| Fonctions 0x17 à 0x1b : banques HD/BD, transfert du BD vers la mémoire SPU2 par les deux tampons, tic de 240 Hz | **Testé** (jalon 5.20, `iop` scénario J2, `game-boot`, mutations 24/24). Les échantillons sont copiés dans une mémoire SPU2 native ; MODHSYN n'est pas reproduit, la banque est seulement enregistrée |
+| Fonctions 4 et 5 : `amSesqReadySq` et `amSesqSetSq` (données de séquences d'effets) | **Testé** (jalon 5.21, `iop` scénario J3, `game-boot`, mutations 16/17, 1 équivalente). Depuis le jalon 5.37, la fonction 5 appelle le `Load` natif de MODSESQ |
+| Fonction 0x1d `amHsynSetMasterVolume` (volume général des deux cœurs) | **Testé** pour l'état enregistré (jalon 5.22, `iop` scénario J3, mutations 5/5) ; aucun son produit |
+| Fonctions 0x21 `amHsynSoundOff` et 0x14 `amMidiStopSq` | **Testé** pour l'état enregistré (jalons 5.26 et 5.27) |
+| Fonction 0x1f `amHsynSetVolume` (volume d'un port HSYN) | **Testé** pour l'état enregistré (jalon 5.29, `iop` scénario J3, `game-boot` avec START pressé, mutations 11/12, 1 équivalente) |
+| Fonction 8 `amSesqStopSq` (arrêt d'une séquence d'effets ou d'un groupe) | **Testé** pour l'état enregistré (jalon 5.30, `iop` scénario J3, `game-boot` avec START pressé, mutations 17/17) |
+| Fonction 0x0f `amSeinNoteOn` (note d'effet SEIN) | **Testé** pour l'état enregistré (jalon 5.33, `iop` scénario J3, `game-boot` avec START pressé, mutations 20/21, 1 équivalente) ; aucun son produit |
+| Fonctions 9 `amSesqSetVolume` et 0x0a `amSesqGetVolume` (volume d'un groupe de séquences d'effets) | **Testé** pour l'état enregistré (jalon 5.36, `iop` scénario J3, `game-boot` avec START pressé, mutations 19/19 après ajout d'un test) ; MODSESQ ne reçoit rien |
+| Fonction 7 `amSesqPlaySq` et séquenceur MODSESQ natif (chargement, emplacements, lecture, arrêt, fin, interpréteur à 240 Hz) | **Testé** pour les enregistrements produits (jalon 5.37, `iop` scénario J4, `game-boot` avec START pressé, mutations 58/60, 2 équivalentes) ; les enregistrements ne vont à aucun synthé, donc aucun son |
+| Fonction 0x11 `amMidiReadySq` (bloc des données MIDI) | **Testé** (jalon 5.38, `iop` scénario J3, `game-boot` avec START pressé, mutations 16/16 après ajout d'un test) |
+| 14 autres numéros de fonction (1 à 0x22) | **Non commencé** (une faute visible signale leur appel) |
+| Son | **Non commencé** |
+
+Rien n'est vérifié sur console.
+
+## Sources
+- `AMSOUND.IRX`, pilote son propre au jeu, sur son disque. Il est étudié par **analyse statique** : désassemblage hors ligne avec `llvm-objdump`, table de répartition lue dans `.rodata` avec ses relocations. Le module garde sa table de symboles, ce qui donne le nom de chaque fonction. Il n'est jamais chargé ni exécuté. Les fichiers extraits restent dans un répertoire temporaire hors du dépôt.
+- Le code EE du jeu, recompilé :
+  - 0x151a78 : liaison au serveur 0x11, puis appel de la fonction 1 ;
+  - de 0x151b70 à 0x1532d4 : 26 sites d'appel, qui utilisent 25 fonctions différentes.
+
+## Architecture du module
+```text
+EE (code du jeu)  ──RPC 0x11──►  amRpcServer(fno, buf, size)  =  table[fno](buf, size)
+                                 table de 0x23 entrées (.rodata 0x4380), entrée 0 vide
+                                 ├─ 0x01         amInitModules
+                                 ├─ 0x02-0x03    HSYN : état, carte SPU
+                                 ├─ 0x04-0x0e    SESQ : séquences d'effets (préparer, jouer, arrêter, volume, panoramique, échelle de temps)
+                                 ├─ 0x0f-0x10    SEIN : note d'effet, hauteur
+                                 ├─ 0x11-0x16    MIDI : séquences de musique (préparer, jouer, arrêter, volume, tempo)
+                                 └─ 0x17-0x22    HSYN : banques HD/BD (préparer, transfert), sortie, volumes, extinction, effets
+fil « amSoundATick » réveillé par un minuteur matériel de 4 167 µs (240 Hz) une fois l'initialisation faite :
+   sceSEIn_ATick, sceMidi_ATick, sceSESq_ATick, sceHSyn_ATick, fins de séquence, transfert des voix
+```
+AMSOUND s'appuie sur les modules son CSL de Sony chargés avant lui : MODHSYN (synthé), MODSESQ, MODMIDI et MODSEIN. Ces modules utilisent à leur tour LIBSD (SPU2). Les modules de Sony n'ont pas de table de symboles. Leurs services sont visibles à travers les appels qu'AMSOUND leur fait (`sceHSyn_Load`, `sceSESq_SelectSeq`, `sceMidi_MidiPlaySwitch`, etc.).
+
+## Règles reproduites
+- **Démarrage** (`start`, `amStartThread`) : le fil du serveur enregistre le serveur 0x11, avec un tampon de 256 octets (`_am_snd_argbuf`). Le module ne lit aucun argument.
+- **Répartition** (`amRpcServer`) : la fonction de la table est appelée avec le tampon et la taille. Sa valeur de retour est l'adresse de la réponse.
+  - L'entrée 0 est vide : le module affiche « SND: Illegal request #0 » et répond NULL. Le runtime ne fait rien et compte l'appel dans `illegal`.
+  - Le module ne vérifie pas les bornes : un numéro ≥ 0x23 lit hors de la table (dans les chaînes de `.rodata`) et saute à une adresse sans signification. Le runtime donne une faute.
+  - Les entrées 0x0d et 0x0e désignent toutes deux `amSesqSetTimeScale`. `amSesqGetTimeScale` n'est donc pas joignable.
+- **Fonction 1** (`amInitModules`) :
+  - Elle prépare les contextes de SESQ, SEIN, MIDI et HSYN.
+  - Elle appelle ensuite `amHsynSetup`, `amSeinSetup`, `amSesqSetup` et `amMidiSetup` (`sceXxx_Init` des modules CSL). Leurs échecs sont seulement affichés.
+  - Elle met enfin `_am_snd_init` à 1, ce qui autorise le fil à 240 Hz.
+  - Elle répond NULL. Rien de cela n'est visible de l'EE tant que d'autres fonctions ne sont pas appelées.
+  - Le runtime note l'initialisation.
+- **Code mort** : `amInitSPU2` (réglages des cœurs SPU2) n'est appelée par personne.
+
+**Choix de ce projet** ⚠
+- Une réponse attendue (taille de réponse non nulle) d'une fonction qui répond NULL donne une faute. Ce que fait alors la bibliothèque SIF de Sony n'est pas établi.
+- Le fil à 240 Hz n'est pas reproduit. Sans banque ni séquence chargée, il n'a aucun effet visible.
+
+## Non implémenté
+Les 33 autres fonctions, dont les 24 autres que le jeu utilise, donnent une faute `iop` (« AMSOUND: function not implemented yet », numéro de fonction). Il y a une faute par fonction pas encore écrite, parce que chacune s'appuie sur un service CSL qu'il faut d'abord réécrire :
+- **banques HD/BD et transfert des échantillons vers la mémoire SPU2** (0x17 à 0x1b) : c'est la machine d'état de chargement du jeu, à 0x151b70. Elle envoie les BD par blocs de 0x8000 octets.
+- **séquences SESQ et MIDI** (0x04 à 0x16) : leur fin est lue par le jeu. Il faut un séquenceur qui suit le temps des événements, sans quoi le statut serait inventé.
+- **synthé et sortie son** (HSYN, notes SEIN) : mélange des voix ADPCM, enveloppes, effets, sortie audio de l'hôte.
+
+ISSUE-046 suit ces fonctions.
+
+## Tests
+| Test | Contenu | Résultat |
+|---|---|---|
+| `iop`, scénario J (5 cas) | `LoadModule` d'`AMSOUND.IRX` par SIF RPC (module natif), liaison au serveur 0x11, entrée 0 sans effet, `amInitModules`, redémarrage de l'IOP qui retire le pilote ; fautes pour une fonction pas encore écrite, un numéro hors de la table, une réponse attendue de NULL, une liaison sans le module | 484/484 au total |
+| `game-boot` (ISO) | SLPS-25174 : voir ci-dessous | frontière figée |
+
+Mutations : 9 erreurs volontaires dans `ps2_iop_am.c`, `ps2_iop_am.h` et `ps2_iop.c` (module natif, serveur sans le module, redémarrage, réponse NULL, numéro hors de la table, taille de la table, entrée 0, initialisation, fonction pas encore écrite). **9/9 détectées** par `iop`. Le premier passage en laissait survivre une : la taille de la table. Le test utilisait la constante du runtime ; il utilise maintenant 0x23, la taille lue dans le module, et vérifie le message de la faute.
+
+## Le jeu (SLPS-25174)
+Le jeu lie le serveur 0x11 et appelle `amInitModules` : `am calls=1 init=1 illegal=0`. Il lie ensuite le serveur RPC IOP **0x80000701**, celui de `SDRDRV.IRX` (« SDR driver version 4.0.1 », pilote Sony qui donne à l'EE un accès à distance à LIBSD, donc au SPU2). Il s'arrête là : `iop fault at pc=00101da4 addr=80000701` (ISSUE-047).
+
+SDRDRV n'a pas de table de symboles. Il importe 22 fonctions de LIBSD (numéros 4 à 27). Le reproduire revient à reprendre en C les services de LIBSD que le jeu demande depuis l'EE (paramètres des voix, adresses, transferts vers la mémoire SPU2, effets).
+
+## Jalon 5.17 — fonctions 3 et 0x22
+Date : 2026-11-23. Décision : DEC-029. Les deux fonctions sont appelées par le jeu avec rmode 0 (sans attente de réponse) et répondent NULL.
+
+**`amInitModules` → `amHsynSetup`** (une fois `sceHSyn_Init` réussi) :
+- elle pose la carte par défaut `_am_hsyn_spu_adrs[i] = 0x5010 + i × 0x1cff8` pour les 16 banques et `_am_hsyn_spu_adrs[16] = 0x1cff80` (sens exact : fin de zone ⚠) ;
+- elle vide `_am_hsyn_hd_adrs` ;
+- ses autres effets sont internes à MODHSYN et ne sont pas reproduits : tampon d'état des voix, 12 voix d'effets (`sceHSyn_SESetMaxVoices`), variables de `$gp`.
+
+**Fonction 3, `amHsynSetSpuMap(buf)`** :
+- `_am_hsyn_spu_adrs[i] = ((u32*)buf)[i] + 0x5010` pour i < 16 ; l'entrée 16 est gardée ;
+- ni la taille ni l'indicateur d'initialisation ne sont vérifiés ;
+- la carte sert aux transferts de banques (fonctions 0x17 à 0x1b), qui ne sont pas encore écrits.
+
+**Fonction 0x22, `amHsynSetEffectAttr(buf)`** :
+- buf a la disposition de `sceSdEffectAttr`, avec un masque de cœurs dans le mot 0 : {u32 cœurs, u32 mode, u16 profondeur G, u16 profondeur D, u32 délai, u32 retour} ;
+- le module écrit `mode | 0x100` dans buf ;
+- pour chaque cœur 0 et 1 dont le bit est mis (décalage arithmétique du masque), il écrit `buf->core = cœur`, puis appelle `sceHSyn_SetEffectAttr(buf)` et `sceSdClearEffectWorkArea(cœur, 1, mode)` ;
+- dans tous les cas, il appelle ensuite `sceSdSetParam(0x800, 0xff0)` et `sceSdSetParam(0x801, 0xfcc)`. Le nom probable du paramètre est `SD_P_MMIX` ⚠, non vérifié.
+- Le runtime reproduit les écritures dans buf et enregistre ce qui est demandé pour chaque cœur. **Aucune réverbération n'est produite** : ce qu'en fait MODHSYN (module sans symboles) et le SPU2 relève du futur modèle son.
+
+**Ce que le jeu envoie** (SLPS-25174, `game-boot`) :
+- banques 0, 1, 2, 3, 4 et 15 aux adresses 0, 0x28000, 0xa0000, 0x100000, 0x160000 et 0x28000 (plus 0x5010) ; les autres banques à 0 ;
+- réverbération des deux cœurs en mode 3, profondeur 0x50a / 0x50a, délai 0, retour 0.
+
+Tests : `iop` scénario J (valeurs par défaut lues dans le code du module ; carte de 16 mots avec dépassement d'entier, 17e mot non lu ; masques 2, 1, 0, 0xfffffffe et 3 ; écriture dans buf). Mutations (fonctions 3 et 0x22, `iFlushCache`, règle d'analyse) : 18/20 détectées. Les 2 restantes sont équivalentes : un décalage logique du masque à la place du décalage arithmétique, car seuls les bits 0 et 1 sont lus (le code teste maintenant ces bits directement) ; et `beq rs, rs` accepté pour tout registre, qui est lui aussi toujours pris et ne change rien sur le jeu.
+
+
+## Jalon 5.20 — banques HD/BD (fonctions 0x17 à 0x1b)
+Date : 2026-11-23. Décision : DEC-032.
+
+**Sources.** Le désassemblage d'`AMSOUND.IRX` (symboles du module) et le code EE du jeu :
+- 0x152140 : chargeur de banque. Il appelle 0x17 avec 16 octets et attend 16 octets de réponse ;
+- 0x151b70 : automate appelé à chaque image. Il appelle 0x19, envoie des blocs de 0x8000 octets par `sceSifSetDma` (0x10bd50), puis appelle 0x1a ;
+- 0x1522d0 : appel de 0x1b.
+
+**Variables du module reprises** (`$gp` = 0xc540) : `_am_hsyn_voice_trans` (banque en transfert, −1 sinon), `_am_hsyn_r_buffer`, `_am_hsyn_data[2]`, `_am_hsyn_buffer[2]` (deux tampons de 0x8000 octets alloués par `amHsynInitModuleContext`), `_am_hsyn_trans_size`, `_am_hsyn_size`, `_am_hsyn_hd_trans`, et la réponse `_am_hsyn_ret`.
+
+**Fonctions :**
+- **0x17 `amHsynReadyHdBd({banque, taille HD})`** : si un BD est en transfert, réponse {−1}. Sinon `sceHSyn_AllSoundOff(banque)`, allocation de la HD sur le tas IOP (l'ancienne est libérée), réponse {HD, tampon 0, tampon 1} : l'EE y écrit la HD et le premier bloc du BD.
+- **0x18 `amHsynSetHdBd({banque, …, taille BD (+8), …, HD (+0x14)})`** : réponse {0} si un transfert tourne. Sinon le tampon 0 part vers l'adresse SPU2 de la banque (min(taille, 0x8000), comparaison signée comme dans le module) et la réponse vaut {1}.
+- **0x19 `amHsynCheckTransBd`** : {−1} sans transfert, sinon le numéro du tampon en cours d'envoi.
+- **0x1a `amHsynSetTransBd({tampon, taille})`** : l'EE déclare un tampon rempli ; réponse {0}. Un numéro autre que 0 ou 1 écrirait hors de la table du module : faute.
+- **0x1b `amHsynAssignHdBd({source, destination})`** : `sceHSyn_AllSoundOff(dest)`, puis `sceHSyn_Load(dest, BD de la source, HD de la source)` ; la HD est celle donnée à 0x18 si la source est en transfert. Pas de réponse.
+- **Tic (`amSoundATick` → `amHsynVoiceTrans`)**, toutes les 4 167 µs : le bloc envoyé est terminé, son tampon est libéré ; si d'autres blocs restent et que l'EE a rempli l'autre tampon, celui-ci part ; après le dernier bloc, la banque est donnée à MODHSYN (`sceHSyn_Load`) et le transfert se termine.
+
+**Modèle natif :**
+- `sceSdVoiceTrans` copie les octets de la mémoire IOP vers une mémoire SPU2 native de 2 Mio (`Ps2IopAm.spu_ram`). La copie est immédiate ⚠ : la durée du DMA SPU2 n'est pas modélisée. Une copie hors des 2 Mio donne une faute.
+- Les tics ne tournent pas sur un thread : ceux qui sont dus depuis le dernier appel sont rejoués avant chaque appel RPC, à partir de l'horloge invitée. Le résultat est le même, car l'EE ne voit l'état que par ces appels. Les tics sans effet sont comptés en bloc.
+- `sceHSyn_Load` est **enregistré** (banque, adresse du BD, adresse de la HD) et répond 0 (succès) ⚠ : MODHSYN n'a pas de symboles et le son n'est pas encore produit.
+- Le placement « par le haut » d'`AllocSysMemory(1, …)` n'est pas reproduit ⚠ : les tampons viennent du tas IOP commun.
+
+**Tests :** `iop` scénario J2 (7 cas) : allocation des tampons, réponse de 0x17 et libération de l'ancienne HD, refus quand un transfert tourne (0x17, 0x18), BD de 3 blocs envoyé au fil des tics (attente de l'EE, dernier bloc de 0x4000 octets, rien d'écrit au-delà), banque donnée à MODHSYN avec la HD de 0x17, tics sans effet comptés, 0x1b depuis une banque chargée et depuis la banque en transfert ; fautes pour le tampon 2, la banque 16 (0x17 et 0x1b), un BD qui dépasse la mémoire SPU2 d'un octet, une taille de BD négative et une fonction pas encore écrite. Cas limites : BD de exactement deux blocs (pas de troisième bloc vide), BD qui finit exactement à la fin des 2 Mio.
+
+**Mutations** (`ps2_iop_am.c` et tas IOP) : 24/24 détectées par `iop`. Le premier passage en laissait survivre 4, qui étaient de vrais trous de test : BD de taille multiple de 0x8000, comparaison signée de la taille dans 0x18, limite exacte de la mémoire SPU2, nombre de blocs du tas après la libération de l'ancienne HD. Les cas ont été ajoutés.
+
+**Le jeu (SLPS-25174) :** il prépare la banque 0, puis envoie son BD de 0x26000 octets en 5 blocs (155 648 octets dans la mémoire SPU2 native, à partir de 0x5010) ; la banque est donnée à MODHSYN avec sa HD (en-tête `IECSsreV` / `IECSdaeH`). Une vérification ponctuelle a comparé les octets copiés à l'ISO : ils sont identiques à 0x26000 octets lus à l'offset 0xedb6c800 du fichier image. Le jeu s'arrêtait ensuite, après 71 VBLANK, sur la fonction 4 `amSesqReadySq` (séquences d'effets, ISSUE-060, voir 5.21).
+
+## Jalon 5.21 — séquences d'effets (fonctions 4 et 5)
+Date : 2026-11-23. Décision : DEC-033.
+
+**Sources.** Le désassemblage d'`AMSOUND.IRX` (`amSesqInitModuleContext`, `amSesqReadySq` 0xc24, `amSesqSetSq` 0xd8c, `amSesqStopAll` 0x1c54, `amSesqSetVolume`) et le code EE du jeu :
+- 0x151ff0 : il appelle la fonction 4 avec {groupe, taille, adresse EE des données} et attend la réponse. {−1} veut dire « plus tard » : la fonction rend −2 ;
+- 0x151b70 (automate par image, état 1) : il envoie les données par blocs de 0x8000 octets au plus vers l'adresse IOP rendue (`sceSifSetDma`), puis appelle la fonction 5 **sans attente** avec {groupe, taille, source EE, adresse IOP}.
+
+**Tables du module :** `_am_sesq_env`, 7 groupes de 0x13c8 octets (+4 volume, +5 panoramique, +6 échelle de temps, +0xc groupe, +0x10 32 entrées de 2 octets) ; `_am_sesq_in_bfctx`, 7 entrées de 16 octets (+4 données du groupe) ; `_am_sesq_ret`, la réponse.
+
+**Fonctions :**
+- **4 `amSesqReadySq({groupe, taille})`** : si un BD est en transfert, réponse {−1}. Sinon `amSesqStopAll(groupe)`, puis `AllocSysMemory(0, taille, 0)`, env +0xc = groupe, les 32 octets « port » à 0xff ; réponse {adresse}. Le bloc précédent n'est pas libéré ici : c'est le travail de la fonction 5.
+- **5 `amSesqSetSq({groupe, …, …, données})`** : les données précédentes du groupe sont libérées (`FreeSysMemory`), les nouvelles gardées, puis `sceSESq_Load(ctx, groupe)` ; volume 0x7f, panoramique 0x40, échelle de temps 1 000. Pas de réponse.
+- Le module ne vérifie le groupe dans aucune des deux fonctions : un groupe ≥ 7 écrirait hors des tables. Le runtime donne une faute.
+
+**Modèle natif :**
+- `amSesqStopAll` coupe les séquences du groupe qui jouent. Aucune ne peut jouer tant que `amSesqPlaySq` (fonction 7) n'est pas écrite : il n'y a donc rien à arrêter. L'appel est seulement compté.
+- `sceSESq_Load` est **enregistré** (groupe, adresse des données). MODSESQ n'a pas de symboles et le séquenceur n'est pas encore écrit (ISSUE-061).
+- Le bloc vient du tas IOP commun. Si `AllocSysMemory` échoue, la réponse vaut 0, comme dans le module. Le comportement pour une taille nulle n'est pas connu ⚠ : le tas rend 0.
+
+**Tests :** `iop` scénario J3 (4 cas, 2 585 vérifications pour `iop`) :
+- bloc alloué et ports remis à 0xff pour ce groupe seulement ;
+- second appel sans libération du premier bloc ;
+- données attachées par la fonction 5 avec les valeurs par défaut ;
+- libération des données précédentes au second appel ;
+- refus pendant un transfert de BD, sans allocation ni remise à zéro ;
+- fautes pour le groupe 7 (fonctions 4 et 5) et pour la fonction 0x1d.
+
+**Mutations :** 16/17 détectées par `iop`. La survivante est équivalente : la réponse de la fonction 4 écrite dans le tampon de réponse de HSYN. Le module a deux tampons, mais l'IOP envoie la réponse à l'EE dès la fin de l'appel, donc le partage ne se voit pas.
+
+**Le jeu (SLPS-25174) :**
+- il prépare le groupe 0 (bloc IOP 0x1529e0) ;
+- il y envoie ses données de séquence : un bloc Sony `IECSsreV` / `IECSuqeS`, retrouvé dans l'ISO à 0xedb93000, juste après la HD de la banque 0 (vérification ponctuelle, pas un test automatique) ;
+- il les donne à MODSESQ, puis donne la banque 0 à la banque 9 (fonction 0x1b) ;
+- il lit 30 requêtes, soit 505 secteurs, et tourne 94 VBLANK sur des images noires ;
+- il s'arrête sur la fonction 0x1d `amHsynSetMasterVolume` (ISSUE-062).
+
+**Correction :** au jalon 5.20, le commentaire de `game-boot` comptait la fonction 4 parmi les appels sans attente. Les sites d'appel du jeu montrent que c'est la fonction 0x18 (mode 3) ; la fonction 4 attend sa réponse (mode 0).
+
+## Jalon 5.22 — volume général (fonction 0x1d)
+Date : 2026-11-23. Décision : DEC-034.
+
+- **Module** (`amHsynSetMasterVolume`, 0x2a84) : il lit un mot de 16 bits v dans buf, puis appelle `sceSdSetParam` avec v pour 0x980, 0xa80, 0x981 et 0xa81, et répond NULL. D'après la numérotation des paramètres de LIBSD (lue comme documentation, ⚠ non vérifiée), ce sont les volumes généraux gauche et droit (MVOLL, MVOLR) des cœurs 0 et 1.
+- **Jeu** : fonction 0x152f… de l'EE, appel à 0x153068. Il calcule v à partir d'un flottant (mode du volume dans les bits 12 et plus), envoie 2 octets et appelle sans attente (mode 3).
+- **Modèle natif** : les quatre valeurs sont enregistrées dans `Ps2IopAm.master_vol[cœur][côté]` pour le futur mélangeur. Aucun son n'est produit (ISSUE-061).
+- **Tests** : `iop` scénario J3 (5 cas, 2 643 vérifications pour `iop`) : seule la moitié basse du mot est lue ; les deux côtés des deux cœurs prennent la valeur ; une réponse demandée donne la faute « réponse NULL », comme le module qui répond NULL.
+- **Mutations** : 5/5 détectées. Le premier passage en laissait survivre une : une réponse non NULL. C'était un trou de test, comblé par le dernier cas.
+- **Le jeu (SLPS-25174)** : il règle deux fois le volume général à 0x3fff, puis fait son **premier appel à la carte mémoire**, la fonction 1 de MCSERV, qui n'est pas écrite (ISSUE-063). Le stockage des cartes sur le PC est une décision à prendre avec l'utilisateur (`MC_PHASE5.md`).
+
+
+## Jalon 5.26 — coupure des notes (fonction 0x21)
+Date : 2026-11-23. Décision : DEC-038.
+
+- **Module** (`amHsynSoundOff`, 0x2ca0) : il lit un entier signé `port` dans buf et répond NULL.
+  - port −1 : `sceHSyn_SEAllNoteOff(&_am_hsyn_ctx, i)` pour i = 0 à 14, puis `sceHSyn_AllNoteOff(&_am_hsyn_ctx, 15)` ;
+  - port < 15 (signé) : `sceHSyn_SEAllNoteOff(ctx, port)` ; sinon `sceHSyn_AllNoteOff(ctx, port)`.
+- **MODHSYN** (exports 12 et 20, lus dans `MODHSYN.IRX`) : les deux passent par la recherche de port 0x1b74, qui accepte le port si 2 × port + 1 < le nombre d'entrées de la table du contexte (comparaison non signée). `amHsynInitModuleContext` donne 0x20 entrées : 16 ports (0-8 : flux SESQ, 9-14 : SEIN ⚠ rôle exact non établi, 15 : MIDI). Un autre port renvoie −1 sans effet. `sceHSyn_SEAllNoteOff` vérifie en plus un bit de mode du port (env +2, bit 0), non suivi ici ⚠.
+- **Modèle natif** : compteurs par port (`se_note_offs[0..14]`, `all_note_offs` pour le port 15), appels et ports refusés. Aucune voix ne sonne encore (ISSUE-061) : il n'y a rien à couper ; l'état est prêt pour le futur synthétiseur.
+- **Tests** : `iop` scénario J3, 6 cas : −1 (16 ports), 0, 14, 15, 16, −2, 0x80000000 ; une réponse demandée donne la faute « réponse NULL ».
+- **Mutations** : 9/9 détectées (`iop`).
+- **Le jeu (SLPS-25174)** : après la baisse du volume général jusqu'à 1, il appelle `amSoundOff(-1)` sans attente (les 16 ports), puis la **fonction 0x14, `amMidiStopSq`** (0x37a0, arrêt d'une séquence MIDI par MODMIDI), pas encore écrite (ISSUE-069). Toujours 1 141 VBLANK.
+
+## Jalon 5.27 — arrêt des séquences MIDI (fonction 0x14)
+Date : 2026-11-23. Décision : DEC-040.
+
+- **Module** (`amMidiStopSq`, 0x37a0, et `amMidiStopAll`, 0x3b04) : voir DEC-040. Requête `{id, off}`, réponse NULL. Un drapeau d'un octet (`_am_midi_sqid_num`) indique si la séquence MIDI 0 joue ; l'arrêt n'appelle MODMIDI (`sceMidi_MidiPlaySwitch`) que dans ce cas. Ensuite, coupure des notes : port 15 pour id −1, port id si off ≠ 0.
+- **Modèle natif** : `midi_playing`, remis à 0 par la fonction 1 ; compteurs d'arrêts et d'appels à MODMIDI. La coupure des notes passe par la même fonction que 0x21.
+- **Tests** : `iop` scénario J3, 8 cas : id −1 (buf[0] réécrit à 15 dans le tampon IOP, port 15), id 0 avec et sans off, avec et sans séquence en cours, remise à 0 par `amInitModules` ; fautes pour un id 1 et pour une réponse demandée.
+- **Mutations** : 12/12 détectées (`iop`).
+- **Le jeu (SLPS-25174)** : il arrête deux fois la séquence MIDI 0 (rien ne joue : pas d'appel à MODMIDI), en coupant chaque fois le port 0. Il coupe encore tous les ports (0x21), remet le volume général à 0x3fff et lit 160 secteurs de plus. Son flux CRI ADX reçoit ses 8 premiers enregistrements, puis le jeu **démarre la sortie son ADX** : arrêt sur `PSM_Start` (fonction 0x402 du serveur DTX de CRI), sortie son non écrite (ISSUE-045). 1 150 VBLANK ; la dernière image est presque noire (fondu).
+
+## Jalon 5.29 — volume d'un port HSYN (fonction 0x1f)
+Date : 2026-11-25. Décision : DEC-043.
+
+- **Module** (`amHsynSetVolume`, 0x2b5c) : requête `{int port, —, u16 vol à +8}`, réponse NULL.
+  - port −1 : `sceHSyn_SetVolume(&_am_hsyn_ctx, i, vol)` pour i = 0 à 15 (les 16 ports, le port 15 compris) ;
+  - sinon : `sceHSyn_SetVolume(ctx, port, vol)`.
+  - Le résultat est ignoré.
+- **MODHSYN** (export 10, 0x1bc4, lu dans `MODHSYN.IRX`, sans symboles) : recherche du port par 0x1b74, puis écriture du volume (16 bits) au début de l'environnement du port (entrée + 0x14). Réponse 0, ou −1 sans effet pour un port refusé.
+- **Recherche de port 0x1b74, relue** : l'index 2 × port + 1 est calculé sur 32 bits. Le port p et le port p + 0x80000000 désignent donc le même port. Le jalon 5.26 traitait 0x80000000 comme refusé : c'est corrigé, par une fonction commune `hsyn_port`, aussi pour 0x21. Avec 0x8000000f, `amHsynSoundOff` demande une coupure « SE » du port 15 : elle est comptée dans `se_note_offs[15]`.
+- **Modèle natif** : `port_vol[16]`, masque `port_vol_set`, compteurs d'appels et de ports refusés. Aucune voix ne sonne encore (ISSUE-061).
+- **Tests** : `iop` scénario J3 :
+  - −1 (16 ports, seule la moitié basse du mot est lue), ports 3, 15, 0x80000002 (port 2), 16 et −2 refusés ;
+  - pour 0x21 : 0x80000000, 0x8000000f, 0x7fffffff ;
+  - une réponse demandée donne la faute « réponse NULL ».
+- **Mutations** : 11/12 détectées. La survivante remplace `i < 0x20` par `i <= 0x20` ; elle est équivalente, car 2 × port + 1 est toujours impair.
+- **Entrées scriptées** : le runner accepte `PS2_RUNNER_PRESS=bouton@vblank[+n],…` (appuis maintenus n VBLANK, 6 par défaut, sur le port 0). Cela rend reproductible un chemin qui demande le joueur.
+- **Le jeu (SLPS-25174)** : sans appui, le jeu ne demande jamais 0x1f. L'utilisateur l'a atteint en jouant dans la fenêtre. Avec START pressé à 1 300 VBLANK, le jeu règle le volume du port 15 (MIDI) à 0x100, puis s'arrête sur la **fonction 8, `amSesqStopSq`** (arrêt d'une séquence d'effets), après 1 401 VBLANK (ISSUE-073). Même chemin avec ou sans rendu des primitives, exécution déterministe ; figé dans `game-boot` (deuxième exécution).
+
+## Jalon 5.30 — arrêt des séquences d'effets (fonction 8)
+Date : 2026-11-25. Décision : DEC-044.
+
+- **Module** (`amSesqStopSq`, 0x1458) : requête `{grp, seq, off}`, réponse NULL.
+  - grp −1 : `amSesqStopAll(i)` pour les groupes 0 à 6, puis `amHsynSoundOff` pour les ports 0 à 8. Le module écrit chaque port dans buf[0], qui reste donc à 8 dans le tampon du serveur.
+  - seq < 0 : `amSesqStopAll(grp)`. Si off ≠ 0 : coupure du port grp (buf[0] vaut grp), puis de chaque port de la table du groupe (32 octets, env + 0x11 + 2i, 0xff = aucun) qui n'est pas encore coupé, en écrivant le port dans buf[0]. Le masque « déjà coupé » est un entier testé et posé par `srav` / `sllv`, donc seuls les 5 bits bas du port comptent (34 compte comme 2).
+  - seq ≥ 0 : `sceSESq_SeqPlaySwitch(ctx, grp, seq, 0)` si `sceSESq_SeqIsInPlay(ctx, grp, seq)` ; pas de coupure de notes.
+  - grp n'est pas vérifié : 7 et au-delà liraient après `_am_sesq_env` (faute « sequence group »).
+- **Modèle natif** : compteurs d'appels, d'arrêts de séquence et d'arrêts de groupe ; les coupures passent par `hsyn_sound_off` (fonction 0x21). Aucune séquence ne joue encore, car la fonction 7 (`amSesqPlaySq`) n'est pas écrite : `SeqIsInPlay` vaut 0. Les tables de ports sont remplies par la fonction 6, pas écrite non plus : elles restent à 0xff dans le jeu.
+- **Tests** : `iop` scénario J3 :
+  - −1 (7 groupes, ports 0-8, buf[0] = 8) ;
+  - groupe sans coupure (off 0) ;
+  - groupe avec table de ports : doublons, port du groupe, 34 (= 2), 40 (coupure demandée puis refusée par MODHSYN), dernier port écrit dans buf[0] ;
+  - une séquence (rien ne joue) ;
+  - fautes : groupe 7, réponse demandée sur les deux chemins.
+- **Mutations** : 17/17 détectées. Le premier passage en laissait survivre une : une réponse non NULL sur le chemin des coupures, que seul l'autre chemin testait. Le cas a été ajouté.
+- **Le jeu (SLPS-25174)**, avec START pressé à 1 300 VBLANK :
+  - il arrête deux fois son groupe d'effets 0, en coupant ses notes ;
+  - il s'arrête après 1 438 VBLANK sur la **fonction 1 du serveur de commandes S de cdvdfsv** (0x80000593) : `sceCdReadClock` d'après la numérotation de ps2sdk ⚠, la lecture de l'horloge de la console (ISSUE-074).
+
+
+## Jalon 5.33 — note d'effet SEIN (fonction 0x0f)
+
+Date : 2026-11-26. Décision : DEC-048 (demande de l'utilisateur : « oui »).
+
+**Analyse statique** (`AMSOUND.IRX` 0x3d44 `amSeinNoteOn`, `MODSEIN.IRX` exports 7 et 8, sans table de symboles) :
+- Tampon reçu, sept mots : `port`, `id`, `b8`, `b12`, `vel`, `ext`, `mod` (noms de ce projet ⚠ ; seuls leurs usages sont établis).
+- Message : `0xa0 | (b8 & 0x7f) << 8 | (b12 & 0x7f) << 16 | (vel & 0x7f) << 24`.
+- Octets supplémentaires : 0 si le mot `vel` entier vaut 0 ; sinon `ext` si `mod` < 0 ; sinon `ext | (mod & 0x7f) << 8 | (mod & 0x3f80) << 9`.
+- `sceSEIn_PutMsg` (MODSEIN, export 7) refuse un statut autre que 0xA0 (jamais le cas ici). Il passe les 4 octets du message et les 3 premiers octets supplémentaires à l'export 8.
+- L'export 8 refuse un port ≥ 6 (comparaison non signée) et un flux plein. Sinon il ajoute 13 octets au flux du port : `fe 01`, l'`id` sur 4 octets, puis les 7 octets.
+- AMSOUND ignore le résultat et répond NULL.
+- Le flux SEIN du port n (`_am_sein_stream`, 6 × 0x408 octets) est l'entrée du port HSYN 9 + n (`amHsynInitModuleContext`). `sceSEIn_ATick` de MODSEIN ne fait rien : c'est MODHSYN qui lit ces flux ⚠ (pas encore étudié).
+
+**Choix de ce projet** :
+- Le message de chaque port est enregistré : nombre de messages, dernier `id`, 7 derniers octets. Un port refusé est compté. Aucun son n'est produit (ISSUE-061).
+- Le remplissage du flux (0x408 octets) n'est pas reproduit, car il dépend de la lecture par MODHSYN ⚠.
+
+**Tests** (`iop`, scénario J3) :
+- message et octets supplémentaires, avec `mod` positif, `mod` négatif, `vel` = 0x100 et `vel` = 0 ;
+- ports 2 et 5 ;
+- ports 6 et −1 refusés ;
+- une réponse demandée donne une faute.
+
+Mutations : 20/21 détectées. La seule survivante remplace `mod >= 0` par `mod > 0` ; elle est équivalente, puisque `mod` = 0 n'ajoute aucun bit.
+
+**Le jeu**, avec START pressé à 1 300 VBLANK :
+- 5 notes : 4 sur le port 0, dont la dernière avec `vel` = 0, et 1 sur le port 2 (message `a0 00 42 7f`, octets supplémentaires `40 00 00`).
+- Le jeu s'arrêtait ensuite après 2 779 VBLANK sur une écriture de VIF1_STAT (0x10003c00, ISSUE-078). Depuis le jalon 5.34, il va jusqu'à la fonction 0x0a (`amSesqGetVolume`, ISSUE-080), après 2 780 VBLANK.
+
+## Jalon 5.36 — volume d'un groupe de séquences d'effets (fonctions 9 et 0x0a)
+
+Le volume d'un groupe est l'octet env +4 de `_am_sesq_env` (7 groupes de 0x13c8 octets). La fonction 5 le met à 0x7f ; avant elle, il vaut 0 (`.bss`).
+
+- **`amSesqGetVolume`** (0x185c) : requête `{grp}`. Le module lit l'octet (`lbu`), l'écrit comme mot dans `_am_sesq_ret` et renvoie ce tampon.
+- **`amSesqSetVolume`** (0x172c) : requête `{grp, -, u16 vol à +8}`. L'octet bas de `vol` (`sh` puis `lbu`) va dans env +4 du groupe, ou des 7 groupes pour `grp` = −1. Le module ne transmet rien à MODSESQ. Il répond NULL.
+- Le module ne vérifie `grp` dans aucune des deux fonctions : au-delà de 6 (ou en dessous de 0, sauf −1 pour la fonction 9), il lit ou écrit hors de la table. Chez nous, c'est une faute visible.
+
+Tests (`iop` scénario J3) :
+- volume 0 avant la fonction 5, puis 0x7f ;
+- octet bas seul, lu sans signe ;
+- −1 pour tous les groupes, un groupe seul sans toucher aux autres ;
+- fautes pour les groupes 7, −1 (fonction 0x0a), 7 et −2 (fonction 9), et pour une réponse demandée à la fonction 9 (un groupe ou tous).
+
+Mutations : 9/9 pour 0x0a. Pour la fonction 9, 9/10 au premier passage : la réponse sur la branche −1 n'était pas testée. Le cas ajouté la détecte, soit 10/10.
+
+**Le jeu**, avec START pressé à 1 300 VBLANK : il lit une fois le volume d'un groupe, puis le règle une fois. Les groupes 0 à 4 restent à 0x7f et les groupes 5 et 6 à 0. Il s'arrête ensuite, toujours après 2 780 VBLANK, sur la **fonction 7, `amSesqPlaySq`** (lancement d'une séquence d'effets, ISSUE-081). Résultats identiques avec et sans fils.
+
+## Jalon 5.37 — lancement d'une séquence d'effets (fonction 7) et MODSESQ natif
+
+AMSOUND confie les séquences d'effets à **MODSESQ** (« SE_Sequencer_Module », sans symboles). Ses exports 4 à 13 sont nommés par les talons d'import d'AMSOUND : 4 `Init`, 5 `ATick`, 6 `Load`, 7 `SelectSeq`, 8 `UnselectSeq`, 9 `SeqPlaySwitch`, 10 `SeqGetStatus`, 11 `SeqIsInPlay`, 12 et 13 (non utilisés par le jeu). Le module est réécrit en C dans `engine/runtime/ps2_iop_sesq.c` (DEC-052). Les adresses ci-dessous sont des décalages dans `.text` de MODSESQ.
+
+**Format des données** (chargées par la fonction 5, mots petit-boutistes) :
+- en-tête `SCEI` `Vers` ; à +8, le décalage du bloc `SCEI` `Sequ` ;
+- `Sequ` +0x18 : décalage du bloc `Sesq` (obligatoire) ; `Sequ` +0x1c : décalage du bloc `Sesg` (−1 = aucun ; un mauvais en-tête est ignoré) ;
+- `Sesq` : +0xc numéro de jeu maximal, +0x10 décalage de la table des jeux, +0x14/+0x15/+0x16 volume, panoramique, échelle de temps (16 bits) du bloc ;
+- jeu S : +0 numéro de séquence maximal, +4 décalage de la table des séquences, +8/+9/+0xa volume, panoramique, échelle de temps ;
+- séquence Q : +0 décalage des messages, +4/+5/+6 volume, panoramique, échelle de temps, +8 identifiant ;
+- un décalage −1 dans une table, ou un numéro au-delà du maximum, fait échouer `SelectSeq`.
+
+**Règles reproduites**
+- `SelectSeq` (0x21f8) : premier emplacement libre parmi 32, en tourniquet à partir du dernier choisi + 1. Ce dernier est une seule variable pour tous les groupes (valeur initiale 0x1f). L'emplacement reçoit les valeurs du jeu et de la séquence, revient au premier message et lit le premier délai.
+- **Temps** : chaque tic de 240 Hz ajoute 0x1047 × 128 au reste de l'emplacement. Un pas vaut 128 000 000 / t, où t est le produit des échelles de temps (deux de l'emplacement, jeu, séquence, bloc, groupe), chacune divisée par 1 000. À l'échelle 1 000, un pas = 1 ms. Une échelle nulle est une division par zéro dans le module : faute.
+- **Messages** (0xd2c) : délai à longueur variable (7 bits par octet), puis un statut.
+  - 9x/Ax : note, vélocité recalculée, panoramique recalculé ; 7 octets.
+  - Bx : le troisième octet choisit l'une des 0x23 entrées de la table de 0x2a88 ; les numéros inconnus terminent la séquence.
+  - Cx : sous-commandes 0x00, 0x10–0x13, 0x1f, 0x20, 0x30, 0x31, 0x7f. 0x1f envoie `Cx 1f` à chaque emplacement du groupe qui joue la séquence désignée.
+  - `ff` : fin normale (bit 4 du statut). 8x, Dx, Ex, ou un octet sans bit 7 : fin sans `ff`, puis `c0 1f` (coupure).
+- **Vélocité** : min(0x7f, v × volume du groupe × volume du bloc / 16 129 × deux volumes de l'emplacement / 16 129).
+- **Panoramique** : somme signée de 5 octets − 0x100, bornée à ±0x7f.
+- **Sortie** : enregistrement `fe 01`, puis l'identifiant (ou `port, groupe, emplacement, f1` s'il vaut −1), puis le message. Il est ajouté au flux du port du jeu (9 flux de 0x408 octets) et abandonné s'il ne tient pas (« sendChMsg Buffer OverRun »).
+- `SeqPlaySwitch` (0x1e24) : 1 lance (relance depuis le début si la séquence est finie ; le bit 8 libère l'emplacement à la fin) ; 0 arrête avec une coupure si elle joue ; 2 coupe toujours, puis arrête.
+- **`amSesqPlaySq`** (AMSOUND 0x1110), requête `{grp, jeu, séquence (octet à +8)}` :
+  - le port est celui du groupe, ou celui de la première paire dont le jeu est égal (comparaison de mots), sauf si son port vaut 0xff ;
+  - −1 si un transfert BD vise ce port ou si le groupe a déjà 16 séquences ;
+  - sinon `SelectSeq` puis `SeqPlaySwitch(1)`. Si le lancement échoue, `UnselectSeq` et réponse NULL. Si tout réussit, la réponse est l'emplacement, qui est rangé dans `_am_sesq_sqid`.
+- **`amSesqCheckSqEnd`** (à chaque tic) : une séquence finie, ou qui ne joue plus, est désélectionnée et retirée.
+- **`StopAll`** (fonctions 4 et 8) arrête chaque séquence qui joue.
+
+**Choix de ce projet** ⚠
+- Les flux de sortie sont vidés à la fin de chaque tic : on suppose que MODHSYN les lit dans le même tic (non confirmé).
+- Un emplacement ≥ 32, un message de plus de 16 octets ou un groupe hors de la table sont indéfinis dans le module : faute visible.
+
+**Tests** (`iop`, scénario J4, avec des données synthétiques : jeu 0 avec 3 séquences, jeu 2 avec 2 séquences, bloc `Sesg`) :
+- refus (port en transfert BD, 16 séquences, jeu ou séquence absents) ;
+- notes avec vélocité et panoramique, délais, messages Bx et Cx, fin par `ff` et fin sans `ff` ;
+- arrêt d'un groupe, tourniquet, ports des paires ;
+- rechargement (échelle de temps du bloc, bloc `Sesg` gardé ou ignoré) ;
+- volumes et panoramiques du groupe, du jeu et de la séquence, avec leurs bornes ; Bx 6 et 7 ; Cx 10 ;
+- `SeqPlaySwitch` 0, 2 et 1 avec le bit 8 ; relance d'une séquence finie ; refus pendant la lecture ;
+- reste du temps égal à un nombre entier de pas ; débordement d'un flux, à un octet près ;
+- poignée dont l'emplacement a été libéré ;
+- fautes : échelle de temps nulle, groupe 7, adresse hors de la mémoire IOP, emplacement 32.
+
+Résultat : 5 620 vérifications sans échec.
+
+Mutations : 60 erreurs volontaires dans `ps2_iop_sesq.c` et la fonction 7.
+- Premier passage : 27/60 détectées. Les tests ne couvraient que le jeu 0, avec les volumes et panoramiques par défaut.
+- Après ajout du jeu 2 et des cas ci-dessus : **58/60**.
+- Les 2 restantes sont équivalentes :
+  - la quatrième échelle de temps de l'emplacement vaut toujours 1 000 (aucune fonction du jeu ne la change) ;
+  - `SeqPlaySwitch(1)` ne peut pas échouer juste après `SelectSeq`, donc la réponse NULL de la fonction 7 n'est pas joignable.
+
+**Le jeu**, avec START pressé à 1 300 VBLANK :
+- il joue **253 séquences d'effets** ; chacune se termine par son `ff` et donne un enregistrement sur le port 1 ;
+- aucun refus, aucune coupure, aucun statut inconnu, aucun débordement ;
+- il lit puis règle le volume d'un groupe 253 fois ;
+- il va jusqu'à **6 145 VBLANK** (2 780 avant) et s'arrête sur la **fonction 0x11, `amMidiReadySq`** (ISSUE-082) ;
+- deux lectures GS → EE sortent de l'espace 2048 × 2048 ; le jeu n'utilise pas ces données (ISSUE-083) ;
+- résultats identiques avec et sans fils, image comprise.
+
+## Jalon 5.38 — bloc des données MIDI (fonction 0x11)
+
+- **`amMidiReadySq`** (0x32e8), requête `{id, taille}` :
+  - pendant un transfert BD (`_am_hsyn_voice_trans` ≠ −1), elle écrit −1 dans `_am_midi_ret` et le renvoie, sans rien faire d'autre ;
+  - sinon, `amMidiStopAll(id)` (0x3b04) : si l'octet `_am_midi_sqid_num[id]` n'est pas nul, `sceMidi_MidiPlaySwitch(ctx, id, 0)` puis l'octet est remis à 0 ;
+  - puis `AllocSysMemory(0, taille, 0)` : l'adresse (0 si la mémoire manque) va dans `_am_midi_ret`. L'EE y envoie ses données MIDI. Le bloc précédent n'est pas libéré ici (la fonction 0x12 le libère).
+- Les tables MIDI du module n'ont qu'une entrée (boucles bornées à 1). Un `id` autre que 0 lit hors de `_am_midi_sqid_num` : c'est une faute chez nous (un `id` −1 aussi, contrairement à la fonction 0x14 qui le traite à part).
+- `amMidiStopAll` est maintenant une fonction commune à 0x11 et 0x14.
+
+Tests (`iop` scénario J3) :
+- arrêt de la séquence en cours, adresse dans `_am_midi_ret` (distinct de `_am_sesq_ret`) ;
+- second bloc sans libération du premier ;
+- refus pendant un transfert BD, sans arrêt ni contrôle de l'`id` ;
+- fautes pour les `id` 1 et −1.
+
+Résultat : 5 732 vérifications sans échec. Mutations : 15/16 au premier passage (le tampon de la réponse de refus n'était pas vérifié), puis **16/16**.
+
+**Le jeu**, avec START pressé : il obtient un bloc, puis s'arrête juste après, toujours à 6 145 VBLANK, sur la **fonction 0x12, `amMidiSetSq`** (ISSUE-084). Entre les deux appels, l'EE envoie ses données MIDI.
+- `amMidiSetSq` (0x33a8), requête `{id, -, -, données (+0xc)}` : elle libère les données précédentes, garde les nouvelles, appelle `sceMidi_Load(ctx, id)` (résultat ignoré), règle les flux de sortie du contexte MIDI (0x15300 + 0x228 × id ; flux 0x15530 + 0x408 × id), puis `sceMidi_SelectMidi(ctx, id, 0)` et `sceMidi_MidiSetLocation(ctx, id, 0)`. Elle répond NULL.
+- Il faudra donc réécrire MODMIDI en C, comme MODSESQ (DEC-052).

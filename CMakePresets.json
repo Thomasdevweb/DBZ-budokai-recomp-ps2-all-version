@@ -1,0 +1,16 @@
+{
+  "version": 6,
+  "configurePresets": [
+    { "name": "debug-asan", "binaryDir": "${sourceDir}/build/debug-asan",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PS2_SANITIZE": "ON" } },
+    { "name": "release", "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" } }
+  ],
+  "buildPresets": [
+    { "name": "debug-asan", "configurePreset": "debug-asan" },
+    { "name": "release", "configurePreset": "release" }
+  ],
+  "testPresets": [
+    { "name": "debug-asan", "configurePreset": "debug-asan", "output": { "outputOnFailure": true } }
+  ]
+}

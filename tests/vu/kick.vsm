@@ -1,0 +1,7 @@
+; XGKICK of a GIF packet prepared by the test at q8; XTOP/XITOP (test_vu.c: kick, vif).
+nop | iaddiu vi1, vi0, 0x8
+nop | xgkick vi1
+nop | xtop vi2
+nop | xitop vi3
+nop [e] | nop
+nop | nop

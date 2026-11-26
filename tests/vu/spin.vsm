@@ -1,0 +1,4 @@
+; Endless loop (test_vu.c: runaway).
+spin:
+nop | b spin
+nop | nop

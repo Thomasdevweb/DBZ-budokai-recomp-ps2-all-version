@@ -1,0 +1,28 @@
+; Upper arithmetic forms and pair semantics (tests/vu/test_vu.c: arith).
+; Memory set by the test: q0 = (1, 2, 3, 4), q1 = (0.5, 1.5, -1, 2).
+nop | lq.xyzw vf1, 0(vi0)
+nop | lq.xyzw vf2, 1(vi0)
+nop | loi 0x40000000
+add.xyzw vf3, vf1, vf2 | nop
+sub.xyzw vf4, vf1, vf2 | nop
+mul.xyzw vf5, vf1, vf2 | nop
+mulbc.xyzw vf6, vf1, vf2.y | nop
+muli.xyzw vf7, vf1, I | nop
+max.xyzw vf8, vf1, vf2 | nop
+mini.xyzw vf9, vf1, vf2 | nop
+mulabc.xyzw ACC, vf1, vf2.w | nop
+maddbc.xyzw vf10, vf1, vf2.x | nop
+msubbc.xz vf11, vf1, vf2.x | nop
+addbc.w vf12, vf0, vf1.z | nop
+abs.xyzw vf13, vf2 | nop
+ftoi4.xyzw vf14, vf2 | nop
+itof4.xyzw vf15, vf14 | nop
+ftoi0.xyzw vf16, vf2 | nop
+itof0.xyzw vf17, vf16 | nop
+add.xyzw vf18, vf1, vf2 | move.xyzw vf1, vf0
+add.xyzw vf19, vf0, vf2 | move.xyzw vf19, vf1
+nop | mr32.xyzw vf20, vf2
+maxbc.xyzw vf21, vf2, vf0.w | nop
+addq.x vf22, vf0, Q | nop
+nop [e] | nop
+nop | nop

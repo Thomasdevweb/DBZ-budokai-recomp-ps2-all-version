@@ -1,0 +1,800 @@
+/* GS data path: GIF stream, register state, vertex queue, local memory
+ * transfers, PCRTC read-out. See ps2_gs.h and docs/technical/GS_PHASE5.md.
+ * Register layouts follow the GS User's Manual; points not confirmed are
+ * marked "to confirm" here and in the document. */
+#include "graphics/ps2_gs.h"
+
+#include <string.h>
+
+static uint32_t bits(uint64_t v, unsigned lo, unsigned n) { return (uint32_t)((v >> lo) & ((UINT64_C(1) << n) - 1)); }
+
+void ps2_gs_init(Ps2Gs* gs, uint32_t* vram) {
+    memset(gs, 0, sizeof *gs);
+    gs->vram = vram;
+    gs->reg[PS2_GS_PRMODECONT] = 1; /* AC = 1 after reset: attributes from PRIM */
+}
+
+/* ---- local memory layout (PSMCT32 / PSMCT24) --------------------------
+ * Page = 64x32 pixels = 32 blocks of 8x8 pixels (64 words); a block holds
+ * 4 columns of 8x2 pixels. Tables: GS User's Manual, PSMCT32 layout. */
+static const uint8_t block32[4][8] = {
+    {0, 1, 4, 5, 16, 17, 20, 21},
+    {2, 3, 6, 7, 18, 19, 22, 23},
+    {8, 9, 12, 13, 24, 25, 28, 29},
+    {10, 11, 14, 15, 26, 27, 30, 31},
+};
+static const uint8_t column32[2][8] = {
+    {0, 1, 4, 5, 8, 9, 12, 13},
+    {2, 3, 6, 7, 10, 11, 14, 15},
+};
+
+uint32_t ps2_gs_addr32(uint32_t bp, uint32_t bw, uint32_t x, uint32_t y) {
+    uint32_t page = (y >> 5) * bw + (x >> 6);
+    uint32_t block = bp + page * 32u + block32[(y >> 3) & 3][(x >> 3) & 7];
+    uint32_t word = block * 64u + ((y >> 1) & 3) * 16u + column32[y & 1][x & 7];
+    return word & (PS2_GS_VRAM_WORDS - 1); /* local memory addresses wrap at 4 MiB (to confirm) */
+}
+
+/* ---- other storage formats ----------------------------------------------
+ * Tables for the 16-, 8- and 4-bit formats and the Z formats. Source: a
+ * public reverse-engineering description of GS swizzling (see
+ * GS_PHASE5.md, milestone 5.3), not the GS User's Manual, which could not
+ * be consulted: to confirm. Every format shares the 256-byte block and the
+ * 32-block (8 KiB) page; only the arrangement inside a page differs.
+ *   32-bit (CT32/24, Z32/24, T8H/4HL/4HH): page 64x32, block 8x8.
+ *   16-bit (CT16/16S, Z16/16S): page 64x64, block 16x8, column 16x2.
+ *   PSMT8: page 128x64, block 16x16 (32-bit block table), column 16x4.
+ *   PSMT4: page 128x128, block 32x16 (16-bit block table), column 32x4. */
+static const uint8_t blockz32[4][8] = {
+    {24, 25, 28, 29, 8, 9, 12, 13},
+    {26, 27, 30, 31, 10, 11, 14, 15},
+    {16, 17, 20, 21, 0, 1, 4, 5},
+    {18, 19, 22, 23, 2, 3, 6, 7},
+};
+static const uint8_t block16[8][4] = {
+    {0, 2, 8, 10}, {1, 3, 9, 11}, {4, 6, 12, 14}, {5, 7, 13, 15},
+    {16, 18, 24, 26}, {17, 19, 25, 27}, {20, 22, 28, 30}, {21, 23, 29, 31},
+};
+static const uint8_t block16s[8][4] = {
+    {0, 2, 16, 18}, {1, 3, 17, 19}, {8, 10, 24, 26}, {9, 11, 25, 27},
+    {4, 6, 20, 22}, {5, 7, 21, 23}, {12, 14, 28, 30}, {13, 15, 29, 31},
+};
+static const uint8_t blockz16[8][4] = {
+    {24, 26, 16, 18}, {25, 27, 17, 19}, {28, 30, 20, 22}, {29, 31, 21, 23},
+    {8, 10, 0, 2}, {9, 11, 1, 3}, {12, 14, 4, 6}, {13, 15, 5, 7},
+};
+static const uint8_t blockz16s[8][4] = {
+    {24, 26, 8, 10}, {25, 27, 9, 11}, {16, 18, 0, 2}, {17, 19, 1, 3},
+    {28, 30, 12, 14}, {29, 31, 13, 15}, {20, 22, 4, 6}, {21, 23, 5, 7},
+};
+/* halfword index inside a 16x2 column (32 halfwords) */
+static const uint8_t column16[2][16] = {
+    {0, 2, 8, 10, 16, 18, 24, 26, 1, 3, 9, 11, 17, 19, 25, 27},
+    {4, 6, 12, 14, 20, 22, 28, 30, 5, 7, 13, 15, 21, 23, 29, 31},
+};
+/* byte index inside a 16x4 column (64 bytes); rows 0..3 for even columns,
+ * rows 4..7 for odd columns, selected by y & 7 */
+static const uint8_t column8[8][16] = {
+    {0, 4, 16, 20, 32, 36, 48, 52, 2, 6, 18, 22, 34, 38, 50, 54},
+    {8, 12, 24, 28, 40, 44, 56, 60, 10, 14, 26, 30, 42, 46, 58, 62},
+    {33, 37, 49, 53, 1, 5, 17, 21, 35, 39, 51, 55, 3, 7, 19, 23},
+    {41, 45, 57, 61, 9, 13, 25, 29, 43, 47, 59, 63, 11, 15, 27, 31},
+    {32, 36, 48, 52, 0, 4, 16, 20, 34, 38, 50, 54, 2, 6, 18, 22},
+    {40, 44, 56, 60, 8, 12, 24, 28, 42, 46, 58, 62, 10, 14, 26, 30},
+    {1, 5, 17, 21, 33, 37, 49, 53, 3, 7, 19, 23, 35, 39, 51, 55},
+    {9, 13, 25, 29, 41, 45, 57, 61, 11, 15, 27, 31, 43, 47, 59, 63},
+};
+/* nibble index inside a 32x4 column (128 nibbles), same row selection */
+static const uint8_t column4[8][32] = {
+    {0, 8, 32, 40, 64, 72, 96, 104, 2, 10, 34, 42, 66, 74, 98, 106, 4, 12, 36, 44, 68, 76, 100, 108, 6, 14, 38, 46, 70, 78, 102, 110},
+    {16, 24, 48, 56, 80, 88, 112, 120, 18, 26, 50, 58, 82, 90, 114, 122, 20, 28, 52, 60, 84, 92, 116, 124, 22, 30, 54, 62, 86, 94, 118, 126},
+    {65, 73, 97, 105, 1, 9, 33, 41, 67, 75, 99, 107, 3, 11, 35, 43, 69, 77, 101, 109, 5, 13, 37, 45, 71, 79, 103, 111, 7, 15, 39, 47},
+    {81, 89, 113, 121, 17, 25, 49, 57, 83, 91, 115, 123, 19, 27, 51, 59, 85, 93, 117, 125, 21, 29, 53, 61, 87, 95, 119, 127, 23, 31, 55, 63},
+    {64, 72, 96, 104, 0, 8, 32, 40, 66, 74, 98, 106, 2, 10, 34, 42, 68, 76, 100, 108, 4, 12, 36, 44, 70, 78, 102, 110, 6, 14, 38, 46},
+    {80, 88, 112, 120, 16, 24, 48, 56, 82, 90, 114, 122, 18, 26, 50, 58, 84, 92, 116, 124, 20, 28, 52, 60, 86, 94, 118, 126, 22, 30, 54, 62},
+    {1, 9, 33, 41, 65, 73, 97, 105, 3, 11, 35, 43, 67, 75, 99, 107, 5, 13, 37, 45, 69, 77, 101, 109, 7, 15, 39, 47, 71, 79, 103, 111},
+    {17, 25, 49, 57, 81, 89, 113, 121, 19, 27, 51, 59, 83, 91, 115, 123, 21, 29, 53, 61, 85, 93, 117, 125, 23, 31, 55, 63, 87, 95, 119, 127},
+};
+
+/* Block index (256-byte units) of block b of page `page`, wrapped at 4 MiB. */
+static uint32_t block_at(uint32_t bp, uint32_t page, uint32_t b) { return (bp + page * 32u + b) & 0x3fffu; }
+
+/* Where a pixel lives: word index, bit shift and field mask. */
+typedef struct { uint32_t word, shift, mask; } Loc;
+
+static int locate(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, Loc* l) {
+    x &= 2047u;
+    y &= 2047u;
+    switch (psm) {
+    case PS2_PSMCT32: case PS2_PSMCT24: case PS2_PSMT8H: case PS2_PSMT4HL: case PS2_PSMT4HH:
+    case PS2_PSMZ32: case PS2_PSMZ24: {
+        const uint8_t(*bt)[8] = psm >= PS2_PSMZ32 ? blockz32 : block32;
+        uint32_t page = (y >> 5) * bw + (x >> 6);
+        l->word = block_at(bp, page, bt[(y >> 3) & 3][(x >> 3) & 7]) * 64u + ((y >> 1) & 3) * 16u + column32[y & 1][x & 7];
+        l->shift = psm == PS2_PSMT8H || psm == PS2_PSMT4HL ? 24u : psm == PS2_PSMT4HH ? 28u : 0u;
+        l->mask = psm == PS2_PSMT8H ? 0xffu : psm == PS2_PSMT4HL || psm == PS2_PSMT4HH ? 0xfu
+                  : psm == PS2_PSMCT24 || psm == PS2_PSMZ24 ? 0xffffffu : 0xffffffffu;
+        return 1;
+    }
+    case PS2_PSMCT16: case PS2_PSMCT16S: case PS2_PSMZ16: case PS2_PSMZ16S: {
+        const uint8_t(*bt)[4] = psm == PS2_PSMCT16 ? block16 : psm == PS2_PSMCT16S ? block16s
+                               : psm == PS2_PSMZ16 ? blockz16 : blockz16s;
+        uint32_t page = (y >> 6) * bw + (x >> 6);
+        uint32_t h = block_at(bp, page, bt[(y >> 3) & 7][(x >> 4) & 3]) * 128u + ((y >> 1) & 3) * 32u + column16[y & 1][x & 15];
+        l->word = h >> 1;
+        l->shift = (h & 1) * 16u; /* halfword 0 is the low half of a word (little-endian) */
+        l->mask = 0xffffu;
+        return 1;
+    }
+    case PS2_PSMT8: {
+        uint32_t page = (y >> 6) * (bw >> 1) + (x >> 7); /* 128-pixel pages: bw / 2 per row (to confirm for odd bw) */
+        uint32_t b = block_at(bp, page, block32[(y >> 4) & 3][(x >> 4) & 7]) * 256u + ((y >> 2) & 3) * 64u + column8[y & 7][x & 15];
+        l->word = b >> 2;
+        l->shift = (b & 3) * 8u;
+        l->mask = 0xffu;
+        return 1;
+    }
+    case PS2_PSMT4: {
+        uint32_t page = (y >> 7) * (bw >> 1) + (x >> 7);
+        uint32_t n = block_at(bp, page, block16[(y >> 4) & 7][(x >> 5) & 3]) * 512u + ((y >> 2) & 3) * 128u + column4[y & 7][x & 31];
+        l->word = n >> 3;
+        l->shift = (n & 7) * 4u; /* low nibble first (to confirm) */
+        l->mask = 0xfu;
+        return 1;
+    }
+    default:
+        return 0;
+    }
+}
+
+int ps2_gs_psm_valid(uint32_t psm) { Loc l; return locate(psm, 0, 1, 0, 0, &l); }
+
+uint32_t ps2_gs_word(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y) {
+    Loc l;
+    return locate(psm, bp, bw, x, y, &l) ? l.word : 0;
+}
+
+uint32_t ps2_gs_psm_bits(uint32_t psm) {
+    switch (psm) {
+    case PS2_PSMCT32: case PS2_PSMZ32: return 32;
+    case PS2_PSMCT24: case PS2_PSMZ24: return 24;
+    case PS2_PSMCT16: case PS2_PSMCT16S: case PS2_PSMZ16: case PS2_PSMZ16S: return 16;
+    case PS2_PSMT8: case PS2_PSMT8H: return 8;
+    case PS2_PSMT4: case PS2_PSMT4HL: case PS2_PSMT4HH: return 4;
+    default: return 0;
+    }
+}
+
+uint32_t ps2_gs_read_pixel(const uint32_t* vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y) {
+    Loc l;
+    if (!locate(psm, bp, bw, x, y, &l)) return 0;
+    return (vram[l.word] >> l.shift) & l.mask;
+}
+
+void ps2_gs_write_pixel(uint32_t* vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t v) {
+    Loc l;
+    if (!locate(psm, bp, bw, x, y, &l)) return;
+    vram[l.word] = (vram[l.word] & ~(l.mask << l.shift)) | ((v & l.mask) << l.shift);
+}
+
+/* ---- host -> local / local -> local transfers ------------------------- */
+static void trx_pixel(Ps2Gs* gs, uint32_t value) {
+    uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
+    uint32_t rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
+    ps2_gs_write_pixel(gs->vram, bits(b, 56, 6), bits(b, 32, 14), bits(b, 48, 6), bits(pos, 32, 11) + gs->trx_x,
+                       bits(pos, 48, 11) + gs->trx_y, value);
+    if (++gs->trx_x >= rrw) {
+        gs->trx_x = 0;
+        if (++gs->trx_y >= rrh) gs->trx_active = 0;
+    }
+}
+
+/* Fast host -> local path for PSMCT32, PSMT8 and PSMT4 (DEC-042): the same
+ * addresses as locate, through a table of the 4-bit units ("nibbles") of
+ * one page built from locate itself. Nibble of pixel (x, y) =
+ * ((bp + page * 32) * 512 + offset in the page) modulo local memory, which
+ * is block_at's wrap: the offset's block part is added before the modulo,
+ * its part inside the block (< 512 nibbles) after. */
+typedef struct {
+    uint32_t xsh, ysh, half_bw; /* page = (y >> ysh) * (bw >> half_bw) + (x >> xsh) */
+    uint32_t mask;              /* field mask */
+    uint16_t off[128 * 128];    /* [(y & ph-1) << xsh | (x & pw-1)] */
+} TrxTable;
+static const TrxTable* trx_table(uint32_t psm) {
+    static TrxTable t32, t8, t4;
+    static int init;
+    if (!init) {
+        TrxTable* t[3] = {&t32, &t8, &t4};
+        const uint32_t psms[3] = {PS2_PSMCT32, PS2_PSMT8, PS2_PSMT4}, xsh[3] = {6, 7, 7}, ysh[3] = {5, 6, 7};
+        for (int k = 0; k < 3; ++k) {
+            t[k]->xsh = xsh[k];
+            t[k]->ysh = ysh[k];
+            t[k]->half_bw = k > 0;
+            for (uint32_t y = 0; y < 1u << ysh[k]; ++y)
+                for (uint32_t x = 0; x < 1u << xsh[k]; ++x) {
+                    Loc l;
+                    locate(psms[k], 0, k > 0 ? 2 : 1, x, y, &l); /* page 0 */
+                    t[k]->off[y << xsh[k] | x] = (uint16_t)(l.word * 8u + l.shift / 4u);
+                    t[k]->mask = l.mask;
+                }
+        }
+        init = 1;
+    }
+    return psm == PS2_PSMCT32 ? &t32 : psm == PS2_PSMT8 ? &t8 : psm == PS2_PSMT4 ? &t4 : NULL;
+}
+/* Writes whole pixels from d while the transfer is active; returns the
+ * bytes used (a multiple of the pixel size; PSMT4: both nibbles of a byte,
+ * the second one dropped if the transfer ends after the first, as in the
+ * bit-stream path whose leftover bits trx_start clears). */
+static size_t trx_fast(Ps2Gs* gs, const TrxTable* t, uint32_t bpp, const uint8_t* d, size_t n) {
+    uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
+    uint32_t rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
+    uint32_t bp = bits(b, 32, 14), bwp = bits(b, 48, 6) >> t->half_bw, dx = bits(pos, 32, 11), dy = bits(pos, 48, 11);
+    uint32_t xm = (1u << t->xsh) - 1u, ym = (1u << t->ysh) - 1u;
+    uint32_t* vram = gs->vram;
+    size_t used = 0;
+    uint32_t per_byte = bpp == 4 ? 2u : 1u, step = bpp == 32 ? 4u : 1u;
+    while (used + step <= n && gs->trx_active) {
+        uint32_t v = bpp == 32 ? (uint32_t)d[used] | (uint32_t)d[used + 1] << 8 | (uint32_t)d[used + 2] << 16 | (uint32_t)d[used + 3] << 24
+                               : d[used];
+        used += step;
+        for (uint32_t k = 0; k < per_byte && gs->trx_active; ++k) {
+            uint32_t pix = bpp == 4 ? (v >> (4u * k)) & 15u : v;
+            uint32_t y = (dy + gs->trx_y) & 2047u, row = (y >> t->ysh) * bwp, yo = (y & ym) << t->xsh;
+            uint32_t x = (dx + gs->trx_x) & 2047u;
+            uint32_t nib = ((bp + (row + (x >> t->xsh)) * 32u) * 512u + t->off[yo | (x & xm)]) & (PS2_GS_VRAM_BYTES * 2u - 1u);
+            uint32_t w = nib >> 3, sh = (nib & 7u) * 4u;
+            vram[w] = (vram[w] & ~(t->mask << sh)) | ((pix & t->mask) << sh);
+            if (++gs->trx_x >= rrw) {
+                gs->trx_x = 0;
+                if (++gs->trx_y >= rrh) gs->trx_active = 0;
+            }
+        }
+    }
+    return used;
+}
+
+/* Host data is a little-endian bit stream: pixels of n bits are taken from
+ * the low end (PSMT4: low nibble of each byte first, to confirm). */
+static void trx_host_data(Ps2Gs* gs, const uint8_t* d, size_t n) {
+    if (!gs->trx_active) {
+        ++gs->unsupported[PS2_GSU_IMAGE_IDLE];
+        return;
+    }
+    uint32_t bpp = ps2_gs_psm_bits(bits(gs->reg[PS2_GS_BITBLTBUF], 56, 6));
+    const TrxTable* t = gs->trx_nbits == 0 ? trx_table(bits(gs->reg[PS2_GS_BITBLTBUF], 56, 6)) : NULL;
+    if (t) {
+        size_t used = trx_fast(gs, t, bpp, d, n);
+        d += used;
+        n -= used;
+    }
+    for (size_t i = 0; i < n && gs->trx_active; ++i) {
+        gs->trx_bits |= (uint64_t)d[i] << gs->trx_nbits;
+        gs->trx_nbits += 8;
+        while (gs->trx_nbits >= bpp && gs->trx_active) {
+            trx_pixel(gs, (uint32_t)(gs->trx_bits & ((UINT64_C(1) << bpp) - 1)));
+            gs->trx_bits >>= bpp;
+            gs->trx_nbits -= bpp;
+        }
+    }
+}
+
+static void trx_start(Ps2Gs* gs, uint32_t xdir) {
+    uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
+    uint32_t rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
+    gs->trx_active = 0;
+    gs->trx_read = 0;
+    gs->trx_x = gs->trx_y = 0;
+    gs->trx_bits = 0;
+    gs->trx_nbits = 0;
+    if (xdir == 3) return; /* transmission deactivated */
+    if (gs->flush) gs->flush(gs->user); /* drawn pixels must be in local memory first */
+    uint32_t dpsm = bits(b, 56, 6), spsm = bits(b, 24, 6);
+    if (xdir == 1) { /* local -> host: read by ps2_gs_trx_read (DEC-050) */
+        if (!ps2_gs_psm_valid(spsm)) { ++gs->unsupported[PS2_GSU_PSM]; return; }
+        if (bits(pos, 0, 11) + rrw > 2048u || bits(pos, 16, 11) + rrh > 2048u) ++gs->unsupported[PS2_GSU_TRX_RANGE];
+        if (rrw == 0 || rrh == 0) return;
+        gs->trx_read = 1;
+        return;
+    }
+    if (!ps2_gs_psm_valid(dpsm) || (xdir == 2 && spsm != dpsm)) { ++gs->unsupported[PS2_GSU_PSM]; return; }
+    if (bits(pos, 32, 11) + rrw > 2048u || bits(pos, 48, 11) + rrh > 2048u ||
+        (xdir == 2 && (bits(pos, 0, 11) + rrw > 2048u || bits(pos, 16, 11) + rrh > 2048u)))
+        ++gs->unsupported[PS2_GSU_TRX_RANGE]; /* coordinates wrap at 2048 below (to confirm) */
+    if (rrw == 0 || rrh == 0) return;
+    if (xdir == 0) { gs->trx_active = 1; return; }
+    /* local -> local, executed at once. Only DIR = 0 (upper left first) is
+     * defined here; other orders matter only for overlapping rectangles. */
+    if (bits(pos, 59, 2) != 0) { ++gs->unsupported[PS2_GSU_TRX_DIR]; return; }
+    uint32_t sbp = bits(b, 0, 14), sbw = bits(b, 16, 6), dbp = bits(b, 32, 14), dbw = bits(b, 48, 6);
+    for (uint32_t y = 0; y < rrh; ++y)
+        for (uint32_t x = 0; x < rrw; ++x)
+            ps2_gs_write_pixel(gs->vram, dpsm, dbp, dbw, bits(pos, 32, 11) + x, bits(pos, 48, 11) + y,
+                               ps2_gs_read_pixel(gs->vram, spsm, sbp, sbw, bits(pos, 0, 11) + x, bits(pos, 16, 11) + y));
+}
+
+size_t ps2_gs_trx_read(Ps2Gs* gs, uint8_t* out, size_t qwords) {
+    if (!gs->trx_read) return 0;
+    uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
+    uint32_t spsm = bits(b, 24, 6), sbp = bits(b, 0, 14), sbw = bits(b, 16, 6);
+    uint32_t sx = bits(pos, 0, 11), sy = bits(pos, 16, 11), rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
+    uint32_t bpp = ps2_gs_psm_bits(spsm);
+    size_t done = 0;
+    /* little-endian bit stream across quadwords (24-bit pixels straddle them);
+     * trx_bits/trx_nbits hold the bits not yet written */
+    /* trx_read stays set until the last pixel's bits are written */
+    while (done < qwords && gs->trx_read) {
+        uint8_t* q = out + 16 * done;
+        for (int i = 0; i < 16; ++i) {
+            while (gs->trx_nbits < 8u && gs->trx_y < rrh) {
+                /* coordinates wrap at 2048 and the value fits in bpp bits (ps2_gs_read_pixel) */
+                uint64_t v = ps2_gs_read_pixel(gs->vram, spsm, sbp, sbw, sx + gs->trx_x, sy + gs->trx_y);
+                gs->trx_bits |= v << gs->trx_nbits;
+                gs->trx_nbits += bpp;
+                ++gs->trx_read_pixels;
+                if (++gs->trx_x >= rrw) {
+                    gs->trx_x = 0;
+                    ++gs->trx_y;
+                }
+            }
+            q[i] = (uint8_t)gs->trx_bits; /* past the last pixel: zero padding */
+            gs->trx_bits >>= 8;
+            gs->trx_nbits = gs->trx_nbits >= 8u ? gs->trx_nbits - 8u : 0u;
+            if (gs->trx_y >= rrh && gs->trx_nbits == 0) gs->trx_read = 0;
+        }
+        ++done;
+    }
+    return done;
+}
+
+/* ---- CLUT ------------------------------------------------------------------
+ * GS User's Manual, "CLUT buffer": loaded from local memory when TEX0 (or
+ * TEX2) is written with an indexed PSM, according to CLD. Only the CSM1
+ * storage mode is modelled. CSM1 arrangement (to confirm):
+ *   PSMT8: 16x16 pixels; the entry for index i is at position p = i with
+ *          bits 3 and 4 exchanged, (p & 15, p >> 4);
+ *   PSMT4: 8x2 pixels, entry i at (i & 7, i >> 3);
+ * read from CBP with a buffer width of 64 pixels (to confirm), in the CPSM
+ * layout, and stored from entry CSA * 16 (CSA applied to PSMT8 too, to
+ * confirm; games use CSA = 0 with PSMT8). */
+static int psm_indexed(uint32_t psm) {
+    return psm == PS2_PSMT8 || psm == PS2_PSMT8H || psm == PS2_PSMT4 || psm == PS2_PSMT4HL || psm == PS2_PSMT4HH;
+}
+
+static void clut_load(Ps2Gs* gs, uint64_t tex0) {
+    uint32_t psm = bits(tex0, 20, 6), cbp = bits(tex0, 37, 14), cpsm = bits(tex0, 51, 4), csm = bits(tex0, 55, 1);
+    uint32_t csa = bits(tex0, 56, 5), cld = bits(tex0, 61, 3);
+    if (!psm_indexed(psm) || cld == 0) return;
+    if (cld >= 6) { ++gs->unsupported[PS2_GSU_CLD]; return; }
+    if ((cld == 4 && cbp == gs->cbp0) || (cld == 5 && cbp == gs->cbp1)) return;
+    if (cld == 2 || cld == 4) gs->cbp0 = cbp;
+    if (cld == 3 || cld == 5) gs->cbp1 = cbp;
+    if (csm) { ++gs->unsupported[PS2_GSU_CSM2]; return; }
+    uint32_t cfmt = cpsm == 0 ? PS2_PSMCT32 : cpsm == 2 ? PS2_PSMCT16 : cpsm == 0xa ? PS2_PSMCT16S : 0xffu;
+    if (cfmt == 0xffu) { ++gs->unsupported[PS2_GSU_PSM]; return; }
+    uint32_t n = (psm == PS2_PSMT8 || psm == PS2_PSMT8H) ? 256u : 16u;
+    uint32_t xs[256], ys[256], lo = UINT32_MAX, hi = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t p = n == 256u ? ((i & 0xe7u) | (i & 0x08u) << 1 | (i & 0x10u) >> 1) : i;
+        xs[i] = n == 256u ? p & 15u : p & 7u;
+        ys[i] = n == 256u ? p >> 4 : p >> 3;
+        uint32_t b = ps2_gs_word(cfmt, cbp, 1, xs[i], ys[i]) >> 6;
+        lo = b < lo ? b : lo;
+        hi = b + 1 > hi ? b + 1 : hi;
+    }
+    /* pending drawing may have written the CLUT source */
+    if (gs->flush && (!gs->writes || gs->writes(gs->user, lo, hi))) gs->flush(gs->user);
+    ++gs->clut_loads;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t v = ps2_gs_read_pixel(gs->vram, cfmt, cbp, 1, xs[i], ys[i]);
+        if (cfmt == PS2_PSMCT32) {
+            uint32_t e = (csa * 16u + i) & 255u; /* PSMCT32: CSA 0..15 (to confirm) */
+            gs->clut[e] = (uint16_t)v;
+            gs->clut[256u + e] = (uint16_t)(v >> 16);
+        } else {
+            gs->clut[(csa * 16u + i) & 511u] = (uint16_t)v;
+        }
+    }
+}
+
+uint32_t ps2_gs_clut_entry(const Ps2Gs* gs, uint64_t tex0, uint32_t index) {
+    uint32_t cpsm = bits(tex0, 51, 4), csa = bits(tex0, 56, 5);
+    if (cpsm == 0) {
+        uint32_t e = (csa * 16u + index) & 255u;
+        return (uint32_t)gs->clut[e] | (uint32_t)gs->clut[256u + e] << 16;
+    }
+    return gs->clut[(csa * 16u + index) & 511u];
+}
+
+/* ---- vertex queue ------------------------------------------------------ */
+static uint64_t prim_source(const Ps2Gs* gs) {
+    /* PRMODECONT.AC = 1: attributes from PRIM, else from PRMODE; the
+     * primitive type always comes from PRIM. */
+    uint64_t a = (gs->reg[PS2_GS_PRMODECONT] & 1) ? gs->reg[PS2_GS_PRIM] : gs->reg[PS2_GS_PRMODE];
+    return (gs->reg[PS2_GS_PRIM] & 7) | (a & 0x7f8);
+}
+
+static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
+    ++gs->prims;
+    if (!gs->prim) return;
+    Ps2GsPrim p;
+    memset(&p, 0, sizeof p);
+    uint64_t pr = prim_source(gs);
+    p.type = type;
+    p.attr = (uint32_t)(pr & 0x7f8);
+    p.nverts = n;
+    for (uint32_t i = 0; i < n; ++i) p.v[i] = v[i];
+    unsigned c2 = (pr >> 9) & 1; /* CTXT */
+    p.frame = gs->reg[PS2_GS_FRAME_1 + c2];
+    p.zbuf = gs->reg[PS2_GS_ZBUF_1 + c2];
+    p.test = gs->reg[PS2_GS_TEST_1 + c2];
+    p.alpha = gs->reg[PS2_GS_ALPHA_1 + c2];
+    p.tex0 = gs->reg[PS2_GS_TEX0_1 + c2];
+    p.tex1 = gs->reg[PS2_GS_TEX1_1 + c2];
+    p.clamp = gs->reg[PS2_GS_CLAMP_1 + c2];
+    p.scissor = gs->reg[PS2_GS_SCISSOR_1 + c2];
+    p.xyoffset = gs->reg[PS2_GS_XYOFFSET_1 + c2];
+    p.fba = gs->reg[PS2_GS_FBA_1 + c2];
+    p.texa = gs->reg[PS2_GS_TEXA];
+    p.fogcol = gs->reg[PS2_GS_FOGCOL];
+    p.dthe = gs->reg[PS2_GS_DTHE];
+    p.colclamp = gs->reg[PS2_GS_COLCLAMP];
+    p.pabe = gs->reg[PS2_GS_PABE];
+    p.texclut = gs->reg[PS2_GS_TEXCLUT];
+    p.dimx = gs->reg[PS2_GS_DIMX];
+    gs->prim(gs->user, &p);
+}
+
+/* Adds a vertex; kick != 0 for XYZ2/XYZF2 (drawing), 0 for XYZ3/XYZF3. */
+static void vertex(Ps2Gs* gs, uint32_t x, uint32_t y, uint32_t z, int kick) {
+    Ps2GsVertex v = gs->cur;
+    v.x = x;
+    v.y = y;
+    v.z = z;
+    Ps2GsVertex* q = gs->queue;
+    uint32_t type = (uint32_t)(gs->reg[PS2_GS_PRIM] & 7);
+    if (type == 7) { ++gs->unsupported[PS2_GSU_PRIM7]; return; }
+    q[gs->queued++] = v;
+    switch (type) {
+    case 0: /* point */
+        if (kick) emit(gs, 0, q, 1);
+        gs->queued = 0;
+        break;
+    case 1: /* line */
+    case 6: /* sprite */
+        if (gs->queued == 2) {
+            if (kick) emit(gs, type, q, 2);
+            gs->queued = 0;
+        }
+        break;
+    case 2: /* line strip */
+        if (gs->queued == 2) {
+            if (kick) emit(gs, 1, q, 2);
+            q[0] = q[1];
+            gs->queued = 1;
+        }
+        break;
+    case 3: /* triangle */
+        if (gs->queued == 3) {
+            if (kick) emit(gs, 3, q, 3);
+            gs->queued = 0;
+        }
+        break;
+    case 4: /* triangle strip: each new vertex with the previous two */
+        if (gs->queued == 3) {
+            if (kick) emit(gs, 3, q, 3);
+            q[0] = q[1];
+            q[1] = q[2];
+            gs->queued = 2;
+        }
+        break;
+    case 5: /* triangle fan: first vertex kept */
+        if (gs->queued == 3) {
+            if (kick) emit(gs, 3, q, 3);
+            q[1] = q[2];
+            gs->queued = 2;
+        }
+        break;
+    }
+}
+
+/* ---- general registers -------------------------------------------------- */
+static int reg_defined(uint32_t a) {
+    if (a <= 0x0d) return a != 0x0b;
+    if (a >= 0x14 && a <= 0x1c) return 1;
+    switch (a) {
+    case 0x22: case 0x34: case 0x35: case 0x36: case 0x37: case 0x3b: case 0x3d: case 0x3f:
+        return 1;
+    default:
+        return (a >= 0x40 && a <= 0x54) || (a >= 0x60 && a <= 0x62);
+    }
+}
+
+void ps2_gs_write(Ps2Gs* gs, uint32_t addr, uint64_t v) {
+    if (addr >= PS2_GS_REG_COUNT || !reg_defined(addr)) { ++gs->unsupported[PS2_GSU_REG]; return; }
+    ++gs->reg_writes;
+    gs->reg[addr] = v;
+    switch (addr) {
+    case PS2_GS_PRIM:
+        gs->queued = 0; /* a PRIM write starts a new vertex sequence */
+        break;
+    case PS2_GS_RGBAQ:
+        gs->cur.rgbaq_lo = (uint32_t)v;
+        gs->cur.q = (uint32_t)(v >> 32);
+        break;
+    case PS2_GS_ST:
+        gs->cur.s = (uint32_t)v;
+        gs->cur.t = (uint32_t)(v >> 32);
+        break;
+    case PS2_GS_UV:
+        gs->cur.uv = (uint32_t)v & 0x3fff3fffu;
+        break;
+    case PS2_GS_FOG:
+        gs->cur.f = bits(v, 56, 8);
+        break;
+    case PS2_GS_XYZF2:
+    case PS2_GS_XYZF3:
+        gs->cur.f = bits(v, 56, 8);
+        vertex(gs, bits(v, 0, 16), bits(v, 16, 16), bits(v, 32, 24), addr == PS2_GS_XYZF2);
+        break;
+    case PS2_GS_XYZ2:
+    case PS2_GS_XYZ3:
+        vertex(gs, bits(v, 0, 16), bits(v, 16, 16), (uint32_t)(v >> 32), addr == PS2_GS_XYZ2);
+        break;
+    case PS2_GS_TEX0_1:
+    case PS2_GS_TEX0_2:
+        clut_load(gs, v);
+        break;
+    case PS2_GS_TEX2_1:
+    case PS2_GS_TEX2_2: {
+        /* TEX2 changes the PSM and CLUT fields of TEX0 of its context */
+        const uint64_t m = (UINT64_C(0x3f) << 20) | ~((UINT64_C(1) << 37) - 1);
+        uint32_t t0 = addr == PS2_GS_TEX2_1 ? PS2_GS_TEX0_1 : PS2_GS_TEX0_2;
+        gs->reg[t0] = (gs->reg[t0] & ~m) | (v & m);
+        clut_load(gs, gs->reg[t0]);
+        break;
+    }
+    case PS2_GS_TRXDIR:
+        trx_start(gs, bits(v, 0, 2));
+        break;
+    case PS2_GS_HWREG: {
+        uint8_t d[8];
+        for (int i = 0; i < 8; ++i) d[i] = (uint8_t)(v >> (8 * i));
+        trx_host_data(gs, d, 8);
+        break;
+    }
+    case PS2_GS_SIGNAL: {
+        uint64_t* id = &gs->priv[PS2_GSP_SIGLBLID >> 4];
+        uint32_t mask = (uint32_t)(v >> 32);
+        *id = (*id & ~(uint64_t)mask) | ((uint64_t)(uint32_t)v & mask);
+        gs->csr_events |= 1u;
+        break;
+    }
+    case PS2_GS_FINISH:
+        gs->csr_events |= 2u;
+        break;
+    case PS2_GS_LABEL: {
+        uint64_t* id = &gs->priv[PS2_GSP_SIGLBLID >> 4];
+        uint64_t mask = (v >> 32) << 32;
+        *id = (*id & ~mask) | ((v << 32) & mask);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+/* ---- GIF stream ---------------------------------------------------------- */
+static uint64_t rd64(const uint8_t* p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= (uint64_t)p[i] << (8 * i);
+    return v;
+}
+
+/* PACKED register descriptor -> register write (GS User's Manual, PACKED). */
+static void packed(Ps2Gs* gs, uint32_t desc, uint64_t lo, uint64_t hi) {
+    switch (desc) {
+    case 0x0: ps2_gs_write(gs, PS2_GS_PRIM, lo & 0x7ff); break;
+    case 0x1: /* RGBAQ: Q comes from the last PACKED ST */
+        ps2_gs_write(gs, PS2_GS_RGBAQ, (uint64_t)(bits(lo, 0, 8) | bits(lo, 32, 8) << 8 | bits(hi, 0, 8) << 16 |
+                                                  bits(hi, 32, 8) << 24) | (uint64_t)gs->packed_q << 32);
+        break;
+    case 0x2:
+        gs->packed_q = (uint32_t)hi;
+        ps2_gs_write(gs, PS2_GS_ST, lo);
+        break;
+    case 0x3: ps2_gs_write(gs, PS2_GS_UV, (uint64_t)(bits(lo, 0, 14) | bits(lo, 32, 14) << 16)); break;
+    case 0x4:
+    case 0xc: { /* XYZF2 / XYZF3; ADC (bit 111) selects the no-kick form */
+        uint32_t a = (desc == 0xc || bits(hi, 47, 1)) ? PS2_GS_XYZF3 : PS2_GS_XYZF2;
+        ps2_gs_write(gs, a, (uint64_t)bits(lo, 0, 16) | (uint64_t)bits(lo, 32, 16) << 16 |
+                                (uint64_t)bits(hi, 4, 24) << 32 | (uint64_t)bits(hi, 36, 8) << 56);
+        break;
+    }
+    case 0x5:
+    case 0xd: {
+        uint32_t a = (desc == 0xd || bits(hi, 47, 1)) ? PS2_GS_XYZ3 : PS2_GS_XYZ2;
+        ps2_gs_write(gs, a, (uint64_t)bits(lo, 0, 16) | (uint64_t)bits(lo, 32, 16) << 16 | (uint64_t)(uint32_t)hi << 32);
+        break;
+    }
+    case 0x6: case 0x7: case 0x8: case 0x9:
+        ps2_gs_write(gs, desc, lo);
+        break;
+    case 0xa: ps2_gs_write(gs, PS2_GS_FOG, (uint64_t)bits(hi, 36, 8) << 56); break;
+    case 0xe: ps2_gs_write(gs, (uint32_t)(hi & 0xff), lo); break; /* A+D */
+    case 0xf: break;                                             /* NOP */
+    default: ++gs->unsupported[PS2_GSU_REG]; break;              /* 0xb reserved */
+    }
+}
+
+int ps2_gs_gif_idle(const Ps2Gs* gs) { return !gs->tag_active; }
+
+size_t ps2_gs_gif(Ps2Gs* gs, const uint8_t* qw, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        const uint8_t* q = qw + 16 * i;
+        uint64_t lo = rd64(q), hi = rd64(q + 8);
+        ++i;
+        if (!gs->tag_active) {
+            uint32_t nloop = bits(lo, 0, 15);
+            gs->tag_eop = (int)bits(lo, 15, 1);
+            gs->tag_flg = bits(lo, 58, 2);
+            gs->tag_nreg = bits(lo, 60, 4) ? bits(lo, 60, 4) : 16u;
+            gs->tag_regs = hi;
+            gs->reg_index = 0;
+            /* PRE: the PRIM field is written to PRIM (PACKED mode, to confirm) */
+            if (gs->tag_flg == 0 && bits(lo, 46, 1)) ps2_gs_write(gs, PS2_GS_PRIM, bits(lo, 47, 11));
+            if (gs->tag_flg == 3) gs->tag_flg = 2; /* "disabled" behaves as IMAGE */
+            gs->loops_left = nloop;
+            gs->regs_left = nloop * gs->tag_nreg;
+            gs->tag_active = nloop != 0;
+            if (!gs->tag_active && gs->tag_eop) { ++gs->packets; return i; }
+            continue;
+        }
+        if (gs->tag_flg == 0) { /* PACKED: one register per quadword */
+            packed(gs, (uint32_t)(gs->tag_regs >> (4 * gs->reg_index)) & 15u, lo, hi);
+            if (++gs->reg_index == gs->tag_nreg) {
+                gs->reg_index = 0;
+                --gs->loops_left;
+            }
+            if (gs->loops_left == 0) gs->tag_active = 0;
+        } else if (gs->tag_flg == 1) { /* REGLIST: two 64-bit registers per quadword */
+            uint64_t half[2] = {lo, hi};
+            for (int h = 0; h < 2 && gs->regs_left; ++h) {
+                uint32_t desc = (uint32_t)(gs->tag_regs >> (4 * gs->reg_index)) & 15u;
+                if (desc <= 0xd && desc != 0xb) ps2_gs_write(gs, desc, half[h]);
+                else if (desc != 0xf) ++gs->unsupported[PS2_GSU_REG]; /* A+D / reserved: no output */
+                gs->reg_index = (gs->reg_index + 1) % gs->tag_nreg;
+                --gs->regs_left;
+            }
+            if (gs->regs_left == 0) gs->tag_active = 0; /* odd count: the last half is padding */
+        } else { /* IMAGE */
+            ++gs->image_qwords;
+            trx_host_data(gs, q, 16);
+            if (--gs->loops_left == 0) gs->tag_active = 0;
+        }
+        if (!gs->tag_active && gs->tag_eop) { ++gs->packets; return i; }
+    }
+    return i;
+}
+
+size_t ps2_gif_scan(Ps2GifScan* s, const uint8_t* qw, size_t n) {
+    size_t i = 0;
+    while (i < n) {
+        uint64_t lo = rd64(qw + 16 * i), hi = rd64(qw + 16 * i + 8);
+        ++i;
+        if (!s->active) {
+            uint32_t nloop = bits(lo, 0, 15);
+            s->eop = (int)bits(lo, 15, 1);
+            s->flg = bits(lo, 58, 2);
+            s->nreg = bits(lo, 60, 4) ? bits(lo, 60, 4) : 16u;
+            s->reg_index = 0;
+            s->regs = hi;
+            if (s->flg == 3) s->flg = 2;
+            s->loops_left = nloop;
+            s->regs_left = nloop * s->nreg;
+            s->active = nloop != 0;
+            if (!s->active && s->eop) return i;
+            continue;
+        }
+        if (s->flg == 0) {
+            if (((s->regs >> (4 * s->reg_index)) & 15u) == 0xe) { /* A+D (ps2_gs_write) */
+                uint32_t a = (uint32_t)(hi & 0xff);
+                if (a == PS2_GS_SIGNAL) s->events |= 1u;
+                else if (a == PS2_GS_FINISH) s->events |= 2u;
+            }
+            if (++s->reg_index == s->nreg) {
+                s->reg_index = 0;
+                --s->loops_left;
+            }
+            if (s->loops_left == 0) s->active = 0;
+        } else if (s->flg == 1) {
+            s->regs_left = s->regs_left >= 2 ? s->regs_left - 2 : 0;
+            if (s->regs_left == 0) s->active = 0;
+        } else {
+            if (--s->loops_left == 0) s->active = 0;
+        }
+        if (!s->active && s->eop) return i;
+    }
+    return i;
+}
+
+/* ---- privileged registers ------------------------------------------------ */
+int ps2_gs_priv_valid(uint32_t off) {
+    if (off & 15) return 0;
+    if (off <= PS2_GSP_BGCOLOR) return 1;
+    return off == PS2_GSP_CSR || off == PS2_GSP_IMR || off == PS2_GSP_BUSDIR || off == PS2_GSP_SIGLBLID;
+}
+
+void ps2_gs_csr_stream(Ps2Gs* gs, uint64_t v) {
+    gs->csr_events &= ~((uint32_t)v & 0x1fu); /* writing 1 clears an event */
+    if (v & 0x200u) {                          /* RESET: GIF stream and transfer state (to confirm) */
+        gs->tag_active = 0;
+        gs->trx_active = 0;
+        gs->trx_read = 0;
+        gs->trx_nbits = 0;
+        gs->trx_bits = 0;
+        gs->queued = 0;
+    }
+}
+
+void ps2_gs_priv_write(Ps2Gs* gs, uint32_t off, uint64_t v) {
+    if (!ps2_gs_priv_valid(off)) return;
+    if (off == PS2_GSP_CSR) {
+        gs->csr_sys &= ~((uint32_t)v & 0x1fu);
+        ps2_gs_csr_stream(gs, v);
+        return;
+    }
+    gs->priv[off >> 4] = v;
+}
+
+uint64_t ps2_gs_csr_value(uint32_t events, uint32_t sys, uint32_t field) {
+    return events | sys | (field & 1u) << 13 | 0x4000u; /* FIFO empty; REV/ID 0 (to confirm) */
+}
+
+uint64_t ps2_gs_priv_read(const Ps2Gs* gs, uint32_t off) {
+    if (!ps2_gs_priv_valid(off)) return 0;
+    if (off == PS2_GSP_CSR) return ps2_gs_csr_value(gs->csr_events, gs->csr_sys, gs->csr_field);
+    return gs->priv[off >> 4];
+}
+
+/* ---- PCRTC read-out -------------------------------------------------------- */
+int ps2_gs_display(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height) {
+    if (gs->flush) gs->flush(gs->user);
+    uint64_t pmode = gs->priv[PS2_GSP_PMODE >> 4];
+    int en1 = (int)(pmode & 1), en2 = (int)((pmode >> 1) & 1);
+    *width = *height = 0;
+    if (!en1 && !en2) return 0;
+    if (en1 && en2) ++gs->unsupported[PS2_GSU_MERGE];
+    uint64_t fb = gs->priv[(en1 ? PS2_GSP_DISPFB1 : PS2_GSP_DISPFB2) >> 4];
+    uint64_t dp = gs->priv[(en1 ? PS2_GSP_DISPLAY1 : PS2_GSP_DISPLAY2) >> 4];
+    uint32_t psm = bits(fb, 15, 5);
+    int is16 = psm == PS2_PSMCT16 || psm == PS2_PSMCT16S;
+    if (psm != PS2_PSMCT32 && psm != PS2_PSMCT24 && !is16) { ++gs->unsupported[PS2_GSU_PSM]; return 0; }
+    uint32_t w = (bits(dp, 32, 12) + 1) / (bits(dp, 23, 4) + 1), h = (bits(dp, 44, 11) + 1) / (bits(dp, 27, 2) + 1);
+    *width = w;
+    *height = h;
+    if (!rgba) return 1;
+    if ((size_t)w * h > max_pixels) return 0;
+    uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
+    /* Interlaced with FFMD = 1 (SMODE2 = 3): DH counts the lines of both
+     * fields, but each field reads the same framebuffer lines, so the buffer
+     * holds half of them and each line is shown twice (once per field). The
+     * game's own setup shows it (SLPS-25174: DH 447, drawing scissor 0-223,
+     * second buffer 0x46 pages = 640 x 224 x 4 bytes further). With FFMD = 0
+     * the fields read alternate lines of a full-height buffer: read as is. */
+    uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
+    int halve = (smode2 & 3u) == 3u;
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            uint32_t p = ps2_gs_read_pixel(gs->vram, psm, bp, bw, dbx + x, dby + (halve ? y / 2 : y));
+            /* 16-bit: 5 bits per channel shifted left by 3 (low bits zero, to confirm) */
+            if (is16) p = (p & 0x1fu) << 3 | (p >> 5 & 0x1fu) << 11 | (p >> 10 & 0x1fu) << 19;
+            uint8_t* o = rgba + 4 * ((size_t)y * w + x);
+            o[0] = (uint8_t)p;
+            o[1] = (uint8_t)(p >> 8);
+            o[2] = (uint8_t)(p >> 16);
+            o[3] = 255;
+        }
+    return 1;
+}

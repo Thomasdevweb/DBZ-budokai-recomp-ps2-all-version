@@ -1,0 +1,824 @@
+/* Runs a recompiled EE program natively.
+ *
+ * Usage: runner <image.bin> <entry-hex> [display.ppm]
+ * The module (ps2_module_functions) is linked in. The image file holds the
+ * executable's loadable segments (ps2-recomp --image-out). Kernel services
+ * are the native HLE of ps2_kernel.c (threads on native stacks, interrupts,
+ * VSync on the guest clock: DEC-018); debug-port text goes to stdout. DMA,
+ * GIF and GS registers are the native data path of ps2_hw.c / ps2_gs.c; at
+ * exit the displayed picture is written to display.ppm if given, and the GS
+ * statistics go to stderr. Built with -DPS2_RUNNER_VK, primitives are drawn
+ * by the Vulkan renderer (lavapipe, or the GPU if PS2_VK_HARDWARE=1). Built
+ * with -DPS2_RUNNER_WINDOW, the picture is shown live in a window at every
+ * guest VBLANK, paced to the console's display rate (DEC-028; PS2_RUNNER_PACE=0
+ * turns pacing off); closing the window (Escape or the close button) stops
+ * the run (exit status 5). At the end the final picture stays until the
+ * window is closed (PS2_RUNNER_HOLD=0: not kept). The IOP side of SIF is native
+ * (ps2_iop.c, DEC-019); built with -DPS2_RUNNER_DISC, its services read
+ * the disc image named by the PS2_RUNNER_ISO environment variable. Built
+ * with -DPS2_RUNNER_INPUT (SDL3), the host keyboard and first gamepad feed
+ * the DualShock 2 of port 0 and its motors drive the gamepad's rumble
+ * (DEC-027, default mapping of ps2_input.c). The sound the native drivers
+ * produce (DEC-041) is written to the WAV file named by PS2_RUNNER_WAV, and
+ * built with -DPS2_RUNNER_AUDIO (SDL3) played on the default device
+ * (PS2_RUNNER_AUDIO=0: not played).
+ * PS2_RUNNER_THREADS=1: VIF1/VU1 and the GS run on host worker threads
+ * (ps2_pipe.h; the window then shows each picture one VBLANK later).
+ * PS2_RUNNER_FRAME_SUMS=file: one line per VBLANK with a checksum of the
+ * displayed picture (comparison of the two modes, frame by frame).
+ * Exit status: the program's Exit() status, or 100 + fault kind. */
+#include "runtime/ps2_hw.h"
+#include "runtime/ps2_pipe.h"
+#include "platform/ps2_thread.h"
+#include "runtime/ps2_iop.h"
+#include "runtime/ps2_iop_cri.h"
+#include "runtime/ps2_iop_am.h"
+#include "runtime/ps2_iop_sdr.h"
+#include "runtime/ps2_iop_mc.h"
+#include "runtime/ps2_iop_pad.h"
+#ifdef PS2_RUNNER_DISC
+#include "iso/ps2_disc.h"
+#include "platform/ps2_mcard_store.h" /* memory card images (DEC-035) */
+#endif
+#include "runtime/ps2_kernel.h"
+#ifdef PS2_RUNNER_VK
+#include "graphics/ps2_vk.h" /* primitives drawn by the Vulkan renderer (phase 5.2) */
+#endif
+#ifdef PS2_RUNNER_WINDOW
+#include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
+#endif
+#ifdef PS2_RUNNER_INPUT
+#include "platform/ps2_host_input.h" /* host keyboard and gamepad -> DualShock 2 (DEC-027) */
+#endif
+#ifdef PS2_RUNNER_AUDIO
+#include "platform/ps2_audio.h" /* host sound output (DEC-041) */
+#endif
+#ifdef PS2_RUNNER_VU1
+/* VU1 microprograms recompiled by ps2-vurecomp from the same executable */
+extern const Ps2VuImage ps2_vu1_images[];
+extern const size_t ps2_vu1_image_count;
+#endif
+
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+extern const Ps2FuncEntry ps2_module_functions[];
+extern const size_t ps2_module_function_count;
+
+static jmp_buf jb;
+static int fault_kind;
+static uint32_t fault_pc, fault_addr;
+static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) {
+    (void)c;
+    fault_kind = kind;
+    fault_pc = pc;
+    fault_addr = addr;
+    longjmp(jb, 1);
+}
+/* sound output (DEC-041): WAV file (16-bit stereo 48 kHz) and / or SDL3 */
+typedef struct RunnerAudio {
+    FILE* wav;
+    uint64_t frames;
+#ifdef PS2_RUNNER_AUDIO
+    Ps2Audio* host;
+#endif
+} RunnerAudio;
+static void wav_header(FILE* f, uint64_t frames) {
+    uint32_t data = (uint32_t)(frames * 4u);
+    uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0,
+                     0x80, 0xbb, 0, 0, 0x00, 0xee, 0x02, 0, 4, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0}; /* PCM, 2 ch, 48000 Hz, 192000 B/s */
+    uint32_t riff = data + 36u;
+    for (int i = 0; i < 4; ++i) { h[4 + i] = (uint8_t)(riff >> (8 * i)); h[40 + i] = (uint8_t)(data >> (8 * i)); }
+    fwrite(h, 1, sizeof h, f);
+}
+static void runner_audio_out(void* user, const int16_t* lr, uint32_t n) {
+    RunnerAudio* r = (RunnerAudio*)user;
+    r->frames += n;
+    if (r->wav)
+        for (uint32_t i = 0; i < 2u * n; ++i) { uint8_t b[2] = {(uint8_t)lr[i], (uint8_t)((uint16_t)lr[i] >> 8)}; fwrite(b, 1, 2, r->wav); }
+#ifdef PS2_RUNNER_AUDIO
+    if (r->host) ps2_audio_push(r->host, lr, n);
+#endif
+}
+#ifdef PS2_RUNNER_INPUT
+typedef struct RunnerInput {
+    Ps2HostInput* host; /* NULL: no SDL gamepad subsystem (keyboard state still read) */
+    Ps2InputMap map;
+    uint64_t samples;
+} RunnerInput;
+/* pad driver VBLANK: motors of the previous poll to the rumble, then a new sample */
+static void runner_pad_input(void* user, int port, struct Ps2Ds2* d) {
+    RunnerInput* r = (RunnerInput*)user;
+    if (port != 0 || !r->host) return;
+    uint16_t low, high;
+    ps2_input_rumble(d, &low, &high);
+    ps2_host_input_rumble(r->host, low, high);
+    Ps2HostState h;
+    ps2_host_input_sample(r->host, &h);
+    ps2_input_apply(&r->map, &h, &d->in);
+    ++r->samples;
+}
+#endif
+/* Picture of each VBLANK: read out where the GS is (EE thread, or the GS
+ * worker at the pipe's mark), checksummed and/or handed to the window. */
+typedef struct RunnerFrames {
+    Ps2Gs* gs;
+    Ps2Hw* hw;
+    Ps2Kernel* k;
+    FILE* sums;
+    int want;                 /* pictures needed (window or sums) */
+    uint8_t* buf;             /* GS side */
+    size_t cap;
+    uint32_t w, h;
+    /* threaded: last captured picture and its VBLANK */
+    Ps2Mutex m;
+    Ps2Cond done;
+    uint8_t* shown;
+    size_t shown_cap;
+    uint32_t sw, sh;
+    uint64_t captured;        /* marks done */
+#ifdef PS2_RUNNER_WINDOW
+    Ps2Live* live;
+    int closed;
+#endif
+} RunnerFrames;
+static RunnerFrames frames;
+
+static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h) {
+#ifdef PS2_RUNNER_WINDOW
+    return ps2_live_capture(gs, rgba, cap, w, h);
+#else
+    uint32_t pw = 0, ph = 0;
+    *w = *h = 0;
+    if (!ps2_gs_display(gs, NULL, 0, &pw, &ph) || !pw || !ph) return 0;
+    size_t px = (size_t)pw * ph;
+    if (px > *cap) {
+        uint8_t* p = realloc(*rgba, px * 4);
+        if (p) { *rgba = p; *cap = px; }
+    }
+    if (px <= *cap && ps2_gs_display(gs, *rgba, *cap, &pw, &ph)) { *w = pw; *h = ph; return 1; }
+    return 0;
+#endif
+}
+
+static void frame_sum(RunnerFrames* f, uint64_t n) {
+    if (!f->sums) return;
+    uint64_t x = UINT64_C(14695981039346656037); /* FNV-1a */
+    for (size_t i = 0; i < (size_t)f->w * f->h * 4; ++i) x = (x ^ f->buf[i]) * UINT64_C(1099511628211);
+    fprintf(f->sums, "%llu %ux%u %016llx\n", (unsigned long long)n, f->w, f->h, (unsigned long long)(f->w ? x : 0));
+}
+
+/* GS worker, at the mark of VBLANK n */
+static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
+    RunnerFrames* f = (RunnerFrames*)user;
+    capture(gs, &f->buf, &f->cap, &f->w, &f->h);
+    frame_sum(f, n);
+    ps2_mutex_lock(&f->m);
+#ifdef PS2_RUNNER_WINDOW
+    if (f->live) {
+        size_t px = (size_t)f->w * f->h;
+        if (px > f->shown_cap) {
+            uint8_t* p = realloc(f->shown, px * 4);
+            if (p) { f->shown = p; f->shown_cap = px; }
+        }
+        if (px <= f->shown_cap) { if (px) memcpy(f->shown, f->buf, px * 4); f->sw = f->w; f->sh = f->h; }
+        else f->sw = f->sh = 0;
+    }
+#endif
+    f->captured = n;
+    ps2_cond_broadcast(&f->done);
+    ps2_mutex_unlock(&f->m);
+}
+
+static void runner_vblank(Ps2Ctx* c, void* user) {
+    RunnerFrames* f = (RunnerFrames*)user;
+    uint64_t n = f->k->vblank_count;
+    if (f->hw->pipe) {
+        ps2_pipe_mark(f->hw->pipe, n);
+        /* at most one VBLANK of work ahead of the GS: wait for the previous
+         * picture (also what the window shows now) */
+        ps2_mutex_lock(&f->m);
+        while (f->captured + 1 < n) ps2_cond_wait(&f->done, &f->m);
+#ifdef PS2_RUNNER_WINDOW
+        if (f->live && !ps2_live_present(f->live, f->shown, f->sw, f->sh, f->k->pal)) {
+            ps2_mutex_unlock(&f->m);
+            f->closed = 1;
+            ps2_fault(c, PS2_FAULT_STOP, 0, 0);
+        }
+#endif
+        ps2_mutex_unlock(&f->m);
+        return;
+    }
+    capture(f->gs, &f->buf, &f->cap, &f->w, &f->h);
+    frame_sum(f, n);
+#ifdef PS2_RUNNER_WINDOW
+    if (f->live && !ps2_live_present(f->live, f->buf, f->w, f->h, f->k->pal)) { f->closed = 1; ps2_fault(c, PS2_FAULT_STOP, 0, 0); }
+#else
+    (void)c;
+#endif
+}
+#ifdef PS2_RUNNER_WINDOW
+static int env_off(const char* name) { const char* v = getenv(name); return v && v[0] == '0'; }
+#endif
+#ifdef PS2_RUNNER_DISC
+static int disc_find(void* u, const char* path, uint32_t* lsn, uint32_t* size) { return ps2_disc_find((Ps2Disc*)u, path, lsn, size); }
+static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) { return ps2_disc_read((Ps2Disc*)u, lsn, n, out); }
+#endif
+/* PS2_RUNNER_VBLANKS=N: clean stop (PS2_FAULT_STOP) at the start of VBLANK N,
+ * for programs that do not end (a game): a fixed, reproducible point.
+ * Chains to the live window's hook when there is one. */
+/* PS2_RUNNER_PRESS=button@vblank[+n],...: scripted presses on pad port 0, held
+ * n VBLANKs (default 6, about 0.1 s) from that kernel VBLANK on, ORed with the
+ * host input if any. Buttons: select start up right down left l1 r1 l2 r2
+ * triangle circle cross square. Only the digital bits are set (pressures
+ * stay as they are ⚠). Lets a run that needs the player be repeated exactly. */
+typedef struct RunnerPress { uint16_t button; uint64_t from, until; } RunnerPress;
+static RunnerPress presses[32];
+static int npresses;
+static uint64_t presses_applied;
+static const Ps2Kernel* press_k;
+static void (*press_inner)(void* user, int port, struct Ps2Ds2* d);
+static void* press_inner_user;
+static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
+    (void)user;
+    if (press_inner) press_inner(press_inner_user, port, d);
+    if (port != 0) return;
+    uint64_t v = press_k->vblank_count;
+    for (int i = 0; i < npresses; ++i)
+        if (v >= presses[i].from && v < presses[i].until) { d->in.buttons |= presses[i].button; ++presses_applied; }
+}
+static int parse_presses(const char* spec) {
+    static const struct { const char* name; uint16_t bit; } names[] = {
+        {"select", PS2_DS2_SELECT}, {"start", PS2_DS2_START}, {"up", PS2_DS2_UP}, {"right", PS2_DS2_RIGHT},
+        {"down", PS2_DS2_DOWN}, {"left", PS2_DS2_LEFT}, {"l2", PS2_DS2_L2}, {"r2", PS2_DS2_R2}, {"l1", PS2_DS2_L1},
+        {"r1", PS2_DS2_R1}, {"triangle", PS2_DS2_TRIANGLE}, {"circle", PS2_DS2_CIRCLE}, {"cross", PS2_DS2_CROSS},
+        {"square", PS2_DS2_SQUARE}};
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", spec);
+    for (char* tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
+        char* at = strchr(tok, '@');
+        if (!at || npresses == (int)(sizeof presses / sizeof presses[0])) return 0;
+        *at = 0;
+        uint16_t bit = 0;
+        for (size_t j = 0; j < sizeof names / sizeof names[0]; ++j)
+            if (!strcmp(tok, names[j].name)) bit = names[j].bit;
+        if (!bit) return 0;
+        char* end;
+        uint64_t from = strtoull(at + 1, &end, 10), n = 6;
+        if (*end == '+') n = strtoull(end + 1, &end, 10);
+        if (*end || !n) return 0;
+        presses[npresses++] = (RunnerPress){bit, from, from + n};
+    }
+    return npresses > 0;
+}
+static uint64_t vblank_limit;
+static int vblank_limit_hit;
+static void (*inner_vblank)(Ps2Ctx* c, void* user);
+static void* inner_vblank_user;
+static void limit_vblank(Ps2Ctx* c, void* user) {
+    const Ps2Kernel* kk = (const Ps2Kernel*)user;
+    if (inner_vblank) inner_vblank(c, inner_vblank_user);
+    if (kk->vblank_count >= vblank_limit) { vblank_limit_hit = 1; ps2_fault(c, PS2_FAULT_STOP, 0, 0); }
+}
+static void tty(void* user, const char* s, size_t n) { (void)user; fwrite(s, 1, n, stdout); }
+
+static int write_display(Ps2Gs* gs, const char* path) {
+    uint32_t w, h;
+    if (!ps2_gs_display(gs, NULL, 0, &w, &h) || w == 0 || h == 0) return 0;
+    uint8_t* rgba = malloc((size_t)w * h * 4);
+    FILE* f = rgba ? fopen(path, "wb") : NULL;
+    int ok = f && ps2_gs_display(gs, rgba, (size_t)w * h, &w, &h);
+    if (ok) {
+        fprintf(f, "P6\n%u %u\n255\n", w, h);
+        for (size_t i = 0; i < (size_t)w * h; ++i) ok &= fwrite(rgba + 4 * i, 1, 3, f) == 3;
+    }
+    if (f && fclose(f)) ok = 0;
+    free(rgba);
+    return ok;
+}
+
+static int load_image(uint8_t* ram, const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return 0;
+    uint8_t h[12];
+    int ok = fread(h, 1, 12, f) == 12 && memcmp(h, "PS2IMG01", 8) == 0;
+    uint32_t count = ok ? (uint32_t)h[8] | (uint32_t)h[9] << 8 | (uint32_t)h[10] << 16 | (uint32_t)h[11] << 24 : 0;
+    for (uint32_t s = 0; ok && s < count; ++s) {
+        uint8_t r[12];
+        uint32_t v[3];
+        if (fread(r, 1, 12, f) != 12) { ok = 0; break; }
+        for (int k = 0; k < 3; ++k) v[k] = (uint32_t)r[4 * k] | (uint32_t)r[4 * k + 1] << 8 | (uint32_t)r[4 * k + 2] << 16 | (uint32_t)r[4 * k + 3] << 24;
+        uint32_t vaddr = v[0] & 0x1fffffffu, mem = v[1], file = v[2];
+        if (file > mem || vaddr >= PS2_RAM_SIZE || mem > PS2_RAM_SIZE - vaddr || fread(ram + vaddr, 1, file, f) != file) ok = 0;
+    }
+    fclose(f);
+    return ok && count > 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc != 3 && argc != 4) { fprintf(stderr, "usage: runner <image.bin> <entry-hex> [display.ppm]\n"); return 2; }
+    static Ps2Ctx c;
+    static Ps2Kernel k;
+    static uint8_t spr[PS2_SPR_SIZE];
+    c.ram = calloc(PS2_RAM_SIZE, 1);
+    if (!c.ram || !load_image(c.ram, argv[1])) { fprintf(stderr, "runner: bad image\n"); return 2; }
+    c.spr = spr;
+    c.funcs = ps2_module_functions;
+    c.func_count = ps2_module_function_count;
+    c.fault = on_fault;
+    c.budget = INT64_C(1) << 40;
+    k.tty = tty;
+    ps2_kernel_install(&c, &k);
+    static Ps2Gs gs;
+    static Ps2Hw hw;
+    uint32_t* vram = calloc(PS2_GS_VRAM_WORDS, 4);
+    if (!vram) return 2;
+    ps2_gs_init(&gs, vram);
+    ps2_hw_install(&c, &hw, &gs);
+    static Ps2Iop iop;
+#ifdef PS2_RUNNER_DISC
+    Ps2Disc* disc = NULL;
+    {
+        const char* iso = getenv("PS2_RUNNER_ISO");
+        char derr[256];
+        if (!iso || !(disc = ps2_disc_open(iso, derr, sizeof derr))) {
+            fprintf(stderr, "runner: disc: %s\n", iso ? derr : "PS2_RUNNER_ISO not set");
+            return 2;
+        }
+        iop.disc = (Ps2IopDisc){disc, disc_find, disc_read};
+    }
+    /* memory card in port 0 (port 1 empty): PS2_RUNNER_MC_DIR, else the user's
+     * data directory; a missing card0.ps2 is created formatted */
+    static Ps2McCard card0;
+    char mc_dir[1024], mc_path[1100] = "";
+    {
+        const char* d = getenv("PS2_RUNNER_MC_DIR");
+        if (d && d[0]) snprintf(mc_dir, sizeof mc_dir, "%s", d);
+        else if (!ps2_mcard_default_dir(mc_dir, sizeof mc_dir)) mc_dir[0] = 0;
+        Ps2McTime now;
+        ps2_mcard_now(&now);
+        int r = mc_dir[0] ? ps2_mcard_load_or_create(&card0, mc_dir, 0, &now) : PS2_MCS_ERR_PATH;
+        if (r >= 0) { iop.mcard[0] = &card0; ps2_mcard_path(mc_dir, 0, mc_path, sizeof mc_path); }
+        fprintf(stderr, "runner: memory card 0: %s (%s)\n", r == PS2_MCS_CREATED ? "created formatted" : r == PS2_MCS_OK ? "loaded" : "none", r < 0 ? "error" : "card0.ps2");
+    }
+#endif
+    if (!ps2_iop_install(&c, &k, &hw, &iop)) { fprintf(stderr, "runner: IOP install failed\n"); return 2; }
+    static RunnerAudio raud;
+    {
+        const char* wav = getenv("PS2_RUNNER_WAV");
+        if (wav && *wav) {
+            raud.wav = fopen(wav, "wb");
+            if (raud.wav) wav_header(raud.wav, 0);
+            else fprintf(stderr, "runner: audio: cannot write %s\n", wav);
+        }
+#ifdef PS2_RUNNER_AUDIO
+        const char* off = getenv("PS2_RUNNER_AUDIO");
+        if (!(off && off[0] == '0')) {
+            const char* why = NULL;
+            raud.host = ps2_audio_open(&why);
+            if (!raud.host) fprintf(stderr, "runner: audio: %s\n", why ? why : "no device");
+        }
+        if (raud.host || raud.wav) {
+#else
+        if (raud.wav) {
+#endif
+            iop.audio_out = runner_audio_out;
+            iop.audio_out_user = &raud;
+        }
+    }
+#ifdef PS2_RUNNER_INPUT
+    static RunnerInput rin;
+    {
+        char ierr[256];
+        rin.host = ps2_host_input_create(ierr, sizeof ierr);
+        if (!rin.host) fprintf(stderr, "runner: input: %s\n", ierr);
+        ps2_input_map_default(&rin.map);
+        iop.pad_input = runner_pad_input;
+        iop.pad_input_user = &rin;
+    }
+#endif
+#ifdef PS2_RUNNER_VU1
+    static Ps2Vu vu;
+    static Ps2Vif1 vif;
+    ps2_vu1_init(&vu, &gs, ps2_vu1_images, ps2_vu1_image_count);
+    ps2_vif1_init(&vif, &vu, &gs);
+    ps2_hw_attach_vif1(&c, &hw, &vif);
+#endif
+#ifdef PS2_RUNNER_VK
+    char vkerr[256];
+    const char* vkhw = getenv("PS2_VK_HARDWARE");
+    Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1};
+    Ps2Vk* vk = ps2_vk_create(&vkopt, vkerr, sizeof vkerr);
+    if (!vk) { fprintf(stderr, "runner: %s\n", vkerr); return 77; }
+    ps2_vk_attach(vk, &gs);
+    fprintf(stderr, "runner: renderer %s\n", ps2_vk_device_name(vk));
+#endif
+    frames.gs = &gs;
+    frames.hw = &hw;
+    frames.k = &k;
+    ps2_mutex_init(&frames.m);
+    ps2_cond_init(&frames.done);
+#ifdef PS2_RUNNER_WINDOW
+    {
+        char werr[256];
+        frames.live = ps2_live_create("PS2 native", !env_off("PS2_RUNNER_PACE"), werr, sizeof werr);
+        if (!frames.live) fprintf(stderr, "runner: window: %s\n", werr);
+        else frames.want = 1;
+    }
+#endif
+    {
+        const char* sums = getenv("PS2_RUNNER_FRAME_SUMS");
+        if (sums && !(frames.sums = fopen(sums, "w"))) { fprintf(stderr, "runner: cannot write %s\n", sums); return 2; }
+        if (frames.sums) frames.want = 1;
+        const char* th = getenv("PS2_RUNNER_THREADS");
+        if (th && th[0] == '1') {
+            if (!ps2_hw_pipe_start(&hw)) { fprintf(stderr, "runner: worker threads not started\n"); return 2; }
+            ps2_pipe_on_mark(hw.pipe, frame_mark, &frames);
+        }
+        if (frames.want) { k.vblank_hook = runner_vblank; k.vblank_user = &frames; }
+    }
+    {
+        const char* spec = getenv("PS2_RUNNER_PRESS");
+        if (spec) {
+            if (!parse_presses(spec)) { fprintf(stderr, "runner: PS2_RUNNER_PRESS: bad list (button@vblank[+n],...)\n"); return 2; }
+            press_k = &k;
+            press_inner = iop.pad_input;
+            press_inner_user = iop.pad_input_user;
+            iop.pad_input = runner_pad_script;
+            iop.pad_input_user = NULL;
+        }
+    }
+    {
+        const char* lim = getenv("PS2_RUNNER_VBLANKS");
+        vblank_limit = lim ? strtoull(lim, NULL, 10) : 0;
+        if (vblank_limit) {
+            inner_vblank = k.vblank_hook;
+            inner_vblank_user = k.vblank_user;
+            k.vblank_hook = limit_vblank;
+            k.vblank_user = &k;
+        }
+    }
+    uint32_t entry = (uint32_t)strtoul(argv[2], NULL, 16);
+    int status;
+    if (setjmp(jb) == 0) {
+        ps2_kernel_run(&c, &k, entry); /* threads, interrupts, VSync (DEC-018); ends with a fault (Exit included) */
+    } else if (fault_kind == PS2_FAULT_EXIT) {
+        status = (int)(fault_addr & 0xff);
+    } else if (fault_kind == PS2_FAULT_STOP && vblank_limit_hit) {
+        fprintf(stderr, "runner: stopped at VBLANK %llu (PS2_RUNNER_VBLANKS)\n", (unsigned long long)vblank_limit);
+        /* PS2_RUNNER_PEEK=addr,addr,...: guest words printed at the stop (diagnostic only) */
+        const char* peek = getenv("PS2_RUNNER_PEEK");
+        for (char* e; peek && *peek; peek = *e ? e + 1 : e) {
+            uint32_t a = (uint32_t)strtoul(peek, &e, 16), ph = a & 0x1ffffffcu;
+            if (e == peek) break;
+            if (ph < PS2_RAM_SIZE - 4) fprintf(stderr, "runner: peek %08x = %08x\n", a, (unsigned)(c.ram[ph] | c.ram[ph + 1] << 8 | c.ram[ph + 2] << 16 | (uint32_t)c.ram[ph + 3] << 24));
+        }
+        /* where each thread is: status, wait, priority, entry, saved ra (diagnostic only) */
+        for (int i = 0; i < PS2_K_THREADS; ++i) {
+            const Ps2KThread* t = &k.threads[i];
+            if (!t->used) continue;
+            uint64_t ra;
+            if (t == k.cur) ra = c.gpr[31][0];
+            else memcpy(&ra, t->regs + offsetof(Ps2Ctx, gpr) + 31 * sizeof c.gpr[0], sizeof ra);
+            fprintf(stderr, "runner: thread %d status=%x wait=%x/%x prio=%u func=%08x ra=%08x%s\n", i, t->status, t->wait_type,
+                    t->wait_id, t->prio, t->func, (unsigned)ra, t == k.cur ? " (running)" : "");
+        }
+        status = 6;
+    } else if (fault_kind == PS2_FAULT_STOP) {
+        fprintf(stderr, "runner: stopped by the user\n");
+        status = 5;
+    } else {
+        fflush(stdout);
+        fprintf(stderr, "runner: %s fault at pc=%08x addr=%08x\n", ps2_fault_name(fault_kind), fault_pc, fault_addr);
+        if (fault_kind == PS2_FAULT_IOP)
+            fprintf(stderr, "runner: iop fault: %s (server/command %08x, function %u)\n", iop.fault_what ? iop.fault_what : "?",
+                    iop.fault_sid, iop.fault_fno);
+        status = 100 + fault_kind;
+    }
+    if (hw.pipe) { /* everything queued is done before the statistics */
+        Ps2PipeStats ps = ps2_pipe_stats(hw.pipe);
+        ps2_hw_pipe_stop(&hw);
+        fprintf(stderr, "runner: pipe records=%llu mbytes=%llu syncs=%llu vif_syncs=%llu full=%llu\n",
+                (unsigned long long)ps.records, (unsigned long long)(ps.bytes >> 20), (unsigned long long)ps.syncs,
+                (unsigned long long)ps.sync_vif, (unsigned long long)ps.waits_full);
+    }
+    if (frames.sums) fclose(frames.sums);
+    fflush(stdout);
+    fprintf(stderr, "runner: kernel calls:");
+    for (int i = 0; i < 256; ++i)
+        if (k.calls[i]) fprintf(stderr, " #%d x%llu", (int)(int8_t)i, (unsigned long long)k.calls[i]);
+    fprintf(stderr, "\n");
+    {
+        uint64_t ku = 0;
+        for (int i = 0; i < PS2_KU_COUNT; ++i) ku += k.unsupported[i];
+        fprintf(stderr, "runner: kernel clock=%llu vblanks=%llu interrupts=%llu switches=%llu idle=%llu sema_overflows=%llu "
+                        "deci2_refused=%llu kernel_unsupported=%llu idle_skipped=%llu\n",
+                (unsigned long long)c.clock, (unsigned long long)k.vblank_count, (unsigned long long)k.interrupts,
+                (unsigned long long)k.switches, (unsigned long long)k.idle_cycles, (unsigned long long)k.sema_overflows,
+                (unsigned long long)k.deci2_refused, (unsigned long long)ku, (unsigned long long)c.idle_skipped);
+        const Ps2Timers* ts = &k.timers;
+        if (ts->loads || ts->stores) {
+            fprintf(stderr, "runner: timers loads=%llu stores=%llu", (unsigned long long)ts->loads, (unsigned long long)ts->stores);
+            for (int n = 0; n < 4; ++n) fprintf(stderr, " | t%d mode=%x comp=%x", n, ts->t[n].mode, ts->t[n].comp);
+            fprintf(stderr, "\n");
+        }
+        uint64_t tu = 0;
+        for (int i = 0; i < PS2_TIMU_COUNT; ++i) tu += ts->unsupported[i];
+        if (tu) {
+            fprintf(stderr, "runner: timers unsupported by reason:");
+            for (int i = 0; i < PS2_TIMU_COUNT; ++i)
+                if (ts->unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)ts->unsupported[i]);
+            fprintf(stderr, "\n");
+        }
+    }
+    {
+        uint64_t iu = 0;
+        for (int i = 0; i < PS2_IOPU_COUNT; ++i) iu += iop.unsupported[i];
+        fprintf(stderr, "runner: iop transfers=%llu bytes=%llu commands=%llu binds=%llu calls=%llu replies=%llu reboots=%llu modules=%d "
+                        "iop_unsupported=%llu\n",
+                (unsigned long long)iop.transfers, (unsigned long long)iop.transfer_bytes, (unsigned long long)iop.commands,
+                (unsigned long long)iop.rpc_binds, (unsigned long long)iop.rpc_calls, (unsigned long long)iop.replies,
+                (unsigned long long)iop.reboots, iop.nmodules, (unsigned long long)iu);
+        if (iu) { /* reasons, by PS2_IOPU_* index */
+            fprintf(stderr, "runner: iop unsupported by reason:");
+            for (int i = 0; i < PS2_IOPU_COUNT; ++i) if (iop.unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)iop.unsupported[i]);
+            fprintf(stderr, "\n");
+        }
+        fprintf(stderr, "runner: cdvd searches=%llu misses=%llu last_miss=%s scmd:", (unsigned long long)iop.cd_searches,
+                (unsigned long long)iop.cd_search_misses, iop.cd_last_miss[0] ? iop.cd_last_miss : "-");
+        for (int i = 0; i < 0x40; ++i) if (iop.cd_scmd[i]) fprintf(stderr, " %02x x%llu", i, (unsigned long long)iop.cd_scmd[i]);
+        fprintf(stderr, " | reads=%llu sectors=%llu ncmd:", (unsigned long long)iop.cd_reads, (unsigned long long)iop.cd_read_sectors);
+        for (int i = 0; i < 0x40; ++i) if (iop.cd_ncmd[i]) fprintf(stderr, " %02x x%llu", i, (unsigned long long)iop.cd_ncmd[i]);
+        fprintf(stderr, "\n");
+        for (int i = 0; i < iop.nmodules; ++i)
+            fprintf(stderr, "runner: iop module %d %s (%s)%s\n", iop.modules[i].id, iop.modules[i].name, iop.modules[i].path,
+                    iop.modules[i].native ? " [native]" : " [no native services]");
+        if (iop.cri) {
+            const Ps2IopCri* x = iop.cri;
+            int sj = 0, sjx = 0, rna = 0, dtx = 0, started = 0;
+            for (int i = 0; i < PS2_CRI_RBF; ++i) sj += x->rbf[i].kind != 0;
+            for (int i = 0; i < PS2_CRI_MEM; ++i) sj += x->mem[i].kind != 0;
+            for (int i = 0; i < PS2_CRI_UNI; ++i) sj += x->uni[i].kind != 0;
+            for (int i = 0; i < PS2_CRI_SJX; ++i) sjx += x->sjx[i].used;
+            for (int i = 0; i < PS2_CRI_RNA; ++i) { rna += x->rna[i].used; started += x->rna[i].used && x->rna[i].started; }
+            for (int i = 0; i < PS2_CRI_DTX; ++i) dtx += x->dtx[i].used;
+            fprintf(stderr, "runner: cri calls=%llu ticks=%llu to_ee=%llu from_ee=%llu records_in=%llu records_out=%llu sj=%d sjx=%d "
+                            "rna=%d started=%d dtx=%d ignored=%llu sj_errors=%llu\n",
+                    (unsigned long long)x->calls, (unsigned long long)x->ticks, (unsigned long long)x->to_ee, (unsigned long long)x->from_ee,
+                    (unsigned long long)x->records_in, (unsigned long long)x->records_out, sj, sjx, rna, started, dtx,
+                    (unsigned long long)x->ignored_calls, (unsigned long long)x->sj_errors);
+            for (int i = 0; i < PS2_CRI_RNA; ++i)
+                if (x->rna[i].used) {
+                    const Ps2CriRna* r = &x->rna[i];
+                    fprintf(stderr, "runner: cri rna%d core=%d nch=%d started=%d sfreq=%d numchan=%d vol=%d/%d discard=%d taps=%d/%d in_bytes=%llu\n",
+                            i, r->core, r->nch, r->started, r->sfreq, r->numchan, r->vol[0], r->vol[1], r->discard, r->tap[0], r->tap[1],
+                            (unsigned long long)r->in_bytes);
+                }
+            fprintf(stderr, "runner: cri psm halves=%llu mixed_blocks=%llu nonzero_frames=%llu peak=%d\n", (unsigned long long)x->psm.halves,
+                    (unsigned long long)x->psm.mixed_blocks, (unsigned long long)x->psm.nonzero_frames, x->psm.peak);
+        }
+        if (iop.sdr) {
+            const Ps2IopSdr* s = iop.sdr;
+            fprintf(stderr, "runner: sdr calls=%llu unknown=%llu user=%llu prio=%llu cb_threads=%llu main_prio=%d cb_prio=%d\n",
+                    (unsigned long long)s->calls, (unsigned long long)s->unknown, (unsigned long long)s->user_cmds,
+                    (unsigned long long)s->prio_cmds, (unsigned long long)s->cb_threads, s->main_prio, s->cb_prio);
+        }
+        if (iop.mc) {
+            fprintf(stderr, "runner: mc calls=%llu functions:", (unsigned long long)iop.mc->calls);
+            for (int i = 0; i < 0x100; ++i)
+                if (iop.mc->per_fno[i]) fprintf(stderr, " %02x x%llu", i, (unsigned long long)iop.mc->per_fno[i]);
+            fprintf(stderr, "\n");
+            fprintf(stderr, "runner: mc detects=%llu infos=%llu getdirs=%llu getdir_entries=%llu port0 type=%u form=%d max_alloc=%u\n",
+                    (unsigned long long)iop.mc->detects, (unsigned long long)iop.mc->infos, (unsigned long long)iop.mc->getdirs,
+                    (unsigned long long)iop.mc->getdir_entries, iop.mc->port[0].type, iop.mc->port[0].form, iop.mc->port[0].info.max_allocatable);
+        }
+        if (iop.pad) {
+            fprintf(stderr, "runner: pad calls=%llu invalid=%llu ext=%llu commands:", (unsigned long long)iop.pad->calls,
+                    (unsigned long long)iop.pad->invalid, (unsigned long long)iop.pad->ext_calls);
+            for (int i = 0; i < PS2_PAD_CMDS; ++i)
+                if (iop.pad->per_cmd[i]) fprintf(stderr, " %02x x%llu", i, (unsigned long long)iop.pad->per_cmd[i]);
+            fprintf(stderr, "\n");
+            const Ps2IopPad* d = iop.pad;
+            fprintf(stderr, "runner: pad vblanks=%llu frames=%llu transfers=%llu failed=%llu searches=%llu",
+                    (unsigned long long)d->vblanks, (unsigned long long)d->frames, (unsigned long long)d->transfers,
+                    (unsigned long long)d->failed_transfers, (unsigned long long)d->finds);
+            for (int q = 0; q < PS2_PAD_PORTS; ++q)
+                for (int r = 0; r < PS2_PAD_SLOTS; ++r) {
+                    if (!d->slot[q][r].open) continue;
+                    const uint8_t* s = ps2_iop_mem(&iop, ps2_iop_pad_slot_addr(&iop, q, r), PS2_PAD_SLOT_SIZE);
+                    fprintf(stderr, " | %d.%d state=%u id=%02x req=%u act=%u press=%u", q, r, s[0x17c], s[0xc1], s[0x17e],
+                            s[0x1b0], s[0x106]);
+                }
+            fprintf(stderr, " | ds2 id=%02x locked=%u motors=%u/%u\n", ps2_ds2_id(&d->ds2[0]), d->ds2[0].locked,
+                    d->ds2[0].small_motor, d->ds2[0].large_motor);
+        }
+        if (npresses) fprintf(stderr, "runner: presses scripted=%d applied=%llu\n", npresses, (unsigned long long)presses_applied);
+        if (iop.audio_out) {
+            fprintf(stderr, "runner: audio frames=%llu wav=%d", (unsigned long long)raud.frames, raud.wav != NULL);
+#ifdef PS2_RUNNER_AUDIO
+            if (raud.host) {
+                Ps2AudioStats as = ps2_audio_stats(raud.host);
+                fprintf(stderr, " played=%llu dropped=%llu underruns=%llu", (unsigned long long)(as.frames_in - as.frames_dropped),
+                        (unsigned long long)as.frames_dropped, (unsigned long long)as.underruns);
+                ps2_audio_close(raud.host);
+                raud.host = NULL;
+            }
+#endif
+            fprintf(stderr, "\n");
+            if (raud.wav) { rewind(raud.wav); wav_header(raud.wav, raud.frames); fclose(raud.wav); raud.wav = NULL; }
+            iop.audio_out = NULL;
+        }
+#ifdef PS2_RUNNER_INPUT
+        {
+            const char* gp = rin.host ? ps2_host_input_gamepad(rin.host) : NULL;
+            fprintf(stderr, "runner: input samples=%llu rumbles=%llu gamepad=%s\n", (unsigned long long)rin.samples,
+                    (unsigned long long)(rin.host ? ps2_host_input_rumbles(rin.host) : 0), gp ? gp : "none");
+            ps2_host_input_destroy(rin.host);
+            rin.host = NULL;
+            iop.pad_input = NULL;
+        }
+#endif
+        if (iop.am) {
+            const Ps2IopAm* a = iop.am;
+            fprintf(stderr, "runner: am calls=%llu init=%d illegal=%llu functions:", (unsigned long long)a->calls, a->init,
+                    (unsigned long long)a->illegal);
+            for (int i = 0; i < PS2_AM_FUNCS; ++i)
+                if (a->per_fno[i]) fprintf(stderr, " %02x x%llu", i, (unsigned long long)a->per_fno[i]);
+            fprintf(stderr, "\n");
+            if (a->init) {
+                fprintf(stderr, "runner: am spu_map=%llu", (unsigned long long)a->spu_maps);
+                for (int i = 0; i <= PS2_AM_BANKS; ++i) fprintf(stderr, " %x", a->spu_adrs[i]);
+                fprintf(stderr, "\n");
+            }
+            if (a->master_vol_calls)
+                fprintf(stderr, "runner: am master_volume calls=%llu core0=%x/%x core1=%x/%x\n", (unsigned long long)a->master_vol_calls,
+                        a->master_vol[0][0], a->master_vol[0][1], a->master_vol[1][0], a->master_vol[1][1]);
+            if (a->sound_off_calls) {
+                fprintf(stderr, "runner: am sound_off calls=%llu ignored=%llu port15=%llu se:", (unsigned long long)a->sound_off_calls,
+                        (unsigned long long)a->sound_off_ignored, (unsigned long long)a->all_note_offs);
+                for (int i = 0; i < PS2_AM_HSYN_PORTS - 1; ++i) fprintf(stderr, " %llu", (unsigned long long)a->se_note_offs[i]);
+                if (a->se_note_offs[PS2_AM_HSYN_PORTS - 1]) fprintf(stderr, " se15=%llu", (unsigned long long)a->se_note_offs[PS2_AM_HSYN_PORTS - 1]);
+                fprintf(stderr, "\n");
+            }
+            if (a->sesq_play_calls) {
+                fprintf(stderr, "runner: am sesq_play calls=%llu refused=%llu selects=%llu ends=%llu cuts=%llu unknown=%llu out:",
+                        (unsigned long long)a->sesq_play_calls, (unsigned long long)a->sesq_play_refused, (unsigned long long)a->sesq_selects,
+                        (unsigned long long)a->sesq_ends, (unsigned long long)a->sesq_cuts, (unsigned long long)a->sesq_unknown);
+                for (int i = 0; i < PS2_AM_SESQ_OUTS; ++i)
+                    if (a->sesq_out[i].msgs || a->sesq_out[i].overruns)
+                        fprintf(stderr, " %d:%llu/%llu", i, (unsigned long long)a->sesq_out[i].msgs, (unsigned long long)a->sesq_out[i].overruns);
+                fprintf(stderr, "\n");
+            }
+            if (a->sesq_get_volume_calls || a->sesq_set_volume_calls) {
+                fprintf(stderr, "runner: am sesq_volume get=%llu set=%llu vol:", (unsigned long long)a->sesq_get_volume_calls,
+                        (unsigned long long)a->sesq_set_volume_calls);
+                for (int i = 0; i < PS2_AM_SESQ_GROUPS; ++i) fprintf(stderr, " %x", a->sesq[i].volume);
+                fprintf(stderr, "\n");
+            }
+            if (a->sesq_stop_calls)
+                fprintf(stderr, "runner: am sesq_stop calls=%llu seq_stops=%llu stop_alls=%llu\n", (unsigned long long)a->sesq_stop_calls,
+                        (unsigned long long)a->sesq_seq_stops, (unsigned long long)a->sesq_stop_alls);
+            if (a->set_volume_calls) {
+                fprintf(stderr, "runner: am port_volume calls=%llu ignored=%llu set=%04x vol:", (unsigned long long)a->set_volume_calls,
+                        (unsigned long long)a->set_volume_ignored, a->port_vol_set);
+                for (int i = 0; i < PS2_AM_HSYN_PORTS; ++i) fprintf(stderr, " %x", a->port_vol[i]);
+                fprintf(stderr, "\n");
+            }
+            if (a->sein_calls) {
+                fprintf(stderr, "runner: am sein calls=%llu ignored=%llu msgs:", (unsigned long long)a->sein_calls,
+                        (unsigned long long)a->sein_ignored);
+                for (int i = 0; i < PS2_AM_SEIN_PORTS; ++i) fprintf(stderr, " %llu", (unsigned long long)a->sein_msgs[i]);
+                for (int i = 0; i < PS2_AM_SEIN_PORTS; ++i)
+                    if (a->sein_msgs[i]) {
+                        fprintf(stderr, " | %d id=%x", i, a->sein_last_id[i]);
+                        for (int k = 0; k < 7; ++k) fprintf(stderr, "%s%02x", k ? "" : " last=", a->sein_last[i][k]);
+                    }
+                fprintf(stderr, "\n");
+            }
+            if (a->midi_stop_calls)
+                fprintf(stderr, "runner: am midi stops=%llu play_switch_offs=%llu playing=%d\n", (unsigned long long)a->midi_stop_calls,
+                        (unsigned long long)a->midi_play_switch_offs, a->midi_playing);
+            if (a->midi_readies || a->midi_ready_refused)
+                fprintf(stderr, "runner: am midi_ready calls=%llu refused=%llu block=%s\n", (unsigned long long)a->midi_readies,
+                        (unsigned long long)a->midi_ready_refused, a->midi_ready ? "yes" : "none");
+            for (int c = 0; c < 2; ++c)
+                if (a->effect[c].set) {
+                    const struct Ps2AmEffect* e = &a->effect[c];
+                    fprintf(stderr, "runner: am effect core%d mode=%x depth=%x/%x delay=%x feedback=%x cleared=%d param800=%x\n", c,
+                            e->mode, e->depth_l, e->depth_r, e->delay, e->feedback, e->cleared, a->sd_param_800[c]);
+                }
+            if (a->init) {
+                fprintf(stderr, "runner: am bd ticks=%llu transfers=%llu spu_bytes=%llu loads=%llu sound_offs=%llu voice_trans=%d total=%x done=%x banks:",
+                        (unsigned long long)a->ticks, (unsigned long long)a->transfers, (unsigned long long)a->spu_bytes,
+                        (unsigned long long)a->loads, (unsigned long long)a->sound_offs, a->voice_trans, a->total, a->done);
+                for (int i = 0; i < PS2_AM_BANKS; ++i)
+                    if (a->bank[i].loaded || a->hd_adrs[i]) fprintf(stderr, " %d:%s spu=%x hd=%x", i, a->bank[i].loaded ? "loaded" : "ready", a->bank[i].spu, a->hd_adrs[i]);
+                fprintf(stderr, "\n");
+            }
+            if (a->sesq_readies || a->sesq_loads) {
+                fprintf(stderr, "runner: am sesq readies=%llu loads=%llu stop_alls=%llu groups:", (unsigned long long)a->sesq_readies,
+                        (unsigned long long)a->sesq_loads, (unsigned long long)a->sesq_stop_alls);
+                for (int g = 0; g < PS2_AM_SESQ_GROUPS; ++g) {
+                    const struct Ps2AmSesq* q = &a->sesq[g];
+                    if (q->ready || q->loaded) fprintf(stderr, " %d:%s ready=%x data=%x", g, q->loaded ? "loaded" : "ready", q->ready, q->data);
+                }
+                fprintf(stderr, "\n");
+            }
+        }
+    }
+    ps2_kernel_free(&k);
+    ps2_iop_free(&iop);
+#ifdef PS2_RUNNER_DISC
+    ps2_disc_close(disc);
+    if (card0.raw && card0.dirty && ps2_mcard_save(&card0, mc_path) != PS2_MCS_OK) fprintf(stderr, "runner: memory card 0 not saved\n");
+    ps2_mcard_free(&card0);
+#endif
+    uint64_t gsu = 0, hwu = 0;
+    for (int i = 0; i < PS2_GSU_COUNT; ++i) gsu += gs.unsupported[i];
+    for (int i = 0; i < PS2_HWU_COUNT; ++i) hwu += hw.unsupported[i];
+    fprintf(stderr, "runner: gs packets=%llu prims=%llu image_qwords=%llu dma=%llu gs_unsupported=%llu hw_unsupported=%llu d1_sadr=%llu/%x\n",
+            (unsigned long long)gs.packets, (unsigned long long)gs.prims, (unsigned long long)gs.image_qwords,
+            (unsigned long long)hw.dma_transfers, (unsigned long long)gsu, (unsigned long long)hwu,
+            (unsigned long long)hw.d1_sadr_writes, hw.d1_sadr_last);
+    if (hw.vif1_stat_writes)
+        fprintf(stderr, "runner: vif1 stat_writes=%llu fdr_sets=%llu fdr=%d gs_reads=%llu/%llu pixels=%llu\n", (unsigned long long)hw.vif1_stat_writes,
+                (unsigned long long)hw.vif1_fdr_sets, hw.vif1_fdr, (unsigned long long)hw.read_transfers, (unsigned long long)hw.read_qwords,
+                (unsigned long long)gs.trx_read_pixels);
+    if (hw.spr_transfers[0] | hw.spr_transfers[1])
+        fprintf(stderr, "runner: spr dma from_spr=%llu/%llu to_spr=%llu/%llu\n",
+                (unsigned long long)hw.spr_transfers[0], (unsigned long long)hw.spr_qwords[0],
+                (unsigned long long)hw.spr_transfers[1], (unsigned long long)hw.spr_qwords[1]);
+    fprintf(stderr, "runner: pcrtc pmode=%llx smode2=%llx dispfb1=%llx display1=%llx dispfb2=%llx display2=%llx\n",
+            (unsigned long long)gs.priv[PS2_GSP_PMODE >> 4], (unsigned long long)gs.priv[PS2_GSP_SMODE2 >> 4],
+            (unsigned long long)gs.priv[PS2_GSP_DISPFB1 >> 4], (unsigned long long)gs.priv[PS2_GSP_DISPLAY1 >> 4],
+            (unsigned long long)gs.priv[PS2_GSP_DISPFB2 >> 4], (unsigned long long)gs.priv[PS2_GSP_DISPLAY2 >> 4]);
+    fprintf(stderr, "runner: draw frame1=%llx scissor1=%llx frame2=%llx scissor2=%llx\n", (unsigned long long)gs.reg[PS2_GS_FRAME_1],
+            (unsigned long long)gs.reg[PS2_GS_SCISSOR_1], (unsigned long long)gs.reg[PS2_GS_FRAME_2], (unsigned long long)gs.reg[PS2_GS_SCISSOR_2]);
+    if (hwu || gsu) {
+        fprintf(stderr, "runner: hw/gs unsupported by reason: hw");
+        for (int i = 0; i < PS2_HWU_COUNT; ++i)
+            if (hw.unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)hw.unsupported[i]);
+        fprintf(stderr, " | gs");
+        for (int i = 0; i < PS2_GSU_COUNT; ++i)
+            if (gs.unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)gs.unsupported[i]);
+        fprintf(stderr, "\n");
+    }
+#ifdef PS2_RUNNER_VU1
+    {
+        uint64_t vuu = 0, vifu = 0;
+        for (int i = 0; i < PS2_VUU_COUNT; ++i) vuu += vu.unsupported[i];
+        for (int i = 0; i < PS2_VIFU_COUNT; ++i) vifu += vif.unsupported[i];
+        fprintf(stderr, "runner: vu1 images=%zu runs=%llu kicks=%llu kick_qwords=%llu q_early=%llu clip_early=%llu "
+                        "vif_cmds=%llu unpacked=%llu mpg=%llu direct=%llu vu_unsupported=%llu vif_unsupported=%llu\n",
+                ps2_vu1_image_count, (unsigned long long)vu.runs, (unsigned long long)vu.kicks, (unsigned long long)vu.kick_qwords,
+                (unsigned long long)vu.q_early, (unsigned long long)vu.clip_early, (unsigned long long)vif.commands,
+                (unsigned long long)vif.unpacked, (unsigned long long)vif.mpg_insns, (unsigned long long)vif.direct_qwords,
+                (unsigned long long)vuu, (unsigned long long)vifu);
+        if (vifu) { /* reasons, by PS2_VIFU_* index */
+            fprintf(stderr, "runner: vif unsupported by reason:");
+            for (int i = 0; i < PS2_VIFU_COUNT; ++i) if (vif.unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)vif.unsupported[i]);
+            fprintf(stderr, "\n");
+        }
+        const char* dump = getenv("PS2_VU1_DUMP"); /* diagnostics: VU1 data memory at exit */
+        FILE* df = dump ? fopen(dump, "wb") : NULL;
+        if (df) { fwrite(vu.mem, 1, sizeof vu.mem, df); fclose(df); }
+    }
+#endif
+#ifdef PS2_RUNNER_WINDOW
+    if (frames.live) {
+        k.vblank_hook = NULL;
+        Ps2LiveStats ls = ps2_live_stats(frames.live);
+        fprintf(stderr, "runner: live frames=%llu black=%llu resyncs=%llu waited_ms=%llu closed=%d\n",
+                (unsigned long long)ls.frames, (unsigned long long)ls.black, (unsigned long long)ls.resyncs,
+                (unsigned long long)(ls.waited_ns / 1000000u), frames.closed);
+        if (!frames.closed && !env_off("PS2_RUNNER_HOLD") && ps2_live_frame(frames.live, &gs, k.pal)) ps2_live_hold(frames.live); /* final picture */
+        ps2_live_destroy(frames.live);
+        frames.live = NULL;
+    }
+#endif
+    if (argc == 4 && !write_display(&gs, argv[3])) {
+        fprintf(stderr, "runner: no displayable picture\n");
+        if (status == 0) status = 4;
+    }
+#ifdef PS2_RUNNER_VK
+    ps2_vk_flush(vk);
+    Ps2VkStats vs = ps2_vk_stats(vk);
+    uint64_t vku = 0;
+    for (int i = 0; i < PS2_VKU_COUNT; ++i) vku += vs.unsupported[i];
+    fprintf(stderr, "runner: vk drawn=%llu groups=%llu flushes=%llu vk_unsupported=%llu vk_errors=%llu validation=%llu\n",
+            (unsigned long long)vs.prims_drawn, (unsigned long long)vs.groups, (unsigned long long)vs.flushes,
+            (unsigned long long)vku, (unsigned long long)vs.vulkan_errors, (unsigned long long)vs.validation_messages);
+    if (vku) {
+        fprintf(stderr, "runner: vk unsupported by reason:");
+        for (int i = 0; i < PS2_VKU_COUNT; ++i)
+            if (vs.unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)vs.unsupported[i]);
+        fprintf(stderr, "\n");
+    }
+    ps2_vk_destroy(vk);
+#endif
+    free(vram);
+    free(c.ram);
+    return status;
+}

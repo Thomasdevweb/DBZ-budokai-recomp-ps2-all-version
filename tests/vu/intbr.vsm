@@ -1,0 +1,38 @@
+; Integer instructions, branches, delay slots, bal/jr (test_vu.c: intbr).
+nop | iaddiu vi1, vi0, 0x5
+nop | iaddiu vi2, vi0, 0x0
+loop:
+nop | iadd vi2, vi2, vi1
+nop | isubiu vi1, vi1, 0x1
+nop | ibne vi1, vi0, loop
+nop | iaddi vi3, vi3, 1
+nop | bal vi15, sub
+nop | iaddiu vi4, vi0, 0x7
+nop | iaddiu vi6, vi0, 0x7fff
+nop | iaddi vi7, vi0, -16
+nop | ibltz vi7, neg
+nop | nop
+nop | iaddiu vi8, vi0, 0x1
+neg:
+nop | ibgez vi7, bad
+nop | nop
+nop | iblez vi0, zero
+nop | nop
+bad:
+nop | iaddiu vi9, vi0, 0x1
+zero:
+nop | ibgtz vi0, bad
+nop | nop
+nop | isub vi10, vi0, vi6
+nop | iand vi11, vi6, vi7
+nop | ior vi12, vi1, vi7
+nop | ibeq vi6, vi6, eq
+nop | iaddiu vi13, vi0, 0x2
+nop | iaddiu vi13, vi0, 0x3
+eq:
+nop [e] | nop
+nop | nop
+sub:
+nop | iaddiu vi5, vi4, 0x1
+nop | jr vi15
+nop | iaddi vi5, vi5, 1

@@ -1,0 +1,8 @@
+build/
+games/*/extracted/
+games/*/generated/
+games/*/output/
+*.iso
+games/*/recomp/
+*.recomp.c
+.claude/

@@ -1,0 +1,299 @@
+cmake_minimum_required(VERSION 3.20)
+project(PS2NativeEngine LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(PS2_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+
+if(MSVC)
+  add_compile_options(/W4 /permissive- /utf-8)
+else()
+  add_compile_options(-Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+  if(PS2_SANITIZE)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    add_link_options(-fsanitize=address,undefined)
+  endif()
+endif()
+
+add_library(ps2engine STATIC
+  engine/core/sha256.cpp
+  engine/core/json_writer.cpp
+  engine/platform/file.cpp
+  engine/iso/iso9660.cpp
+  engine/iso/ps2_disc.cpp
+  engine/extractor/extract.cpp
+  engine/formats/system_cnf.cpp
+  engine/formats/elf.cpp
+  engine/formats/afs.cpp
+  engine/analyzer/report.cpp
+  engine/ee/ee_decode.cpp
+  engine/ee/ee_format.cpp
+  engine/ee/analysis.cpp
+  engine/loader/executable.cpp
+  engine/ir/ir.cpp
+  engine/ir/lift.cpp
+  engine/ir/idle.cpp
+  engine/backends/c/c_emitter.cpp
+  engine/vu/vu_isa.cpp
+  engine/vu/vu_recomp.cpp
+)
+target_include_directories(ps2engine PUBLIC engine)
+
+add_executable(ps2-analyze tools/ps2-analyze/main.cpp)
+target_link_libraries(ps2-analyze PRIVATE ps2engine)
+
+add_executable(ps2-disasm tools/ps2-disasm/main.cpp)
+target_link_libraries(ps2-disasm PRIVATE ps2engine)
+
+add_executable(ps2-vurecomp tools/ps2-vurecomp/main.cpp)
+target_link_libraries(ps2-vurecomp PRIVATE ps2engine)
+
+add_executable(ps2-recomp tools/ps2-recomp/main.cpp)
+target_link_libraries(ps2-recomp PRIVATE ps2engine)
+
+# Runtime linked into recompiled programs (C11, no dependency on the engine).
+add_library(ps2runtime STATIC engine/runtime/ps2_runtime.c engine/runtime/ps2_fpu.c engine/runtime/ps2_vu0.c engine/runtime/ps2_kernel.c engine/runtime/ps2_timer.c
+  engine/runtime/ps2_iop.c engine/runtime/ps2_iop_cri.c engine/runtime/ps2_iop_am.c engine/runtime/ps2_iop_sesq.c engine/runtime/ps2_iop_midi.c engine/runtime/ps2_iop_sdr.c engine/runtime/ps2_iop_mc.c engine/runtime/ps2_mcard.c engine/platform/ps2_mcard_store.c engine/runtime/ps2_iop_pad.c engine/input/ps2_ds2.c engine/input/ps2_input.c engine/runtime/ps2_hw.c engine/runtime/ps2_vu1.c engine/runtime/ps2_vif.c engine/runtime/ps2_pipe.c engine/graphics/ps2_gs.c
+  engine/platform/ps2_fiber.c)
+target_include_directories(ps2runtime PUBLIC engine)
+find_package(Threads REQUIRED) # DMA pipeline worker threads (ps2_pipe.c)
+target_link_libraries(ps2runtime PUBLIC Threads::Threads)
+
+enable_testing()
+add_executable(ps2-tests
+  tests/test_main.cpp
+  tests/iso_builder.cpp
+  tests/test_core.cpp
+  tests/test_iso.cpp
+  tests/test_formats.cpp
+  tests/test_extract.cpp
+  tests/test_fuzz.cpp
+  tests/test_real_iso.cpp
+  tests/test_ee_decode.cpp
+  tests/test_ee_analysis.cpp
+  tests/test_ir.cpp
+)
+target_include_directories(ps2-tests PRIVATE tests)
+target_link_libraries(ps2-tests PRIVATE ps2engine)
+add_test(NAME unit COMMAND ps2-tests)
+
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+  add_test(NAME oracle-disasm
+           COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/oracle/run_oracle.py $<TARGET_FILE:ps2-disasm>)
+  set_tests_properties(oracle-disasm PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+# Execution tests of the C backend: hand-encoded EE cases are recompiled at
+# build time (analysis -> IR -> C) and the native result is run by harness.c.
+add_executable(ps2-gen-cases tests/recomp/gen_cases.cpp)
+target_link_libraries(ps2-gen-cases PRIVATE ps2engine)
+set(PS2_CASES_DIR ${CMAKE_BINARY_DIR}/recomp-cases)
+add_custom_command(
+  OUTPUT ${PS2_CASES_DIR}/cases.c ${PS2_CASES_DIR}/cases.h
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_CASES_DIR}
+  COMMAND ps2-gen-cases ${PS2_CASES_DIR}
+  DEPENDS ps2-gen-cases
+  COMMENT "Recompiling EE test cases to C")
+add_executable(ps2-recomp-exec tests/recomp/harness.c ${PS2_CASES_DIR}/cases.c)
+target_include_directories(ps2-recomp-exec PRIVATE ${PS2_CASES_DIR})
+target_compile_definitions(ps2-recomp-exec PRIVATE PS2_BUDGET)
+# host FPU used as round-toward-zero reference: honour fesetround, no fusion
+if(NOT MSVC)
+  set_source_files_properties(tests/recomp/harness.c PROPERTIES COMPILE_OPTIONS "-frounding-math;-ffp-contract=off")
+  target_link_libraries(ps2-recomp-exec PRIVATE m)
+  # the self_recursion case is unbounded on purpose (tests PS2_FAULT_DEPTH)
+  set_source_files_properties(${PS2_CASES_DIR}/cases.c PROPERTIES COMPILE_OPTIONS "-Wno-infinite-recursion")
+endif()
+target_link_libraries(ps2-recomp-exec PRIVATE ps2runtime)
+add_test(NAME recomp-exec COMMAND ps2-recomp-exec)
+
+# Phase 5.4: VU1 microprograms of tests/vu (assembled by tools/vuasm, then
+# recompiled to C by ps2-vurecomp at build time), VIF1 and DMA channel 1.
+if(Python3_FOUND)
+  set(PS2_VU_DIR ${CMAKE_BINARY_DIR}/vu-tests)
+  set(PS2_VU_BINS)
+  set(PS2_VU_RAW)
+  foreach(p arith intbr mem latency timing ebit kick spin)
+    add_custom_command(
+      OUTPUT ${PS2_VU_DIR}/${p}.bin
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_VU_DIR}
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/vuasm/vuasm.py ${CMAKE_SOURCE_DIR}/engine/vu
+              ${CMAKE_SOURCE_DIR}/tests/vu/${p}.vsm ${PS2_VU_DIR}/${p}.bin
+      DEPENDS tests/vu/${p}.vsm tools/vuasm/vuasm.py engine/vu/vu_upper.def engine/vu/vu_lower.def
+      COMMENT "Assembling VU test program ${p}")
+    list(APPEND PS2_VU_BINS ${PS2_VU_DIR}/${p}.bin)
+    list(APPEND PS2_VU_RAW --raw ${p}:0:${PS2_VU_DIR}/${p}.bin)
+  endforeach()
+  add_custom_command(
+    OUTPUT ${PS2_VU_DIR}/vu_tests.c
+    COMMAND ${CMAKE_COMMAND} -E rm -f ${PS2_VU_DIR}/vu_tests.c ${PS2_VU_DIR}/vu_tests.json
+    COMMAND ps2-vurecomp ${PS2_VU_RAW} --out ${PS2_VU_DIR}/vu_tests.c --report ${PS2_VU_DIR}/vu_tests.json
+    DEPENDS ps2-vurecomp ${PS2_VU_BINS}
+    COMMENT "Recompiling VU test programs to C")
+  add_executable(ps2-vu-tests tests/vu/test_vu.c ${PS2_VU_DIR}/vu_tests.c)
+  target_link_libraries(ps2-vu-tests PRIVATE ps2runtime)
+  if(NOT MSVC)
+    set_source_files_properties(${PS2_VU_DIR}/vu_tests.c PROPERTIES COMPILE_OPTIONS "-Wno-unused-label")
+  endif()
+  add_test(NAME vu COMMAND ps2-vu-tests)
+endif()
+
+# Phase 5.1: GS data path, DMA channel 2 and GIF (C, against manual rules).
+# Phase 5.5: native EE kernel (threads on native stacks, interrupts, VSync).
+add_executable(ps2-kernel-tests tests/kernel/test_kernel.c)
+target_link_libraries(ps2-kernel-tests PRIVATE ps2runtime)
+add_test(NAME kernel COMMAND ps2-kernel-tests)
+# Phase 5.23: memory card images (DEC-035).
+add_executable(ps2-mcard-tests tests/kernel/test_mcard.c)
+target_link_libraries(ps2-mcard-tests PRIVATE ps2runtime ps2engine)
+set_target_properties(ps2-mcard-tests PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME mcard COMMAND ps2-mcard-tests)
+
+# Phase 5.18: native EE timers.
+add_executable(ps2-timer-tests tests/kernel/test_timer.c)
+target_link_libraries(ps2-timer-tests PRIVATE ps2runtime)
+add_test(NAME timer COMMAND ps2-timer-tests)
+# Phase 5.6: native IOP side of SIF (commands, RPC, IOP heap, loadfile, cdvdfsv).
+add_executable(ps2-iop-tests tests/kernel/test_iop.c)
+target_link_libraries(ps2-iop-tests PRIVATE ps2runtime)
+add_test(NAME iop COMMAND ps2-iop-tests)
+add_executable(ps2-iop-cri-tests tests/kernel/test_iop_cri.c)
+target_link_libraries(ps2-iop-cri-tests PRIVATE ps2runtime)
+add_test(NAME iop-cri COMMAND ps2-iop-cri-tests)
+# Phase 5.13: DualShock 2 description (replies against the public protocol descriptions).
+add_executable(ps2-ds2-tests tests/input/test_ds2.c)
+target_link_libraries(ps2-ds2-tests PRIVATE ps2runtime)
+add_test(NAME ds2 COMMAND ps2-ds2-tests)
+# Phase 5.15: host input to DualShock 2 mapping (no SDL).
+add_executable(ps2-input-tests tests/input/test_input.c)
+target_link_libraries(ps2-input-tests PRIVATE ps2runtime)
+add_test(NAME input COMMAND ps2-input-tests)
+
+add_executable(ps2-gs-tests tests/gs/test_gs.c)
+target_link_libraries(ps2-gs-tests PRIVATE ps2runtime)
+add_test(NAME gs COMMAND ps2-gs-tests)
+add_executable(ps2-pipe-tests tests/gs/test_pipe.c)
+target_link_libraries(ps2-pipe-tests PRIVATE ps2runtime)
+add_test(NAME pipe COMMAND ps2-pipe-tests)
+
+# Phase 5.2: Vulkan renderer of GS primitives (DEC-004/007). Shaders are
+# compiled to SPIR-V at build time and embedded as C arrays. Skipped if the
+# Vulkan SDK headers/loader or glslangValidator are absent.
+find_package(Vulkan)
+find_program(PS2_GLSLANG glslangValidator)
+if(Vulkan_FOUND AND PS2_GLSLANG)
+  set(PS2_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
+  set(PS2_SHADER_HEADERS)
+  foreach(stage vert frag)
+    set(out ${PS2_SHADER_DIR}/gs_draw_${stage}.h)
+    add_custom_command(
+      OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+      COMMAND ${PS2_GLSLANG} -V --quiet --vn gs_draw_${stage} -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.${stage}
+      DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.${stage}
+      COMMENT "Compiling gs_draw.${stage} to SPIR-V")
+    list(APPEND PS2_SHADER_HEADERS ${out})
+  endforeach()
+  # fragment shader with the ordered pixel interlock (DEC-042)
+  set(out ${PS2_SHADER_DIR}/gs_draw_frag_il.h)
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+    COMMAND ${PS2_GLSLANG} -V --quiet -DPS2_INTERLOCK --vn gs_draw_frag_il -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
+    DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
+    COMMENT "Compiling gs_draw.frag (interlock) to SPIR-V")
+  list(APPEND PS2_SHADER_HEADERS ${out})
+  add_library(ps2vk STATIC engine/graphics/ps2_vk.cpp ${PS2_SHADER_HEADERS})
+  target_include_directories(ps2vk PUBLIC engine PRIVATE ${PS2_SHADER_DIR})
+  target_link_libraries(ps2vk PUBLIC Vulkan::Vulkan ps2runtime)
+  if(NOT MSVC) # Vulkan idiom: Info{sType} zero-initialises the other members
+    set_source_files_properties(engine/graphics/ps2_vk.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
+  endif()
+
+  add_executable(ps2-vk-tests tests/gs/test_vk.c)
+  target_link_libraries(ps2-vk-tests PRIVATE ps2vk)
+  if(NOT MSVC)
+    target_link_libraries(ps2-vk-tests PRIVATE m)
+  endif()
+  set_target_properties(ps2-vk-tests PROPERTIES LINKER_LANGUAGE CXX)
+  add_test(NAME gs-vulkan COMMAND ps2-vk-tests)
+  # the homebrew test builds its own runner with the renderer (gs2d_draw)
+  set(PS2_HOMEBREW_VK_ARGS ${CMAKE_CXX_COMPILER} ${PS2_SHADER_DIR})
+  # LeakSanitizer reports allocations made by the Vulkan driver's own threads
+  # (lavapipe, unknown module at exit): leak detection is off for this test only.
+  set_tests_properties(gs-vulkan PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+else()
+  message(STATUS "Vulkan or glslangValidator not found: renderer and gs-vulkan test not built")
+endif()
+
+# Phase 5.2: SDL3 presentation window (DEC-007).
+find_package(SDL3 CONFIG)
+if(SDL3_FOUND)
+  add_library(ps2window STATIC engine/platform/ps2_window.c)
+  target_include_directories(ps2window PUBLIC engine)
+  target_link_libraries(ps2window PUBLIC SDL3::SDL3)
+  add_executable(ps2-window-tests tests/gs/test_window.c)
+  target_link_libraries(ps2-window-tests PRIVATE ps2window)
+  add_test(NAME window COMMAND ps2-window-tests)
+  # SDL's offscreen driver and the system libraries it loads are outside the
+  # project: leak detection off for this test only (same as gs-vulkan).
+  set_tests_properties(window PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+  # Phase 5.16: live presentation at every guest VBLANK, paced (DEC-028).
+  add_library(ps2live STATIC engine/platform/ps2_live.c)
+  target_link_libraries(ps2live PUBLIC ps2window ps2runtime)
+  add_executable(ps2-live-tests tests/gs/test_live.c)
+  target_link_libraries(ps2-live-tests PRIVATE ps2live)
+  add_test(NAME live COMMAND ps2-live-tests)
+  set_tests_properties(live PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+  # Phase 5.15: host keyboard and gamepads (DEC-027), tested with an SDL virtual gamepad.
+  add_library(ps2hostinput STATIC engine/platform/ps2_host_input.c)
+  target_include_directories(ps2hostinput PUBLIC engine)
+  target_link_libraries(ps2hostinput PUBLIC SDL3::SDL3)
+  add_executable(ps2-host-input-tests tests/input/test_host_input.c)
+  target_link_libraries(ps2-host-input-tests PRIVATE ps2hostinput ps2runtime)
+  add_test(NAME host-input COMMAND ps2-host-input-tests)
+  set_tests_properties(host-input PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+  # Phase 5.28: host sound output (DEC-041), tested with SDL's dummy audio driver.
+  add_library(ps2audio STATIC engine/platform/ps2_audio.c)
+  target_include_directories(ps2audio PUBLIC engine)
+  target_link_libraries(ps2audio PUBLIC SDL3::SDL3)
+  add_executable(ps2-audio-tests tests/gs/test_audio.c)
+  target_link_libraries(ps2-audio-tests PRIVATE ps2audio)
+  add_test(NAME audio COMMAND ps2-audio-tests)
+  set_tests_properties(audio PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+else()
+  message(STATUS "SDL3 not found: presentation window not built")
+endif()
+
+# Real-game validation (needs PS2_TEST_ISO_SLPS25174, skipped otherwise).
+if(Python3_FOUND)
+  add_test(NAME recomp-game-probe
+           COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/recomp/run_game_probe.py
+                   $<TARGET_FILE:ps2-recomp> ${CMAKE_C_COMPILER} ${CMAKE_SOURCE_DIR})
+  set_tests_properties(recomp-game-probe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+  add_test(NAME vu-game
+           COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/vu/run_vu_game.py
+                   $<TARGET_FILE:ps2-vurecomp> ${CMAKE_C_COMPILER} ${CMAKE_SOURCE_DIR})
+  set_tests_properties(vu-game PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+  add_test(NAME game-boot
+           COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/kernel/run_game_boot.py
+                   $<TARGET_FILE:ps2-recomp> $<TARGET_FILE:ps2-vurecomp> ${CMAKE_C_COMPILER} ${CMAKE_CXX_COMPILER} ${CMAKE_SOURCE_DIR})
+  set_tests_properties(game-boot PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+endif()
+
+# Phase 4: self-test homebrew built with clang/ld.lld (skipped if absent),
+# recompiled and compared with the same source compiled for the host.
+if(Python3_FOUND)
+  add_test(NAME homebrew-selftest
+           COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tests/homebrew/run_homebrew.py
+                   $<TARGET_FILE:ps2-recomp> $<TARGET_FILE:ps2-disasm> $<TARGET_FILE:ps2-vurecomp> ${CMAKE_C_COMPILER}
+                   ${CMAKE_SOURCE_DIR} ${PS2_HOMEBREW_VK_ARGS})
+  set_tests_properties(homebrew-selftest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+endif()

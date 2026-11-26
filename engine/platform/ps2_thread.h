@@ -1,0 +1,83 @@
+/* Host threads, mutexes and condition variables (header only).
+ *
+ * Used by the DMA pipeline (runtime/ps2_pipe.h): the VIF1/VU1 and GS data
+ * paths run on worker threads of the host. Nothing of the guest runs there
+ * and nothing is emulated: they are the same native functions, moved off
+ * the EE thread (see docs/technical/THREADS_STUDY.md).
+ *
+ * POSIX threads on Linux (tested); Win32 threads, critical sections and
+ * condition variables on Windows (written, not tested yet: KNOWN_ISSUES). */
+#ifndef PS2_THREAD_H
+#define PS2_THREAD_H
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+typedef HANDLE Ps2Thread;
+typedef CRITICAL_SECTION Ps2Mutex;
+typedef CONDITION_VARIABLE Ps2Cond;
+
+typedef struct { void (*fn)(void*); void* arg; } Ps2ThreadStart_;
+static DWORD WINAPI ps2_thread_entry_(LPVOID p) {
+    Ps2ThreadStart_ s = *(Ps2ThreadStart_*)p;
+    HeapFree(GetProcessHeap(), 0, p);
+    s.fn(s.arg);
+    return 0;
+}
+static inline int ps2_thread_start(Ps2Thread* t, void (*fn)(void*), void* arg) {
+    Ps2ThreadStart_* s = (Ps2ThreadStart_*)HeapAlloc(GetProcessHeap(), 0, sizeof *s);
+    if (!s) return 0;
+    s->fn = fn;
+    s->arg = arg;
+    *t = CreateThread(NULL, 0, ps2_thread_entry_, s, 0, NULL);
+    if (!*t) { HeapFree(GetProcessHeap(), 0, s); return 0; }
+    return 1;
+}
+static inline void ps2_thread_join(Ps2Thread t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
+static inline void ps2_mutex_init(Ps2Mutex* m) { InitializeCriticalSection(m); }
+static inline void ps2_mutex_destroy(Ps2Mutex* m) { DeleteCriticalSection(m); }
+static inline void ps2_mutex_lock(Ps2Mutex* m) { EnterCriticalSection(m); }
+static inline void ps2_mutex_unlock(Ps2Mutex* m) { LeaveCriticalSection(m); }
+static inline void ps2_cond_init(Ps2Cond* c) { InitializeConditionVariable(c); }
+static inline void ps2_cond_destroy(Ps2Cond* c) { (void)c; }
+static inline void ps2_cond_wait(Ps2Cond* c, Ps2Mutex* m) { SleepConditionVariableCS(c, m, INFINITE); }
+static inline void ps2_cond_broadcast(Ps2Cond* c) { WakeAllConditionVariable(c); }
+
+#else
+#include <pthread.h>
+#include <stdlib.h>
+
+typedef pthread_t Ps2Thread;
+typedef pthread_mutex_t Ps2Mutex;
+typedef pthread_cond_t Ps2Cond;
+
+typedef struct { void (*fn)(void*); void* arg; } Ps2ThreadStart_;
+static void* ps2_thread_entry_(void* p) {
+    Ps2ThreadStart_ s = *(Ps2ThreadStart_*)p;
+    free(p);
+    s.fn(s.arg);
+    return NULL;
+}
+static inline int ps2_thread_start(Ps2Thread* t, void (*fn)(void*), void* arg) {
+    Ps2ThreadStart_* s = (Ps2ThreadStart_*)malloc(sizeof *s);
+    if (!s) return 0;
+    s->fn = fn;
+    s->arg = arg;
+    if (pthread_create(t, NULL, ps2_thread_entry_, s) != 0) { free(s); return 0; }
+    return 1;
+}
+static inline void ps2_thread_join(Ps2Thread t) { pthread_join(t, NULL); }
+static inline void ps2_mutex_init(Ps2Mutex* m) { pthread_mutex_init(m, NULL); }
+static inline void ps2_mutex_destroy(Ps2Mutex* m) { pthread_mutex_destroy(m); }
+static inline void ps2_mutex_lock(Ps2Mutex* m) { pthread_mutex_lock(m); }
+static inline void ps2_mutex_unlock(Ps2Mutex* m) { pthread_mutex_unlock(m); }
+static inline void ps2_cond_init(Ps2Cond* c) { pthread_cond_init(c, NULL); }
+static inline void ps2_cond_destroy(Ps2Cond* c) { pthread_cond_destroy(c); }
+static inline void ps2_cond_wait(Ps2Cond* c, Ps2Mutex* m) { pthread_cond_wait(c, m); }
+static inline void ps2_cond_broadcast(Ps2Cond* c) { pthread_cond_broadcast(c); }
+#endif
+
+#endif

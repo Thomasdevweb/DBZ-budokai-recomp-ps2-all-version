@@ -1,0 +1,57 @@
+; VU1 microprogram of the gs3d homebrew (tests/homebrew/gs3d.c).
+; Data memory, filled by VIF1 UNPACK:
+;   q0..q3  matrix columns (P = q0 * x + q1 * y + q2 * z + q3 * w)
+;   q4      screen scale (SX, SY, 1, 0)      q5  screen offset (CX, CY, 0, 0)
+;   q8      vertex count (S-32)              q16..  positions (x, y, z, 1)
+;   q16+N.. colours (V4-8 unsigned: R, G, B, A in separate words)
+;   q511    GIF tag (PACKED, NREG 2: RGBAQ, XYZ2), written by the EE
+; Output: q512.. one RGBAQ + one XYZ2 per vertex, then XGKICK of q511.
+; Registers: vi10 positions, vi2 colours, vi3 output, vi4 count, vi8 vertex
+; in triangle (FCAND writes vi1, so vi1 only holds the culling result).
+; Each triangle is culled when one of its three vertices is outside the
+; view volume (|x|, |y|, |z| > w): CLIPW per vertex, then FCAND of the last
+; three judgements on the third vertex sets ADC (bit 15 of XYZ2 word 3).
+nop | lq.xyzw vf1, 0(vi0)
+nop | lq.xyzw vf2, 1(vi0)
+nop | lq.xyzw vf3, 2(vi0)
+nop | lq.xyzw vf4, 3(vi0)
+nop | lq.xyzw vf5, 4(vi0)
+nop | lq.xyzw vf6, 5(vi0)
+sub.xyzw vf9, vf0, vf0 | ilw.x vi4, 8(vi0)
+nop | iaddiu vi10, vi0, 16
+nop | iadd vi2, vi10, vi4
+nop | iaddiu vi3, vi0, 512
+nop | iaddiu vi8, vi0, 3
+nop | iaddiu vi7, vi0, 0x4000
+nop | iadd vi7, vi7, vi7
+vertex:
+nop | lqi.xyzw vf10, (vi10++)
+nop | lqi.xyzw vf11, (vi2++)
+mulabc.xyzw ACC, vf1, vf10.x | nop
+maddabc.xyzw ACC, vf2, vf10.y | nop
+maddabc.xyzw ACC, vf3, vf10.z | nop
+maddbc.xyzw vf12, vf4, vf10.w | nop
+clipw.xyz vf12, vf12.w | div Q, vf0.w, vf12.w
+nop | waitq
+mulq.xyz vf13, vf12, Q | nop
+mul.xyz vf13, vf13, vf5 | nop
+add.xyz vf13, vf13, vf6 | nop
+ftoi4.xyz vf14, vf13 | move.w vf14, vf9
+nop | isubiu vi8, vi8, 1
+nop | ibne vi8, vi0, store
+nop | nop
+nop | fcand vi1, 0x3ffff
+nop | iaddiu vi8, vi0, 3
+nop | ibeq vi1, vi0, store
+nop | nop
+nop | mfir.w vf14, vi7
+store:
+nop | sqi.xyzw vf11, (vi3++)
+nop | sqi.xyzw vf14, (vi3++)
+nop | isubiu vi4, vi4, 1
+nop | ibne vi4, vi0, vertex
+nop | nop
+nop | iaddiu vi5, vi0, 511
+nop | xgkick vi5
+nop [e] | nop
+nop | nop

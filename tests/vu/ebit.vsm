@@ -1,0 +1,7 @@
+; End bit and its delay slot, MSCNT continuation, D bit (test_vu.c: ebit).
+nop | iaddiu vi1, vi0, 0x1
+nop [e] | iaddiu vi2, vi0, 0x2
+nop | iaddiu vi3, vi0, 0x3
+nop [d] | iaddiu vi4, vi0, 0x4
+nop [e] | iaddiu vi5, vi0, 0x5
+nop | nop

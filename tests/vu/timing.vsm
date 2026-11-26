@@ -1,0 +1,28 @@
+; RSQRT latency, WAITQ, FMAC stall cost, IBGEZ boundary (test_vu.c: timing).
+; Memory: q0 = (4, 1, 2, 0).
+nop | lq.xyzw vf1, 0(vi0)
+nop | div Q, vf1.z, vf1.y
+nop | waitq
+nop | rsqrt Q, vf1.y, vf1.x
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+mulq.xyzw vf2, vf1, Q | nop
+nop | waitq
+mulq.xyzw vf3, vf1, Q | iaddiu vi1, vi0, 0x7fff
+nop | iaddiu vi1, vi1, 1
+nop | ibgez vi1, skip
+nop | nop
+nop | iaddiu vi2, vi0, 1
+skip:
+nop | iaddiu vi3, vi0, 0x1
+add.xyzw vf4, vf1, vf1 | nop
+add.xyzw vf5, vf4, vf4 | nop
+nop [e] | nop
+nop | nop

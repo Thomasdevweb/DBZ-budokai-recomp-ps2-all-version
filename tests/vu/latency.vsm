@@ -1,0 +1,38 @@
+; Q and clipping-flag latencies (test_vu.c: latency).
+; Memory: q0 = (6, 3, 0, 0), q1 = (2, -2, 0.5, 1), q2 = (0, 0, -3, 1).
+nop | lq.xyzw vf1, 0(vi0)
+nop | div Q, vf1.x, vf1.y
+nop | waitq
+nop | div Q, vf1.y, vf1.x
+mulq.xyzw vf2, vf1, Q | nop
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+mulq.xyzw vf4, vf1, Q | nop
+mulq.xyzw vf3, vf1, Q | nop
+nop | lq.xyzw vf5, 1(vi0)
+nop | lq.xyzw vf6, 2(vi0)
+nop | nop
+nop | nop
+nop | nop
+nop | nop
+clipw.xyz vf5, vf5.w | nop
+clipw.xyz vf6, vf6.w | nop
+nop | nop
+nop | fcget vi1
+nop | fcget vi2
+nop | fcget vi3
+nop | fceq vi1, 0x260
+nop | iadd vi4, vi1, vi0
+nop | fcand vi1, 0x1000
+nop | iadd vi5, vi1, vi0
+nop | fcor vi1, 0xfffd9f
+nop | fcset 0x123456
+nop | fcget vi6
+clipw.xyz vf5, vf5.w | nop
+add.xyzw vf8, vf0, vf0 | nop
+add.xyzw vf9, vf8, vf8 | nop
+nop | fcget vi7
+nop [e] | nop
+nop | nop

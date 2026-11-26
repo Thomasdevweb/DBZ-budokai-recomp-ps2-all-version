@@ -1,0 +1,949 @@
+/* Phase 5.2 / 5.3 tests: Vulkan rendering of GS primitives, untextured and
+ * textured, into GS local memory.
+ * Runs on a CPU Vulkan implementation (lavapipe) with the validation layer
+ * when available (PS2_VK_HARDWARE=1: hardware GPU instead); exit 77 (skip)
+ * if no Vulkan device exists. Expected
+ * results are computed here from the GS rules (coverage with integer edge
+ * functions, blending formula, tests), independently of the shader. */
+#include "graphics/ps2_gs.h"
+#include "graphics/ps2_vk.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures, checks;
+#define CHECK(c) do { ++checks; if (!(c)) { ++failures; if (failures < 40) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+#define CHECK_EQ(a, b) do { ++checks; unsigned long long a_ = (unsigned long long)(a), b_ = (unsigned long long)(b); \
+    if (a_ != b_) { ++failures; if (failures < 40) printf("FAIL %s:%d: %s = %#llx, expected %#llx\n", __FILE__, __LINE__, #a, a_, b_); } } while (0)
+
+static uint32_t* vram;
+static Ps2Gs gs;
+static Ps2Vk* vk;
+
+#define FBW 4 /* 256 pixels */
+#define ZBP 64
+static uint32_t fbat(uint32_t fbp, uint32_t x, uint32_t y) { return ps2_gs_addr32(fbp * 32, FBW, x, y); }
+static uint32_t* pix(uint32_t x, uint32_t y) { return &vram[fbat(0, x, y)]; }
+static uint32_t* zpix(uint32_t x, uint32_t y) { return &vram[ps2_gs_word(PS2_PSMZ32, ZBP * 32, FBW, x, y)]; } /* PSMZ32 layout */
+
+static uint64_t rng = 0x243f6a8885a308d3ull;
+static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)(rng >> 32); }
+
+static void clear(void) {
+    ps2_vk_flush(vk);
+    memset(vram, 0, PS2_GS_VRAM_BYTES);
+}
+/* default drawing environment, context 1: 256x256 CT32 frame at FBP 0, Z32 at ZBP */
+static void env(void) {
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16);
+    ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP);
+    ps2_gs_write(&gs, PS2_GS_SCISSOR_1, 255u << 16 | (uint64_t)255 << 48);
+    ps2_gs_write(&gs, PS2_GS_XYOFFSET_1, (uint64_t)(1000 << 4) | (uint64_t)(1000 << 4) << 32);
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 0);
+    ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0);
+    ps2_gs_write(&gs, PS2_GS_PABE, 0);
+    ps2_gs_write(&gs, PS2_GS_FBA_1, 0);
+    ps2_gs_write(&gs, PS2_GS_COLCLAMP, 1);
+}
+static void xyz(uint32_t x16, uint32_t y16, uint32_t z, int kick) {
+    ps2_gs_write(&gs, kick ? PS2_GS_XYZ2 : PS2_GS_XYZ3,
+                 (uint64_t)((x16 + (1000 << 4)) & 0xffff) | (uint64_t)((y16 + (1000 << 4)) & 0xffff) << 16 | (uint64_t)z << 32);
+}
+static void rgba(uint32_t c) { ps2_gs_write(&gs, PS2_GS_RGBAQ, c); }
+/* sprite in 12.4 window coordinates */
+static void sprite16(uint32_t attr, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t c, uint32_t z) {
+    ps2_gs_write(&gs, PS2_GS_PRIM, 6 | attr);
+    rgba(c);
+    xyz(x0, y0, z, 1);
+    xyz(x1, y1, z, 1);
+}
+static void sprite(uint32_t attr, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t c, uint32_t z) {
+    sprite16(attr, x0 << 4, y0 << 4, x1 << 4, y1 << 4, c, z);
+}
+
+/* ---- coverage ------------------------------------------------------------ */
+static void coverage_sprites(void) {
+    clear();
+    env();
+    sprite(0, 10, 20, 30, 25, 0x11223344u, 0);
+    sprite16(0, 40 * 16 + 8, 20 * 16 + 4, 60 * 16 + 8, 25 * 16 + 12, 0x55667788u, 0); /* fractional */
+    sprite(0, 80, 30, 70, 10, 0x01020304u, 0);                                        /* reversed corners */
+    ps2_vk_flush(vk);
+    int bad = 0;
+    for (uint32_t y = 0; y < 64; ++y)
+        for (uint32_t x = 0; x < 128; ++x) {
+            uint32_t e = 0;
+            if (x >= 10 && x < 30 && y >= 20 && y < 25) e = 0x11223344u;
+            if (x >= 41 && x < 61 && y >= 21 && y < 26) e = 0x55667788u; /* ceil(start) .. ceil(end) - 1 */
+            if (x >= 70 && x < 80 && y >= 10 && y < 30) e = 0x01020304u;
+            if (*pix(x, y) != e) { if (!bad) printf("  sprite pixel (%u,%u) = %08x, expected %08x\n", x, y, *pix(x, y), e); bad = 1; }
+        }
+    CHECK(!bad);
+
+    /* scissor (inclusive bounds) and XYOFFSET */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_SCISSOR_1, 5 | 50u << 16 | (uint64_t)7 << 32 | (uint64_t)9 << 48);
+    sprite(0, 0, 0, 100, 100, 0xffffffffu, 0);
+    ps2_vk_flush(vk);
+    bad = 0;
+    for (uint32_t y = 0; y < 20; ++y)
+        for (uint32_t x = 0; x < 110; ++x)
+            if (*pix(x, y) != ((x >= 5 && x <= 50 && y >= 7 && y <= 9) ? 0xffffffffu : 0)) bad = 1;
+    CHECK(!bad);
+}
+
+/* Reference coverage: sample (x, y) of the GS window, top-left fill rule,
+ * exact integer edge functions on 12.4 coordinates. */
+static int covered(const int64_t* vx, const int64_t* vy, int64_t px, int64_t py) {
+    int64_t area = (vx[1] - vx[0]) * (vy[2] - vy[0]) - (vy[1] - vy[0]) * (vx[2] - vx[0]);
+    if (area == 0) return 0;
+    for (int e = 0; e < 3; ++e) {
+        int a = e, b = (e + 1) % 3;
+        int64_t dx = vx[b] - vx[a], dy = vy[b] - vy[a];
+        int64_t ev = dx * (py - vy[a]) - dy * (px - vx[a]);
+        if (area < 0) { ev = -ev; dx = -dx; dy = -dy; }
+        if (ev < 0) return 0;
+        if (ev == 0 && !(dy < 0 || (dy == 0 && dx > 0))) return 0; /* tie: left or top edge only */
+    }
+    return 1;
+}
+
+static void coverage_triangles(void) {
+    int bad_tris = 0, total = 0;
+    for (int t = 0; t < 300; ++t) {
+        clear();
+        env();
+        int64_t vx[3], vy[3];
+        ps2_gs_write(&gs, PS2_GS_PRIM, 3);
+        rgba(0xff00ff00u);
+        for (int i = 0; i < 3; ++i) {
+            /* half of the triangles on the integer grid (many exact ties) */
+            vx[i] = t & 1 ? (int64_t)(rnd() % (64 * 16)) : (int64_t)(rnd() % 64) * 16;
+            vy[i] = t & 1 ? (int64_t)(rnd() % (64 * 16)) : (int64_t)(rnd() % 64) * 16;
+            xyz((uint32_t)vx[i], (uint32_t)vy[i], 0, 1);
+        }
+        ps2_vk_flush(vk);
+        int bad = 0;
+        for (int y = 0; y < 70; ++y)
+            for (int x = 0; x < 70; ++x) {
+                int e = covered(vx, vy, x * 16, y * 16);
+                int g = *pix((uint32_t)x, (uint32_t)y) == 0xff00ff00u;
+                if (e != g) {
+                    if (bad_tris < 3 && !bad)
+                        printf("  triangle %d (%lld,%lld)(%lld,%lld)(%lld,%lld)/16: pixel (%d,%d) got %d expected %d\n", t,
+                               (long long)vx[0], (long long)vy[0], (long long)vx[1], (long long)vy[1], (long long)vx[2],
+                               (long long)vy[2], x, y, g, e);
+                    bad = 1;
+                }
+            }
+        bad_tris += bad;
+        ++total;
+    }
+    printf("  triangle coverage: %d/%d triangles identical to the integer top-left reference\n", total - bad_tris, total);
+    CHECK_EQ(bad_tris, 0);
+
+    /* strip: shared edges are covered exactly once (additive blend would show doubles) */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0u | 2u << 2 | 2u << 4 | 1u << 6 | (uint64_t)128 << 32); /* Cs*FIX/128 + Cd */
+    ps2_gs_write(&gs, PS2_GS_PRIM, 4 | 1u << 6);
+    rgba(0x80010101u);
+    for (int i = 0; i < 12; ++i) xyz((uint32_t)(i / 2 * 160 + (i & 1) * 37), (uint32_t)((i & 1) * 600 + 20), 0, 1);
+    ps2_vk_flush(vk);
+    int doubles = 0, ones = 0;
+    for (uint32_t y = 0; y < 50; ++y)
+        for (uint32_t x = 0; x < 120; ++x) {
+            uint32_t v = *pix(x, y) & 0xff;
+            doubles += v > 1;
+            ones += v == 1;
+        }
+    CHECK_EQ(doubles, 0);
+    CHECK(ones > 1000);
+}
+
+static void flat_shading(void) {
+    /* flat triangle (IIP = 0): the colour of the last (kick) vertex fills it */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_PRIM, 3);
+    rgba(0x11111111u); xyz(0, 0, 0, 1);
+    rgba(0x22222222u); xyz(64 * 16, 0, 0, 1);
+    rgba(0x33333333u); xyz(0, 64 * 16, 0, 1);
+    ps2_vk_flush(vk);
+    CHECK_EQ(*pix(10, 10), 0x33333333u);
+    CHECK_EQ(*pix(1, 1), 0x33333333u);
+    /* sprite: colour of the second vertex */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_PRIM, 6);
+    rgba(0x44444444u); xyz(0, 0, 0, 1);
+    rgba(0x55555555u); xyz(8 * 16, 8 * 16, 0, 1);
+    ps2_vk_flush(vk);
+    CHECK_EQ(*pix(3, 3), 0x55555555u);
+}
+
+static void gouraud(void) {
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_PRIM, 3 | 1u << 3);
+    const int64_t vx[3] = {10 * 16, 200 * 16, 30 * 16}, vy[3] = {5 * 16, 40 * 16, 180 * 16};
+    const uint32_t col[3] = {0xff0000ffu, 0x8000ff00u, 0x00ff0000u};
+    for (int i = 0; i < 3; ++i) { rgba(col[i]); xyz((uint32_t)vx[i], (uint32_t)vy[i], 0, 1); }
+    ps2_vk_flush(vk);
+    int maxdiff = 0, n = 0;
+    double area = (double)((vx[1] - vx[0]) * (vy[2] - vy[0]) - (vy[1] - vy[0]) * (vx[2] - vx[0]));
+    for (int y = 0; y < 200; ++y)
+        for (int x = 0; x < 210; ++x) {
+            if (!covered(vx, vy, x * 16, y * 16)) continue;
+            double px = x * 16.0, py = y * 16.0;
+            double w1 = ((px - (double)vx[0]) * ((double)vy[2] - (double)vy[0]) - (py - (double)vy[0]) * ((double)vx[2] - (double)vx[0])) / area;
+            double w2 = (((double)vx[1] - (double)vx[0]) * (py - (double)vy[0]) - ((double)vy[1] - (double)vy[0]) * (px - (double)vx[0])) / area;
+            double w0 = 1 - w1 - w2;
+            uint32_t g = *pix((uint32_t)x, (uint32_t)y);
+            for (int ch = 0; ch < 4; ++ch) {
+                double e = w0 * (col[0] >> (8 * ch) & 255) + w1 * (col[1] >> (8 * ch) & 255) + w2 * (col[2] >> (8 * ch) & 255);
+                int d = abs((int)(g >> (8 * ch) & 255) - (int)floor(e + 0.5));
+                if (d > maxdiff) maxdiff = d;
+            }
+            ++n;
+        }
+    printf("  gouraud: %d pixels, max difference to exact interpolation = %d\n", n, maxdiff);
+    CHECK(n > 10000);
+    CHECK(maxdiff <= 1);
+}
+
+/* ---- per-pixel operations ------------------------------------------------- */
+static int floor_shr7(int v) { return v >= 0 ? v >> 7 : -((-v + 127) >> 7); }
+
+static void blending(void) {
+    clear();
+    env();
+    /* background: random colour and alpha per pixel */
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) *pix(x, y) = rnd();
+    static uint32_t bg[256][256], cs[256][256], al[256][256], fx[256][256], flags[256][256];
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) bg[y][x] = *pix(x, y);
+    uint32_t k = 0;
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x, ++k) {
+            uint32_t sel = k % 81, a = sel % 3, b = sel / 3 % 3, c = sel / 9 % 3, d = sel / 27 % 3;
+            uint32_t fix = rnd() & 255, src = rnd(), fl = rnd() & 7; /* bit0 COLCLAMP, bit1 PABE, bit2 FBA */
+            cs[y][x] = src;
+            al[y][x] = a | b << 2 | c << 4 | d << 6;
+            fx[y][x] = fix;
+            flags[y][x] = fl;
+            ps2_gs_write(&gs, PS2_GS_ALPHA_1, al[y][x] | (uint64_t)fix << 32);
+            ps2_gs_write(&gs, PS2_GS_COLCLAMP, fl & 1);
+            ps2_gs_write(&gs, PS2_GS_PABE, fl >> 1 & 1);
+            ps2_gs_write(&gs, PS2_GS_FBA_1, fl >> 2 & 1);
+            sprite(1u << 6, x, y, x + 1, y + 1, src, 0);
+        }
+    ps2_vk_flush(vk);
+    int bad = 0;
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) {
+            uint32_t s = cs[y][x], dd = bg[y][x], sel = al[y][x], fl = flags[y][x];
+            uint32_t as = s >> 24, ad = dd >> 24;
+            int blend = !((fl & 2) && as < 0x80);
+            uint32_t out = 0;
+            for (int ch = 0; ch < 3; ++ch) {
+                int csv = (int)(s >> (8 * ch) & 255), cdv = (int)(dd >> (8 * ch) & 255);
+                int A = (sel & 3) == 0 ? csv : (sel & 3) == 1 ? cdv : 0;
+                int B = (sel >> 2 & 3) == 0 ? csv : (sel >> 2 & 3) == 1 ? cdv : 0;
+                int C = (sel >> 4 & 3) == 0 ? (int)as : (sel >> 4 & 3) == 1 ? (int)ad : (int)fx[y][x];
+                int D = (sel >> 6 & 3) == 0 ? csv : (sel >> 6 & 3) == 1 ? cdv : 0;
+                int v = blend ? floor_shr7((A - B) * C) + D : csv;
+                v = (fl & 1) ? (v < 0 ? 0 : v > 255 ? 255 : v) : (v & 255);
+                out |= (uint32_t)v << (8 * ch);
+            }
+            out |= (as | ((fl & 4) ? 0x80u : 0)) << 24;
+            if (*pix(x, y) != out) {
+                if (bad < 3) printf("  blend (%u,%u) sel %02x fl %u: got %08x expected %08x (Cs %08x Cd %08x FIX %u)\n", x, y,
+                                    sel, fl, *pix(x, y), out, s, dd, fx[y][x]);
+                ++bad;
+            }
+        }
+    printf("  blending: %d/65536 pixels differ (all 81 A/B/C/D selections, COLCLAMP/PABE/FBA)\n", bad);
+    CHECK_EQ(bad, 0);
+    Ps2VkStats st = ps2_vk_stats(vk);
+    CHECK(st.groups > 0);
+}
+
+static void tests_and_masks(void) {
+    /* alpha test: every ATST x AFAIL, Z test ALWAYS, Z32 */
+    clear();
+    env();
+    for (uint32_t i = 0; i < 64; ++i) { *pix(i, 0) = 0x11111111u; *zpix(i, 0) = 0x22222222u; }
+    for (uint32_t i = 0; i < 64; ++i) {
+        uint32_t atst = i & 7, afail = i >> 3 & 3, as = (i >> 5) ? 0x30 : 0x50; /* AREF 0x40 */
+        ps2_gs_write(&gs, PS2_GS_TEST_1, 1 | atst << 1 | 0x40u << 4 | afail << 12 | 1u << 16 | 1u << 17);
+        sprite(0, i, 0, i + 1, 1, as << 24 | 0x00abcdefu, 0x33333333u);
+    }
+    ps2_vk_flush(vk);
+    int bad = 0;
+    for (uint32_t i = 0; i < 64; ++i) {
+        uint32_t atst = i & 7, afail = i >> 3 & 3, as = (i >> 5) ? 0x30 : 0x50;
+        int pass = atst == 0 ? 0 : atst == 1 ? 1 : atst == 2 ? as < 0x40 : atst == 3 ? as <= 0x40 : atst == 4 ? as == 0x40
+                 : atst == 5 ? as >= 0x40 : atst == 6 ? as > 0x40 : as != 0x40;
+        uint32_t src = as << 24 | 0x00abcdefu, efb = 0x11111111u, ez = 0x22222222u;
+        if (pass || afail == 1) efb = src;
+        if (!pass && afail == 3) efb = 0x11000000u | 0x00abcdefu;
+        if (pass || afail == 2) ez = 0x33333333u;
+        if (*pix(i, 0) != efb || *zpix(i, 0) != ez) {
+            if (bad < 3) printf("  alpha test atst %u afail %u as %#x: fb %08x z %08x, expected %08x %08x\n", atst, afail, as,
+                                *pix(i, 0), *zpix(i, 0), efb, ez);
+            ++bad;
+        }
+    }
+    CHECK_EQ(bad, 0);
+
+    /* Z tests (Z32, then Z24 keeping bits 24..31), ZMSK */
+    clear();
+    env();
+    const uint32_t zs[4] = {0x1000, 0x2000, 0x3000, 0x2000};
+    for (uint32_t ztst = 0; ztst < 4; ++ztst)
+        for (uint32_t j = 0; j < 4; ++j) {
+            uint32_t x = ztst * 4 + j;
+            *zpix(x, 0) = 0xaa002000u;
+            *zpix(x, 1) = 0xaa002000u;
+            ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | ztst << 17);
+            ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP);
+            sprite(0, x, 0, x + 1, 1, 0x80000001u + x, zs[j]);
+            ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | 1u << 24); /* PSMZ24 */
+            sprite(0, x, 1, x + 1, 2, 0x80000001u + x, 0xff000000u | zs[j]);
+        }
+    ps2_vk_flush(vk);
+    bad = 0;
+    for (uint32_t ztst = 0; ztst < 4; ++ztst)
+        for (uint32_t j = 0; j < 4; ++j) {
+            uint32_t x = ztst * 4 + j;
+            /* Z32 compares the whole stored value 0xaa002000 */
+            int p32 = ztst == 1 || (ztst == 2 && zs[j] >= 0xaa002000u) || (ztst == 3 && zs[j] > 0xaa002000u);
+            int p24 = ztst == 1 || (ztst == 2 && zs[j] >= 0x2000u) || (ztst == 3 && zs[j] > 0x2000u);
+            if (*pix(x, 0) != (p32 ? 0x80000001u + x : 0) || *zpix(x, 0) != (p32 ? zs[j] : 0xaa002000u)) ++bad;
+            if (*pix(x, 1) != (p24 ? 0x80000001u + x : 0) || *zpix(x, 1) != (p24 ? (0xaa000000u | zs[j]) : 0xaa002000u)) ++bad;
+        }
+    CHECK_EQ(bad, 0);
+    clear();
+    env();
+    *zpix(0, 0) = 5;
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | 1u << 17);
+    ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | (uint64_t)1 << 32); /* ZMSK */
+    sprite(0, 0, 0, 1, 1, 0x12345678u, 99);
+    ps2_vk_flush(vk);
+    CHECK_EQ(*pix(0, 0), 0x12345678u);
+    CHECK_EQ(*zpix(0, 0), 5);
+
+    /* destination alpha test */
+    clear();
+    env();
+    *pix(0, 0) = 0x00000000u;
+    *pix(1, 0) = 0x80000000u;
+    *pix(2, 0) = 0x00000000u;
+    *pix(3, 0) = 0x80000000u;
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 14); /* DATE, DATM = 0: pass if bit 7 = 0 */
+    sprite(0, 0, 0, 2, 1, 0x01020304u, 0);
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 14 | 1u << 15);
+    sprite(0, 2, 0, 4, 1, 0x05060708u, 0);
+    ps2_vk_flush(vk);
+    CHECK_EQ(*pix(0, 0), 0x01020304u);
+    CHECK_EQ(*pix(1, 0), 0x80000000u);
+    CHECK_EQ(*pix(2, 0), 0x00000000u);
+    CHECK_EQ(*pix(3, 0), 0x05060708u);
+
+    /* FBMSK and PSMCT24 (bits 24..31 kept, destination alpha 0x80) */
+    clear();
+    env();
+    *pix(0, 0) = 0xdeadbeefu;
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16 | (uint64_t)0xff00f00fu << 32);
+    sprite(0, 0, 0, 1, 1, 0x12345678u, 0);
+    ps2_vk_flush(vk);
+    CHECK_EQ(*pix(0, 0), (0xdeadbeefu & 0xff00f00fu) | (0x12345678u & ~0xff00f00fu));
+    clear();
+    env();
+    *pix(0, 0) = 0xab204060u;
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16 | (uint64_t)PS2_PSMCT24 << 24);
+    ps2_gs_write(&gs, PS2_GS_ALPHA_1, 1u | 2u << 2 | 1u << 4 | 2u << 6); /* Cd * Ad / 128 */
+    sprite(1u << 6, 0, 0, 1, 1, 0x00ffffffu, 0);
+    ps2_vk_flush(vk);
+    CHECK_EQ(*pix(0, 0), 0xab204060u); /* Ad = 0x80 -> Cd unchanged, top byte kept */
+}
+
+/* ---- ordering, contexts, flush points, unsupported --------------------------- */
+static void ordering_and_flush(void) {
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0u | 2u << 2 | 2u << 4 | 1u << 6 | (uint64_t)128 << 32); /* Cs + Cd */
+    Ps2VkStats before = ps2_vk_stats(vk);
+    for (int i = 0; i < 10; ++i) sprite(1u << 6, 0, 0, 8, 8, 0x80030201u, 0);
+    ps2_vk_flush(vk);
+    Ps2VkStats after = ps2_vk_stats(vk);
+    CHECK_EQ(*pix(3, 3), 0x801e140au); /* 10 x (1, 2, 3) */
+    CHECK_EQ(after.groups - before.groups, ps2_vk_interlock(vk) ? 1 : 10); /* interlock: one draw */
+    /* order: 33 full overlapping opaque layers (sprite and triangles), the
+     * last one drawn must win everywhere */
+    clear();
+    env();
+    for (uint32_t i = 0; i < 33; ++i) {
+        uint32_t c = 0x80000000u | (i * 0x070503u);
+        if (i & 1) sprite(0, 0, 0, 256, 256, c, 0);
+        else {
+            ps2_gs_write(&gs, PS2_GS_PRIM, 3);
+            rgba(c);
+            xyz(0, 0, 0, 1); xyz(512 * 16, 0, 0, 1); xyz(0, 512 * 16, 0, 1);
+        }
+    }
+    ps2_vk_flush(vk);
+    int wrong_order = 0;
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) wrong_order += *pix(x, y) != (0x80000000u | (32u * 0x070503u));
+    CHECK_EQ(wrong_order, 0);
+    /* frame at the end of local memory: rows below wrap to its start (same
+     * word as ps2_gs_word, which gather/scatter must follow) */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, 511u | (uint64_t)FBW << 16);
+    sprite(0, 0, 0, 256, 64, 0x80123456u, 0);
+    ps2_vk_flush(vk);
+    int wrap_bad = 0;
+    for (uint32_t y = 0; y < 64; ++y)
+        for (uint32_t x = 0; x < 256; ++x) wrap_bad += vram[ps2_gs_word(PS2_PSMCT32, 511u * 32u, FBW, x, y)] != 0x80123456u;
+    CHECK_EQ(wrap_bad, 0);
+    CHECK_EQ(vram[ps2_gs_word(PS2_PSMCT32, 511u * 32u, FBW, 0, 32)] , 0x80123456u);
+    CHECK(ps2_gs_word(PS2_PSMCT32, 511u * 32u, FBW, 0, 32) < 2048u * 32u); /* really wrapped */
+    /* stress: 64 full overlapping layers of +1 (any reordering or race shows) */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0u | 2u << 2 | 2u << 4 | 1u << 6 | (uint64_t)128 << 32);
+    for (int i = 0; i < 64; ++i) {
+        sprite(1u << 6, 0, 0, 256, 256, 0x80010101u, 0);
+        ps2_gs_write(&gs, PS2_GS_PRIM, 3 | 1u << 6);
+        rgba(0x80000100u);
+        xyz(0, 0, 0, 1); xyz(256 * 16, 0, 0, 1); xyz(0, 256 * 16, 0, 1);
+    }
+    ps2_vk_flush(vk);
+    int race = 0;
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) {
+            uint32_t g = (x + y < 256) ? 128u : 64u; /* triangle covers samples with x + y < 256 */
+            if (*pix(x, y) != (0x80000000u | 64u << 16 | g << 8 | 64u)) ++race;
+        }
+    CHECK_EQ(race, 0);
+    /* disjoint primitives share one group */
+    before = ps2_vk_stats(vk);
+    for (uint32_t i = 0; i < 20; ++i) sprite(0, i * 4, 50, i * 4 + 3, 53, 0xffu, 0);
+    ps2_vk_flush(vk);
+    after = ps2_vk_stats(vk);
+    CHECK_EQ(after.groups - before.groups, 1);
+
+    /* context 2 draws into FRAME_2 */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_FRAME_2, 32 | (uint64_t)FBW << 16);
+    ps2_gs_write(&gs, PS2_GS_SCISSOR_2, 255u << 16 | (uint64_t)255 << 48);
+    ps2_gs_write(&gs, PS2_GS_XYOFFSET_2, (uint64_t)(1000 << 4) | (uint64_t)(1000 << 4) << 32);
+    ps2_gs_write(&gs, PS2_GS_TEST_2, 0);
+    sprite(1u << 9, 0, 0, 2, 2, 0x77777777u, 0);
+    ps2_vk_flush(vk);
+    CHECK_EQ(vram[fbat(32, 1, 1)], 0x77777777u);
+    CHECK_EQ(*pix(1, 1), 0);
+
+    /* the read-out and transfers see drawn pixels (flush hook), in order */
+    clear();
+    env();
+    sprite(0, 0, 0, 4, 4, 0x00ff0000u, 0);
+    ps2_gs_write(&gs, PS2_GS_BITBLTBUF, (uint64_t)FBW << 48);
+    ps2_gs_write(&gs, PS2_GS_TRXPOS, 0);
+    ps2_gs_write(&gs, PS2_GS_TRXREG, 2 | (uint64_t)1 << 32);
+    ps2_gs_write(&gs, PS2_GS_TRXDIR, 0); /* flushes the sprite first */
+    ps2_gs_write(&gs, PS2_GS_HWREG, 0x0000ff000000ff00ull);
+    sprite(0, 1, 0, 2, 1, 0x000000ffu, 0);
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)3 << 32 | (uint64_t)1 << 44);
+    uint8_t img[4 * 2 * 4];
+    uint32_t w, h;
+    CHECK_EQ(ps2_gs_display(&gs, img, 8, &w, &h), 1);
+    CHECK_EQ(w, 4);
+    CHECK(img[0] == 0 && img[1] == 255 && img[2] == 0);  /* transferred over the first sprite */
+    CHECK(img[4] == 255 && img[5] == 0 && img[6] == 0);  /* second sprite drawn after the transfer */
+    CHECK(img[8] == 0 && img[9] == 0 && img[10] == 255); /* first sprite */
+
+    /* unsupported primitives are counted and not drawn */
+    clear();
+    env();
+    before = ps2_vk_stats(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)0x03 << 20); /* undefined texture PSM */
+    sprite(1u << 4, 0, 0, 4, 4, 0xffffffffu, 0);            /* TME */
+    ps2_gs_write(&gs, PS2_GS_PRIM, 0);
+    xyz(16, 16, 0, 1);
+    ps2_gs_write(&gs, PS2_GS_PRIM, 1);
+    xyz(16, 16, 0, 1);
+    xyz(64, 64, 0, 1);
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16 | (uint64_t)2 << 24); /* PSMCT16 */
+    sprite(0, 0, 0, 4, 4, 0xffffffffu, 0);
+    ps2_vk_flush(vk);
+    after = ps2_vk_stats(vk);
+    CHECK_EQ(after.unsupported[PS2_VKU_TEXTURE] - before.unsupported[PS2_VKU_TEXTURE], 1);
+    CHECK_EQ(after.unsupported[PS2_VKU_POINT] - before.unsupported[PS2_VKU_POINT], 1);
+    CHECK_EQ(after.unsupported[PS2_VKU_LINE] - before.unsupported[PS2_VKU_LINE], 1);
+    CHECK_EQ(after.unsupported[PS2_VKU_FRAME] - before.unsupported[PS2_VKU_FRAME], 1);
+    int any = 0;
+    for (uint32_t i = 0; i < PS2_GS_VRAM_WORDS; ++i) any |= vram[i] != 0;
+    CHECK(!any);
+}
+
+/* ---- textures (milestone 5.3) --------------------------------------------
+ * The expected texel is decoded here in C (ps2_gs_read_pixel, whose layout
+ * tables are checked by test_gs, and ps2_gs_clut_entry), independently of
+ * the GLSL port of the layouts, TEXA expansion and TFX in the shader. */
+#define TBP 4096u /* texture at 1 MiB */
+#define CBP 8192u /* CLUT source at 2 MiB */
+static uint64_t tex0v(uint32_t psm, uint32_t tbw, uint32_t tw, uint32_t th, uint32_t tcc, uint32_t tfx, uint32_t cpsm,
+                      uint32_t csa, uint32_t cld) {
+    return TBP | (uint64_t)tbw << 14 | (uint64_t)psm << 20 | (uint64_t)tw << 26 | (uint64_t)th << 30 | (uint64_t)tcc << 34 |
+           (uint64_t)tfx << 35 | (uint64_t)CBP << 37 | (uint64_t)cpsm << 51 | (uint64_t)csa << 56 | (uint64_t)cld << 61;
+}
+static const uint64_t TEXA = 0x40u | 1u << 15 | (uint64_t)0xc0 << 32; /* TA0 0x40, AEM 1, TA1 0xc0 */
+static uint32_t ref_expand16(uint32_t v) {
+    uint32_t r = (v & 31u) << 3, g = (v >> 5 & 31u) << 3, b = (v >> 10 & 31u) << 3;
+    uint32_t a = (v & 0x8000u) ? 0xc0u : (v & 0x7fffu) == 0 ? 0u : 0x40u; /* AEM = 1 */
+    return r | g << 8 | b << 16 | a << 24;
+}
+static uint32_t ref_texel(uint64_t t0, uint32_t u, uint32_t v) {
+    uint32_t psm = (uint32_t)(t0 >> 20) & 63u, raw = ps2_gs_read_pixel(vram, psm, TBP, (uint32_t)(t0 >> 14) & 63u, u, v);
+    switch (psm) {
+    case PS2_PSMT8: case PS2_PSMT4: case PS2_PSMT8H: case PS2_PSMT4HL: case PS2_PSMT4HH: {
+        uint32_t e = ps2_gs_clut_entry(&gs, t0, raw);
+        return ((t0 >> 51) & 15u) == 0 ? e : ref_expand16(e);
+    }
+    case PS2_PSMCT32: case PS2_PSMZ32: return raw;
+    case PS2_PSMCT24: case PS2_PSMZ24: return raw | (raw == 0 ? 0u : 0x40000000u);
+    default: return ref_expand16(raw);
+    }
+}
+static void uv(uint32_t u16, uint32_t v16) { ps2_gs_write(&gs, PS2_GS_UV, u16 | (uint64_t)v16 << 16); }
+/* textured sprite in UV mode: pixels (x0, y0)-(x1, y1), UV in 1/16 texel */
+static void tsprite(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, uint32_t u0, uint32_t v0, uint32_t u1, uint32_t v1, uint32_t c) {
+    ps2_gs_write(&gs, PS2_GS_PRIM, 6 | 1u << 4 | 1u << 8);
+    rgba(c);
+    uv(u0, v0);
+    xyz(x0 << 4, y0 << 4, 0, 1);
+    uv(u1, v1);
+    xyz(x1 << 4, y1 << 4, 0, 1);
+}
+static void fill_texture(uint32_t psm, uint32_t tbw, uint32_t w, uint32_t h) {
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            uint32_t r = rnd();
+            if ((r & 15u) == 0) r = 0;              /* RGB = 0: AEM case */
+            else if ((r & 15u) == 1) r = 0x8000u;   /* 16-bit: alpha bit only */
+            ps2_gs_write_pixel(vram, psm, TBP, tbw, x, y, r);
+        }
+}
+static void tex_env(void) {
+    env();
+    ps2_gs_write(&gs, PS2_GS_TEXA, TEXA);
+    ps2_gs_write(&gs, PS2_GS_TEX1_1, 0);
+    ps2_gs_write(&gs, PS2_GS_CLAMP_1, 0);
+}
+
+static void texture_formats(void) {
+    static const struct { uint32_t psm, cpsm, csa; const char* name; } f[] = {
+        {PS2_PSMCT32, 0, 0, "CT32"}, {PS2_PSMCT24, 0, 0, "CT24"}, {PS2_PSMCT16, 0, 0, "CT16"}, {PS2_PSMCT16S, 0, 0, "CT16S"},
+        {PS2_PSMT8, 0, 0, "T8/CT32"}, {PS2_PSMT8, 2, 0, "T8/CT16"}, {PS2_PSMT8, 10, 0, "T8/CT16S"},
+        {PS2_PSMT4, 0, 3, "T4/CT32 CSA3"}, {PS2_PSMT4, 2, 17, "T4/CT16 CSA17"},
+        {PS2_PSMT8H, 0, 0, "T8H"}, {PS2_PSMT4HL, 0, 1, "T4HL"}, {PS2_PSMT4HH, 2, 0, "T4HH"},
+        {PS2_PSMZ32, 0, 0, "Z32"}, {PS2_PSMZ24, 0, 0, "Z24"}, {PS2_PSMZ16, 0, 0, "Z16"}, {PS2_PSMZ16S, 0, 0, "Z16S"},
+    };
+    int all = 1;
+    for (size_t k = 0; k < sizeof f / sizeof f[0]; ++k) {
+        clear();
+        tex_env();
+        /* CLUT source: 16x16 entries in the CLUT format */
+        uint32_t cfmt = f[k].cpsm == 0 ? PS2_PSMCT32 : f[k].cpsm == 2 ? PS2_PSMCT16 : PS2_PSMCT16S;
+        for (uint32_t y = 0; y < 16; ++y)
+            for (uint32_t x = 0; x < 16; ++x) ps2_gs_write_pixel(vram, cfmt, CBP, 1, x, y, rnd() | ((x + y) % 7 == 0 ? 0x8000u : 0));
+        fill_texture(f[k].psm, 4, 256, 256);
+        uint64_t t0 = tex0v(f[k].psm, 4, 8, 8, 1, 1, f[k].cpsm, f[k].csa, 1); /* 256x256 (several pages), DECAL, TCC 1, load CLUT */
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+        tsprite(0, 0, 256, 256, 0, 0, 256 * 16, 256 * 16, 0x80808080u);
+        ps2_vk_flush(vk);
+        uint32_t bad = 0;
+        for (uint32_t y = 0; y < 256; ++y)
+            for (uint32_t x = 0; x < 256; ++x)
+                if (*pix(x, y) != ref_texel(t0, x, y)) {
+                    if (!bad) printf("  %s: (%u, %u) = %08x, expected %08x\n", f[k].name, x, y, *pix(x, y), ref_texel(t0, x, y));
+                    ++bad;
+                }
+        if (bad) printf("  texture %s: %u/65536 texels differ\n", f[k].name, bad);
+        all &= !bad;
+    }
+    CHECK(all);
+    printf("  texture formats: %s (16 formats / CLUT combinations, 256x256 DECAL 1:1)\n", all ? "all identical" : "MISMATCH");
+
+    /* CLUT reloaded between two primitives: each one uses its own */
+    clear();
+    tex_env();
+    for (uint32_t i = 0; i < 16; ++i) ps2_gs_write_pixel(vram, PS2_PSMT4, TBP, 2, i, 0, i);
+    for (uint32_t i = 0; i < 16; ++i) ps2_gs_write_pixel(vram, PS2_PSMCT32, CBP, 1, i & 7, i >> 3, 0x80000000u | i);
+    for (uint32_t i = 0; i < 16; ++i) ps2_gs_write_pixel(vram, PS2_PSMCT32, CBP + 1, 1, i & 7, i >> 3, 0x80000100u | i);
+    Ps2VkStats before = ps2_vk_stats(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMT4, 2, 4, 0, 1, 1, 0, 0, 1));
+    tsprite(0, 0, 16, 1, 0, 0, 16 * 16, 16, 0);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMT4, 2, 4, 0, 1, 1, 0, 0, 1) + ((uint64_t)1 << 37)); /* CBP + 1 */
+    tsprite(0, 1, 16, 2, 0, 0, 16 * 16, 16, 0);
+    ps2_vk_flush(vk);
+    int ok = 1;
+    for (uint32_t i = 0; i < 16; ++i) ok &= *pix(i, 0) == (0x80000000u | i) && *pix(i, 1) == (0x80000100u | i);
+    CHECK(ok);
+    /* the CLUT source is not drawn to: both primitives go in one flush (DEC-042) */
+    CHECK_EQ(ps2_vk_stats(vk).flushes - before.flushes, 1);
+
+    /* CLUT source drawn by a pending primitive of the same target: the load
+     * sees the drawn colour (the drawing is flushed first) */
+    clear();
+    tex_env();
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)(CBP / 32) | (uint64_t)FBW << 16); /* frame over the CLUT source */
+    for (uint32_t i = 0; i < 16; ++i) ps2_gs_write_pixel(vram, PS2_PSMT4, TBP, 2, i, 0, i);
+    for (uint32_t i = 0; i < 16; ++i) ps2_gs_write_pixel(vram, PS2_PSMCT32, CBP, 1, i & 7, i >> 3, 0x11111111u);
+    sprite(0, 0, 0, 8, 2, 0x80aabbccu, 0); /* the 8x2 CLUT source of PSMT4 */
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMT4, 2, 4, 0, 1, 1, 0, 0, 1));
+    tsprite(0, 4, 16, 5, 0, 0, 16 * 16, 16, 0);
+    ps2_vk_flush(vk);
+    ok = 1;
+    for (uint32_t i = 0; i < 16; ++i) ok &= vram[fbat(CBP / 32, i, 4)] == 0x80aabbccu;
+    CHECK(ok);
+}
+
+static uint32_t ref_tfx(uint32_t tfx, uint32_t tcc, uint32_t cf, uint32_t ct) {
+    uint32_t out = 0;
+    for (int ch = 0; ch < 3; ++ch) {
+        uint32_t f = cf >> (8 * ch) & 255u, t = ct >> (8 * ch) & 255u, v;
+        if (tfx == 1) v = t;
+        else {
+            v = t * f >> 7;
+            if (tfx >= 2) v += cf >> 24;
+            if (v > 255) v = 255;
+        }
+        out |= v << (8 * ch);
+    }
+    uint32_t af = cf >> 24, at = ct >> 24, a;
+    if (!tcc) a = af;
+    else if (tfx == 0) a = at * af >> 7 > 255 ? 255 : at * af >> 7;
+    else if (tfx == 2) a = at + af > 255 ? 255 : at + af;
+    else a = at;
+    return out | a << 24;
+}
+
+static void texture_function(void) {
+    clear();
+    tex_env();
+    fill_texture(PS2_PSMCT32, 1, 16, 16);
+    uint32_t bad = 0, total = 0;
+    for (uint32_t tfx = 0; tfx < 4; ++tfx)
+        for (uint32_t tcc = 0; tcc < 2; ++tcc)
+            for (uint32_t rep = 0; rep < 4; ++rep) {
+                uint32_t cf = rnd();
+                uint64_t t0 = tex0v(PS2_PSMCT32, 1, 4, 4, tcc, tfx, 0, 0, 0);
+                ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+                uint32_t ox = (tfx * 2 + tcc) * 16, oy = rep * 16;
+                tsprite(ox, oy, ox + 16, oy + 16, 0, 0, 16 * 16, 16 * 16, cf);
+                ps2_vk_flush(vk);
+                for (uint32_t y = 0; y < 16; ++y)
+                    for (uint32_t x = 0; x < 16; ++x) {
+                        uint32_t e = ref_tfx(tfx, tcc, cf, ref_texel(t0, x, y));
+                        ++total;
+                        if (*pix(ox + x, oy + y) != e) {
+                            if (!bad) printf("  tfx %u tcc %u: %08x expected %08x (cf %08x ct %08x)\n", tfx, tcc, *pix(ox + x, oy + y), e, cf, ref_texel(t0, x, y));
+                            ++bad;
+                        }
+                    }
+            }
+    CHECK_EQ(bad, 0);
+    printf("  texture function: %u/%u pixels differ (TFX 0..3 x TCC 0..1)\n", bad, total);
+}
+
+static int32_t ref_wrap(int32_t c, uint32_t mode, uint32_t size, uint32_t mn, uint32_t mx) {
+    if (mode == 0) return c & (int32_t)(size - 1);
+    if (mode == 1) return c < 0 ? 0 : c > (int32_t)size - 1 ? (int32_t)size - 1 : c;
+    if (mode == 2) return c < (int32_t)mn ? (int32_t)mn : c > (int32_t)mx ? (int32_t)mx : c;
+    return (int32_t)(((uint32_t)c & mn) | mx);
+}
+
+static void texture_wrap_and_filter(void) {
+    clear();
+    tex_env();
+    fill_texture(PS2_PSMCT32, 1, 16, 16);
+    uint64_t t0 = tex0v(PS2_PSMCT32, 1, 4, 4, 1, 1, 0, 0, 0);
+    static const uint32_t mn[4] = {0, 0, 3, 7}, mx[4] = {0, 0, 9, 8};
+    uint32_t bad = 0;
+    for (uint32_t m = 0; m < 4; ++m) {
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+        ps2_gs_write(&gs, PS2_GS_CLAMP_1, m | m << 2 | (uint64_t)mn[m] << 4 | (uint64_t)mx[m] << 14 | (uint64_t)mn[m] << 24 |
+                                              (uint64_t)mx[m] << 34);
+        uint32_t ox = m * 64;
+        tsprite(ox, 0, ox + 48, 48, 0, 0, 48 * 16, 48 * 16, 0); /* texels 0..47 on a 16x16 texture */
+        ps2_vk_flush(vk);
+        for (uint32_t y = 0; y < 48; ++y)
+            for (uint32_t x = 0; x < 48; ++x) {
+                uint32_t e = ref_texel(t0, (uint32_t)ref_wrap((int32_t)x, m, 16, mn[m], mx[m]), (uint32_t)ref_wrap((int32_t)y, m, 16, mn[m], mx[m]));
+                if (*pix(ox + x, y) != e) ++bad;
+            }
+    }
+    CHECK_EQ(bad, 0);
+    printf("  wrap modes: %u/9216 pixels differ (REPEAT, CLAMP, REGION_CLAMP, REGION_REPEAT)\n", bad);
+
+    /* bilinear magnification x2.5 with a fractional start (u = 0.3 texel),
+     * REPEAT: same 4-bit weight formula as the shader (to confirm on hardware) */
+    clear();
+    tex_env();
+    fill_texture(PS2_PSMCT32, 1, 16, 16);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    ps2_gs_write(&gs, PS2_GS_TEX1_1, 1u | 1u << 5); /* LCM 1, K 0: LOD 0 -> MMAG = LINEAR */
+    uint32_t u0 = 5, v0 = 11; /* 1/16 texel */
+    tsprite(0, 0, 40, 40, u0, v0, u0 + 16 * 16, v0 + 16 * 16, 0);
+    ps2_vk_flush(vk);
+    bad = 0;
+    for (uint32_t y = 0; y < 40; ++y)
+        for (uint32_t x = 0; x < 40; ++x) {
+            int32_t u16 = (int32_t)u0 + (int32_t)(x * 16 * 256 / (40 * 16)) - 8, v16 = (int32_t)v0 + (int32_t)(y * 16 * 256 / (40 * 16)) - 8;
+            int32_t fu = u16 & 15, fv = v16 & 15, ua = u16 >> 4, va = v16 >> 4;
+            uint32_t c[4] = {ref_texel(t0, (uint32_t)(ua & 15), (uint32_t)(va & 15)), ref_texel(t0, (uint32_t)((ua + 1) & 15), (uint32_t)(va & 15)),
+                             ref_texel(t0, (uint32_t)(ua & 15), (uint32_t)((va + 1) & 15)), ref_texel(t0, (uint32_t)((ua + 1) & 15), (uint32_t)((va + 1) & 15))};
+            uint32_t e = 0;
+            for (int ch = 0; ch < 4; ++ch) {
+                int32_t s = (int32_t)(c[0] >> (8 * ch) & 255u) * (16 - fu) * (16 - fv) + (int32_t)(c[1] >> (8 * ch) & 255u) * fu * (16 - fv) +
+                            (int32_t)(c[2] >> (8 * ch) & 255u) * (16 - fu) * fv + (int32_t)(c[3] >> (8 * ch) & 255u) * fu * fv;
+                e |= (uint32_t)(s >> 8) << (8 * ch);
+            }
+            if (*pix(x, y) != e) {
+                if (!bad) printf("  bilinear (%u, %u): %08x expected %08x\n", x, y, *pix(x, y), e);
+                ++bad;
+            }
+        }
+    CHECK_EQ(bad, 0);
+    printf("  bilinear: %u/1600 pixels differ\n", bad);
+    /* mipmap levels are counted (level 0 used) */
+    Ps2VkStats before = ps2_vk_stats(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX1_1, 1u << 2 | 2u << 6); /* MXL 1, MMIN NEAREST_MIPMAP_NEAREST */
+    tsprite(0, 0, 4, 4, 0, 0, 64, 64, 0);
+    ps2_vk_flush(vk);
+    Ps2VkStats after = ps2_vk_stats(vk);
+    CHECK_EQ(after.unsupported[PS2_VKU_MIPMAP] - before.unsupported[PS2_VKU_MIPMAP], 1);
+}
+
+/* Triangles: texture whose texel (u, v) holds u | v << 8, so the sampled
+ * texel can be read back. Reference: exact barycentric interpolation of
+ * U, V (UV mode) or S, T, Q then division (STQ mode, perspective) at the
+ * integer sample. The GPU interpolates in float: a texel next to the
+ * reference one is accepted only near a texel boundary. */
+static void texture_triangles(void) {
+    uint32_t far = 0, near = 0, total = 0;
+    for (int mode = 0; mode < 2; ++mode)
+        for (int n = 0; n < 40; ++n) {
+            clear();
+            tex_env();
+            for (uint32_t y = 0; y < 64; ++y)
+                for (uint32_t x = 0; x < 64; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, x | y << 8 | 0x80000000u);
+            uint64_t t0 = tex0v(PS2_PSMCT32, 1, 6, 6, 1, 1, 0, 0, 0);
+            ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+            ps2_gs_write(&gs, PS2_GS_CLAMP_1, 1 | 1 << 2); /* CLAMP: no wrap ambiguity at the borders */
+            ps2_gs_write(&gs, PS2_GS_PRIM, 3 | 1u << 4 | (mode == 0 ? 1u << 8 : 0));
+            double vx[3], vy[3], s[3], t[3], q[3];
+            for (int i = 0; i < 3; ++i) {
+                vx[i] = (double)(rnd() % (200 * 16)) / 16.0;
+                vy[i] = (double)(rnd() % (200 * 16)) / 16.0;
+                if (mode == 0) {
+                    uint32_t u16 = rnd() % (64 * 16), v16 = rnd() % (64 * 16);
+                    s[i] = u16 / 16.0; t[i] = v16 / 16.0; q[i] = 1.0;
+                    uv(u16, v16);
+                } else {
+                    float qf = 0.5f + (float)(rnd() % 1000) / 500.0f, sf = (float)(rnd() % 1000) / 1000.0f, tf = (float)(rnd() % 1000) / 1000.0f;
+                    float sq = sf * qf, tq = tf * qf;
+                    uint32_t sb, tb, qb;
+                    memcpy(&sb, &sq, 4); memcpy(&tb, &tq, 4); memcpy(&qb, &qf, 4);
+                    ps2_gs_write(&gs, PS2_GS_ST, sb | (uint64_t)tb << 32);
+                    ps2_gs_write(&gs, PS2_GS_RGBAQ, 0x80808080u | (uint64_t)qb << 32); /* RGBAQ carries Q */
+                    s[i] = sq; t[i] = tq; q[i] = qf;
+                }
+                xyz((uint32_t)(vx[i] * 16), (uint32_t)(vy[i] * 16), 0, 1);
+            }
+            ps2_vk_flush(vk);
+            double area = (vx[1] - vx[0]) * (vy[2] - vy[0]) - (vy[1] - vy[0]) * (vx[2] - vx[0]);
+            if (fabs(area) < 64) continue;
+            for (uint32_t y = 0; y < 200; ++y)
+                for (uint32_t x = 0; x < 200; ++x) {
+                    uint32_t got = *pix(x, y);
+                    if (!got) continue; /* not covered (coverage is tested elsewhere) */
+                    double w0 = ((vx[1] - x) * (vy[2] - y) - (vy[1] - y) * (vx[2] - x)) / area;
+                    double w1 = ((vx[2] - x) * (vy[0] - y) - (vy[2] - y) * (vx[0] - x)) / area;
+                    double w2 = 1 - w0 - w1;
+                    double S = w0 * s[0] + w1 * s[1] + w2 * s[2], T = w0 * t[0] + w1 * t[1] + w2 * t[2], Q = w0 * q[0] + w1 * q[1] + w2 * q[2];
+                    double u = mode == 0 ? S : S / Q * 64, v = mode == 0 ? T : T / Q * 64;
+                    int eu = (int)floor(u), ev = (int)floor(v);
+                    eu = eu < 0 ? 0 : eu > 63 ? 63 : eu;
+                    ev = ev < 0 ? 0 : ev > 63 ? 63 : ev;
+                    int gu = (int)(got & 255u), gv = (int)(got >> 8 & 255u);
+                    ++total;
+                    if (gu == eu && gv == ev) continue;
+                    /* off by one texel, allowed only within 1/32 texel of the boundary */
+                    double du = u - floor(u), dv = v - floor(v);
+                    int bu = gu != eu, bv = gv != ev;
+                    if (abs(gu - eu) <= 1 && abs(gv - ev) <= 1 && (!bu || du < 1.0 / 32 || du > 1 - 1.0 / 32) &&
+                        (!bv || dv < 1.0 / 32 || dv > 1 - 1.0 / 32))
+                        ++near;
+                    else {
+                        if (far < 5) printf("  triangle %s: (%u, %u) texel (%d, %d), expected (%d, %d) u %.4f v %.4f\n",
+                                            mode ? "STQ" : "UV", x, y, gu, gv, eu, ev, u, v);
+                        if (far == 0) for (int i = 0; i < 3; ++i) printf("    v%d (%.4f, %.4f) s %.5f t %.5f q %.5f\n", i, vx[i], vy[i], s[i], t[i], q[i]);
+                        ++far;
+                    }
+                }
+        }
+    CHECK_EQ(far, 0);
+    CHECK(near * 100 <= total); /* boundary cases stay rare */
+    printf("  textured triangles (UV and STQ): %u pixels, %u off by one texel at a boundary, %u wrong\n", total, near, far);
+}
+
+/* Sprite in STQ mode: S, T interpolated across the rectangle (S from the
+ * vertex of that x, T from the vertex of that y). The texel centres are
+ * hit (u = x + 0.5), so the result is exact. */
+static void texture_stq_sprite(void) {
+    clear();
+    tex_env();
+    for (uint32_t y = 0; y < 64; ++y)
+        for (uint32_t x = 0; x < 64; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, x | y << 8 | 0x80000000u);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 1, 1, 0, 0, 0));
+    ps2_gs_write(&gs, PS2_GS_PRIM, 6 | 1u << 4); /* sprite, TME, STQ */
+    float st0[2] = {0.5f / 64, 0.5f / 64}, st1[2] = {64.5f / 64, 64.5f / 64}, q = 1.0f;
+    uint32_t a, b, qb;
+    memcpy(&qb, &q, 4);
+    memcpy(&a, &st0[0], 4); memcpy(&b, &st0[1], 4);
+    ps2_gs_write(&gs, PS2_GS_ST, a | (uint64_t)b << 32);
+    ps2_gs_write(&gs, PS2_GS_RGBAQ, 0x80808080u | (uint64_t)qb << 32);
+    xyz(0, 0, 0, 1);
+    memcpy(&a, &st1[0], 4); memcpy(&b, &st1[1], 4);
+    ps2_gs_write(&gs, PS2_GS_ST, a | (uint64_t)b << 32);
+    xyz(64 << 4, 32 << 4, 0, 1); /* 64 x 32 pixels: T reaches 32.5 / 64 at the bottom */
+    ps2_vk_flush(vk);
+    uint32_t bad = 0;
+    for (uint32_t y = 0; y < 32; ++y)
+        for (uint32_t x = 0; x < 64; ++x) {
+            uint32_t e = x | (y * 2) << 8 | 0x80000000u; /* v = 0.5 + y * 64 / 32 */
+            if (*pix(x, y) != e) ++bad;
+        }
+    CHECK_EQ(bad, 0);
+}
+
+/* A texture read from what pending primitives draw: they are drawn first. */
+static void render_to_texture(void) {
+    clear();
+    tex_env();
+    sprite(0, 0, 0, 16, 16, 0x8040a0c0u, 0); /* into the frame at FBP 0 */
+    Ps2VkStats before = ps2_vk_stats(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)FBW << 14 | (uint64_t)4 << 26 | (uint64_t)4 << 30 | (uint64_t)1 << 34 |
+                                         (uint64_t)1 << 35); /* TBP0 0 = frame, CT32, 16x16, DECAL */
+    tsprite(0, 100, 16, 116, 0, 0, 16 * 16, 16 * 16, 0);
+    ps2_vk_flush(vk);
+    Ps2VkStats after = ps2_vk_stats(vk);
+    CHECK_EQ(after.flushes - before.flushes, 2);
+    int ok = 1;
+    for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x) ok &= *pix(x, 100 + y) == 0x8040a0c0u;
+    CHECK(ok);
+}
+
+/* Only the local memory pages a texture can read are sent to the GPU at a
+ * flush (DEC-042). REGION_REPEAT / REGION_CLAMP reach texels outside the
+ * 2^TW x 2^TH texture (here u = 600, v = 300 with TW = TH = 0, buffer width
+ * 64): a texel changed there between two flushes must be seen. */
+static void texture_pages(void) {
+    clear();
+    tex_env();
+    uint64_t t0 = tex0v(PS2_PSMCT32, 1, 0, 0, 1, 1, 0, 0, 0);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    ps2_gs_write(&gs, PS2_GS_CLAMP_1, 3 | 2 << 2 | (uint64_t)600 << 14 | (uint64_t)300 << 24 | (uint64_t)300 << 34);
+    ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, 600, 300, 0x80112233u);
+    tsprite(0, 0, 4, 1, 0, 0, 4 * 16, 16, 0x80808080u);
+    ps2_vk_flush(vk);
+    ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, 600, 300, 0x80445566u);
+    tsprite(0, 1, 4, 2, 0, 0, 4 * 16, 16, 0x80808080u);
+    ps2_vk_flush(vk);
+    int ok = 1;
+    for (uint32_t x = 0; x < 4; ++x) ok &= *pix(x, 0) == 0x80112233u && *pix(x, 1) == 0x80445566u;
+    CHECK(ok);
+    /* texture at the end of local memory: its rows wrap to block 0 */
+    clear();
+    tex_env();
+    ps2_gs_write(&gs, PS2_GS_CLAMP_1, 0);
+    uint32_t tbp = 16384u - 32u; /* last page */
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tbp | (uint64_t)1 << 14 | (uint64_t)6 << 26 | (uint64_t)6 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+    for (uint32_t y = 0; y < 64; ++y)
+        for (uint32_t x = 0; x < 64; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, tbp, 1, x, y, 0x80000000u | y << 8 | x);
+    tsprite(0, 0, 64, 64, 0, 0, 64 * 16, 64 * 16, 0x80808080u);
+    ps2_vk_flush(vk);
+    int bad = 0;
+    for (uint32_t y = 0; y < 64; ++y)
+        for (uint32_t x = 0; x < 64; ++x) bad += *pix(x, y) != (0x80000000u | y << 8 | x);
+    CHECK_EQ(bad, 0);
+}
+
+static void textures(void) {
+    texture_formats();
+    texture_function();
+    texture_wrap_and_filter();
+    texture_triangles();
+    texture_stq_sprite();
+    render_to_texture();
+    texture_pages();
+}
+
+int main(int argc, char** argv) {
+    char err[256];
+    int only_textures = argc > 1 && strcmp(argv[1], "textures") == 0; /* quicker runs while developing */
+    /* lavapipe by default (reproducible); PS2_VK_HARDWARE=1 selects the GPU */
+    const char* hw = getenv("PS2_VK_HARDWARE");
+    vram = calloc(PS2_GS_VRAM_WORDS, 4);
+    if (!vram) return 2;
+    /* both ordering paths: ordered pixel interlock if the device has it,
+     * then barriers between overlapping primitives (DEC-042) */
+    for (int pass = 0; pass < 2; ++pass) {
+        Ps2VkOptions opt = {!(hw && hw[0] == '1'), 1, pass};
+        vk = ps2_vk_create(&opt, err, sizeof err);
+        if (!vk) {
+            printf("SKIP: %s\n", err);
+            return 77;
+        }
+        int il = ps2_vk_interlock(vk);
+        printf("device: %s, ordering: %s\n", ps2_vk_device_name(vk), il ? "pixel interlock" : "barriers");
+        if (pass == 0 && !il) printf("  (no ordered pixel interlock on this device: barriers tested twice)\n");
+        CHECK(pass == 0 || !il);
+        memset(&gs, 0, sizeof gs);
+        ps2_gs_init(&gs, vram);
+        ps2_vk_attach(vk, &gs);
+        if (!only_textures) {
+            coverage_sprites();
+            coverage_triangles();
+            flat_shading();
+            gouraud();
+            blending();
+            tests_and_masks();
+            ordering_and_flush();
+        }
+        textures();
+        Ps2VkStats st = ps2_vk_stats(vk);
+        CHECK_EQ(st.vulkan_errors, 0);
+        CHECK_EQ(st.validation_messages, 0);
+        printf("vk: %d checks, %d failures (%llu primitives, %llu groups, %llu flushes, %llu validation messages)\n", checks,
+               failures, (unsigned long long)st.prims_drawn, (unsigned long long)st.groups, (unsigned long long)st.flushes,
+               (unsigned long long)st.validation_messages);
+        ps2_vk_destroy(vk);
+    }
+    free(vram);
+    return failures ? 1 : 0;
+}

@@ -1,0 +1,47 @@
+# Architecture — PS2 Native Reconstruction Engine
+
+## Statut
+Proposée (Phase 0, 2026-11-22). Implémentés : core, platform, iso, extractor, formats, loader, ee, ir, backends/c, runtime (sous-ensemble), graphics (chemin de données GS, rendu Vulkan avec textures), platform/ps2_window (SDL3). Justification détaillée : `docs/technical/ETUDE_TECHNIQUE.md`. Décisions : `docs/decisions/DECISIONS.md`.
+
+## Principes
+- Recompilation **statique** du code EE et du microcode VU vers C, compilé par un compilateur standard.
+- Aucun code IOP exécuté : les modules IRX sont remplacés par des services natifs (HLE au niveau RPC).
+- Aucun interpréteur ni JIT d'instructions PS2. Code inconnu à l'exécution = arrêt diagnostiqué.
+- Ressources originales chargées telles quelles ; conversions = vues dérivées vérifiables.
+- Code commun indépendant de l'OS ; tout le spécifique dans `platform/`.
+- Chaque module a des tests ; aucune fonctionnalité « Validée » sans tests.
+
+## Chaîne de traitement
+```text
+ISO ─► iso ─► extractor ─► games/<SERIAL>/ (fichiers, manifeste, rapport)
+ELF EE ─► ee (décodage, fonctions, CFG) ─► ir ─► optimizer ─► backend_c ─► *.c
+microcode VU ─► vu (vu_recomp, émission C directe) ─► *.c
+*.c + runtime + graphics + audio + input + platform ─► exécutable natif
+```
+
+## Modules
+| Module | Responsabilité | Dépend de |
+|---|---|---|
+| core | types, erreurs, logs, lecteurs binaires bornés | — |
+| platform | fichiers, mémoire virtuelle, threads, horloge (Linux/Windows) ; fibres pour les threads invités (`ps2_fiber`, Linux implémenté, Windows à écrire) | core |
+| iso | ISO 9660/UDF lecture seule ; interface C `ps2_disc` pour les services IOP natifs | core, platform |
+| extractor | AFS et conteneurs, manifeste, extraction sûre | core, iso |
+| formats | ELF, IRX, formats propriétaires documentés | core |
+| ee | décodeur R5900, désassembleur, analyse | core, formats |
+| vu | décodeur microcode VU, recherche des images, recompilation en C (DEC-017) | core |
+| ir | représentation intermédiaire + vérificateur | core |
+| optimizer | passes préservant la sémantique | ir |
+| backend_c | émission C, tables adresse→fonction, correspondances | ir |
+| loader | ELF de démarrage depuis ISO (SYSTEM.CNF) ou fichier | iso, formats |
+| runtime | état invité et mémoire bornée, FPU EE, VU0 macro, noyau EE natif (threads sur fibres, sémaphores, interruptions INTC/DMAC, VSync, alarmes, horloge invitée ; DEC-018), minuteurs EE calculés à partir de l'horloge invitée (`ps2_timer`, DEC-030) et port série, côté IOP natif de SIF (commandes, RPC, serveurs loadfile/tas/cdvdfsv, dont la lecture de secteurs `sceCdRead` depuis 5.19 ; DEC-019, DEC-031), côté IOP natif du pilote CRI ADX (serveur DTX, SJ, SJX, IOPRNA ; DEC-020 ; sortie PSM sur l'horloge invitée, DEC-041) d'AMSOUND (serveur 0x11, initialisation, carte et réverbération enregistrées, banques HD/BD avec mémoire SPU2 native et tic de 240 Hz rejoué à la demande, données de séquences d'effets enregistrées ; DEC-021, DEC-029, DEC-032, DEC-033) de SDRDRV (serveur 0x80000701, aiguillage ; DEC-022), de MCSERV (serveur 0x80000400, initialisation ; DEC-023, `sceMcGetInfo` ; cartes en image brute de 8 Mo dans `ps2_mcard`, fichiers de l'hôte dans `platform/ps2_mcard_store`, DEC-035) et de PADMAN (serveurs 0x80000100/0x80000101, version, initialisation, ouverture de port, boucle VBLANK, recherche, interrogation, trames, modes, moteurs, pression ; DEC-024, DEC-025), DMA canaux 1 et 2 / FIFO GIF / registres GS, VIF1 et VU1 (choix de l'image recompilée, XGKICK) (C11, implémentés), puis services des modules IOP (son, manettes, cartes mémoire) | core, platform, graphics |
+| graphics | chemin de données GS : flux GIF, registres, primitives, mémoire locale, PCRTC (C11, implémenté) ; rendu Vulkan des primitives avec pipeline pixel GS exact (C++20 + GLSL, implémenté) | platform, Vulkan |
+| audio | sortie PCM de l'hôte implémentée dans `platform/ps2_audio` (SDL3, DEC-041), alimentée par le mélange PSM natif de CRI ADX (`runtime/ps2_iop_cri`) ; restent le son AMSOUND (banques, séquences, voix SPU2 natives) | runtime, platform |
+| input | description native de la DualShock 2 par son protocole (`ps2_ds2`, DEC-025) ; table de correspondance des entrées de l'hôte, sans SDL (`ps2_input`, DEC-027) ; lecture SDL3 du clavier et des manettes dans `platform/ps2_host_input` (implémentés) ; présentation en direct à chaque VBLANK invité avec cadence dans `platform/ps2_live` (DEC-028, implémentée) | platform |
+| debugger / profiler | correspondances d'adresses, traces, mesures | runtime |
+| tools | CLI `ps2-analyze`, `ps2-disasm`, `ps2-recomp` | modules ci-dessus |
+| launcher | UI, pilote les outils via CLI/API ; aucune logique de compilation | tools (interface) |
+
+Les dépendances sont acycliques. Les modules ne sont créés qu'au moment où une phase en a besoin.
+
+## Données par jeu
+`games/<SERIAL>/profile.toml` : fonctions supplémentaires, tables de saut, remplacements de fonctions, options. Les sorties (extraction, code généré, binaires) ne sont pas versionnées : elles contiennent du contenu sous droits.

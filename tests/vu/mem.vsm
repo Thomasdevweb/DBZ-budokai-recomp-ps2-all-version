@@ -1,0 +1,22 @@
+; Data memory access forms (test_vu.c: mem). The test fills q[k] lane l with 4k + l.
+nop | iaddiu vi1, vi0, 0x2
+nop | lqi.xyzw vf1, (vi1++)
+nop | lqd.xyzw vf2, (--vi1)
+nop | lq.xyzw vf3, -1(vi1)
+nop | iaddiu vi2, vi0, 0x10
+nop | sqi.xw vf3, (vi2++)
+nop | sqd.yz vf1, (--vi2)
+nop | sq.xyzw vf1, 1(vi2)
+nop | ilw.y vi3, 0(vi1)
+nop | iaddiu vi4, vi0, 0x7abc
+nop | isw.xz vi4, 2(vi2)
+nop | ilwr.z vi5, (vi1)
+nop | iswr.w vi4, (vi1)
+nop | iaddiu vi6, vi0, 0x3ff
+nop | lq.xyzw vf4, 1(vi6)
+nop | iaddi vi7, vi0, -2
+nop | mfir.xyzw vf5, vi7
+nop | mtir vi8, vf1.w
+nop | sq.xyzw vf0, 3(vi0)
+nop [e] | nop
+nop | nop

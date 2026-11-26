@@ -1,0 +1,320 @@
+// GS per-pixel pipeline (GS User's Manual, drawing environment), applied
+// with exact integer arithmetic on the frame and Z buffers held as r32ui
+// storage images (linear x, y of the target buffer). Order:
+//   scissor -> texture sampling and function (TFX) ->
+//   alpha test -> destination alpha test -> Z test ->
+//   alpha blending -> colour clamp -> FBA -> frame mask -> writes.
+// The read-modify-write below is ordered in primitive order: either the
+// renderer separates overlapping primitives with barriers (fragments of one
+// draw never overlap), or, built with PS2_INTERLOCK, it runs inside an
+// ordered pixel interlock (VK_EXT_fragment_shader_interlock, DEC-042).
+// Points to confirm are marked "to confirm" (docs/technical/GS_PHASE5.md).
+#version 450
+#ifdef PS2_INTERLOCK
+#extension GL_ARB_fragment_shader_interlock : require
+layout(pixel_interlock_ordered) in;
+#endif
+
+layout(set = 0, binding = 0, r32ui) uniform coherent uimage2D fb;
+layout(set = 0, binding = 1, r32ui) uniform coherent uimage2D zb;
+
+// Decoded per-primitive state (packed by ps2_vk.cpp; keep in sync).
+struct Prim {
+    uint flags;  // F_* below
+    uint rgba;   // flat colour (R 0..7 ... A 24..31)
+    uint z;      // flat Z
+    uint fbmsk;  // FRAME.FBMSK (1 = bit not written)
+    uint test;   // TEST register, low 32 bits
+    uint alpha;  // ALPHA register, low 32 bits (A B C D selectors)
+    uint fix;    // ALPHA.FIX
+    uint sx;     // SCAX0 | SCAX1 << 16
+    uint sy;     // SCAY0 | SCAY1 << 16
+    // texture (milestone 5.3), decoded by ps2_vk.cpp
+    uint t0;     // TBP0 0..13 | TBW 14..19 | PSM 20..25 | TW 26..29
+    uint t1;     // TH 0..3 | TCC 4 | TFX 5..6 | CPSM 7..10 | CSA 11..15 | MMAG 16 | MMIN 17..19 | LCM 20 | L 21..22
+    int k;       // TEX1.K, signed 7.4
+    uint c0;     // WMS 0..1 | WMT 2..3 | MINU 4..13 | MAXU 14..23
+    uint c1;     // MINV 0..9 | MAXV 10..19
+    uint texa;   // TA0 0..7 | AEM 15 | TA1 16..23
+    int spx0, spx1, spu0, spu1; // sprite with UV: X (12.4, offset removed) and U (10.4) of both vertices
+    int spy0, spy1, spv0, spv1;
+    uint clut;   // CLUT version (index of a 512-halfword table in the Clut buffer)
+};
+layout(std430, set = 0, binding = 2) readonly buffer Prims { Prim prims[]; };
+layout(std430, set = 0, binding = 3) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
+layout(std430, set = 0, binding = 4) readonly buffer Clut { uint clut[]; }; // CLUT buffer versions, 512 halfwords each
+
+const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
+           F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u;
+
+layout(location = 0) in vec4 v_col;
+layout(location = 1) in float v_z;
+layout(location = 2) flat in uint v_pid;
+layout(location = 3) in vec3 v_stq; // UV mode: texels (U/16, V/16, 1); STQ mode: S, T, Q
+
+// ---- local memory layouts: same tables as ps2_gs.c (generated from it) ----
+const uint block32[32] = uint[](
+    0u, 1u, 4u, 5u, 16u, 17u, 20u, 21u, 2u, 3u, 6u, 7u, 18u, 19u, 22u, 23u,
+    8u, 9u, 12u, 13u, 24u, 25u, 28u, 29u, 10u, 11u, 14u, 15u, 26u, 27u, 30u, 31u);
+const uint blockz32[32] = uint[](
+    24u, 25u, 28u, 29u, 8u, 9u, 12u, 13u, 26u, 27u, 30u, 31u, 10u, 11u, 14u, 15u,
+    16u, 17u, 20u, 21u, 0u, 1u, 4u, 5u, 18u, 19u, 22u, 23u, 2u, 3u, 6u, 7u);
+const uint block16[32] = uint[](
+    0u, 2u, 8u, 10u, 1u, 3u, 9u, 11u, 4u, 6u, 12u, 14u, 5u, 7u, 13u, 15u,
+    16u, 18u, 24u, 26u, 17u, 19u, 25u, 27u, 20u, 22u, 28u, 30u, 21u, 23u, 29u, 31u);
+const uint block16s[32] = uint[](
+    0u, 2u, 16u, 18u, 1u, 3u, 17u, 19u, 8u, 10u, 24u, 26u, 9u, 11u, 25u, 27u,
+    4u, 6u, 20u, 22u, 5u, 7u, 21u, 23u, 12u, 14u, 28u, 30u, 13u, 15u, 29u, 31u);
+const uint blockz16[32] = uint[](
+    24u, 26u, 16u, 18u, 25u, 27u, 17u, 19u, 28u, 30u, 20u, 22u, 29u, 31u, 21u, 23u,
+    8u, 10u, 0u, 2u, 9u, 11u, 1u, 3u, 12u, 14u, 4u, 6u, 13u, 15u, 5u, 7u);
+const uint blockz16s[32] = uint[](
+    24u, 26u, 8u, 10u, 25u, 27u, 9u, 11u, 16u, 18u, 0u, 2u, 17u, 19u, 1u, 3u,
+    28u, 30u, 12u, 14u, 29u, 31u, 13u, 15u, 20u, 22u, 4u, 6u, 21u, 23u, 5u, 7u);
+const uint column32[16] = uint[](
+    0u, 1u, 4u, 5u, 8u, 9u, 12u, 13u, 2u, 3u, 6u, 7u, 10u, 11u, 14u, 15u);
+const uint column16[32] = uint[](
+    0u, 2u, 8u, 10u, 16u, 18u, 24u, 26u, 1u, 3u, 9u, 11u, 17u, 19u, 25u, 27u,
+    4u, 6u, 12u, 14u, 20u, 22u, 28u, 30u, 5u, 7u, 13u, 15u, 21u, 23u, 29u, 31u);
+const uint column8[128] = uint[](
+    0u, 4u, 16u, 20u, 32u, 36u, 48u, 52u, 2u, 6u, 18u, 22u, 34u, 38u, 50u, 54u,
+    8u, 12u, 24u, 28u, 40u, 44u, 56u, 60u, 10u, 14u, 26u, 30u, 42u, 46u, 58u, 62u,
+    33u, 37u, 49u, 53u, 1u, 5u, 17u, 21u, 35u, 39u, 51u, 55u, 3u, 7u, 19u, 23u,
+    41u, 45u, 57u, 61u, 9u, 13u, 25u, 29u, 43u, 47u, 59u, 63u, 11u, 15u, 27u, 31u,
+    32u, 36u, 48u, 52u, 0u, 4u, 16u, 20u, 34u, 38u, 50u, 54u, 2u, 6u, 18u, 22u,
+    40u, 44u, 56u, 60u, 8u, 12u, 24u, 28u, 42u, 46u, 58u, 62u, 10u, 14u, 26u, 30u,
+    1u, 5u, 17u, 21u, 33u, 37u, 49u, 53u, 3u, 7u, 19u, 23u, 35u, 39u, 51u, 55u,
+    9u, 13u, 25u, 29u, 41u, 45u, 57u, 61u, 11u, 15u, 27u, 31u, 43u, 47u, 59u, 63u);
+const uint column4[256] = uint[](
+    0u, 8u, 32u, 40u, 64u, 72u, 96u, 104u, 2u, 10u, 34u, 42u, 66u, 74u, 98u, 106u,
+    4u, 12u, 36u, 44u, 68u, 76u, 100u, 108u, 6u, 14u, 38u, 46u, 70u, 78u, 102u, 110u,
+    16u, 24u, 48u, 56u, 80u, 88u, 112u, 120u, 18u, 26u, 50u, 58u, 82u, 90u, 114u, 122u,
+    20u, 28u, 52u, 60u, 84u, 92u, 116u, 124u, 22u, 30u, 54u, 62u, 86u, 94u, 118u, 126u,
+    65u, 73u, 97u, 105u, 1u, 9u, 33u, 41u, 67u, 75u, 99u, 107u, 3u, 11u, 35u, 43u,
+    69u, 77u, 101u, 109u, 5u, 13u, 37u, 45u, 71u, 79u, 103u, 111u, 7u, 15u, 39u, 47u,
+    81u, 89u, 113u, 121u, 17u, 25u, 49u, 57u, 83u, 91u, 115u, 123u, 19u, 27u, 51u, 59u,
+    85u, 93u, 117u, 125u, 21u, 29u, 53u, 61u, 87u, 95u, 119u, 127u, 23u, 31u, 55u, 63u,
+    64u, 72u, 96u, 104u, 0u, 8u, 32u, 40u, 66u, 74u, 98u, 106u, 2u, 10u, 34u, 42u,
+    68u, 76u, 100u, 108u, 4u, 12u, 36u, 44u, 70u, 78u, 102u, 110u, 6u, 14u, 38u, 46u,
+    80u, 88u, 112u, 120u, 16u, 24u, 48u, 56u, 82u, 90u, 114u, 122u, 18u, 26u, 50u, 58u,
+    84u, 92u, 116u, 124u, 20u, 28u, 52u, 60u, 86u, 94u, 118u, 126u, 22u, 30u, 54u, 62u,
+    1u, 9u, 33u, 41u, 65u, 73u, 97u, 105u, 3u, 11u, 35u, 43u, 67u, 75u, 99u, 107u,
+    5u, 13u, 37u, 45u, 69u, 77u, 101u, 109u, 7u, 15u, 39u, 47u, 71u, 79u, 103u, 111u,
+    17u, 25u, 49u, 57u, 81u, 89u, 113u, 121u, 19u, 27u, 51u, 59u, 83u, 91u, 115u, 123u,
+    21u, 29u, 53u, 61u, 85u, 93u, 117u, 125u, 23u, 31u, 55u, 63u, 87u, 95u, 119u, 127u);
+
+uint block_at(uint bp, uint page, uint b) { return (bp + page * 32u + b) & 0x3fffu; }
+
+// Stored field of pixel (x, y) of a buffer in format psm (see ps2_gs.c, locate()).
+uint read_pixel(uint psm, uint bp, uint bw, uint x, uint y) {
+    x &= 2047u;
+    y &= 2047u;
+    uint word, shift = 0u, mask = 0xffffffffu;
+    if (psm == 0x02u || psm == 0x0au || psm == 0x32u || psm == 0x3au) {
+        uint bi = ((y >> 3) & 7u) * 4u + ((x >> 4) & 3u);
+        uint b = psm == 0x02u ? block16[bi] : psm == 0x0au ? block16s[bi] : psm == 0x32u ? blockz16[bi] : blockz16s[bi];
+        uint h = block_at(bp, (y >> 6) * bw + (x >> 6), b) * 128u + ((y >> 1) & 3u) * 32u + column16[(y & 1u) * 16u + (x & 15u)];
+        word = h >> 1; shift = (h & 1u) * 16u; mask = 0xffffu;
+    } else if (psm == 0x13u) {
+        uint byt = block_at(bp, (y >> 6) * (bw >> 1) + (x >> 7), block32[((y >> 4) & 3u) * 8u + ((x >> 4) & 7u)]) * 256u +
+                   ((y >> 2) & 3u) * 64u + column8[(y & 7u) * 16u + (x & 15u)];
+        word = byt >> 2; shift = (byt & 3u) * 8u; mask = 0xffu;
+    } else if (psm == 0x14u) {
+        uint nib = block_at(bp, (y >> 7) * (bw >> 1) + (x >> 7), block16[((y >> 4) & 7u) * 4u + ((x >> 5) & 3u)]) * 512u +
+                   ((y >> 2) & 3u) * 128u + column4[(y & 7u) * 32u + (x & 31u)];
+        word = nib >> 3; shift = (nib & 7u) * 4u; mask = 0xfu;
+    } else { // 32-bit word formats: CT32/24, T8H, T4HL, T4HH, Z32/24
+        uint bi = ((y >> 3) & 3u) * 8u + ((x >> 3) & 7u);
+        word = block_at(bp, (y >> 5) * bw + (x >> 6), psm >= 0x30u ? blockz32[bi] : block32[bi]) * 64u +
+               ((y >> 1) & 3u) * 16u + column32[(y & 1u) * 8u + (x & 7u)];
+        if (psm == 0x1bu) { shift = 24u; mask = 0xffu; }
+        else if (psm == 0x24u) { shift = 24u; mask = 0xfu; }
+        else if (psm == 0x2cu) { shift = 28u; mask = 0xfu; }
+        else if (psm == 0x01u || psm == 0x31u) mask = 0xffffffu;
+    }
+    return (vram[word] >> shift) & mask;
+}
+
+uint clut_half(uint ver, uint i) { uint j = ver * 512u + i; return (clut[j >> 1] >> ((j & 1u) * 16u)) & 0xffffu; }
+
+// 16-bit colour to RGBA with TEXA (GS User's Manual, TEXA): alpha TA1 if
+// bit 15 is set, else TA0, or 0 when AEM = 1 and R = G = B = 0.
+uvec4 expand16(uint v, uint texa) {
+    uint a = (v & 0x8000u) != 0u ? (texa >> 16) & 255u : (((texa >> 15) & 1u) != 0u && (v & 0x7fffu) == 0u ? 0u : texa & 255u);
+    return uvec4((v & 31u) << 3, ((v >> 5) & 31u) << 3, ((v >> 10) & 31u) << 3, a); // low bits zero (to confirm)
+}
+
+uvec4 texel(Prim p, int u, int v) {
+    uint psm = (p.t0 >> 20) & 63u;
+    uint raw = read_pixel(psm, p.t0 & 0x3fffu, (p.t0 >> 14) & 63u, uint(u), uint(v));
+    if (psm == 0x13u || psm == 0x14u || psm == 0x1bu || psm == 0x24u || psm == 0x2cu) {
+        uint cpsm = (p.t1 >> 7) & 15u, csa = (p.t1 >> 11) & 31u;
+        if (cpsm == 0u) {
+            uint e = (csa * 16u + raw) & 255u;
+            raw = clut_half(p.clut, e) | clut_half(p.clut, 256u + e) << 16;
+            psm = 0u;
+        } else {
+            raw = clut_half(p.clut, (csa * 16u + raw) & 511u);
+            psm = 2u;
+        }
+    }
+    if (psm == 0x00u || psm == 0x30u) return uvec4(raw & 255u, (raw >> 8) & 255u, (raw >> 16) & 255u, raw >> 24);
+    if (psm == 0x01u || psm == 0x31u) { // 24-bit: alpha TA0, or 0 when AEM = 1 and RGB = 0
+        uint a = (((p.texa >> 15) & 1u) != 0u && raw == 0u) ? 0u : p.texa & 255u;
+        return uvec4(raw & 255u, (raw >> 8) & 255u, (raw >> 16) & 255u, a);
+    }
+    return expand16(raw, p.texa);
+}
+
+// CLAMP register wrap modes on an integer texel coordinate.
+int wrap(int c, uint mode, uint size_log2, uint mn, uint mx) {
+    int size = 1 << size_log2;
+    if (mode == 0u) return c & (size - 1);                // REPEAT
+    if (mode == 1u) return clamp(c, 0, size - 1);         // CLAMP
+    if (mode == 2u) return clamp(c, int(mn), int(mx));    // REGION_CLAMP
+    return int((uint(c) & mn) | mx);                      // REGION_REPEAT
+}
+
+int floordiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
+
+// Texture colour at this fragment, in 1/16 texel coordinates.
+uvec4 sample_texture(Prim p, uint x, uint y) {
+    uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
+    int u16, v16;
+    if ((p.flags & F_SPRITE_UV) != 0u) {
+        // sprite in UV mode: exact linear mapping from the integer sample position
+        u16 = p.spx1 == p.spx0 ? p.spu0 : p.spu0 + floordiv((int(x) * 16 - p.spx0) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
+        v16 = p.spy1 == p.spy0 ? p.spv0 : p.spv0 + floordiv((int(y) * 16 - p.spy0) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
+    } else if ((p.flags & F_FST) != 0u) {
+        u16 = int(floor(v_stq.x * 16.0));
+        v16 = int(floor(v_stq.y * 16.0));
+    } else {
+        u16 = int(floor(v_stq.x / v_stq.z * float(1 << tw) * 16.0));
+        v16 = int(floor(v_stq.y / v_stq.z * float(1 << th) * 16.0));
+    }
+    // level of detail: magnification filter if LOD <= 0 (mipmap levels not
+    // modelled, level 0 used). UV mode: Q taken as 1 (to confirm).
+    float lod = float(p.k) / 16.0;
+    if (((p.t1 >> 20) & 1u) == 0u && (p.flags & F_FST) == 0u)
+        lod += log2(1.0 / abs(v_stq.z)) * float(1u << ((p.t1 >> 21) & 3u));
+    uint mmin = (p.t1 >> 17) & 7u;
+    bool linear = lod <= 0.0 ? ((p.t1 >> 16) & 1u) != 0u : (mmin == 1u || mmin == 4u || mmin == 5u);
+    uint wms = p.c0 & 3u, wmt = (p.c0 >> 2) & 3u;
+    uint minu = (p.c0 >> 4) & 1023u, maxu = (p.c0 >> 14) & 1023u, minv = p.c1 & 1023u, maxv = (p.c1 >> 10) & 1023u;
+    if (!linear) return texel(p, wrap(u16 >> 4, wms, tw, minu, maxu), wrap(v16 >> 4, wmt, th, minv, maxv));
+    // bilinear: texel centres at +0.5, weights with 4 fractional bits (to confirm)
+    int ub = u16 - 8, vb = v16 - 8;
+    int fu = ub & 15, fv = vb & 15;
+    int ua = wrap(ub >> 4, wms, tw, minu, maxu), uc = wrap((ub >> 4) + 1, wms, tw, minu, maxu);
+    int va = wrap(vb >> 4, wmt, th, minv, maxv), vc = wrap((vb >> 4) + 1, wmt, th, minv, maxv);
+    ivec4 c00 = ivec4(texel(p, ua, va)), c10 = ivec4(texel(p, uc, va)), c01 = ivec4(texel(p, ua, vc)), c11 = ivec4(texel(p, uc, vc));
+    ivec4 r = c00 * ((16 - fu) * (16 - fv)) + c10 * (fu * (16 - fv)) + c01 * ((16 - fu) * fv) + c11 * (fu * fv);
+    return uvec4(r >> 8);
+}
+
+// Texture function (GS User's Manual, TFX / TCC); results clamped to 255 (to confirm).
+uvec4 texture_function(Prim p, uvec4 cf, uvec4 ct) {
+    uint tcc = (p.t1 >> 4) & 1u, tfx = (p.t1 >> 5) & 3u;
+    uvec3 rgb;
+    uint a;
+    if (tfx == 1u) { // DECAL
+        rgb = ct.rgb;
+        a = tcc != 0u ? ct.a : cf.a;
+    } else {
+        rgb = min((ct.rgb * cf.rgb) >> 7, uvec3(255u));
+        if (tfx == 0u) a = tcc != 0u ? min((ct.a * cf.a) >> 7, 255u) : cf.a;   // MODULATE
+        else {
+            rgb = min(rgb + uvec3(cf.a), uvec3(255u));                          // HIGHLIGHT, HIGHLIGHT2
+            a = tcc != 0u ? (tfx == 2u ? min(ct.a + cf.a, 255u) : ct.a) : cf.a;
+        }
+    }
+    return uvec4(rgb, a);
+}
+
+void draw() {
+    Prim p = prims[v_pid];
+    ivec2 xy = ivec2(gl_FragCoord.xy);
+    uint x = uint(xy.x), y = uint(xy.y);
+    if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) return;
+
+    uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
+                                          : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
+    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, x, y));
+    uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
+    if ((p.flags & F_Z24) != 0u) z &= 0xffffffu; // to confirm: low 24 bits used
+
+    uint d = imageLoad(fb, xy).r;
+    uint t = p.test;
+    // alpha test
+    bool apass = true;
+    if ((t & 1u) != 0u) {
+        uint aref = (t >> 4) & 255u;
+        switch ((t >> 1) & 7u) {
+        case 0u: apass = false; break;
+        case 1u: apass = true; break;
+        case 2u: apass = c.a < aref; break;
+        case 3u: apass = c.a <= aref; break;
+        case 4u: apass = c.a == aref; break;
+        case 5u: apass = c.a >= aref; break;
+        case 6u: apass = c.a > aref; break;
+        default: apass = c.a != aref; break;
+        }
+    }
+    uint afail = (t >> 12) & 3u;
+    if (!apass && afail == 0u) return; // KEEP
+    // destination alpha test (DATE / DATM) on bit 7 of the destination alpha
+    if ((t & (1u << 14)) != 0u && ((d >> 31) & 1u) != ((t >> 15) & 1u)) return;
+    // Z test (ZTE = 0: no Z read or write, to confirm)
+    bool zte = (t & (1u << 16)) != 0u;
+    uint zd = 0u;
+    if (zte) {
+        zd = imageLoad(zb, xy).r;
+        uint zcmp = (p.flags & F_Z24) != 0u ? (zd & 0xffffffu) : zd;
+        switch ((t >> 17) & 3u) {
+        case 0u: return;                       // NEVER
+        case 1u: break;                        // ALWAYS
+        case 2u: if (z < zcmp) return; break;  // GEQUAL
+        default: if (z <= zcmp) return; break; // GREATER
+        }
+    }
+    bool write_fb = apass || afail == 1u || afail == 3u;
+    bool write_z = zte && (p.flags & F_ZMSK) == 0u && (apass || afail == 2u);
+
+    if (write_fb) {
+        ivec3 cs = ivec3(c.rgb);
+        ivec3 cd = ivec3(int(d & 255u), int((d >> 8) & 255u), int((d >> 16) & 255u));
+        uint ad = (p.flags & F_FB24) != 0u ? 0x80u : (d >> 24); // CT24: destination alpha reads 0x80 (to confirm)
+        ivec3 cv = cs;
+        bool blend = (p.flags & F_ABE) != 0u && !((p.flags & F_PABE) != 0u && c.a < 0x80u);
+        if (blend) {
+            uint s = p.alpha;
+            uint sa = s & 3u, sb = (s >> 2) & 3u, sc = (s >> 4) & 3u, sd = (s >> 6) & 3u;
+            ivec3 A = sa == 0u ? cs : (sa == 1u ? cd : ivec3(0));
+            ivec3 B = sb == 0u ? cs : (sb == 1u ? cd : ivec3(0));
+            ivec3 D = sd == 0u ? cs : (sd == 1u ? cd : ivec3(0));
+            int C = sc == 0u ? int(c.a) : (sc == 1u ? int(ad) : int(p.fix));
+            cv = (((A - B) * C) >> 7) + D; // arithmetic shift of the signed product
+        }
+        cv = (p.flags & F_COLCLAMP) != 0u ? clamp(cv, 0, 255) : (cv & 255);
+        uint a = c.a | ((p.flags & F_FBA) != 0u ? 0x80u : 0u);
+        uint n = uint(cv.r) | uint(cv.g) << 8 | uint(cv.b) << 16 | a << 24;
+        uint mask = p.fbmsk;
+        if (afail == 3u && !apass) mask |= 0xff000000u;   // RGB_ONLY
+        if ((p.flags & F_FB24) != 0u) mask |= 0xff000000u; // CT24 keeps bits 24..31 of local memory
+        imageStore(fb, xy, uvec4((d & mask) | (n & ~mask)));
+    }
+    if (write_z) {
+        uint nz = (p.flags & F_Z24) != 0u ? ((zd & 0xff000000u) | z) : z;
+        imageStore(zb, xy, uvec4(nz));
+    }
+}
+
+void main() {
+#ifdef PS2_INTERLOCK
+    beginInvocationInterlockARB();
+    draw();
+    endInvocationInterlockARB();
+#else
+    draw();
+#endif
+}
