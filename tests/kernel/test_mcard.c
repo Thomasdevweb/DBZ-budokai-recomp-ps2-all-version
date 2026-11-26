@@ -261,11 +261,16 @@ static void test_store(void) {
     ps2_mcard_free(&d);
     /* default directory */
     char def[1024];
+#ifdef _WIN32
+    _putenv_s("APPDATA", "C:\\Users\\u\\AppData\\Roaming");
+    CHECK(ps2_mcard_default_dir(def, sizeof def) && strcmp(def, "C:\\Users\\u\\AppData\\Roaming\\ps2-native\\memcards") == 0);
+#else
     setenv("XDG_DATA_HOME", "/xdg", 1);
     CHECK(ps2_mcard_default_dir(def, sizeof def) && strcmp(def, "/xdg/ps2-native/memcards") == 0);
     setenv("XDG_DATA_HOME", "", 1);
     setenv("HOME", "/home/u", 1);
     CHECK(ps2_mcard_default_dir(def, sizeof def) && strcmp(def, "/home/u/.local/share/ps2-native/memcards") == 0);
+#endif
     CHECK(!ps2_mcard_default_dir(def, 10));                   /* too long */
     /* clean up */
     remove(path); remove(path1);

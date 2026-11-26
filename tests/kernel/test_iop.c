@@ -112,6 +112,7 @@ static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) {
 #define F_MAIN_J2 0x00101000u
 #define F_MAIN_J3 0x00101100u
 #define F_MAIN_J4 0x00101200u
+#define F_MAIN_J5 0x00101300u
 
 static uint8_t rec[16][64]; /* packets received by the EE handler */
 static int nrec, no_rearm;
@@ -1402,6 +1403,383 @@ static void f_main_j4(Ps2Ctx* cc) {
     sys(4, 0, 0, 0, 0);
 }
 
+/* J5: native MODMIDI behind AMSOUND functions 0x12-0x16 (DEC-054). Synthetic
+ * MIDI data: Vers, Sequ, Midi with 6 blocks (480 steps per quarter note unless
+ * said): 0 every kind of event (Cx, Bx stored and volume, a data byte with bit
+ * 7 = no delta, Ex, running status, Ax without table, metas, F7, F0, Bx 0x20 to
+ * a missing stream, 8x with one data byte, tempo, end); 1 the Ax table (96
+ * steps); 2 an NRPN loop of 2 repeats; 3 an endless loop; 4 a running status
+ * missing; 5 nine loop starts. j5_case 0: all checks; 1-8: faults. */
+static int j5_case;
+#define MD 0x300u
+static uint32_t md_blk(uint32_t i) { static const uint32_t o[6] = {0x80, 0x140, 0x180, 0x1c0, 0x200, 0x240}; return o[i]; }
+static void midi_data(uint32_t m) {
+    uint8_t d[MD];
+    memset(d, 0, sizeof d);
+    put32(d + 0x00, SQ_TAG('S', 'C', 'E', 'I')); put32(d + 0x04, SQ_TAG('V', 'e', 'r', 's')); put32(d + 0x08, 0x10);
+    put32(d + 0x10, SQ_TAG('S', 'C', 'E', 'I')); put32(d + 0x14, SQ_TAG('S', 'e', 'q', 'u'));
+    put32(d + 0x20, 0xffffffffu); put32(d + 0x24, 0x40);
+    put32(d + 0x40, SQ_TAG('S', 'C', 'E', 'I')); put32(d + 0x44, SQ_TAG('M', 'i', 'd', 'i'));
+    put32(d + 0x4c, 5);
+    for (uint32_t i = 0; i < 6; ++i) put32(d + 0x50 + 4 * i, md_blk(i) - 0x40);
+    static const uint8_t e0[] = {
+        0x00, 0xc0, 0x05,  0x00, 0xb0, 0x00, 0x02,  0x00, 0xb0, 0x07, 0x64,  0x00, 0xb0, 0x0a, 0x20,
+        0x00, 0xb0, 0x0b, 0x85, /* no delta follows */ 0xe0, 0x00, 0x40,  0x00, 0x90, 0x3c, 0x64,
+        0x00, 0x3e, 0x50,  0x00, 0xa0, 0x3c, 0x10,  0x00, 0xff, 0x01, 0x02, 0x41, 0x42,
+        0x00, 0xf7, 0x02, 0x01, 0x02,  0x00, 0xf0, 0x05, 0x02, 0x7e, 0x7f,
+        0x00, 0xb1, 0x20, 0x01,  0x00, 0x91, 0x40, 0x40,  0x0a, 0x80, 0x3c,
+        0x00, 0xff, 0x51, 0x03, 0x03, 0xd0, 0x90,  0x00, 0xff, 0x2f, 0x00};
+    static const uint8_t e1[] = {0x00, 0xa0, 0x05, 0x00, 0xa0, 0x13, 0x00, 0xa1, 0x02, 0x00, 0x45, 0x00, 0xff, 0x2f, 0x00};
+    static const uint8_t e2[] = {0x00, 0xb0, 0x63, 0x00, 0x00, 0xb0, 0x06, 0x07, 0x00, 0x90, 0x3c, 0x64, 0x00, 0xb0, 0x63, 0x01,
+                                 0x00, 0xb0, 0x06, 0x07, 0x00, 0xb0, 0x26, 0x02, 0x00, 0xff, 0x2f, 0x00};
+    static const uint8_t e3[] = {0x00, 0xb0, 0x63, 0x00, 0x00, 0xb0, 0x06, 0x01, 0x08, 0x90, 0x3c, 0x64, 0x00, 0xb0, 0x63, 0x01,
+                                 0x00, 0xb0, 0x06, 0x01, 0x00, 0xb0, 0x26, 0x00, 0x00, 0xff, 0x2f, 0x00};
+    static const uint8_t e4[] = {0x00, 0x3c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0x2f, 0x00};
+    const uint8_t* ev[] = {e0, e1, e2, e3, e4};
+    const size_t en[] = {sizeof e0, sizeof e1, sizeof e2, sizeof e3, sizeof e4};
+    for (uint32_t i = 0; i < 5; ++i) {
+        uint8_t* b = d + md_blk(i);
+        uint32_t at = i == 1 ? 0x10 : 8;
+        put32(b, at);
+        b[4] = (uint8_t)(i == 1 ? 96 : 480); b[5] = (uint8_t)((i == 1 ? 96 : 480) >> 8);
+        memcpy(b + at, ev[i], en[i]);
+    }
+    uint8_t* t = d + md_blk(1); /* table: +6 = 1, +8 = 4 (size), +10 = entries */
+    t[6] = 1; t[8] = 4; t[10] = 0xb2; t[11] = 0x10; t[12] = 0x93; t[13] = 0x45;
+    uint8_t* b5 = d + md_blk(5);
+    put32(b5, 8); b5[4] = 480 & 0xff; b5[5] = 480 >> 8;
+    uint8_t* q = b5 + 8;
+    static const uint8_t st0[] = {0x00, 0xb0, 0x63, 0x00};
+    memcpy(q, st0, 4); q += 4;
+    for (uint8_t i = 0; i < 9; ++i) { q[0] = 0; q[1] = 0xb0; q[2] = 0x06; q[3] = i; q += 4; }
+    q[0] = 0; q[1] = 0xff; q[2] = 0x2f; q[3] = 0;
+    memcpy(ps2_iop_mem(&iop, m, sizeof d), d, sizeof d);
+}
+static int mrec(const Ps2IopAm* a, uint32_t back, uint8_t n, uint8_t b0, uint8_t b1, uint8_t b2) {
+    const uint8_t* l = a->midi_out.log[(a->midi_out.log_n - 1 - back) % 16];
+    return l[0] == n && l[1] == b0 && l[2] == b1 && l[3] == b2;
+}
+static void wr_iop8(uint32_t a, uint8_t v) { *ps2_iop_mem(&iop, a, 1) = v; }
+static void md_set(uint32_t asd, uint32_t abuf, uint32_t id, uint32_t m) {
+    st(XDATA, id); st(XDATA + 4, 0); st(XDATA + 8, 0); st(XDATA + 12, m);
+    call(asd, abuf, 0x12, 0x10, 0);
+}
+static void md_vol(uint32_t asd, uint32_t abuf, uint32_t id, uint32_t ch, uint32_t vol) {
+    st(XDATA, id); st(XDATA + 4, 0); st(XDATA + 8, ch); st(XDATA + 12, vol);
+    call(asd, abuf, 0x15, 0x10, 0);
+}
+static void md_tempo(uint32_t asd, uint32_t abuf, uint32_t id, uint32_t bpm) {
+    st(XDATA, id); st(XDATA + 4, 0); st(XDATA + 8, bpm);
+    call(asd, abuf, 0x16, 0x0c, 0);
+}
+static void f_main_j5(Ps2Ctx* cc) {
+    (void)cc;
+    sif_init();
+    uint32_t buf, sd = bind(0x80000006u, &buf);
+    st(XDATA, 0);
+    put_str(XDATA + 8, "cdrom0:\\MODULES\\AMSOUND.IRX;1");
+    call(sd, buf, 0, 512, 8);
+    uint32_t abuf, asd = bind(PS2_AM_SID, &abuf);
+    Ps2IopAm* a = iop.am;
+    call(asd, abuf, 1, 0, 0);
+    a->next_tick = UINT64_MAX; /* the ticks are run by hand until the end-of-sequence check */
+    struct Ps2AmMidi* e = &a->midi;
+    /* amMidiSetup: sceMidi_Init(ctx, 0x1047) */
+    CHECK_EQ(a->midi_step, 0x1047u << 7);
+    CHECK_EQ(e->chmask[0], 1); CHECK_EQ(e->chmask[15], 1); CHECK_EQ(e->sysmask, 1);
+    CHECK_EQ(e->block, -1); CHECK_EQ(e->flags, 0); CHECK_EQ(e->vol2[5], 0x80); CHECK_EQ(e->master, 0x80);
+    uint32_t m = (uint32_t)am_req(asd, abuf, 0x11, 0, MD, 0, 0);
+    CHECK(m != 0);
+    midi_data(m);
+    if (j5_case == 7) { wr_iop8(m + md_blk(0) + 4, 0); wr_iop8(m + md_blk(0) + 5, 0); }
+    if (j5_case == 3) md_set(asd, abuf, 1, m);
+    md_set(asd, abuf, 0, m);
+    /* function 0x12: loaded, block 0 selected at time 0 */
+    CHECK_EQ(a->midi_set_calls, 1); CHECK_EQ(a->midi_data, m);
+    CHECK_EQ(e->flags, 1); CHECK_EQ(e->block, 0);
+    CHECK_EQ(e->sequ, m + 0x10); CHECK_EQ(e->midi, m + 0x40); CHECK_EQ(e->song, 0);
+    CHECK_EQ(e->table, 0); CHECK_EQ(e->div, 480); CHECK_EQ(e->tempo, 500000); CHECK_EQ(e->rel, 0x100);
+    CHECK_EQ(e->incr, 133333); CHECK_EQ(e->start, m + md_blk(0) + 8); CHECK_EQ(e->rd, m + md_blk(0) + 9);
+    CHECK_EQ(e->now, 0); CHECK_EQ(e->at, 0); CHECK_EQ(e->used, 0); CHECK_EQ(a->midi_out.msgs, 0);
+    CHECK_EQ(e->nrpn_msb, 0xff); CHECK_EQ(e->vol[3], 0x7f); CHECK_EQ(e->ch[3].prog, 0xff); CHECK_EQ(e->ch[3].pitch, 0xffff);
+    CHECK_EQ(e->loop[7].id, 0xff); CHECK_EQ(e->loop[7].count, 0xff);
+    CHECK_EQ(ps2_midi_get_tempo(a, 0), 500000); CHECK_EQ(ps2_midi_get_abs_tempo(a, 0), 120); CHECK_EQ(ps2_midi_get_rel_tempo(a, 0), 0x100);
+    if (j5_case == 1) { ps2_midi_select(&iop, a, 0x77, 0, 5); ps2_midi_set_location(&iop, a, 0x77, 0, 10); }
+    if (j5_case == 4) am_req(asd, abuf, 0x13, 1, 0, 0, 0);
+    if (j5_case == 5) md_tempo(asd, abuf, 2, 60);
+    if (j5_case == 6) ps2_midi_set_rel_tempo(&iop, a, 0x77, 0, 0x10000);
+    /* function 0x13: refused while a BD transfer runs on port 0 (channels' masks 1) */
+    a->voice_trans = 0;
+    CHECK_EQ(am_req(asd, abuf, 0x13, 0, 0, 0, 0), 0);
+    CHECK_EQ(a->midi_play_refused, 1); CHECK_EQ(a->midi_playing, 0); CHECK_EQ(e->flags, 1);
+    a->voice_trans = 5;
+    CHECK_EQ(am_req(asd, abuf, 0x13, 0, 0, 0, 0), 1);
+    a->voice_trans = -1;
+    CHECK_EQ(a->midi_playing, 1); CHECK_EQ(e->flags, 3); CHECK_EQ(a->midi_out.msgs, 0); /* nothing known to resend */
+    if (j5_case == 2) md_tempo(asd, abuf, 0, 0x100);
+    if (j5_case == 8) { ps2_midi_set_tempo(&iop, a, 0x77, 0, 0); ps2_midi_tick(&iop, a); }
+    /* first tick: the events at time 0, then 4 steps (533376 / 133333) */
+    CHECK_EQ(ps2_midi_tick(&iop, a), 1);
+    CHECK_EQ(a->midi_out.msgs, 9);
+    CHECK(mrec(a, 8, 2, 0xc0, 0x05, 0));
+    CHECK(mrec(a, 7, 3, 0xb0, 0x00, 0x02));
+    CHECK(mrec(a, 6, 3, 0xb0, 0x07, 0x64));  /* 0x64 * 0x80 * 0x80 >> 14 */
+    CHECK(mrec(a, 5, 3, 0xb0, 0x0a, 0x20));
+    CHECK(mrec(a, 4, 3, 0xb0, 0x0b, 0x05));  /* bit 7 cleared */
+    CHECK(mrec(a, 3, 3, 0xe0, 0x00, 0x40));
+    CHECK(mrec(a, 2, 3, 0x90, 0x3c, 0x64));
+    CHECK(mrec(a, 1, 3, 0x90, 0x3e, 0x50));  /* running status */
+    CHECK(mrec(a, 0, 3, 0xa0, 0x3c, 0x10));  /* Ax without table: two data bytes */
+    CHECK_EQ(a->midi_out.sysex, 1); CHECK_EQ(a->midi_out.bytes, 2 + 8 * 3 + 3);
+    CHECK_EQ(a->midi_out.pos, 0); CHECK_EQ(a->midi_out.overruns, 0);
+    CHECK_EQ(e->now, 4); CHECK_EQ(e->frac, 533376u - 4u * 133333u); CHECK_EQ(e->at, 10);
+    CHECK_EQ(e->used, 3); CHECK_EQ(e->chmask[1], 2); CHECK_EQ(e->running, 0x91);
+    CHECK_EQ(e->ch[0].prog, 5); CHECK_EQ(e->ch[0].bank, 2); CHECK_EQ(e->ch[0].vol, 0x64); CHECK_EQ(e->vol[0], 0x64);
+    CHECK_EQ(e->ch[0].pan, 0x20); CHECK_EQ(e->ch[0].expr, 5); CHECK_EQ(e->ch[0].pitch, 0x4000); CHECK_EQ(e->ch[0].mod, 0xff);
+    /* volumes while playing (controller 7 sent; channel 1 goes to stream 1: none) */
+    md_vol(asd, abuf, 0, 0, 0x40);
+    CHECK_EQ(a->midi_volume_calls, 1); CHECK_EQ(e->vol[0], 0x40); CHECK_EQ(e->ch[0].vol, 0x40);
+    CHECK(mrec(a, 0, 3, 0xb0, 0x07, 0x40));
+    CHECK_EQ(ps2_midi_volume2(a, 0, 0, 0x40), 0);
+    CHECK(mrec(a, 0, 3, 0xb0, 0x07, 0x20));
+    uint64_t n0 = a->midi_out.msgs;
+    CHECK_EQ(ps2_midi_volume2(a, 0, 0xff, 0xff), 0);
+    CHECK_EQ(e->master, 0xff); CHECK_EQ(a->midi_out.msgs, n0 + 15);
+    CHECK(mrec(a, 14, 3, 0xb0, 0x07, 0x3f)); /* 0x40 * 0x40 * 0xff >> 14 */
+    CHECK(mrec(a, 0, 3, 0xbf, 0x07, 0x7f));  /* 0x7f * 0x80 * 0xff >> 14, clamped */
+    CHECK_EQ(ps2_midi_volume2(a, 0, 0x10, 1), -1); CHECK_EQ(ps2_midi_volume2(a, 1, 0, 1), -1);
+    CHECK_EQ(ps2_midi_volume_change(a, 0, 0x20, 1), -1); CHECK_EQ(ps2_midi_volume_change(a, 1, 0, 1), -1);
+    CHECK_EQ(ps2_midi_volume_change(a, 0, 0, 0x90), 0);
+    CHECK_EQ(e->vol[0], 0x7f);
+    CHECK(mrec(a, 0, 3, 0xb0, 0x07, 0x7e));
+    ps2_midi_volume2(a, 0, 0xff, 0x80); ps2_midi_volume2(a, 0, 0, 0x80);
+    n0 = a->midi_out.msgs;
+    md_vol(asd, abuf, 0xffffffffu, 0xffffffffu, 0x10);
+    CHECK_EQ(a->midi_out.msgs, n0 + 15); CHECK_EQ(e->vol[5], 0x10); CHECK_EQ(e->ch[5].vol, 0x10); CHECK_EQ(e->vol[0], 0x10);
+    md_vol(asd, abuf, 1, 0, 0x22);
+    CHECK_EQ(e->vol[0], 0x10); CHECK_EQ(a->midi_out.msgs, n0 + 15);
+    /* ticks 2 and 3: 8x (one data byte), tempo 250000, end: notes off on the used channels */
+    CHECK_EQ(ps2_midi_tick(&iop, a), 1);
+    CHECK_EQ(e->now, 8);
+    n0 = a->midi_out.msgs;
+    CHECK_EQ(ps2_midi_tick(&iop, a), 0);
+    CHECK_EQ(a->midi_out.msgs, n0 + 31);   /* the volumes marked the 16 channels used (channel 1 has no stream) */
+    CHECK(mrec(a, 1, 3, 0xbf, 0x40, 0x00));
+    CHECK(mrec(a, 0, 3, 0xbf, 0x7b, 0x00));
+    CHECK_EQ(e->tempo, 250000); CHECK_EQ(e->incr, 66666);
+    CHECK_EQ(e->flags, 5); CHECK_EQ(e->used, 0); CHECK_EQ(e->frac, 0); CHECK_EQ(a->midi_ends, 1);
+    CHECK_EQ(a->midi_playing, 1);  /* until amMidiCheckSqEnd */
+    n0 = a->midi_out.msgs;
+    CHECK_EQ(ps2_midi_tick(&iop, a), 0);
+    CHECK_EQ(ps2_midi_volume_change(a, 0, 0, 0x30), 0);
+    CHECK_EQ(a->midi_out.msgs, n0);         /* not playing: no tick, no controller 7 */
+    /* SetLocation: events run unsent up to time 10, then PlaySwitch resends the channels' state */
+    CHECK_EQ(ps2_midi_select(&iop, a, 0x77, 0, 0), 0);
+    CHECK_EQ(e->flags, 1); CHECK_EQ(e->tempo, 500000); CHECK_EQ(e->ch[0].prog, 0xff);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 10), 0);
+    CHECK_EQ(e->now, 10); CHECK_EQ(e->at, 10); CHECK_EQ(a->midi_out.msgs, n0); CHECK_EQ(a->midi_out.sysex, 1);
+    CHECK_EQ(e->used, 3); CHECK_EQ(e->ch[0].prog, 5);
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 0, 1), 0);
+    CHECK_EQ(a->midi_out.msgs, n0 + 5);
+    CHECK(mrec(a, 4, 3, 0xb0, 0x00, 0x02));
+    CHECK(mrec(a, 3, 2, 0xc0, 0x05, 0));
+    CHECK(mrec(a, 2, 3, 0xb0, 0x0a, 0x20));
+    CHECK(mrec(a, 1, 3, 0xb0, 0x0b, 0x05));
+    CHECK(mrec(a, 0, 3, 0xe0, 0x00, 0x40));
+    CHECK_EQ(e->vol[0], 0x64); CHECK_EQ(e->flags, 3);
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 0, 2), 0); CHECK_EQ(e->flags, 3);
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 0, 1), 0);   /* again while playing: controller 7 too */
+    CHECK_EQ(a->midi_out.msgs, n0 + 11);
+    CHECK(mrec(a, 3, 3, 0xb0, 0x07, 0x64));
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 0, 0), 0);
+    CHECK_EQ(e->flags, 1); CHECK_EQ(a->midi_out.msgs, n0 + 13); CHECK_EQ(e->used, 0);
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 0, 0), 0); CHECK_EQ(a->midi_out.msgs, n0 + 13);
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 1, 0), -1);
+    /* backwards: from the start again; past the end: -1 */
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 5), 0);
+    CHECK_EQ(e->now, 5); CHECK_EQ(e->at, 10);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 100), -1);
+    CHECK_EQ(e->now, 10); CHECK_EQ(e->flags, 5); CHECK_EQ(e->tempo, 250000);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 200), -1);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 10), 0);
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 0, 1), -1); /* ended (flag 4) */
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 1, 10), -1);
+    /* tempo exports */
+    CHECK_EQ(ps2_midi_set_abs_tempo(&iop, a, 0x77, 0, 0x178), 0);
+    CHECK_EQ(e->tempo, 500000); CHECK_EQ(e->incr, 133333); CHECK_EQ(ps2_midi_get_abs_tempo(a, 0), 120);
+    CHECK_EQ(ps2_midi_set_tempo(&iop, a, 0x77, 0, 1000000), 0);
+    CHECK_EQ(ps2_midi_get_abs_tempo(a, 0), 60); CHECK_EQ(ps2_midi_get_tempo(a, 0), 1000000);
+    ps2_midi_set_tempo(&iop, a, 0x77, 0, 100000);
+    CHECK_EQ(ps2_midi_get_abs_tempo(a, 0), 255);
+    ps2_midi_set_tempo(&iop, a, 0x77, 0, 6000000);
+    CHECK_EQ(ps2_midi_get_abs_tempo(a, 0), 20);
+    CHECK_EQ(ps2_midi_set_rel_tempo(&iop, a, 0x77, 0, 0x10200), 0);
+    CHECK_EQ(e->rel, 0x200); CHECK_EQ(ps2_midi_get_rel_tempo(a, 0), 0x200); CHECK_EQ(e->incr, 800000);
+    CHECK_EQ(ps2_midi_set_abs_tempo(&iop, a, 0x77, 1, 60), -1); CHECK_EQ(ps2_midi_set_tempo(&iop, a, 0x77, 1, 1), -1);
+    CHECK_EQ(ps2_midi_set_rel_tempo(&iop, a, 0x77, 1, 1), -1);
+    CHECK_EQ(ps2_midi_get_abs_tempo(a, 1), 0); CHECK_EQ(ps2_midi_get_tempo(a, 1), 0); CHECK_EQ(ps2_midi_get_rel_tempo(a, 1), 0);
+    /* a block past the maximum: none selected */
+    CHECK_EQ(ps2_midi_select(&iop, a, 0x77, 0, 6), -1);
+    CHECK_EQ(e->block, -1);
+    CHECK_EQ(ps2_midi_get_tempo(a, 0), 0); CHECK_EQ(ps2_midi_get_abs_tempo(a, 0), 0); CHECK_EQ(ps2_midi_get_rel_tempo(a, 0), 0);
+    CHECK_EQ(ps2_midi_play_switch(&iop, a, 0x77, 0, 1), -1);
+    CHECK_EQ(ps2_midi_select(&iop, a, 0x77, 1, 0), -1);
+    /* block 1: the Ax table gives two message bytes, the third from the data byte */
+    CHECK_EQ(ps2_midi_select(&iop, a, 0x77, 0, 1), 0);
+    CHECK_EQ(e->table, m + md_blk(1) + 6); CHECK_EQ(e->div, 96); CHECK_EQ(e->incr, 666666); CHECK_EQ(e->start, m + md_blk(1) + 0x10);
+    ps2_midi_play_switch(&iop, a, 0x77, 0, 1);
+    n0 = a->midi_out.msgs;
+    CHECK_EQ(ps2_midi_tick(&iop, a), 0);
+    CHECK_EQ(a->midi_out.msgs, n0 + 8);    /* channel 0 still marked by SetLocation: SelectMidi keeps it */
+    CHECK(mrec(a, 7, 3, 0xb2, 0x10, 0x2f));  /* entry 0, (5 << 3) | 7 */
+    CHECK(mrec(a, 6, 3, 0x93, 0x45, 0x17));  /* entry 1 (channel 1), (2 << 3) | 7 */
+    CHECK(mrec(a, 5, 3, 0xb0, 0x40, 0x00)); CHECK(mrec(a, 3, 3, 0xb2, 0x40, 0x00)); CHECK(mrec(a, 0, 3, 0xb3, 0x7b, 0x00));
+    wr_iop8(m + md_blk(1) + 6, 2);
+    ps2_midi_select(&iop, a, 0x77, 0, 1); CHECK_EQ(e->table, 0);
+    wr_iop8(m + md_blk(1) + 6, 1); wr_iop8(m + md_blk(1) + 8, 0);
+    ps2_midi_select(&iop, a, 0x77, 0, 1); CHECK_EQ(e->table, 0);
+    wr_iop8(m + md_blk(1) + 8, 4); wr_iop(m + md_blk(1), 0xb);
+    ps2_midi_select(&iop, a, 0x77, 0, 1); CHECK_EQ(e->table, 0);
+    wr_iop(m + md_blk(1), 0xc);
+    ps2_midi_select(&iop, a, 0x77, 0, 1); CHECK_EQ(e->table, m + md_blk(1) + 6);
+    wr_iop(m + md_blk(1), 0x10);
+    /* block 2: an NRPN loop played 3 times; within SetLocation no jump */
+    ps2_midi_select(&iop, a, 0x77, 0, 2);
+    ps2_midi_play_switch(&iop, a, 0x77, 0, 1);
+    n0 = a->midi_out.msgs;
+    CHECK_EQ(ps2_midi_tick(&iop, a), 0);
+    CHECK_EQ(a->midi_loops, 2); CHECK_EQ(a->midi_out.msgs, n0 + 16);
+    CHECK(mrec(a, 2, 3, 0xb0, 0x26, 0x02));
+    CHECK_EQ(e->loop[0].id, 7); CHECK_EQ(e->loop[0].count, 0xff); CHECK_EQ(e->loop[1].id, 0xff);
+    CHECK_EQ(e->loop[0].rd, m + md_blk(2) + 16); CHECK_EQ(e->loop[0].running, 0xb0);
+    ps2_midi_select(&iop, a, 0x77, 0, 2);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 5), -1);
+    CHECK_EQ(a->midi_loops, 2); CHECK_EQ(e->flags, 5); CHECK_EQ(e->nrpn_msb, 1); CHECK_EQ(e->nrpn_val, 7);
+    /* block 3: a loop for ever (count 0), 8 steps per pass */
+    ps2_midi_select(&iop, a, 0x77, 0, 3);
+    ps2_midi_play_switch(&iop, a, 0x77, 0, 1);
+    for (int i = 0; i < 10; ++i) CHECK_EQ(ps2_midi_tick(&iop, a), 1);
+    CHECK(a->midi_loops >= 2 + 4); CHECK_EQ(e->loop[0].count, 0); CHECK_EQ(e->flags, 3);
+    /* output stream full: the message is dropped */
+    uint64_t ov = a->midi_out.overruns;
+    n0 = a->midi_out.msgs;
+    a->midi_out.pos = 0x3fe;
+    ps2_midi_volume_change(a, 0, 0, 0x30);
+    CHECK_EQ(a->midi_out.overruns, ov + 1); CHECK_EQ(a->midi_out.msgs, n0);
+    a->midi_out.pos = 0x3fd;
+    ps2_midi_volume_change(a, 0, 0, 0x30);
+    CHECK_EQ(a->midi_out.overruns, ov + 1); CHECK_EQ(a->midi_out.msgs, n0 + 1); CHECK_EQ(a->midi_out.pos, 0x400);
+    ps2_midi_select(&iop, a, 0x77, 0, 0);
+    CHECK_EQ(e->flags, 1);                   /* SelectMidi stops the sequence */
+    ps2_midi_play_switch(&iop, a, 0x77, 0, 1);
+    a->midi_out.pos = 0x3ff;
+    ps2_midi_tick(&iop, a);
+    CHECK_EQ(a->midi_out.overruns, ov + 1 + 2 + 10); /* notes off of SelectMidi (pos 0x400), 9 messages, SysEx */
+    CHECK_EQ(a->midi_out.sysex, 1);
+    /* SysEx of 2 bytes after 26 bytes of messages: sent while pos + 2 + 9 <= 0x408 */
+    ps2_midi_select(&iop, a, 0x77, 0, 0); ps2_midi_play_switch(&iop, a, 0x77, 0, 1);
+    ov = a->midi_out.overruns;
+    a->midi_out.pos = 0x3e3;
+    ps2_midi_tick(&iop, a);
+    CHECK_EQ(a->midi_out.sysex, 2); CHECK_EQ(a->midi_out.overruns, ov);
+    ps2_midi_select(&iop, a, 0x77, 0, 0); ps2_midi_play_switch(&iop, a, 0x77, 0, 1);
+    a->midi_out.pos = 0x3e4;
+    ps2_midi_tick(&iop, a);
+    CHECK_EQ(a->midi_out.sysex, 2); CHECK_EQ(a->midi_out.overruns, ov + 1);
+    /* block 4: running status missing, unknown status, tempo of length 2: the sequence stops */
+    ps2_midi_select(&iop, a, 0x77, 0, 4);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 1), -1);
+    CHECK_EQ(e->now, 0); CHECK_EQ(e->flags & 4, 0);
+    wr_iop8(m + md_blk(4) + 9, 0xf1);
+    ps2_midi_select(&iop, a, 0x77, 0, 4);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 1), -1);
+    CHECK_EQ(e->rd, m + md_blk(4) + 11);
+    wr_iop8(m + md_blk(4) + 9, 0xff); wr_iop8(m + md_blk(4) + 10, 0x51); wr_iop8(m + md_blk(4) + 11, 0x02);
+    ps2_midi_select(&iop, a, 0x77, 0, 4);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 1), -1);
+    CHECK_EQ(e->tempo, 500000); CHECK_EQ(e->flags & 4, 0);
+    wr_iop8(m + md_blk(4) + 11, 0x03);
+    ps2_midi_select(&iop, a, 0x77, 0, 4);
+    CHECK_EQ(ps2_midi_set_location(&iop, a, 0x77, 0, 1), 0);
+    CHECK_EQ(e->tempo, 0x000000); CHECK_EQ(e->rd, m + md_blk(4) + 16);
+    /* Load: the chunks */
+    a->midi_data = m;
+    wr_iop(m + 0x20, 0x2e0); wr_iop(m + 0x2e0, SQ_TAG('S', 'C', 'E', 'I')); wr_iop(m + 0x2e4, SQ_TAG('S', 'o', 'n', 'g'));
+    e->vol2[3] = 5; e->master = 6;
+    CHECK_EQ(ps2_midi_load(&iop, a, 0), 0);
+    CHECK_EQ(e->song, m + 0x2e0); CHECK_EQ(e->vol2[3], 0x80); CHECK_EQ(e->master, 0x80); CHECK_EQ(e->block, -1); CHECK_EQ(e->flags, 1);
+    wr_iop(m + 0x2e4, 0);
+    CHECK_EQ(ps2_midi_load(&iop, a, 0), 0); CHECK_EQ(e->song, 0);
+    wr_iop(m + 0x2e0, 0); wr_iop(m + 0x2e4, SQ_TAG('S', 'o', 'n', 'g'));
+    CHECK_EQ(ps2_midi_load(&iop, a, 0), 0); CHECK_EQ(e->song, 0);
+    wr_iop(m + 0x20, 0xffffffffu);
+    static const struct { uint32_t off, bad; } bad[] = {{0x24, 0xffffffffu}, {0x44, 0}, {0x40, 0}, {0x14, 0}, {0x10, 0}, {0x04, 0}, {0x00, 0}};
+    for (int i = 0; i < 7; ++i) {
+        uint32_t keep = ld_iop(m + bad[i].off);
+        wr_iop(m + bad[i].off, bad[i].bad);
+        e->flags = 7;
+        CHECK_EQ(ps2_midi_load(&iop, a, 0), -1);
+        CHECK_EQ(e->flags, 0); CHECK_EQ(e->sequ, 0); CHECK_EQ(e->midi, 0);
+        wr_iop(m + bad[i].off, keep);
+    }
+    CHECK_EQ(ps2_midi_select(&iop, a, 0x77, 0, 0), -1);
+    CHECK_EQ(ps2_midi_load(&iop, a, 1), -1); CHECK_EQ(e->flags, 0);
+    a->midi_data = 0;
+    CHECK_EQ(ps2_midi_load(&iop, a, 0), -1);
+    a->midi_data = m;
+    CHECK_EQ(ps2_midi_load(&iop, a, 0), 0);
+    /* function 0x16: only while the sequence plays (byte of amMidiPlaySq) */
+    wr_iop8(m + md_blk(4) + 11, 0x02);
+    md_set(asd, abuf, 0, m);
+    CHECK_EQ(ps2_iop_heap_free(&iop, m), 0); /* the previous data (the same block) was freed, then used: as the module */
+    CHECK_EQ(a->midi_playing, 1);           /* amMidiSetSq leaves the byte: the tempo still applies */
+    CHECK_EQ(e->flags, 1);
+    md_tempo(asd, abuf, 0, 60);
+    CHECK_EQ(e->tempo, 1000000); CHECK_EQ(a->midi_tempo_calls, 1);
+    st(XDATA, 0); st(XDATA + 4, 0); call(asd, abuf, 0x14, 8, 0);
+    CHECK_EQ(a->midi_playing, 0);
+    md_tempo(asd, abuf, 0, 90);
+    CHECK_EQ(e->tempo, 1000000);
+    CHECK_EQ(am_req(asd, abuf, 0x13, 0, 0, 0, 0), 1);
+    md_tempo(asd, abuf, 0, 0x13c);
+    CHECK_EQ(e->tempo, 1000000);
+    md_tempo(asd, abuf, 0xffffffffu, 30);
+    CHECK_EQ(e->tempo, 2000000);
+    /* amMidiCheckSqEnd at the AMSOUND ticks: the byte cleared once the sequence ended */
+    CHECK_EQ(am_req(asd, abuf, 0x13, 0, 0, 0, 0), 1);   /* from the start, 500000 us */
+    CHECK_EQ(e->tempo, 500000);
+    uint64_t ends = a->midi_ends;
+    for (int i = 0; i < 2; ++i) { a->next_tick = c.clock; call(asd, abuf, 0, 0, 0); }
+    CHECK_EQ(a->midi_playing, 1); CHECK_EQ(e->flags & 2, 2);
+    a->next_tick = c.clock; call(asd, abuf, 0, 0, 0);
+    CHECK_EQ(a->midi_ends, ends + 1); CHECK_EQ(a->midi_playing, 0); CHECK_EQ(e->flags & 2, 0);
+    a->next_tick = UINT64_MAX;
+    /* function 0x14 while playing: PlaySwitch(0), notes off */
+    CHECK_EQ(am_req(asd, abuf, 0x13, 0, 0, 0, 0), 1);
+    ps2_midi_tick(&iop, a);
+    n0 = a->midi_out.msgs;
+    uint64_t offs = a->midi_play_switch_offs;
+    st(XDATA, 0); st(XDATA + 4, 0); call(asd, abuf, 0x14, 8, 0);
+    CHECK_EQ(a->midi_playing, 0); CHECK_EQ(e->flags & 2, 0); CHECK_EQ(a->midi_play_switch_offs, offs + 1);
+    CHECK_EQ(a->midi_out.msgs, n0 + 2); CHECK(mrec(a, 0, 3, 0xb0, 0x7b, 0x00));
+    /* function 0x11 while playing stops it too; 0x12 then frees the previous data */
+    CHECK_EQ(am_req(asd, abuf, 0x13, 0, 0, 0, 0), 1);
+    uint32_t m2 = (uint32_t)am_req(asd, abuf, 0x11, 0, MD, 0, 0);
+    CHECK_EQ(m2, m);                         /* m was freed by the second 0x12 (above) */
+    CHECK_EQ(a->midi_playing, 0); CHECK_EQ(e->flags & 2, 0);
+    midi_data(m2);
+    wr_iop(m2, 0);                           /* not loadable: 0x13 refused */
+    md_set(asd, abuf, 0, m2);
+    CHECK_EQ(a->midi_data, m2); CHECK_EQ(ps2_iop_heap_free(&iop, m), 0);
+    CHECK_EQ(e->flags, 0); CHECK_EQ(e->block, -1);
+    uint64_t refused = a->midi_play_refused;
+    CHECK_EQ(am_req(asd, abuf, 0x13, 0, 0, 0, 0), 0);
+    CHECK_EQ(a->midi_play_refused, refused + 1); CHECK_EQ(a->midi_playing, 0);
+    CHECK_EQ(a->midi_set_calls, 3); CHECK_EQ(a->midi_play_calls, 7);
+    iop_reset();
+    sys(4, 0, 0, 0, 0);
+}
+
 /* K: SDR driver (DEC-022). sdr_case 0: module arguments, commands handled by
  * the module itself, reset; 1: a LIBSD command faults; 2: same with the core
  * in the low bits; 3: no server without the module; 4-6: other arguments */
@@ -2079,7 +2457,7 @@ static void f_main_n(Ps2Ctx* cc) {
 static const Ps2FuncEntry funcs[] = {
     {F_MAIN, f_main}, {F_SIFH, f_sifh}, {F_MAIN_B, f_main_b}, {F_MAIN_C, f_main_c},
     {F_MAIN_D, f_main_d}, {F_MAIN_E, f_main_e}, {F_MAIN_F, f_main_f}, {F_MAIN_G, f_main_g},
-    {F_MAIN_H, f_main_h}, {F_MAIN_I, f_main_i}, {F_MAIN_J, f_main_j}, {F_MAIN_K, f_main_k}, {F_MAIN_L, f_main_l}, {F_MAIN_M, f_main_m}, {F_MAIN_N, f_main_n}, {F_MAIN_G2, f_main_g2}, {F_MAIN_J2, f_main_j2}, {F_MAIN_J3, f_main_j3}, {F_MAIN_J4, f_main_j4},
+    {F_MAIN_H, f_main_h}, {F_MAIN_I, f_main_i}, {F_MAIN_J, f_main_j}, {F_MAIN_K, f_main_k}, {F_MAIN_L, f_main_l}, {F_MAIN_M, f_main_m}, {F_MAIN_N, f_main_n}, {F_MAIN_G2, f_main_g2}, {F_MAIN_J2, f_main_j2}, {F_MAIN_J3, f_main_j3}, {F_MAIN_J4, f_main_j4}, {F_MAIN_J5, f_main_j5},
 };
 static uint8_t* ram;
 static int run(uint32_t entry) {
@@ -2213,6 +2591,19 @@ int main(void) {
             CHECK_EQ(fault_addr, PS2_AM_SID);
             CHECK_EQ(iop.fault_fno, 10);
             CHECK(iop.fault_what && strstr(iop.fault_what, "slot past the table"));
+        }
+        ps2_iop_free(&iop);
+    }
+
+    static const struct { uint32_t fno; const char* what; } j5_fault[] = {
+        {0, ""}, {0x77, "ninth loop"}, {0x16, "0 BPM"}, {0x12, "MIDI sequence id"}, {0x13, "MIDI sequence id"},
+        {0x16, "0 or -1"}, {0x77, "relative tempo 0"}, {0x12, "0 steps"}, {0x13, "MIDI step of 0"}};
+    for (j5_case = 0; j5_case <= 8; ++j5_case) {
+        CHECK_EQ(run(F_MAIN_J5), j5_case ? PS2_FAULT_IOP : PS2_FAULT_EXIT);
+        if (j5_case) {
+            CHECK_EQ(fault_addr, PS2_AM_SID);
+            CHECK_EQ(iop.fault_fno, j5_fault[j5_case].fno);
+            CHECK(iop.fault_what && strstr(iop.fault_what, j5_fault[j5_case].what));
         }
         ps2_iop_free(&iop);
     }

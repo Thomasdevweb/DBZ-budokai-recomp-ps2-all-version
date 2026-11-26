@@ -31,12 +31,12 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates git build-essential cmake ninja-build python3 \
-            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld
+            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld gdb
       - name: Install dependencies (Arch Linux)
         if: matrix.distro == 'arch'
         run: |
           pacman -Syu --noconfirm --needed git base-devel cmake ninja python \
-            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast clang lld
+            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast clang lld gdb
       - uses: actions/checkout@v4
       - name: Configure
         run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -47,6 +47,11 @@ jobs:
           SDL_VIDEO_DRIVER: offscreen
           SDL_AUDIO_DRIVER: dummy
         run: ctest --test-dir build/ci --output-on-failure --timeout 1200 -j2
+      - name: Backtrace of the Vulkan renderer test (diagnostic)
+        if: failure()
+        run: |
+          gdb -batch -ex run -ex bt -ex "info registers rip" -ex "thread apply all bt 12" \
+            --args build/ci/ps2-vk-tests 2>&1 | tail -150 || true
       - name: Upload tools
         if: always()
         uses: actions/upload-artifact@v4
