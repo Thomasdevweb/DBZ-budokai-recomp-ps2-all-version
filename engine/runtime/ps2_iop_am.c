@@ -32,6 +32,7 @@ int ps2_iop_am_start(Ps2Iop* p) {
     a->sesq_reply = ps2_iop_static(p, 0x40); /* _am_sesq_ret */
     a->midi_reply = ps2_iop_static(p, 0x10); /* _am_midi_ret */
     a->voice_trans = -1;
+    ps2_hsyn_init(&a->hsyn, p->ram, PS2_IOP_RAM_SIZE, a->spu_ram, PS2_AM_SPU_RAM);
     ps2_iop_am_free(p->am);
     p->am = a;
     return 1;
@@ -44,8 +45,8 @@ void ps2_iop_am_free(Ps2IopAm* a) {
 }
 
 /* ---- MODHSYN / LIBSD services used by the bank functions -------------------
- * No SPU2 sound model exists yet: the samples are kept in a native copy of the
- * SPU2 memory and the banks are recorded, ready for a native mixer. */
+ * The samples are kept in a native copy of the SPU2 memory; the banks are
+ * recorded here and handed to the native MODHSYN (ps2_hsyn.c, DEC-065). */
 
 /* sceSdVoiceTrans(1, SD_TRANS_MODE_WRITE ⚠, iop, spu, size): copies IOP memory
  * to SPU2 memory; returns the size. The copy is made at once, so the next
@@ -66,6 +67,7 @@ static int hsyn_load(Ps2IopAm* a, uint32_t bank, uint32_t spu, uint32_t hd) {
     b->spu = spu;
     b->hd = hd;
     ++a->loads;
+    ps2_hsyn_load(&a->hsyn, bank, spu, hd); /* the AMSOUND bank number is the HSYN port (record 0) */
     return 0;
 }
 /* MODHSYN's port lookup (0x1b74): entry i = 2 * port + 1, computed in 32 bits,
@@ -81,17 +83,21 @@ static int hsyn_port(int32_t port) {
  * port); otherwise AllNoteOff(ctx, port), each through hsyn_port; SEAllNoteOff
  * also checks a mode bit of the port (env +2 bit 0, ⚠ not tracked: the request
  * is recorded). Results ignored. */
-static void hsyn_sound_off(Ps2IopAm* a, int32_t port) {
+static uint64_t out_frame(uint64_t cycles) { return cycles / (PS2_EE_HZ / PS2_HSYN_RATE); }
+static void hsyn_sound_off(Ps2Iop* p, Ps2IopAm* a, int32_t port) {
+    uint64_t f = out_frame(p->c->clock);
     ++a->sound_off_calls;
     if (port == -1) {
-        for (int i = 0; i < PS2_AM_HSYN_PORTS - 1; ++i) ++a->se_note_offs[i];
+        for (int i = 0; i < PS2_AM_HSYN_PORTS - 1; ++i) { ++a->se_note_offs[i]; ps2_hsyn_note_off_all(&a->hsyn, (uint32_t)i, f); }
         ++a->all_note_offs;
+        ps2_hsyn_note_off_all(&a->hsyn, PS2_AM_HSYN_PORTS - 1, f);
         return;
     }
     int q = hsyn_port(port);
-    if (q < 0) ++a->sound_off_ignored;
-    else if (port < PS2_AM_HSYN_PORTS - 1) ++a->se_note_offs[q]; /* signed compare, on the value asked */
+    if (q < 0) { ++a->sound_off_ignored; return; }
+    if (port < PS2_AM_HSYN_PORTS - 1) ++a->se_note_offs[q]; /* signed compare, on the value asked */
     else ++a->all_note_offs;
+    ps2_hsyn_note_off_all(&a->hsyn, (uint32_t)q, f); /* port 15 (MIDI) never has a voice here */
 }
 /* sceHSyn_SetVolume(ctx, port, vol) (MODHSYN export 10, 0x1bc4): the port's
  * 16-bit volume, or -1 without effect for a refused port (ignored by AMSOUND). */
@@ -100,6 +106,7 @@ static void hsyn_set_volume(Ps2IopAm* a, int32_t port, uint16_t vol) {
     if (q < 0) { ++a->set_volume_ignored; return; }
     a->port_vol[q] = vol;
     a->port_vol_set |= (uint16_t)(1u << q);
+    ps2_hsyn_set_volume(&a->hsyn, (uint32_t)q, vol);
 }
 
 static void check_bank(Ps2Iop* p, uint32_t fno, uint32_t bank) {
@@ -186,12 +193,16 @@ static void catch_up(Ps2Iop* p, Ps2IopAm* a) {
     if (!a->init || !a->tick_period) return;
     uint64_t now = p->c->clock;
     while (a->next_tick <= now) {
+        uint64_t t = a->next_tick;
         ++a->ticks;
         a->next_tick += a->tick_period;
         /* amSoundATick: sceSEIn_ATick, sceMidi_ATick, sceSESq_ATick,
-         * sceHSyn_ATick, amMidiCheckSqEnd, amSesqCheckSqEnd, amHsynVoiceTrans */
+         * sceHSyn_ATick, amMidiCheckSqEnd, amSesqCheckSqEnd, amHsynVoiceTrans.
+         * The voices are rendered lazily, so a tick without records changes
+         * nothing and may be skipped below. */
         int busy = ps2_midi_tick(p, a);
         busy |= ps2_sesq_tick(p, a);
+        ps2_hsyn_tick(&a->hsyn, out_frame(t));
         busy |= midi_check_end(p, a);
         busy |= sesq_check_end(p, a);
         if (!voice_tick(p, a) && !busy && a->next_tick <= now) { /* idle or waiting: the other due ticks change nothing */
@@ -200,6 +211,14 @@ static void catch_up(Ps2Iop* p, Ps2IopAm* a) {
             a->next_tick += n * a->tick_period;
         }
     }
+}
+
+void ps2_iop_am_sync(Ps2Iop* p) {
+    if (p->am) catch_up(p, p->am);
+}
+
+void ps2_iop_am_mix(Ps2Iop* p, uint64_t end_cycles, int16_t* lr, uint32_t n, const int32_t* gain) {
+    if (p->am) ps2_hsyn_mix(&p->am->hsyn, out_frame(end_cycles), lr, n, gain);
 }
 
 /* amRpcServer(fno, buf, size): handler = table[fno] (.rodata 0x4380), no bound
@@ -341,7 +360,7 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         ++a->sesq_stop_calls;
         if (grp == -1) {
             for (uint32_t g = 0; g < PS2_AM_SESQ_GROUPS; ++g) sesq_stop_all(p, a, fno, g);
-            for (int32_t i = 0; i < 9; ++i) { wr32(p, buf, (uint32_t)i); hsyn_sound_off(a, i); }
+            for (int32_t i = 0; i < 9; ++i) { wr32(p, buf, (uint32_t)i); hsyn_sound_off(p, a, i); }
             return 0;
         }
         if (grp < 0 || grp >= PS2_AM_SESQ_GROUPS)
@@ -353,13 +372,13 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         }
         sesq_stop_all(p, a, fno, (uint32_t)grp);
         if (!off) return 0;
-        hsyn_sound_off(a, grp);
+        hsyn_sound_off(p, a, grp);
         uint32_t cut = 1u << (grp & 31);
         for (int i = 0; i < PS2_AM_SESQ_PORTS; ++i) {
             uint8_t port = a->sesq[grp].port[i];
             if (port == 0xff || ((int32_t)cut >> (port & 31)) & 1) continue;
             wr32(p, buf, port);
-            hsyn_sound_off(a, port);
+            hsyn_sound_off(p, a, port);
             cut |= 1u << (port & 31);
         }
         return 0;
@@ -379,6 +398,7 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         if (a->voice_trans != -1) { wr32(p, a->reply, (uint32_t)-1); return a->reply; }
         check_bank(p, fno, bank);
         ++a->sound_offs;
+        ps2_hsyn_sound_off(&a->hsyn, bank, out_frame(p->c->clock));
         uint32_t hd = ps2_iop_heap_alloc(p, size); /* 0 when there is no room, as AllocSysMemory */
         wr32(p, a->reply, hd);
         wr32(p, a->reply + 4, a->bd_buf[0]);
@@ -427,6 +447,7 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         check_bank(p, fno, src);
         check_bank(p, fno, dst);
         ++a->sound_offs;
+        ps2_hsyn_sound_off(&a->hsyn, dst, out_frame(p->c->clock));
         uint32_t hd = a->voice_trans == (int32_t)src ? a->hd_trans : a->hd_adrs[src];
         if (hsyn_load(a, dst, a->spu_adrs[src], hd) != 0 && a->hd_adrs[dst]) {
             ps2_iop_heap_free(p, a->hd_adrs[dst]);
@@ -526,9 +547,9 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         midi_stop_all(p, a, fno, 0);
         if (id == -1) {
             wr32(p, buf, PS2_AM_HSYN_PORTS - 1);
-            hsyn_sound_off(a, PS2_AM_HSYN_PORTS - 1);
+            hsyn_sound_off(p, a, PS2_AM_HSYN_PORTS - 1);
         } else if (rd32(p, buf + 4)) {
-            hsyn_sound_off(a, id);
+            hsyn_sound_off(p, a, id);
         }
         return 0;
     }
@@ -623,10 +644,13 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         a->sein_last_id[port] = id;
         for (int i = 0; i < 4; ++i) a->sein_last[port][i] = (uint8_t)(msg >> (8 * i));
         for (int i = 0; i < 3; ++i) a->sein_last[port][4 + i] = (uint8_t)(ext >> (8 * i));
+        /* MODSEIN export 8: fe 01, id, the 4 message bytes and 3 extra bytes, to
+         * the stream of HSYN port 9 + port, read at the next tick */
+        if (ps2_hsyn_put(&a->hsyn, 9 + port, id, a->sein_last[port], 7) < 0) ++a->sein_overruns;
         return 0;
     }
     case 0x21: /* amHsynSoundOff(buf = {int port}): see hsyn_sound_off; replies NULL */
-        hsyn_sound_off(a, (int32_t)rd32(p, buf));
+        hsyn_sound_off(p, a, (int32_t)rd32(p, buf));
         return 0;
     default:
         fault(p, fno, "AMSOUND: function not implemented yet");

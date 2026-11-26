@@ -11,6 +11,8 @@
 
 #include <stdint.h>
 
+#include "runtime/ps2_hsyn.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -40,8 +42,8 @@ typedef struct Ps2IopAm {
     uint32_t hd_adrs[PS2_AM_BANKS];
     uint64_t spu_maps;        /* function 3 calls (amHsynSetSpuMap) */
     /* function 0x22 (amHsynSetEffectAttr): what the module asks of MODHSYN /
-     * LIBSD for each SPU2 core. Recorded only: there is no SPU2 sound model
-     * yet, so no reverb is produced. */
+     * LIBSD for each SPU2 core. Recorded only: the native voices (ps2_hsyn.c)
+     * have no reverb (ISSUE-093). */
     struct Ps2AmEffect {
         uint8_t set;          /* sceHSyn_SetEffectAttr called for this core */
         uint8_t cleared;      /* sceSdClearEffectWorkArea(core, 1, mode) called */
@@ -111,9 +113,9 @@ typedef struct Ps2IopAm {
         int16_t count;
     } sesq[PS2_AM_SESQ_GROUPS];
     /* records MODSESQ appends to the 9 output streams (_am_sesq_out_bfctx, 0x408
-     * bytes each), read by MODHSYN at its tick: kept here per port (no voice
-     * sounds yet). pos: bytes since the last tick (MODHSYN empties the stream
-     * at each tick ⚠ not verified in MODHSYN). */
+     * bytes each), read by MODHSYN at its tick: counted here per port, the
+     * records go to the native MODHSYN (hsyn below). pos: bytes since the last
+     * tick (MODHSYN empties the stream at each tick, 0x173c). */
     struct Ps2AmSesqOut {
         uint32_t pos;
         uint64_t msgs, overruns;
@@ -133,15 +135,15 @@ typedef struct Ps2IopAm {
     uint64_t sesq_get_volume_calls, sesq_set_volume_calls; /* functions 0x0a, 9 */
     /* function 0x21 (amHsynSoundOff): note-offs asked of MODHSYN per HSYN
      * port, sceHSyn_SEAllNoteOff for ports 0-14, sceHSyn_AllNoteOff for 15.
-     * Recorded only: no voice sounds yet (no SPU2 sound model). Entry 15 is only
+     * Counted here; the voices of the port get a key-off (ps2_hsyn.c). Entry 15 is only
      * reached by a port of 0x8000000f (2 * port + 1 wraps in MODHSYN's check). */
     uint64_t se_note_offs[PS2_AM_HSYN_PORTS];
     uint64_t all_note_offs;   /* port 15 */
     uint64_t sound_off_calls, sound_off_ignored; /* ignored: port refused by MODHSYN (see hsyn_port) */
     /* function 0x1f (amHsynSetVolume): sceHSyn_SetVolume(ctx, port, vol), the
      * 16-bit volume of an HSYN port (MODHSYN export 10 stores it in the port's
-     * environment, +0x14 of its table entry). Recorded for the future
-     * synthesizer: no voice sounds yet. Bit i of port_vol_set: port i was set. */
+     * environment, +0x14 of its table entry), also given to the native
+     * voices (ps2_hsyn.c). Bit i of port_vol_set: port i was set. */
     uint16_t port_vol[PS2_AM_HSYN_PORTS];
     uint16_t port_vol_set;
     uint64_t set_volume_calls, set_volume_ignored;
@@ -149,7 +151,7 @@ typedef struct Ps2IopAm {
      * one message 0xa0 | (b8 & 0x7f) << 8 | (b12 & 0x7f) << 16 | (vel & 0x7f) << 24
      * plus 3 extra bytes, appended by MODSEIN (sceSEIn_PutMsg, export 7, then
      * export 8) to the SEIn stream of the port, which feeds HSYN port 9 + port
-     * (amHsynInitModuleContext). Recorded only: no voice sounds yet. A port
+     * (amHsynInitModuleContext), queued for the native MODHSYN. A port
      * >= 6 (unsigned) is refused by MODSEIN. */
     uint64_t sein_calls, sein_ignored;
     uint64_t sein_msgs[PS2_AM_SEIN_PORTS];
@@ -195,8 +197,8 @@ typedef struct Ps2IopAm {
         } loop[8];
     } midi;
     /* the MIDI output stream (_am_midi_out_bfctx 0x15530, 0x408 bytes, data at
-     * +8): raw MIDI bytes read by MODHSYN at its tick (no synthesizer yet). pos
-     * is emptied at each tick like the SESQ streams ⚠ */
+     * +8): raw MIDI bytes read by MODHSYN at its tick (port 15: no native
+     * voices for it, ISSUE-093). pos is emptied at each tick like the SESQ streams */
     struct Ps2AmMidiOut {
         uint32_t pos;
         uint64_t msgs, bytes, overruns, sysex;
@@ -205,6 +207,11 @@ typedef struct Ps2IopAm {
     } midi_out;
     uint64_t midi_set_calls, midi_play_calls, midi_play_refused, midi_ends, midi_loops;
     uint64_t midi_volume_calls, midi_tempo_calls;
+    /* native MODHSYN sound-effect path and SPU2 voices (ps2_hsyn.c, DEC-065):
+     * fed by the SESQ and SEIN streams, rendered at each tick, mixed into the
+     * PSM output (ps2_iop_cri.c) */
+    Ps2Hsyn hsyn;
+    uint64_t sein_overruns;   /* MODSEIN export 8: stream full, message dropped */
     /* diagnostics */
     uint64_t calls, illegal, per_fno[PS2_AM_FUNCS];
 } Ps2IopAm;
@@ -232,6 +239,12 @@ int ps2_midi_tick(struct Ps2Iop* p, Ps2IopAm* a);
 int ps2_iop_am_start(struct Ps2Iop* p);
 /* Frees the driver (IOP reboot, ps2_iop_free); NULL is accepted. */
 void ps2_iop_am_free(Ps2IopAm* a);
+/* Runs the 240 Hz ticks due at the current guest time (also done before each
+ * RPC call). */
+void ps2_iop_am_sync(struct Ps2Iop* p);
+/* Adds the sound-effect voices of output frames ending at guest time
+ * end_cycles (48 kHz frames) to lr; gain[2 * core + side]: Q15. */
+void ps2_iop_am_mix(struct Ps2Iop* p, uint64_t end_cycles, int16_t* lr, uint32_t n, const int32_t* gain);
 /* RPC call to PS2_AM_SID; returns the IOP address of the reply. */
 uint32_t ps2_iop_am_call(struct Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize);
 
@@ -244,7 +257,7 @@ int32_t ps2_sesq_unselect(struct Ps2Iop* p, Ps2IopAm* a, uint32_t fno, uint32_t 
 int32_t ps2_sesq_play_switch(struct Ps2Iop* p, Ps2IopAm* a, uint32_t fno, uint32_t grp, int32_t slot, uint32_t mode);
 int32_t ps2_sesq_status(struct Ps2Iop* p, Ps2IopAm* a, uint32_t fno, uint32_t grp, int32_t slot);
 int32_t ps2_sesq_in_play(struct Ps2Iop* p, Ps2IopAm* a, uint32_t fno, uint32_t grp, int32_t slot);
-/* sceSESq_ATick then the end of MODHSYN's tick (streams emptied ⚠); returns 1
+/* sceSESq_ATick, then the SESQ byte counts emptied as MODHSYN does; returns 1
  * if a sequence still plays. */
 int ps2_sesq_tick(struct Ps2Iop* p, Ps2IopAm* a);
 

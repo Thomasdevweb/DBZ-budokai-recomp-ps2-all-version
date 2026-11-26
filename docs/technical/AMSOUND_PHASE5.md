@@ -421,3 +421,65 @@ Mutations : **92/96**. Les 4 restantes sont équivalentes :
 **Le jeu**, avec START pressé : il franchit la fonction 0x12 (données chargées, bloc 0 sélectionné) et n'atteint plus de service non écrit avant 7 000 VBLANK. Il ne lance aucune séquence MIDI (pas de 0x13) avant cette limite, ni avant 12 000 VBLANK. `game-boot` arrête maintenant la seconde exécution à 7 000 VBLANK.
 
 Aucun son MIDI : les messages vont dans un flux enregistré, que MODHSYN (non écrit, ISSUE-061) lirait.
+
+## Jalon 5.40 — bruitages : MODHSYN (ports d'effets) et voix SPU2 natifs
+
+Demande de l'utilisateur : les bruitages des combats et des effets spéciaux manquaient (DEC-065). Jusqu'ici, les enregistrements de MODSESQ et de MODSEIN étaient seulement comptés : aucun synthétiseur ne les lisait (ISSUE-061).
+
+**Analyse statique de MODHSYN.IRX** (lu comme données, sans symboles ; adresses du module) :
+- **Ports :** `amHsynSetup` met les ports 0 à 14 en mode effets (env +2 = env +3 = 1) et le port 15 en mode MIDI. `sceHSyn_Load(ctx, port, bd, hd, 0)` remplit l'enregistrement 0 du port : le numéro de banque d'AMSOUND est le port HSYN. Entrées : 0-8 = sorties de MODSESQ, 9-14 = flux SEIN, 15 = MIDI.
+- **Tic (0x182c, 0x173c) :** chaque port est lu dans l'ordre et son flux est vidé (confirmé). Un enregistrement est `fe 01 id message`.
+- **Message (0x2764) :**
+  - 9x : note (d0 timbre, d1 note, vélocité, d3 pan, d4 | d5 << 7) ;
+  - Ax de vélocité 0 : note-off (0x713c), sinon note ;
+  - Bx : contrôleurs (table 0xb490) ;
+  - Cx 1f : coupure par identifiant (0x7564) ; Cx 1e : coupure par identifiant sous masque (0x76e0) ⚠.
+- **Note en mode Setb (0x7f84) :**
+  - set = Setb + offs[canal] ; timbre = Setb + set.offs[d0] ;
+  - entrée = timbre + *(u32)timbre + (d1 − bas) × pas ;
+  - échantillon = Vagi + Vagi.offs[entrée +0]. Les décalages du Vagi partent du bloc Vagi, pas du début du HD : une première version les prenait depuis le HD et lisait de fausses fréquences (0x20 au lieu de 0x3aa).
+- **Hauteur (0x52b0, 0x43e8) :** k = ((fréquence << 16) × 0x057619F1) >> 42, puis hauteur = (Note2Pitch(note, 0, note, 0) × k) >> 16. Les entrées n'ont pas de décalage de note : on prend Note2Pitch = 0x1000 ⚠ (LIBSD non lu). Si la valeur 14 bits de la note n'est pas nulle, elle devient la hauteur elle-même (v +0x10 n'a pas le bit 0x400).
+- **Volume (0x5414, 0x484c, 0x4644) :** v +0x16 = entrée +3 × courbe(vélocité). La courbe 0 est l'identité (fonction 0x8f04, vélocité 0 comptée 1). Ensuite × 0x80 × 0x80 >> 14 (canal), × volume du port >> 8, × pan >> 7, limité à 0x3fff ; phase inversée : −valeur & 0x7fff.
+- **Pan (0x5b7c, 0x4b14) :** pan de l'entrée (+4) + pan de la note (0x80 : aucun, sinon − 0x40, borné à ±0x3f), replié aux bords (la phase s'inverse). Côté opposé : (0x3f − |p|) × 128 / 63.
+- **Voix (0x6b3c, 0x8674, 0x86d0) :** cœur demandé par entrée +0xd (bits 4-5), sinon celui qui a le plus de voix libres. Sans voix libre, une voix de priorité au plus égale est volée : relâchée d'abord, puis la plus basse priorité, puis la plus ancienne ⚠ (simplifié : la limite de 12 voix d'effets ne sert qu'à choisir parmi les voix MIDI, absentes ici).
+- **Ce que le jeu utilise vraiment** (relevé sur les 45 banques Setb du disque, 2 081 entrées) :
+  - un seul set et un seul timbre par banque, pas de 0x32 ;
+  - courbe de vélocité 0 ; pas de groupe exclusif (+7 = 0) ; LFO coupés (+0x31 = 0) ; aucun décalage aléatoire ;
+  - ADSR toujours 0x80ff / 0x5fc0 ; mix 0x0f ou 0x03 ; priorité 10 ;
+  - fréquences 4 000 à 16 000 Hz.
+
+  Le reste n'est donc pas écrit, mais compté (`unsupported`).
+
+**SPU2 réécrit à partir de psx-spx** (documentation) dans `engine/runtime/ps2_hsyn.c` :
+- ADPCM : décalages 13-15 traités comme 9, filtres 0-4 ;
+- drapeaux de boucle (début, fin, répétition ; fin sans répétition : arrêt immédiat) ;
+- enveloppe ADSR complète (attaque, décroissance, maintien, relâchement ; linéaire ou exponentielle ; cycles et pas selon le décalage) ;
+- hauteur avec 12 bits de fraction, limitée à 0x3fff ; volumes fixes (registre × 2) ;
+- 48 voix (2 cœurs × 24) mixées à 48 kHz dans un anneau de 16 384 trames par cœur.
+
+**Raccordement :**
+- MODSESQ (`send_rec`) et MODSEIN (fonction 0x0f) déposent leurs enregistrements dans la file du port, avec la même règle de débordement que MODSESQ (n + 0xe > 0x408) ⚠ pour MODSEIN.
+- Le tic de 240 Hz rend les voix jusqu'à son instant, puis lit les files. Les voix sont rendues à la demande : un tic sans enregistrement ne change rien et peut toujours être sauté.
+- `ps2_iop_cri_audio` rattrape les tics dus. Puis chaque demi-tampon PSM (512 trames) reçoit les trames des voix pour le même instant, chaque cœur multiplié par son volume général.
+- `amHsynSoundOff` (0x21, SEAllNoteOff) relâche les voix du port. `amHsynReadyHdBd` (0x17) et `amHsynAssignHdBd` (0x1b) les arrêtent net (AllSoundOff). `amHsynSetVolume` (0x1f) s'applique aux voix qui sonnent.
+
+**Non reproduit ⚠ :**
+- réverbération (bits 2-3 du mix, fonction 0x22 seulement enregistrée) ;
+- LFO ; contrôleurs Bx (comptés : le jeu n'en envoie aucun pendant le combat) ;
+- voix de bruit (échantillon absent : la note échoue, comptée) ;
+- interpolation gaussienne à 4 points du SPU2 (remplacée par une interpolation linéaire) ;
+- passage du cœur 0 par le cœur 1 ;
+- port 15 (MIDI) et banques Prog (instruments) : le jeu ne lance aucune séquence MIDI.
+
+**Tests :**
+- `hsyn` (475 vérifications), sur une banque synthétique au format du jeu : ADPCM, hauteur, une note jouée de bout en bout, boucle au milieu de l'échantillon, interpolation, note-off, identifiant 0xff, coupures Cx 1f et 1e, SEAllNoteOff, AllSoundOff, pan, phase, volume du port, gains des cœurs, vélocité, échecs de recherche et banque malformée, limites du flux, vol de voix, enveloppe pas à pas, anneau ;
+- `iop` : les messages SEIN acceptés arrivent au synthétiseur.
+
+Mutations : **44/46**. Les 2 restantes sont équivalentes : la borne du pan de la note est inatteignable, et `> 0x3ffe` donne le même résultat que `> 0x3fff`.
+
+**Le jeu** (partie scriptée sans fenêtre jusqu'au combat contre Raditz, 22 000 VBLANK) :
+- 619 enregistrements, 529 notes jouées, 90 note-off ; aucun échec de recherche, aucun débordement ;
+- 507 notes finies d'elles-mêmes ; au plus 13 voix à la fois, aucun vol ;
+- 17,6 millions de trames mixées, aucune en retard.
+
+Pendant le combat, 0,27 % des échantillons de sortie saturent, quand musique et coups s'additionnent. La console sature aussi ses sommes, mais le niveau relatif musique / effets n'est pas comparé à la console ⚠. L'écoute humaine reste à faire.

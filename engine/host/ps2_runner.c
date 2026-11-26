@@ -852,6 +852,29 @@ int main(int argc, char** argv) {
                     }
                 fprintf(stderr, "\n");
             }
+            {
+                const Ps2Hsyn* h = &a->hsyn;
+                fprintf(stderr, "runner: hsyn recs=%llu overruns=%llu sein_overruns=%llu note_on=%llu note_off=%llu cuts=%llu "
+                        "all_off=%llu sound_off=%llu steals=%llu drops=%llu fail bank=%llu lookup=%llu sample=%llu "
+                        "unsupported=%llu ends=%llu peak=%u mixed=%llu late=%llu other bx=%llu cx=%llu st=%llu bx:",
+                        (unsigned long long)h->recs, (unsigned long long)h->overruns, (unsigned long long)a->sein_overruns,
+                        (unsigned long long)h->note_ons, (unsigned long long)h->note_offs, (unsigned long long)h->cuts,
+                        (unsigned long long)h->all_offs, (unsigned long long)h->sound_offs, (unsigned long long)h->steals,
+                        (unsigned long long)h->drops, (unsigned long long)h->fail_bank, (unsigned long long)h->fail_lookup,
+                        (unsigned long long)h->fail_sample, (unsigned long long)h->unsupported_curve, (unsigned long long)h->ends,
+                        h->peak_voices, (unsigned long long)h->mixed_frames, (unsigned long long)h->late_frames,
+                        (unsigned long long)h->ctrl_other, (unsigned long long)h->cx_other, (unsigned long long)h->other_status);
+                for (int i = 0; i < 0x23; ++i)
+                    if (h->ctrl[i]) fprintf(stderr, " %02x=%llu", i, (unsigned long long)h->ctrl[i]);
+                fprintf(stderr, "\n");
+                if (getenv("PS2_RUNNER_HSYN_VOICES"))
+                    for (int i = 0; i < PS2_HSYN_VOICES; ++i) {
+                        const Ps2HsynVoice* v = &h->v[i];
+                        if (v->on)
+                            fprintf(stderr, "runner: hsyn voice %d port=%u d1=%u id=%x age=%llu rel=%u env=%d addr=%x lsa=%x pitch=%x\n", i,
+                                    v->port, v->d1, v->id, (unsigned long long)v->age, v->released, v->env, v->addr, v->lsa, v->pitch);
+                    }
+            }
             if (a->midi_stop_calls)
                 fprintf(stderr, "runner: am midi stops=%llu play_switch_offs=%llu playing=%d\n", (unsigned long long)a->midi_stop_calls,
                         (unsigned long long)a->midi_play_switch_offs, a->midi_playing);

@@ -1,0 +1,637 @@
+/* Native sound-effect synthesizer (ps2_hsyn.c, DEC-065): ADPCM decoding,
+ * pitch, envelope, Setb lookup, note-on / note-off / cuts, pan and phase,
+ * port volume, voice stealing, stream limits and output mixing, on a
+ * synthetic bank laid out like the game's SE banks (HD in IOP memory, BD in
+ * SPU2 memory). Expected values come from the rules written in ps2_hsyn.h /
+ * AMSOUND_PHASE5.md, jalon 5.40 (MODHSYN static analysis, psx-spx for the SPU2). */
+#include "runtime/ps2_hsyn.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int checks, failures;
+#define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
+#define CHECK_EQ(a, b) do { long long a_ = (long long)(a), b_ = (long long)(b); ++checks; \
+    if (a_ != b_) { ++failures; printf("FAIL %s:%d: %s = %lld, expected %lld\n", __FILE__, __LINE__, #a, a_, b_); } } while (0)
+
+#define IOP_SIZE 0x10000u
+#define SPU_SIZE 0x10000u
+#define HD 0x1000u
+#define BD 0x2000u
+#define SETB (HD + 0x300u)
+#define TIMBRE (SETB + 0x40u)
+#define ENTRY(d1) (TIMBRE + 8u + ((d1) - 4u) * 0x32u)
+
+static uint8_t iop[IOP_SIZE], spu[SPU_SIZE];
+static Ps2Hsyn h;
+static const int32_t unity[4] = {0x8000, 0x8000, 0x8000, 0x8000};
+
+static void w8(uint32_t a, uint32_t v) { iop[a] = (uint8_t)v; }
+static void w16(uint32_t a, uint32_t v) { w8(a, v); w8(a + 1, v >> 8); }
+static void w32(uint32_t a, uint32_t v) { w16(a, v); w16(a + 2, v >> 16); }
+
+static void entry(uint32_t d1, uint32_t vag, uint32_t vol, uint32_t pan, uint32_t prio) {
+    uint32_t e = ENTRY(d1);
+    memset(iop + e, 0, 0x32);
+    w16(e, vag);
+    w8(e + 2, 0);       /* velocity curve 0 */
+    w8(e + 3, vol);
+    w8(e + 4, pan);
+    w8(e + 9, prio);
+    w8(e + 0xc, 1);
+    w8(e + 0xd, 0x0f);
+    w16(e + 0xe, 0x80ff);
+    w16(e + 0x10, 0x5fc0);
+}
+
+/* one block of 28 identical nibbles */
+static void block(uint32_t a, uint8_t hdr, uint8_t flags, uint8_t nib) {
+    spu[a] = hdr;
+    spu[a + 1] = flags;
+    memset(spu + a + 2, nib | nib << 4, 14);
+}
+
+static void bank(void) {
+    memset(iop, 0xee, sizeof iop);
+    memset(iop + HD, 0, 0x400);
+    w8(HD + 0xe, 2);                                       /* version 2: Setb present */
+    for (uint32_t o = 0x14; o < 0x38; o += 4) w32(HD + 0x10 + o, 0xffffffffu);
+    w32(HD + 0x10 + 0x20, 0x100);                          /* Vagi */
+    w32(HD + 0x10 + 0x24, 0x300);                          /* Setb */
+    w32(HD + 0x100 + 0xc, 4);                              /* Vagi: indexes 0-4 */
+    w32(HD + 0x110, 0x100);                              /* offsets from the Vagi chunk */
+    w32(HD + 0x114, 0xffffffffu);                          /* index 1: no sample */
+    w32(HD + 0x118, 0x110);                              /* index 2 (the last one): loop */
+    w32(HD + 0x200, 0x00); w16(HD + 0x204, 48000);        /* one-shot, 48 kHz */
+    w32(HD + 0x210, 0x40); w16(HD + 0x214, 11000);        /* loop, 11 kHz */
+    w32(SETB + 0xc, 0);                                    /* one set (channel 0) */
+    w32(SETB + 0x10, 0x20);
+    w8(SETB + 0x20, 0);                                    /* one timbre */
+    w32(SETB + 0x24, 0x40);
+    w32(TIMBRE, 8); w8(TIMBRE + 4, 0x32); w8(TIMBRE + 5, 4); w8(TIMBRE + 6, 9);
+    entry(4, 0, 100, 0x40, 10);
+    entry(5, 2, 100, 0x40, 10);
+    entry(6, 2, 100, 0xc0, 10);                            /* pan -64: phase inverted */
+    entry(7, 1, 100, 0x40, 10);                            /* no sample */
+    entry(8, 2, 100, 0x40, 20);                            /* higher priority */
+    entry(9, 9, 100, 0x40, 10);                            /* sample index past the table */
+    memset(spu, 0, sizeof spu);
+    block(BD, 0x00, 0x00, 1);                              /* 4096 */
+    block(BD + 16, 0x00, 0x01, 1);                         /* end, no repeat */
+    block(BD + 0x40, 0x00, 0x04, 1);                       /* loop start */
+    block(BD + 0x50, 0x00, 0x03, 1);                       /* end + repeat */
+    block(BD + 0x80, 0x00, 0x00, 1);                       /* 4096: played once */
+    block(BD + 0x90, 0x00, 0x04, 2);                       /* 8192, loop start here */
+    block(BD + 0xa0, 0x00, 0x03, 3);                       /* 12288, back to the block above */
+    block(BD + 0xc0, 0x00, 0x01, 0);
+    memset(spu + BD + 0xc2, 0x21, 14);                     /* 4096, 8192, 4096 ... */
+    w32(HD + 0x11c, 0x120);                                /* index 3: the loop at +0x80 */
+    w32(HD + 0x220, 0x80); w16(HD + 0x224, 48000);
+    w32(HD + 0x120, 0x130);                                /* index 4: the alternating block */
+    w32(HD + 0x230, 0xc0); w16(HD + 0x234, 48000);
+}
+
+static void reset(void) {
+    bank();
+    ps2_hsyn_init(&h, iop, IOP_SIZE, spu, SPU_SIZE);
+    ps2_hsyn_load(&h, 3, BD, HD);
+    ps2_hsyn_tick(&h, 1000);
+}
+
+static void note(uint32_t port, uint32_t st, uint32_t d1, uint32_t vel, uint32_t pan, uint32_t mod, uint32_t id) {
+    uint8_t m[7] = {(uint8_t)st, 0, (uint8_t)d1, (uint8_t)vel, (uint8_t)pan, (uint8_t)(mod & 0x7f), (uint8_t)(mod >> 7)};
+    CHECK_EQ(ps2_hsyn_put(&h, port, id, m, 7), 0);
+}
+
+/* the voice of the latest note-on */
+static Ps2HsynVoice* last(void) {
+    Ps2HsynVoice* b = NULL;
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i)
+        if (h.v[i].on && (!b || h.v[i].age > b->age)) b = &h.v[i];
+    return b ? b : &h.v[0];
+}
+static Ps2HsynVoice* by_id(uint32_t id) {
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i)
+        if (h.v[i].on && h.v[i].id == id) return &h.v[i];
+    return NULL;
+}
+
+static int16_t out[2 * 4096];
+static void mix(uint64_t end, uint32_t n, const int32_t* g) {
+    memset(out, 0, sizeof out);
+    ps2_hsyn_mix(&h, end, out, n, g);
+}
+
+static void adpcm(void) {
+    uint8_t b[16];
+    int16_t s[28];
+    int32_t o = 0, oo = 0;
+    memset(b, 0, sizeof b);
+    b[0] = 0x0c;                       /* shift 12, filter 0 */
+    b[2] = 0xf1;                       /* nibbles 1, -1 */
+    b[3] = 0x07;                       /* 7, 0 */
+    b[4] = 0x08;                       /* -8 */
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], 1); CHECK_EQ(s[1], -1); CHECK_EQ(s[2], 7); CHECK_EQ(s[3], 0); CHECK_EQ(s[4], -8);
+    CHECK_EQ(o, 0); CHECK_EQ(oo, 0);
+    b[0] = 0x0f;                       /* shift 15 acts like 9 */
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], 8); CHECK_EQ(s[1], -8); CHECK_EQ(s[2], 56); CHECK_EQ(s[4], -64);
+    b[0] = 0x0d;                       /* 13 too */
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], 8);
+    b[0] = 0x0c;
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], 1);
+    /* filter 1: s + old * 60 / 64 (rounded) */
+    memset(b, 0, sizeof b);
+    b[0] = 0x10;                       /* shift 0, filter 1 */
+    b[2] = 0x01;                       /* 4096, then 0 */
+    o = 0; oo = 0;
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], 4096);
+    CHECK_EQ(s[1], (4096 * 60 + 32) >> 6);
+    CHECK_EQ(s[2], (s[1] * 60 + 32) >> 6);
+    CHECK_EQ(o, s[27]); CHECK_EQ(oo, s[26]);
+    /* filter 2 uses both history samples; saturation */
+    memset(b, 0, sizeof b);
+    b[0] = 0x20;
+    o = 1000; oo = 500;
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], (1000 * 115 - 500 * 52 + 32) >> 6);
+    memset(b, 0x77, sizeof b);
+    b[0] = 0x10;                       /* +28672 each, filter 1: saturates */
+    o = 30000; oo = 0;
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], 0x7fff); CHECK_EQ(s[27], 0x7fff);
+    b[0] = 0x50;                       /* filter 5: treated as 0 */
+    o = 30000; oo = 0;
+    ps2_hsyn_adpcm(b, s, &o, &oo);
+    CHECK_EQ(s[0], 28672);
+}
+
+static void pitch(void) {
+    CHECK_EQ(ps2_hsyn_pitch(11000, 0), 938);
+    CHECK_EQ(ps2_hsyn_pitch(22050, 0), 1881);
+    CHECK_EQ(ps2_hsyn_pitch(48000, 0), 4096);
+    CHECK_EQ(ps2_hsyn_pitch(0xffff, 0), 5592);
+    CHECK_EQ(ps2_hsyn_pitch(11000, 0x2345), 0x2345);
+    CHECK_EQ(ps2_hsyn_pitch(11000, 0x3fff), 0x3fff);
+    CHECK_EQ(ps2_hsyn_pitch(11000, 0x3fff + 1), 0x3fff);
+}
+
+static void one_shot(void) {
+    reset();
+    note(3, 0x90, 4, 100, 0x40, 0, 0x11);
+    CHECK_EQ(ps2_hsyn_voices(&h), 0);   /* read at the next tick */
+    CHECK_EQ(ps2_hsyn_tick(&h, 1000), 1);
+    CHECK_EQ(h.note_ons, 1);
+    CHECK_EQ(h.v[0].on, 1);             /* both cores free: core 0 */
+    CHECK_EQ(h.v[0].pitch, 4096);
+    CHECK_EQ(h.v[0].vol_reg[0], 10000); /* 100 x 100 x 0x100 >> 8, pan 0x80 >> 7 */
+    CHECK_EQ(h.v[0].vol_reg[1], 10000);
+    mix(1100, 100, unity);
+    CHECK_EQ(out[0], 0);                /* first frame: interpolation starts from 0 */
+    CHECK(out[2] > 0 && out[2] < out[6]); /* attack */
+    for (int i = 10; i < 50; ++i) { CHECK(out[2 * i] > 2400 && out[2 * i] <= 2500); CHECK_EQ(out[2 * i + 1], out[2 * i]); }
+    for (int i = 60; i < 100; ++i) CHECK_EQ(out[2 * i] | out[2 * i + 1], 0); /* 56 samples, then the end flag stops it */
+    CHECK_EQ(h.v[0].on, 0);
+    CHECK_EQ(h.ends, 1);
+    CHECK_EQ(h.mixed_frames, 100);
+    /* the end of the first frame of a half: a voice started later starts later */
+    note(3, 0x90, 4, 100, 0x40, 0, 0x11);
+    ps2_hsyn_tick(&h, 1150);
+    mix(1200, 100, unity);
+    for (int i = 0; i < 50; ++i) CHECK_EQ(out[2 * i], 0);
+    CHECK(out[2 * 60] > 2400);
+}
+
+static void loop_and_offs(void) {
+    reset();
+    note(3, 0x90, 5, 100, 0x40, 0, 0x21);
+    note(3, 0x90, 5, 100, 0x40, 0, 0x22);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(ps2_hsyn_voices(&h), 2);
+    CHECK_EQ(h.v[0].pitch, 938);
+    CHECK_EQ(h.v[0].core, 0);
+    CHECK_EQ(by_id(0x22)->core, 1);     /* core 0 now has fewer free voices */
+    mix(3000, 2000, unity);
+    CHECK(out[2 * 1999] > 4900 && out[2 * 1999] <= 5000); /* two voices, still looping */
+    CHECK_EQ(h.ends, 0);
+    /* Ax velocity 0 = note-off, only the note with that id */
+    note(3, 0xa0, 5, 0, 0x40, 0, 0x22);
+    ps2_hsyn_tick(&h, 3000);
+    CHECK_EQ(h.note_offs, 1);
+    ps2_hsyn_render_to(&h, 3000 + 2);   /* linear release, shift 0: -0x4000 per sample */
+    CHECK_EQ(ps2_hsyn_voices(&h), 1);
+    mix(3100, 100, unity);
+    CHECK(out[2 * 99] > 2400 && out[2 * 99] <= 2500);
+    CHECK_EQ(ps2_hsyn_voices(&h), 1);   /* release shift 0: gone at once */
+    CHECK_EQ(h.v[0].on, 1);
+    /* note-off with another note number: nothing */
+    note(3, 0xa0, 4, 0, 0x40, 0, 0x21);
+    ps2_hsyn_tick(&h, 3100);
+    ps2_hsyn_render_to(&h, 3100 + 3);
+    CHECK_EQ(ps2_hsyn_voices(&h), 1);
+    CHECK_EQ(h.v[0].released, 0);
+    /* 9x with velocity 0 is a note-on (velocity counted as 1), not a note-off */
+    note(3, 0x90, 5, 0, 0x40, 0, 0x21);
+    ps2_hsyn_tick(&h, 3100 + 3);
+    CHECK_EQ(ps2_hsyn_voices(&h), 2);
+    CHECK_EQ(last()->vol_reg[0], 100 * 1);
+    ps2_hsyn_sound_off(&h, 4, 3100 + 3);
+    last()->on = 0;
+    /* id 0xff: any id */
+    note(3, 0xa0, 5, 0, 0x40, 0, 0xff);
+    ps2_hsyn_tick(&h, 3100);
+    mix(3200, 100, unity);
+    CHECK_EQ(ps2_hsyn_voices(&h), 0);
+    CHECK_EQ(out[2 * 99], 0);
+    /* c0 1f: cut of the voices with the record's id */
+    note(3, 0x90, 5, 100, 0x40, 0, 0x31);
+    note(3, 0x90, 5, 100, 0x40, 0, 0x32);
+    ps2_hsyn_tick(&h, 3200);
+    uint8_t cut[2] = {0xc0, 0x1f};
+    ps2_hsyn_load(&h, 5, BD, HD);
+    CHECK_EQ(ps2_hsyn_put(&h, 5, 0x31, cut, 2), 0); /* another port: nothing */
+    ps2_hsyn_tick(&h, 3200);
+    ps2_hsyn_render_to(&h, 3203);
+    CHECK_EQ(ps2_hsyn_voices(&h), 2);
+    CHECK_EQ(ps2_hsyn_put(&h, 3, 0x31, cut, 2), 0);
+    ps2_hsyn_tick(&h, 3300);
+    CHECK_EQ(h.cuts, 2);
+    mix(3400, 100, unity);
+    CHECK_EQ(ps2_hsyn_voices(&h), 1);
+    CHECK(by_id(0x32) != NULL);
+    /* c0 1e: ids under a mask */
+    uint8_t mcut[10] = {0xc0, 0x1e, 0x02, 0, 0, 0, 0x0f, 0, 0, 0};
+    CHECK_EQ(ps2_hsyn_put(&h, 3, 0, mcut, 10), 0);
+    ps2_hsyn_tick(&h, 3400);
+    mix(3500, 100, unity);
+    CHECK_EQ(ps2_hsyn_voices(&h), 0);
+    /* SEAllNoteOff: key-off of the port only; AllSoundOff: at once */
+    note(3, 0x90, 5, 100, 0x40, 0, 1);
+    ps2_hsyn_load(&h, 4, BD, HD);
+    note(4, 0x90, 5, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 3500);
+    ps2_hsyn_note_off_all(&h, 3, 3550);
+    mix(3600, 100, unity);
+    CHECK_EQ(ps2_hsyn_voices(&h), 1);
+    CHECK_EQ(last()->port, 4);
+    CHECK(out[2 * 40] > 4900);          /* both until 3550 */
+    CHECK(out[2 * 60] < 2600);
+    ps2_hsyn_sound_off(&h, 4, 3600);
+    CHECK_EQ(ps2_hsyn_voices(&h), 0);
+    CHECK_EQ(h.sound_offs, 2);
+    CHECK_EQ(h.all_offs, 1);
+}
+
+static void pan_phase_volume(void) {
+    reset();
+    note(3, 0x90, 5, 100, 0x7f, 0, 1);  /* pan +0x3f: right only */
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.v[0].vol_reg[0], 0);
+    CHECK_EQ(h.v[0].vol_reg[1], 10000);
+    mix(1100, 100, unity);
+    CHECK_EQ(out[2 * 50], 0);
+    CHECK(out[2 * 50 + 1] > 2400);
+    ps2_hsyn_sound_off(&h, 3, 1100);
+    note(3, 0x90, 5, 100, 0x20, 0, 1);  /* pan -0x20 */
+    ps2_hsyn_tick(&h, 1100);
+    CHECK_EQ(h.v[0].pan_l, 0x80);
+    CHECK_EQ(h.v[0].pan_r, ((0x3f - 0x20) << 7) / 0x3f);
+    ps2_hsyn_sound_off(&h, 3, 1100);
+    note(3, 0x90, 5, 100, 0x80, 0, 1);  /* 0x80: no pan of the note */
+    ps2_hsyn_tick(&h, 1100);
+    CHECK_EQ(h.v[0].pan_l, 0x80);
+    CHECK_EQ(h.v[0].pan_r, 0x80);
+    /* port volume: sounding voices follow */
+    ps2_hsyn_set_volume(&h, 3, 0x80);
+    CHECK_EQ(h.v[0].vol_reg[0], 5000);
+    mix(1200, 100, unity);
+    CHECK(out[2 * 50] > 1200 && out[2 * 50] <= 1250);
+    /* the core's gain */
+    const int32_t half[4] = {0x4000, 0x8000, 0x8000, 0x8000};
+    mix(1300, 100, half);
+    CHECK(out[2 * 50] > 600 && out[2 * 50] <= 625);
+    CHECK(out[2 * 50 + 1] > 1200);
+    ps2_hsyn_set_volume(&h, 3, 0x100);
+    ps2_hsyn_sound_off(&h, 3, 1300);
+    /* entry pan -64 folds the phase: negative output */
+    note(3, 0x90, 6, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1300);
+    CHECK_EQ(h.v[0].phase, 0);
+    CHECK_EQ(h.v[0].vol_reg[0], (0u - 10000u) & 0x7fffu);
+    mix(1400, 100, unity);
+    CHECK(out[2 * 50] < -2400 && out[2 * 50] >= -2500);
+    ps2_hsyn_sound_off(&h, 3, 1400);
+    /* entry pan + note pan past 0x7f: folded back, phase flips */
+    entry(6, 2, 100, 0x60, 10);
+    note(3, 0x90, 6, 100, 0x7f, 0, 1);
+    ps2_hsyn_tick(&h, 1400);
+    CHECK_EQ(h.v[0].phase, 0);
+    CHECK_EQ(h.v[0].pan_l, (30 << 7) / 0x3f);
+    CHECK_EQ(h.v[0].pan_r, 0x80);
+    ps2_hsyn_sound_off(&h, 3, 1400);
+    /* one voice per core: each core has its own gain */
+    note(3, 0x90, 5, 100, 0x40, 0, 1);
+    note(3, 0x90, 5, 50, 0x40, 0, 2);
+    ps2_hsyn_tick(&h, 1400);
+    CHECK_EQ(by_id(2)->core, 1);
+    const int32_t g1[4] = {0x8000, 0x8000, 0, 0x8000};
+    mix(1500, 100, g1);
+    CHECK(out[2 * 50] > 2400 && out[2 * 50] <= 2500);          /* core 1 left muted */
+    CHECK(out[2 * 50 + 1] > 3600 && out[2 * 50 + 1] <= 3750);  /* both on the right */
+    ps2_hsyn_sound_off(&h, 3, 1500);
+    /* velocity scales the volume; the note's 14-bit value is the pitch */
+    note(3, 0x90, 5, 50, 0x40, 0x1234, 1);
+    ps2_hsyn_tick(&h, 1500);
+    CHECK_EQ(h.v[0].vol_reg[0], 5000);
+    CHECK_EQ(h.v[0].pitch, 0x1234);
+    /* volume clamp */
+    entry(5, 2, 255, 0x40, 10);
+    note(3, 0x90, 5, 127, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1500);
+    CHECK_EQ(last()->vol_reg[0], 0x3fff);
+}
+
+static void failures_and_limits(void) {
+    reset();
+    note(2, 0x90, 4, 100, 0x40, 0, 1);  /* port 2: no bank */
+    note(3, 0x90, 3, 100, 0x40, 0, 1);  /* below the timbre's range */
+    note(3, 0x90, 10, 100, 0x40, 0, 1); /* above */
+    note(3, 0x91, 4, 100, 0x40, 0, 1);  /* channel 1: no set */
+    note(3, 0x90, 7, 100, 0x40, 0, 1);  /* sample offset -1 */
+    note(3, 0x90, 9, 100, 0x40, 0, 1);  /* sample index past the table */
+    uint8_t d0[7] = {0x90, 1, 4, 100, 0x40, 0, 0}; /* timbre 1: none */
+    CHECK_EQ(ps2_hsyn_put(&h, 3, 1, d0, 7), 0);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.fail_bank, 1);
+    CHECK_EQ(h.fail_lookup, 4);
+    CHECK_EQ(h.fail_sample, 2);
+    CHECK_EQ(h.note_ons, 0);
+    /* malformed bank: offsets outside IOP memory, old version */
+    w32(HD + 0x10 + 0x24, 0x7fff0000u);
+    note(3, 0x90, 4, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.fail_lookup, 5);
+    w32(HD + 0x10 + 0x24, 0x300);
+    w32(TIMBRE, 0x0fff0000u);
+    note(3, 0x90, 4, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.fail_lookup, 6);
+    w32(TIMBRE, 8);
+    w8(HD + 0xe, 1);
+    note(3, 0x90, 4, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.fail_bank, 2);
+    ps2_hsyn_load(&h, 3, BD, 0);        /* HD 0: record cleared */
+    w8(HD + 0xe, 2);
+    note(3, 0x90, 4, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.fail_bank, 3);
+    /* other statuses and commands are counted, not played */
+    ps2_hsyn_load(&h, 3, BD, HD);
+    uint8_t bx[6] = {0xb0, 0, 0, 0x07, 0x40, 0};
+    uint8_t cx[4] = {0xc0, 0x20, 0, 0};
+    uint8_t ex[3] = {0xe0, 0, 0x40};
+    CHECK_EQ(ps2_hsyn_put(&h, 3, 1, bx, 6), 0);
+    CHECK_EQ(ps2_hsyn_put(&h, 3, 1, cx, 4), 0);
+    CHECK_EQ(ps2_hsyn_put(&h, 3, 1, ex, 3), 0);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.ctrl[7], 1);
+    CHECK_EQ(h.cx_other, 1);
+    CHECK_EQ(h.other_status, 1);
+    CHECK_EQ(ps2_hsyn_voices(&h), 0);
+    /* stream limit: records of n bytes take n + 6, refused past 0x408 - 0xe */
+    int ok = 0;
+    for (int i = 0; i < 200; ++i) {
+        uint8_t m[7] = {0xa0, 0, 4, 0, 0x40, 0, 0};
+        if (ps2_hsyn_put(&h, 0, 1, m, 7) == 0) ++ok;
+    }
+    CHECK_EQ(ok, (0x408 - 0xe - 7) / 13 + 1);
+    CHECK_EQ(h.overruns, 200 - ok);
+    ps2_hsyn_tick(&h, 1000);            /* emptied */
+    uint8_t m7[7] = {0xa0, 0, 4, 0, 0x40, 0, 0};
+    CHECK_EQ(ps2_hsyn_put(&h, 0, 1, m7, 7), 0);
+    CHECK_EQ(ps2_hsyn_put(&h, 15, 1, m7, 7), -1); /* MIDI port: not an SE stream */
+    CHECK_EQ(ps2_hsyn_put(&h, 0, 1, m7, 0), -1);
+    ps2_hsyn_tick(&h, 1000);
+    uint8_t m19[19] = {0xc0, 0x00};
+    ok = 0;
+    for (int i = 0; i < 60; ++i) ok += ps2_hsyn_put(&h, 1, 1, m19, 19) == 0;
+    CHECK_EQ(ok, 40);                   /* 40 x 25 bytes; a 41st would need 19 + 0xe more than 0x408 - 1000 */
+}
+
+static void stealing(void) {
+    reset();
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i) note(3, 0x90, 5, 100, 0x40, 0, (uint32_t)i);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(ps2_hsyn_voices(&h), PS2_HSYN_VOICES);
+    CHECK_EQ(h.steals, 0);
+    note(3, 0x90, 5, 100, 0x40, 0, 100); /* same priority: the oldest goes */
+    ps2_hsyn_tick(&h, 1100);
+    CHECK_EQ(h.steals, 1);
+    CHECK_EQ(h.v[0].id, 100);
+    note(3, 0x90, 8, 100, 0x40, 0, 101); /* priority 20 */
+    ps2_hsyn_tick(&h, 1200);
+    CHECK_EQ(h.steals, 2);
+    int found = 0;
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i) found += h.v[i].id == 101;
+    CHECK_EQ(found, 1);
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i) h.v[i].prio = 20;
+    note(3, 0x90, 5, 100, 0x40, 0, 102); /* priority 10 < every voice: dropped */
+    ps2_hsyn_tick(&h, 1300);
+    CHECK_EQ(h.drops, 1);
+    /* a released voice goes first */
+    h.v[30].released = 1;
+    note(3, 0x90, 8, 100, 0x40, 0, 103);
+    ps2_hsyn_tick(&h, 1300);
+    CHECK_EQ(h.v[30].id, 103);
+    CHECK_EQ(h.v[30].released, 0);
+}
+
+static void envelope(void) {
+    reset();
+    entry(5, 2, 100, 0x40, 10);
+    w16(ENTRY(5) + 0xe, 0x2c00 | 0xf);  /* linear attack, shift 11, step +7; sustain level 0xf */
+    w16(ENTRY(5) + 0x10, 0x0000 | 0x1f00 | 0x20 | 3); /* sustain up slow; release exponential, shift 12 */
+    note(3, 0x90, 5, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    ps2_hsyn_render_to(&h, 1100);
+    CHECK_EQ(last()->env, 700);          /* +7 per sample */
+    w16(ENTRY(5) + 0xe, 0x3000 | 0xf);  /* shift 12: +7 every 2 samples */
+    note(3, 0x90, 5, 100, 0x40, 0, 2);
+    ps2_hsyn_tick(&h, 1100);
+    ps2_hsyn_render_to(&h, 1200);
+    CHECK_EQ(last()->env, 350);
+    w16(ENTRY(5) + 0xe, 0x2800 | 0xf);  /* shift 10: +14 per sample */
+    note(3, 0x90, 5, 100, 0x40, 0, 3);
+    ps2_hsyn_tick(&h, 1200);
+    ps2_hsyn_render_to(&h, 1300);
+    CHECK_EQ(last()->env, 1400);
+    /* decay down to the sustain level: exponential, shift 0 */
+    w16(ENTRY(5) + 0xe, 0x8000 | 0x0000 | 0x7); /* fast attack, decay 0, level (7+1) x 0x800 */
+    note(3, 0x90, 5, 100, 0x40, 0, 4);
+    ps2_hsyn_tick(&h, 1300);
+    ps2_hsyn_render_to(&h, 1400);
+    Ps2HsynVoice* d = last();
+    CHECK_EQ(d->env_phase, 2);
+    CHECK_EQ(d->env, 0x4000 - 1 + 7);   /* one decay step 0x7fff - 0x4000 (rounded down), then one sustain step +7 */
+    /* release: exponential, shift 12 (slow), gets to 0 and frees the voice */
+    ps2_hsyn_note_off_all(&h, 3, 1400);
+    CHECK_EQ(d->env_phase, 3);
+    ps2_hsyn_render_to(&h, 1500);
+    CHECK(d->on == 1 && d->env < 0x4006 && d->env > 0x3c00);
+    ps2_hsyn_render_to(&h, 200000);
+    CHECK_EQ(ps2_hsyn_voices(&h), 0);
+}
+
+/* loop start in the middle of the sample; linear interpolation */
+static void loops_interp(void) {
+    reset();
+    entry(4, 3, 100, 0x40, 10);
+    note(3, 0x90, 4, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    mix(1200, 200, unity);
+    CHECK(out[2 * 10] > 2400 && out[2 * 10] <= 2500);     /* block 1: 4096 */
+    CHECK(out[2 * 40] > 4900 && out[2 * 40] <= 5000);     /* block 2: 8192 */
+    CHECK(out[2 * 70] > 7400 && out[2 * 70] <= 7500);     /* block 3: 12288, end + repeat */
+    CHECK(out[2 * 100] > 4900 && out[2 * 100] <= 5000);   /* back to block 2, not block 1 */
+    CHECK(out[2 * 130] > 7400 && out[2 * 130] <= 7500);
+    CHECK_EQ(last()->lsa, BD + 0x90);
+    ps2_hsyn_sound_off(&h, 3, 1200);
+    /* half speed over 4096, 8192, 4096 ...: the frames between two samples are their mean */
+    entry(4, 4, 100, 0x40, 10);
+    note(3, 0x90, 4, 100, 0x40, 0x800, 1);
+    ps2_hsyn_tick(&h, 1200);
+    CHECK_EQ(last()->pitch, 0x800);
+    mix(1300, 100, unity);
+    int lo = 0, mid = 0, hi = 0;
+    for (int i = 10; i < 50; ++i) {
+        int v = out[2 * i];
+        lo += v > 2400 && v <= 2500;
+        mid += v > 3650 && v <= 3750;
+        hi += v > 4900 && v <= 5000;
+    }
+    CHECK_EQ(lo + mid + hi, 40);
+    CHECK_EQ(mid, 20);
+    CHECK(lo >= 9 && hi >= 9);
+    for (int i = 60; i < 100; ++i) CHECK_EQ(out[2 * i], 0); /* 28 samples at half speed, then the end */
+}
+
+/* envelope steps against the rules (psx-spx), voice by voice */
+static Ps2HsynVoice* env_note(uint32_t adsr1, uint32_t adsr2, uint64_t at) {
+    entry(5, 2, 100, 0x40, 10);
+    w16(ENTRY(5) + 0xe, adsr1);
+    w16(ENTRY(5) + 0x10, adsr2);
+    ps2_hsyn_sound_off(&h, 3, at);
+    note(3, 0x90, 5, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, at);
+    return last();
+}
+static void envelope2(void) {
+    reset();
+    uint64_t t = 1000;
+    Ps2HsynVoice* v = env_note(0x2d0f, 0x1f00, t);      /* linear attack, shift 11, step field 1: +6 */
+    ps2_hsyn_render_to(&h, t += 100);
+    CHECK_EQ(v->env, 600);
+    /* exponential attack, shift 11: +7 per sample, every 4 samples above 0x6000 */
+    v = env_note(0xac0f, 0x1f00, t);
+    int32_t e = 0, w = 0;
+    for (int i = 0; i < 4000; ++i) {
+        if (w > 1) { --w; continue; }
+        w = e > 0x6000 ? 4 : 1;
+        e += 7;
+    }
+    ps2_hsyn_render_to(&h, t += 4000);
+    CHECK_EQ(v->env, e);
+    CHECK_EQ(v->env_phase, 0);
+    /* exponential decay, shift 1 x 4: -8 << 7 scaled by the level, each sample */
+    v = env_note(0x801f, 0x1f00, t);                    /* fast attack, decay 1, sustain level 0x8000 >> ... (0xf) */
+    w16(ENTRY(5) + 0xe, 0x8010);                        /* sustain level (0 + 1) x 0x800 */
+    v = env_note(0x8010, 0x1f00, t);
+    ps2_hsyn_render_to(&h, t += 3);                     /* attack: 3 steps to 0x7fff */
+    CHECK_EQ(v->env, 0x7fff);
+    CHECK_EQ(v->env_phase, 1);
+    e = 0x7fff;
+    for (int i = 0; i < 40; ++i) e += (int32_t)(((int64_t)-1024 * e) >> 15);
+    ps2_hsyn_render_to(&h, t += 40);
+    CHECK_EQ(v->env, e);
+    /* down to the sustain level, then linear sustain up, step field 1: +6 per sample */
+    v = env_note(0x8000, 0x0b40 & ~0x4000u, t);         /* decay 0 (-0x4000 x level), level 0x800 */
+    for (int i = 0; i < 20 && v->env_phase != 2; ++i) ps2_hsyn_render_to(&h, ++t);
+    CHECK_EQ(v->env_phase, 2);
+    e = v->env;
+    ps2_hsyn_render_to(&h, t += 10);
+    CHECK_EQ(v->env, e + 60);
+    /* sustain down, linear, step field 1: -7 per sample */
+    v = env_note(0x80ff, 0x4b40, t);
+    ps2_hsyn_render_to(&h, t += 4);
+    CHECK_EQ(v->env_phase, 2);
+    e = v->env;
+    ps2_hsyn_render_to(&h, t += 10);
+    CHECK_EQ(v->env, e - 70);
+    /* release, exponential shift 12 (3 x 4): -8 scaled by the level every 2 samples */
+    v = env_note(0x80ff, 0x1f00 | 0x20 | 3, t);
+    ps2_hsyn_render_to(&h, t += 10);
+    ps2_hsyn_note_off_all(&h, 3, t);
+    e = v->env;
+    for (int i = 0; i < 50; ++i) e += (int32_t)(((int64_t)-8 * e) >> 15);
+    ps2_hsyn_render_to(&h, t += 100);
+    CHECK_EQ(v->env, e);
+    /* the same from a low level (0x800): the exponential step is 1, not 8 */
+    v = env_note(0x8000, 0x1f00 | 0x20 | 3, t);
+    for (int i = 0; i < 20 && v->env_phase != 2; ++i) ps2_hsyn_render_to(&h, ++t);
+    ps2_hsyn_note_off_all(&h, 3, t);
+    e = v->env;
+    CHECK(e > 0x700 && e < 0x900);
+    for (int i = 0; i < 50; ++i) e += (int32_t)(((int64_t)-8 * e) >> 15);
+    ps2_hsyn_render_to(&h, t += 100);
+    CHECK_EQ(v->env, e);
+    /* release, linear shift 12: -8 every 2 samples */
+    v = env_note(0x80ff, 0x1f00 | 3, t);
+    ps2_hsyn_render_to(&h, t += 10);
+    ps2_hsyn_note_off_all(&h, 3, t);
+    e = v->env;
+    ps2_hsyn_render_to(&h, t += 100);
+    CHECK_EQ(v->env, e - 400);
+}
+
+static void ring(void) {
+    reset();
+    note(3, 0x90, 5, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    /* frames older than the ring: silent, counted */
+    ps2_hsyn_render_to(&h, 1000 + PS2_HSYN_RING + 600);
+    mix(1000 + 600, 100, unity);
+    CHECK_EQ(h.late_frames, 100);
+    CHECK_EQ(out[2 * 50], 0);
+    mix(1000 + PS2_HSYN_RING + 600, 100, unity);
+    CHECK(out[2 * 50] > 2400);
+    /* a long render keeps the voice's state moving (loop still sounds) */
+    ps2_hsyn_render_to(&h, 1000 + 5 * PS2_HSYN_RING);
+    mix(1000 + 5 * PS2_HSYN_RING, 100, unity);
+    CHECK(out[2 * 50] > 2400);
+    /* rendering does not go back */
+    uint64_t r = h.rendered;
+    ps2_hsyn_render_to(&h, 10);
+    CHECK_EQ(h.rendered, r);
+}
+
+int main(void) {
+    adpcm();
+    pitch();
+    one_shot();
+    loop_and_offs();
+    pan_phase_volume();
+    failures_and_limits();
+    stealing();
+    envelope();
+    loops_interp();
+    envelope2();
+    ring();
+    printf("hsyn: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

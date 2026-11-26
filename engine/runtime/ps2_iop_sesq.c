@@ -214,6 +214,7 @@ static void send_rec(Ps2IopAm* a, uint32_t port, uint32_t id, const uint8_t* msg
     o->last_len = (uint8_t)(6 + n);
     o->pos += n + 6;
     ++o->msgs;
+    ps2_hsyn_put(&a->hsyn, port, id, msg, n); /* read by MODHSYN at the end of this tick */
     uint8_t* l = a->sesq_log[a->sesq_log_n++ % 8];
     l[0] = (uint8_t)port;
     l[1] = o->last_len;
@@ -412,6 +413,6 @@ int ps2_sesq_tick(Ps2Iop* p, Ps2IopAm* a) {
         }
         playing |= (e->flags & 2) != 0;
     }
-    for (int i = 0; i < PS2_AM_SESQ_OUTS; ++i) a->sesq_out[i].pos = 0; /* MODHSYN's tick reads the streams ⚠ */
+    for (int i = 0; i < PS2_AM_SESQ_OUTS; ++i) a->sesq_out[i].pos = 0; /* MODHSYN's tick empties the streams (0x173c) */
     return playing;
 }

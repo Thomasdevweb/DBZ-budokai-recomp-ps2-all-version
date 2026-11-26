@@ -1027,6 +1027,7 @@ static void f_main_j3(Ps2Ctx* cc) {
      * b8 << 8 | b12 << 16 | vel << 24 (7 bits each) and 3 extra bytes, recorded
      * per SEIn port; vel 0: extra 0; mod < 0: extra = ext; port >= 6 refused */
     {
+        uint64_t recs0 = a->hsyn.recs;   /* records handed to the native MODHSYN (DEC-065) */
         static const uint32_t w[7] = {2, 0x12345678u, 0x1ff, 0x2c5, 0x80 | 0x64, 0xaa0003u, 0x3f80u | 0x55};
         for (int i = 0; i < 7; ++i) st(XDATA + 4u * (uint32_t)i, w[i]);
         call(asd, abuf, 0x0f, 28, 0);
@@ -1056,6 +1057,8 @@ static void f_main_j3(Ps2Ctx* cc) {
         CHECK_EQ(a->sein_msgs[0] + a->sein_msgs[1] + a->sein_msgs[3] + a->sein_msgs[4], 0);
         CHECK_EQ(a->sein_last_id[2], 0x12345678u);
         CHECK_EQ(a->per_fno[0x0f], 7);
+        CHECK_EQ(a->hsyn.recs - recs0, 5); /* the 5 accepted messages go to HSYN ports 11 and 14 */
+        CHECK_EQ(a->sein_overruns, 0);
     }
     /* 8 amSesqStopSq {grp, seq, off}: -1 stops the 7 groups and cuts ports 0-8
      * (buf[0] left at 8); seq < 0 stops the group and, if off, cuts port grp then

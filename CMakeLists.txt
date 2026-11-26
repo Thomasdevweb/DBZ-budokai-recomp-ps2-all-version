@@ -59,7 +59,7 @@ target_link_libraries(ps2-recomp PRIVATE ps2engine)
 
 # Runtime linked into recompiled programs (C11, no dependency on the engine).
 add_library(ps2runtime STATIC engine/runtime/ps2_runtime.c engine/runtime/ps2_fpu.c engine/runtime/ps2_vu0.c engine/runtime/ps2_kernel.c engine/runtime/ps2_timer.c
-  engine/runtime/ps2_iop.c engine/runtime/ps2_iop_cri.c engine/runtime/ps2_iop_am.c engine/runtime/ps2_iop_sesq.c engine/runtime/ps2_iop_midi.c engine/runtime/ps2_iop_sdr.c engine/runtime/ps2_iop_mc.c engine/runtime/ps2_mcard.c engine/platform/ps2_mcard_store.c engine/runtime/ps2_iop_pad.c engine/input/ps2_ds2.c engine/input/ps2_input.c engine/runtime/ps2_hw.c engine/runtime/ps2_vu1.c engine/runtime/ps2_vif.c engine/runtime/ps2_pipe.c engine/graphics/ps2_gs.c
+  engine/runtime/ps2_iop.c engine/runtime/ps2_iop_cri.c engine/runtime/ps2_iop_am.c engine/runtime/ps2_iop_sesq.c engine/runtime/ps2_iop_midi.c engine/runtime/ps2_hsyn.c engine/runtime/ps2_iop_sdr.c engine/runtime/ps2_iop_mc.c engine/runtime/ps2_mcard.c engine/platform/ps2_mcard_store.c engine/runtime/ps2_iop_pad.c engine/input/ps2_ds2.c engine/input/ps2_input.c engine/runtime/ps2_hw.c engine/runtime/ps2_vu1.c engine/runtime/ps2_vif.c engine/runtime/ps2_pipe.c engine/graphics/ps2_gs.c
   engine/graphics/ps2_gs_sw.c engine/platform/ps2_fiber.c)
 target_include_directories(ps2runtime PUBLIC engine)
 find_package(Threads REQUIRED) # DMA pipeline worker threads (ps2_pipe.c)
@@ -167,6 +167,10 @@ add_test(NAME timer COMMAND ps2-timer-tests)
 add_executable(ps2-iop-tests tests/kernel/test_iop.c)
 target_link_libraries(ps2-iop-tests PRIVATE ps2runtime)
 add_test(NAME iop COMMAND ps2-iop-tests)
+# DEC-065: native MODHSYN sound effects and SPU2 voices.
+add_executable(ps2-hsyn-tests tests/kernel/test_hsyn.c)
+target_link_libraries(ps2-hsyn-tests PRIVATE ps2runtime)
+add_test(NAME hsyn COMMAND ps2-hsyn-tests)
 add_executable(ps2-iop-cri-tests tests/kernel/test_iop_cri.c)
 target_link_libraries(ps2-iop-cri-tests PRIVATE ps2runtime)
 add_test(NAME iop-cri COMMAND ps2-iop-cri-tests)

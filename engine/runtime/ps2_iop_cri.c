@@ -586,13 +586,14 @@ static void mix_block(Ps2Iop* p, Ps2CriPsm* m) {
  * fixed-volume mode, 15-bit signed value / 2 (psx-spx, SPU volume registers;
  * ⚠ assumed the same on the SPU2). Full volume before the game sets it and
  * in sweep mode (bit 15, not reproduced ⚠). Q15. */
-static int32_t master_gain(Ps2Iop* p, int side) {
+static int32_t core_gain(Ps2Iop* p, int core, int side) {
     const Ps2IopAm* a = p->am;
     if (!a || !a->master_vol_calls) return 0x8000;
-    uint16_t v = a->master_vol[p->cri->spucore][side];
+    uint16_t v = a->master_vol[core][side];
     if (v & 0x8000u) return 0x8000;
     return (int32_t)(int16_t)(uint16_t)(v << 1);
 }
+static int32_t master_gain(Ps2Iop* p, int side) { return core_gain(p, p->cri->spucore, side); }
 
 /* One half-buffer interrupt of the core spucore (psmout_int_func ->
  * psmout_proc -> PSMOUT_ExecHndl -> psm_trans_cb). */
@@ -617,6 +618,11 @@ static void psm_half(Ps2Iop* p) {
             if (a1 > m->peak) m->peak = a1;
         }
     }
+    /* the sound-effect voices of the same frames (native MODHSYN / SPU2,
+     * ps2_hsyn.c), each core with its master volume ⚠ core 0 is not routed
+     * through core 1 as on the console */
+    int32_t cg[4] = {core_gain(p, 0, 0), core_gain(p, 0, 1), core_gain(p, 1, 0), core_gain(p, 1, 1)};
+    ps2_iop_am_mix(p, m->next_half, lr, PS2_CRI_HALF, cg);
     ++m->halves;
     if (p->audio_out) p->audio_out(p->audio_out_user, lr, PS2_CRI_HALF);
     /* PSMOUT_ExecHndl: the blocks of that half go back to the free line */
@@ -638,6 +644,7 @@ static void psm_half(Ps2Iop* p) {
 
 void ps2_iop_cri_audio(Ps2Iop* p) {
     Ps2CriPsm* m = &p->cri->psm;
+    if (p->c->clock >= m->next_half) ps2_iop_am_sync(p); /* sound-effect notes due up to now */
     while (p->c->clock >= m->next_half) {
         psm_half(p);
         m->next_half += m->period;

@@ -926,3 +926,32 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - vitesse du jeu sur le Deck inconnue (ISSUE-068) ;
   - Linux seulement (`dlopen`) : Windows garde `play_game.py`.
 
+## DEC-065 — Bruitages : MODHSYN (ports d'effets) et voix SPU2 réécrits en C
+
+- **Date :** 2026-11-27. **Statut :** acceptée (demande de l'utilisateur : « Yes, the sound effects »).
+- **Note :** DEC-064 est réservée à la résolution interne, mise de côté dans `docs/wip/`.
+- **Contexte :** la musique (CRI ADX) jouait, mais aucun bruitage. MODSESQ et MODSEIN produisaient leurs enregistrements, que personne ne lisait. MODHSYN (synthétiseur de Sony, sans symboles) et le SPU2 n'avaient pas de version native.
+- **Options :**
+  - réécrire en C le chemin des effets de MODHSYN et les voix SPU2 dont il se sert : **choisi** ;
+  - exécuter MODHSYN ou reproduire le SPU2 registre par registre : écarté (émulation, CLAUDE.md §2) ;
+  - remplacer les sons par d'autres : écarté (ressources originales, §9).
+- **Décision :**
+  - `engine/runtime/ps2_hsyn.{h,c}` : banques Setb lues dans la mémoire IOP, avec contrôle des bornes ; recherche note → échantillon, hauteur, volume, pan et phase, priorité et vol de voix comme MODHSYN (analyse statique, `AMSOUND_PHASE5.md` jalon 5.40) ;
+  - voix SPU2 (ADPCM, boucles, ADSR, hauteur, volumes) réécrites d'après psx-spx, mixées à 48 kHz ;
+  - AMSOUND, MODSESQ et MODSEIN alimentent ses files ; le tic de 240 Hz les lit ; la sortie PSM de CRI y ajoute les voix, trame pour trame ;
+  - seul ce que les 45 banques d'effets du disque utilisent est écrit. Le reste est compté.
+- **Ce n'est pas de l'émulation :** aucun code IOP n'est exécuté et aucun registre SPU2 n'est simulé. Le synthétiseur reçoit des notes et produit des échantillons PCM sur l'hôte, à partir des échantillons originaux du jeu.
+- **Tests :**
+  - `hsyn` (475 vérifications), mutations 44/46 (2 équivalentes) ;
+  - `iop` ;
+  - partie scriptée jusqu'au combat contre Raditz : 529 notes jouées sans échec, 13 voix au plus, extrait WAV envoyé à l'utilisateur.
+- **Limites (ISSUE-093) :**
+  - pas de réverbération ;
+  - interpolation linéaire au lieu de gaussienne ;
+  - LFO, contrôleurs Bx et voix de bruit absents ;
+  - `Note2Pitch` supposé valoir 0x1000 au centre ;
+  - cœurs mixés séparément ;
+  - MIDI (port 15) muet ;
+  - niveau relatif musique / effets non comparé à la console ;
+  - écoute humaine à faire.
+
