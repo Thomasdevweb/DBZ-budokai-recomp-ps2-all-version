@@ -28,23 +28,11 @@
 #define PS2_VK_H
 
 #include "graphics/ps2_gs.h"
+#include "graphics/ps2_render.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-enum {
-    PS2_VKU_TEXTURE = 0, /* TME = 1 with an undefined texture PSM or TW/TH > 10: primitive skipped */
-    PS2_VKU_POINT,       /* point primitive skipped */
-    PS2_VKU_LINE,        /* line primitive skipped */
-    PS2_VKU_FOG,         /* FGE = 1: fog ignored */
-    PS2_VKU_AA1,         /* antialiasing ignored */
-    PS2_VKU_DITHER,      /* DTHE = 1: dithering ignored */
-    PS2_VKU_FRAME,       /* frame PSM other than CT32/CT24, or FBW = 0: primitive skipped */
-    PS2_VKU_ZBUF,        /* Z PSM other than Z32/Z24 with ZTE = 1: primitive skipped */
-    PS2_VKU_MIPMAP,      /* MXL > 0 with a mipmap filter: level 0 used */
-    PS2_VKU_COUNT
-};
 
 typedef struct Ps2VkOptions {
     int prefer_software; /* 1: choose a CPU implementation (lavapipe) for reproducible tests */
@@ -52,11 +40,6 @@ typedef struct Ps2VkOptions {
     int no_interlock;    /* 1: separate overlapping primitives with barriers even if the
                           * device has the ordered pixel interlock (tests of both paths) */
 } Ps2VkOptions;
-
-typedef struct Ps2VkStats {
-    uint64_t prims_drawn, groups, flushes, vulkan_errors, validation_messages;
-    uint64_t unsupported[PS2_VKU_COUNT];
-} Ps2VkStats;
 
 typedef struct Ps2Vk Ps2Vk;
 
@@ -70,7 +53,7 @@ void ps2_vk_flush(Ps2Vk* vk);
 const char* ps2_vk_device_name(const Ps2Vk* vk);
 /* 1: overlapping primitives are ordered by the ordered pixel interlock (one draw per flush) */
 int ps2_vk_interlock(const Ps2Vk* vk);
-Ps2VkStats ps2_vk_stats(const Ps2Vk* vk);
+Ps2RenderStats ps2_vk_stats(const Ps2Vk* vk);
 
 #ifdef __cplusplus
 }

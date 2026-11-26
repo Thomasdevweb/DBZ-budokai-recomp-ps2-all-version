@@ -779,3 +779,32 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - aucune ISO dans la CI : les tests du jeu y sont « ignorés », et la CI ne prouve pas que le jeu tourne sur ces plateformes ;
   - les runners Windows n'ont pas de pilote Vulkan : `gs-vulkan` y est ignoré et le rendu n'y est que compilé ⚠.
   - Les échecs de `gs-vulkan` et de `homebrew-selftest` vus aux premiers runs (ISSUE-085) venaient d'un bug du moteur. Ce n'était pas un défaut des pilotes. Depuis la correction, toutes les cibles passent leurs tests.
+
+## DEC-056 — Plusieurs rendus des primitives GS : Vulkan, CPU, puis une autre API
+- **Date :** 2026-11-26. **Statut :** acceptée pour Vulkan et le CPU (demande de l'utilisateur : « si on peut faire les 3, ça serait nickel ») ; la troisième API reste à choisir.
+- **Contexte :** le jeu ne parle à aucune API graphique PC : il envoie ses paquets au GS de la PS2. Le moteur refait le travail du GS ; l'API qui dessine sur le PC est un choix du projet. Vulkan (DEC-004, DEC-007) reste le rendu principal. Sans lui, seules les images transférées s'affichaient.
+- **Décision :**
+  - `graphics/ps2_render.h` porte ce que tous les rendus partagent : les raisons de primitives non dessinées (`PS2_RU_*`, ex-`PS2_VKU_*`) et les statistiques (`Ps2RenderStats`).
+  - Un rendu s'installe dans les crochets `prim` / `flush` / `writes` de `Ps2Gs`. Il écrit son résultat dans la mémoire locale du GS, qui reste la seule référence.
+  - Nouveau rendu CPU, `graphics/ps2_gs_sw.c` (C11, sans aucune API graphique, dans `ps2runtime`, donc compilé sur toutes les cibles, 32 bits compris) :
+    - transcription en C, ligne par ligne, du shader `gs_draw.frag` : mêmes règles pixel ;
+    - couverture par fonctions d'arête entières sur les coordonnées 12.4, règle haut-gauche ;
+    - interpolation en double ;
+    - chaque primitive est dessinée dès qu'elle est complète, dans l'ordre : rien n'est en attente, donc pas de vidage.
+  - Une primitive qui lit comme texture son propre tampon lit une copie des pages prise avant elle, comme le shader Vulkan. Le comportement exact du GS dans ce cas (cache de texture) est à confirmer ⚠.
+  - Runner : `PS2_RUNNER_RENDERER=vulkan|cpu|none`. Sans valeur, Vulkan s'il est compilé, sinon aucun rendu. Si Vulkan est absent et non demandé explicitement, le runner bascule sur le CPU.
+  - `play_game.py --renderer vulkan|cpu|none` (`--no-render` = `none`).
+- **Tests :**
+  - `tests/gs/test_vk.c` devient `tests/gs/test_render.c`, compilé une fois par rendu : `gs-vulkan` et `gs-cpu`. Les vérifications de regroupement (groupes, vidages) restent propres à Vulkan.
+  - Le test est renforcé : alpha égal à AREF, filtre de réduction (MMIN avec K > 0), sprite texturé en miroir. Les deux rendus le passent : CPU 55/55, Vulkan 63/63 par passe.
+  - Mutations du rendu CPU : 33/35, les 2 restantes sont équivalentes (arête de longueur nulle, arrondi au-dessus d'une coordonnée négative coupée à 0).
+  - `homebrew-selftest` dessine `gs2d_draw`, `gs2d_tex` et `gs3d` avec les deux rendus, de -O0 à -O3 : 30 images identiques à la référence de l'hôte.
+- **SLPS-25174 (6 000 VBLANK, START à 1 300, mêmes 18 424 033 primitives) :**
+  - images identiques jusqu'à la trame 1 157 ;
+  - ensuite, 2 281 trames diffèrent de quelques pixels sur les bords de textures filtrées (positions sous-texel : float sur GPU, double sur CPU) ;
+  - à la trame 3 500 : CPU contre RTX 5060, 7 422 pixels ; RTX contre lavapipe, 7 666 pixels ; CPU contre lavapipe, 816 pixels. L'écart du CPU reste dans celui qui sépare deux pilotes Vulkan ;
+  - la dernière image est identique.
+- **Limites :**
+  - vitesse : 296 s pour 6 000 VBLANK avec le rendu CPU, contre 82 s avec Vulkan sur la RTX, pour 100 s de jeu. Le rendu CPU convient comme secours et comme référence, pas encore pour jouer en temps réel (ISSUE-086) ;
+  - les écarts d'arrondi avec le GS réel sont inconnus pour les deux rendus ⚠.
+- **Suite :** une troisième API (OpenGL 4.x pour Linux et Windows, ou Direct3D 11 pour Windows), sur la même interface et avec le même test.

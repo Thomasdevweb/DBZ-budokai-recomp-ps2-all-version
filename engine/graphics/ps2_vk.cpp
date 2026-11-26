@@ -109,13 +109,13 @@ struct Ps2Vk {
     uint8_t tex_page[PS2_GS_VRAM_BYTES / 8192u] = {};
     std::vector<uint32_t> tex_pages;
 
-    Ps2VkStats stats{};
+    Ps2RenderStats stats{};
 };
 
 namespace {
 
 void fail(Ps2Vk* vk, const char* what, VkResult r) {
-    ++vk->stats.vulkan_errors;
+    ++vk->stats.api_errors;
     std::fprintf(stderr, "ps2_vk: %s failed (VkResult %d)\n", what, static_cast<int>(r));
 }
 #define VKCHECK(vk, call) ([&] { VkResult r_ = (call); if (r_ != VK_SUCCESS) { fail(vk, #call, r_); return false; } return true; }())
@@ -416,21 +416,21 @@ int on_writes(void* user, uint32_t lo, uint32_t hi) {
 void on_prim(void* user, const Ps2GsPrim* p) {
     auto* vk = static_cast<Ps2Vk*>(user);
     uint32_t attr = p->attr;
-    if (p->type == 0) { ++vk->stats.unsupported[PS2_VKU_POINT]; return; }
-    if (p->type == 1) { ++vk->stats.unsupported[PS2_VKU_LINE]; return; }
+    if (p->type == 0) { ++vk->stats.unsupported[PS2_RU_POINT]; return; }
+    if (p->type == 1) { ++vk->stats.unsupported[PS2_RU_LINE]; return; }
     bool tme = (attr >> 4) & 1u, fst = (attr >> 8) & 1u;
     uint32_t tpsm = field(p->tex0, 20, 6), tw = field(p->tex0, 26, 4), th = field(p->tex0, 30, 4);
-    if (tme && (!ps2_gs_psm_valid(tpsm) || tw > 10 || th > 10)) { ++vk->stats.unsupported[PS2_VKU_TEXTURE]; return; }
-    if (tme && field(p->tex1, 2, 3) > 0 && field(p->tex1, 6, 3) >= 2) ++vk->stats.unsupported[PS2_VKU_MIPMAP];
-    if (attr & (1u << 5)) ++vk->stats.unsupported[PS2_VKU_FOG];
-    if (attr & (1u << 7)) ++vk->stats.unsupported[PS2_VKU_AA1];
-    if (p->dthe & 1) ++vk->stats.unsupported[PS2_VKU_DITHER];
+    if (tme && (!ps2_gs_psm_valid(tpsm) || tw > 10 || th > 10)) { ++vk->stats.unsupported[PS2_RU_TEXTURE]; return; }
+    if (tme && field(p->tex1, 2, 3) > 0 && field(p->tex1, 6, 3) >= 2) ++vk->stats.unsupported[PS2_RU_MIPMAP];
+    if (attr & (1u << 5)) ++vk->stats.unsupported[PS2_RU_FOG];
+    if (attr & (1u << 7)) ++vk->stats.unsupported[PS2_RU_AA1];
+    if (p->dthe & 1) ++vk->stats.unsupported[PS2_RU_DITHER];
 
     uint32_t fbp = field(p->frame, 0, 9), fbw = field(p->frame, 16, 6), fpsm = field(p->frame, 24, 6);
-    if ((fpsm != PS2_PSMCT32 && fpsm != PS2_PSMCT24) || fbw == 0) { ++vk->stats.unsupported[PS2_VKU_FRAME]; return; }
+    if ((fpsm != PS2_PSMCT32 && fpsm != PS2_PSMCT24) || fbw == 0) { ++vk->stats.unsupported[PS2_RU_FRAME]; return; }
     bool zte = (p->test >> 16) & 1;
     uint32_t zbp = field(p->zbuf, 0, 9), zpsm = field(p->zbuf, 24, 4);
-    if (zte && zpsm > 1) { ++vk->stats.unsupported[PS2_VKU_ZBUF]; return; }
+    if (zte && zpsm > 1) { ++vk->stats.unsupported[PS2_RU_ZBUF]; return; }
 
     // one target per flush: a new frame or Z buffer draws what is pending first
     if (!vk->prims.empty() &&
@@ -883,6 +883,6 @@ void ps2_vk_flush(Ps2Vk* vk) {
 
 const char* ps2_vk_device_name(const Ps2Vk* vk) { return vk->name.c_str(); }
 int ps2_vk_interlock(const Ps2Vk* vk) { return vk->interlock ? 1 : 0; }
-Ps2VkStats ps2_vk_stats(const Ps2Vk* vk) { return vk->stats; }
+Ps2RenderStats ps2_vk_stats(const Ps2Vk* vk) { return vk->stats; }
 
 } // extern "C"

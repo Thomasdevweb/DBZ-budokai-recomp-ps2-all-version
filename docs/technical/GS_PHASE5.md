@@ -190,7 +190,7 @@ Les valeurs attendues sont écrites d'après les règles des manuels, pas produi
 - **Pour voir un programme :** le runner construit avec `-DPS2_RUNNER_WINDOW` ouvre l'image finale dans une fenêtre, que l'on ferme avec Échap.
 
 ### Tests
-- **`ctest -R gs-vulkan` (`tests/gs/test_vk.c`)**, sur lavapipe avec la couche de validation ; `PS2_VK_HARDWARE=1` utilise le GPU. Résultats identiques sur lavapipe et sur la RTX 5060 : 40 vérifications, 0 échec, 0 message de validation.
+- **`ctest -R gs-vulkan` (`tests/gs/test_render.c`, renommé avec DEC-056)**, sur lavapipe avec la couche de validation ; `PS2_VK_HARDWARE=1` utilise le GPU. Résultats identiques sur lavapipe et sur la RTX 5060 : 40 vérifications, 0 échec, 0 message de validation.
   - **Couverture :** sprites entiers, fractionnaires et inversés ; scissor ; XYOFFSET.
   - **Triangles :** 300 triangles aléatoires, dont la moitié sur la grille entière (beaucoup d'égalités), comparés pixel par pixel à une référence par fonctions d'arêtes entières avec règle top-left : 300/300 identiques.
   - **Bandeau :** chaque pixel est couvert exactement une fois (mélange additif).

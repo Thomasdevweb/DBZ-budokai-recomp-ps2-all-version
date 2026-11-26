@@ -60,10 +60,13 @@ target_link_libraries(ps2-recomp PRIVATE ps2engine)
 # Runtime linked into recompiled programs (C11, no dependency on the engine).
 add_library(ps2runtime STATIC engine/runtime/ps2_runtime.c engine/runtime/ps2_fpu.c engine/runtime/ps2_vu0.c engine/runtime/ps2_kernel.c engine/runtime/ps2_timer.c
   engine/runtime/ps2_iop.c engine/runtime/ps2_iop_cri.c engine/runtime/ps2_iop_am.c engine/runtime/ps2_iop_sesq.c engine/runtime/ps2_iop_midi.c engine/runtime/ps2_iop_sdr.c engine/runtime/ps2_iop_mc.c engine/runtime/ps2_mcard.c engine/platform/ps2_mcard_store.c engine/runtime/ps2_iop_pad.c engine/input/ps2_ds2.c engine/input/ps2_input.c engine/runtime/ps2_hw.c engine/runtime/ps2_vu1.c engine/runtime/ps2_vif.c engine/runtime/ps2_pipe.c engine/graphics/ps2_gs.c
-  engine/platform/ps2_fiber.c)
+  engine/graphics/ps2_gs_sw.c engine/platform/ps2_fiber.c)
 target_include_directories(ps2runtime PUBLIC engine)
 find_package(Threads REQUIRED) # DMA pipeline worker threads (ps2_pipe.c)
 target_link_libraries(ps2runtime PUBLIC Threads::Threads)
+if(NOT MSVC)
+  target_link_libraries(ps2runtime PUBLIC m) # CPU renderer (floor, log2)
+endif()
 
 enable_testing()
 add_executable(ps2-tests
@@ -183,6 +186,13 @@ add_executable(ps2-pipe-tests tests/gs/test_pipe.c)
 target_link_libraries(ps2-pipe-tests PRIVATE ps2runtime)
 add_test(NAME pipe COMMAND ps2-pipe-tests)
 
+# CPU renderer of GS primitives (DEC-056): same tests as the Vulkan one,
+# built on every platform.
+add_executable(ps2-sw-tests tests/gs/test_render.c)
+target_compile_definitions(ps2-sw-tests PRIVATE PS2_TEST_SW)
+target_link_libraries(ps2-sw-tests PRIVATE ps2runtime)
+add_test(NAME gs-cpu COMMAND ps2-sw-tests)
+
 # Phase 5.2: Vulkan renderer of GS primitives (DEC-004/007). Shaders are
 # compiled to SPIR-V at build time and embedded as C arrays. Skipped if the
 # Vulkan SDK headers/loader or glslangValidator are absent.
@@ -217,7 +227,7 @@ if(Vulkan_FOUND AND PS2_GLSLANG)
     set_source_files_properties(engine/graphics/ps2_vk.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
   endif()
 
-  add_executable(ps2-vk-tests tests/gs/test_vk.c)
+  add_executable(ps2-vk-tests tests/gs/test_render.c)
   target_link_libraries(ps2-vk-tests PRIVATE ps2vk)
   if(NOT MSVC)
     target_link_libraries(ps2-vk-tests PRIVATE m)

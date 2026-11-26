@@ -7,8 +7,12 @@
  * VSync on the guest clock: DEC-018); debug-port text goes to stdout. DMA,
  * GIF and GS registers are the native data path of ps2_hw.c / ps2_gs.c; at
  * exit the displayed picture is written to display.ppm if given, and the GS
- * statistics go to stderr. Built with -DPS2_RUNNER_VK, primitives are drawn
- * by the Vulkan renderer (lavapipe, or the GPU if PS2_VK_HARDWARE=1). Built
+ * statistics go to stderr. Primitives are drawn by the renderer named by
+ * PS2_RUNNER_RENDERER (DEC-056): "cpu" (CPU renderer, always built in),
+ * "vulkan" (only when built with -DPS2_RUNNER_VK: lavapipe, or the GPU if
+ * PS2_VK_HARDWARE=1; exit 77 if no Vulkan device) or "none" (primitives
+ * only counted). Unset: "vulkan" when built with it, falling back to "cpu"
+ * if no Vulkan device exists, else "none". Built
  * with -DPS2_RUNNER_WINDOW, the picture is shown live in a window at every
  * guest VBLANK, paced to the console's display rate (DEC-028; PS2_RUNNER_PACE=0
  * turns pacing off); closing the window (Escape or the close button) stops
@@ -41,6 +45,7 @@
 #include "platform/ps2_mcard_store.h" /* memory card images (DEC-035) */
 #endif
 #include "runtime/ps2_kernel.h"
+#include "graphics/ps2_gs_sw.h" /* CPU renderer (DEC-056) */
 #ifdef PS2_RUNNER_VK
 #include "graphics/ps2_vk.h" /* primitives drawn by the Vulkan renderer (phase 5.2) */
 #endif
@@ -407,14 +412,42 @@ int main(int argc, char** argv) {
     ps2_hw_attach_vif1(&c, &hw, &vif);
 #endif
 #ifdef PS2_RUNNER_VK
-    char vkerr[256];
-    const char* vkhw = getenv("PS2_VK_HARDWARE");
-    Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1};
-    Ps2Vk* vk = ps2_vk_create(&vkopt, vkerr, sizeof vkerr);
-    if (!vk) { fprintf(stderr, "runner: %s\n", vkerr); return 77; }
-    ps2_vk_attach(vk, &gs);
-    fprintf(stderr, "runner: renderer %s\n", ps2_vk_device_name(vk));
+    Ps2Vk* vk = NULL;
 #endif
+    Ps2Sw* sw = NULL;
+    {
+        const char* rn = getenv("PS2_RUNNER_RENDERER");
+        int chosen = rn && *rn;
+#ifdef PS2_RUNNER_VK
+        if (!chosen) rn = "vulkan";
+        if (strcmp(rn, "vulkan") == 0) {
+            char vkerr[256];
+            const char* vkhw = getenv("PS2_VK_HARDWARE");
+            Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1};
+            vk = ps2_vk_create(&vkopt, vkerr, sizeof vkerr);
+            if (!vk && chosen) { fprintf(stderr, "runner: %s\n", vkerr); return 77; }
+            if (vk) {
+                ps2_vk_attach(vk, &gs);
+                fprintf(stderr, "runner: renderer %s\n", ps2_vk_device_name(vk));
+            } else {
+                fprintf(stderr, "runner: Vulkan unavailable (%s): CPU renderer\n", vkerr);
+                rn = "cpu";
+            }
+        }
+#else
+        if (!chosen) rn = "none";
+        if (strcmp(rn, "vulkan") == 0) { fprintf(stderr, "runner: built without the Vulkan renderer\n"); return 77; }
+#endif
+        if (strcmp(rn, "cpu") == 0) {
+            sw = ps2_sw_create();
+            if (!sw) { fprintf(stderr, "runner: out of memory\n"); return 2; }
+            ps2_sw_attach(sw, &gs);
+            fprintf(stderr, "runner: renderer CPU\n");
+        } else if (strcmp(rn, "vulkan") != 0 && strcmp(rn, "none") != 0) {
+            fprintf(stderr, "runner: unknown PS2_RUNNER_RENDERER '%s' (vulkan, cpu, none)\n", rn);
+            return 2;
+        }
+    }
     frames.gs = &gs;
     frames.hw = &hw;
     frames.k = &k;
@@ -810,22 +843,38 @@ int main(int argc, char** argv) {
         fprintf(stderr, "runner: no displayable picture\n");
         if (status == 0) status = 4;
     }
+    {
+        Ps2RenderStats rs;
+        const char* rlabel = NULL;
 #ifdef PS2_RUNNER_VK
-    ps2_vk_flush(vk);
-    Ps2VkStats vs = ps2_vk_stats(vk);
-    uint64_t vku = 0;
-    for (int i = 0; i < PS2_VKU_COUNT; ++i) vku += vs.unsupported[i];
-    fprintf(stderr, "runner: vk drawn=%llu groups=%llu flushes=%llu vk_unsupported=%llu vk_errors=%llu validation=%llu\n",
-            (unsigned long long)vs.prims_drawn, (unsigned long long)vs.groups, (unsigned long long)vs.flushes,
-            (unsigned long long)vku, (unsigned long long)vs.vulkan_errors, (unsigned long long)vs.validation_messages);
-    if (vku) {
-        fprintf(stderr, "runner: vk unsupported by reason:");
-        for (int i = 0; i < PS2_VKU_COUNT; ++i)
-            if (vs.unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)vs.unsupported[i]);
-        fprintf(stderr, "\n");
+        if (vk) {
+            ps2_vk_flush(vk);
+            rs = ps2_vk_stats(vk);
+            rlabel = "vulkan";
+        }
+#endif
+        if (sw) {
+            rs = ps2_sw_stats(sw);
+            rlabel = "cpu";
+        }
+        if (rlabel) {
+            uint64_t ru = 0;
+            for (int i = 0; i < PS2_RU_COUNT; ++i) ru += rs.unsupported[i];
+            fprintf(stderr, "runner: render %s drawn=%llu groups=%llu flushes=%llu render_unsupported=%llu api_errors=%llu validation=%llu\n",
+                    rlabel, (unsigned long long)rs.prims_drawn, (unsigned long long)rs.groups, (unsigned long long)rs.flushes,
+                    (unsigned long long)ru, (unsigned long long)rs.api_errors, (unsigned long long)rs.validation_messages);
+            if (ru) {
+                fprintf(stderr, "runner: render unsupported by reason:");
+                for (int i = 0; i < PS2_RU_COUNT; ++i)
+                    if (rs.unsupported[i]) fprintf(stderr, " %d x%llu", i, (unsigned long long)rs.unsupported[i]);
+                fprintf(stderr, "\n");
+            }
+        }
     }
+#ifdef PS2_RUNNER_VK
     ps2_vk_destroy(vk);
 #endif
+    ps2_sw_destroy(sw);
     free(vram);
     free(c.ram);
     return status;
