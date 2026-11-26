@@ -5,13 +5,27 @@
 #include <cstdio>
 #include <string>
 
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
+
 namespace ps2 {
 namespace {
 
 std::FILE* open_file(const std::filesystem::path& path, bool write_exclusive) {
 #ifdef _WIN32
     std::FILE* f = nullptr;
-    _wfopen_s(&f, path.c_str(), write_exclusive ? L"wbx" : L"rb");
+    if (!write_exclusive) {
+        _wfopen_s(&f, path.c_str(), L"rb");
+        return f;
+    }
+    // "x" is a UCRT mode: msvcrt.dll (MinGW 32-bit) refuses it, _O_EXCL works with both
+    int fd = _wopen(path.c_str(), _O_CREAT | _O_EXCL | _O_WRONLY | _O_BINARY, _S_IREAD | _S_IWRITE);
+    if (fd < 0) return nullptr;
+    f = _wfdopen(fd, L"wb");
+    if (!f) _close(fd);
     return f;
 #else
     return std::fopen(path.c_str(), write_exclusive ? "wbx" : "rb");
