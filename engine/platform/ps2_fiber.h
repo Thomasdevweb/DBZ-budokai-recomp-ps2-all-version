@@ -7,8 +7,8 @@
  * parallel: exactly one fiber executes at a time, on the calling host
  * thread, and switches happen only where the kernel decides (cooperative).
  *
- * Implementation: POSIX ucontext (Linux, tested). Windows (Fibers API) is
- * not written yet: the file refuses to compile there (KNOWN_ISSUES).
+ * Implementation: POSIX ucontext (Linux, tested); Windows Fibers API
+ * (built and tested by the CI only, DEC-055).
  * Under AddressSanitizer the stack switches are announced to ASan. */
 #ifndef PS2_FIBER_H
 #define PS2_FIBER_H

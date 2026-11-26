@@ -1,0 +1,102 @@
+# Build and test of the engine with CMake on Linux and Windows, x86-64 and
+# ARM64 (DEC-055). No ISO is available here: the tests that need the game
+# (recomp-game-probe, vu-game, game-boot) report "skipped".
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Debian x86-64", runner: ubuntu-24.04, image: "debian:trixie", distro: debian, arch: x86_64 }
+          - { name: "Arch Linux x86-64", runner: ubuntu-24.04, image: "archlinux:latest", distro: arch, arch: x86_64 }
+          - { name: "Debian ARM64", runner: ubuntu-24.04-arm, image: "debian:trixie", distro: debian, arch: arm64 }
+    steps:
+      - name: Install dependencies (Debian)
+        if: matrix.distro == 'debian'
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential cmake ninja-build python3 \
+            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld
+      - name: Install dependencies (Arch Linux)
+        if: matrix.distro == 'arch'
+        run: |
+          pacman -Syu --noconfirm --needed git base-devel cmake ninja python \
+            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast clang lld
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build/ci --parallel
+      - name: Test
+        env:
+          SDL_VIDEO_DRIVER: offscreen
+          SDL_AUDIO_DRIVER: dummy
+        run: ctest --test-dir build/ci --output-on-failure --timeout 1200 -j2
+      - name: Upload tools
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-engine-linux-${{ matrix.distro }}-${{ matrix.arch }}
+          path: |
+            build/ci/ps2-analyze
+            build/ci/ps2-disasm
+            build/ci/ps2-recomp
+            build/ci/ps2-vurecomp
+            build/ci/libps2runtime.a
+            build/ci/libps2engine.a
+          if-no-files-found: warn
+
+  windows:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows x86-64 (MinGW GCC)", runner: windows-latest, msys: UCRT64, arch: x86_64 }
+          - { name: "Windows ARM64 (Clang)", runner: windows-11-arm, msys: CLANGARM64, arch: arm64 }
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.msys }}
+          update: true
+          pacboy: >-
+            toolchain:p cmake:p ninja:p python:p
+            sdl3:p vulkan-headers:p vulkan-loader:p glslang:p
+      - name: Configure
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build/ci --parallel
+      - name: Test
+        env:
+          SDL_VIDEO_DRIVER: offscreen
+          SDL_AUDIO_DRIVER: dummy
+        run: ctest --test-dir build/ci --output-on-failure --timeout 1200 -j2
+      - name: Upload tools
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps2-engine-windows-${{ matrix.arch }}
+          path: |
+            build/ci/*.exe
+            build/ci/*.a
+          if-no-files-found: warn

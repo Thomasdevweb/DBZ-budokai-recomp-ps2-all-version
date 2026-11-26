@@ -713,3 +713,19 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Décision :** la fonction 0x11 (`amMidiReadySq`, 0x32e8) reprend la règle d'AMSOUND. Pendant un transfert BD, elle répond −1 et ne fait rien d'autre. Sinon, elle arrête la séquence MIDI 0, alloue la taille demandée dans le tas IOP et répond l'adresse dans `_am_midi_ret`, un tampon distinct de celui des séquences d'effets. Le bloc précédent n'est pas libéré ici. L'arrêt (`amMidiStopAll`, 0x3b04) devient une fonction commune avec 0x14. Un identifiant autre que 0 lit hors de la table d'un octet du module : faute visible.
 - **Pourquoi ce n'est pas de l'émulation :** AMSOUND n'est pas exécuté ; l'allocation passe par le tas IOP natif.
 - **Limites :** la fonction 0x12 (`amMidiSetSq`), qui donne ces données à MODMIDI, n'est pas écrite (ISSUE-084). Aucun son.
+
+## DEC-055 — Intégration continue GitHub : Linux et Windows, x86-64 et ARM64
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : build CMake sur GitHub pour Windows et Linux, Arch Linux et Debian, ARM et x86-64).
+- **Décision :** le workflow `.github/workflows/build.yml` configure, compile (Release, Ninja) et lance `ctest` à chaque push. Il couvre cinq cibles :
+  - Debian trixie x86-64 et Arch Linux x86-64, chacune dans un conteneur officiel ;
+  - Debian trixie ARM64, sur un runner ARM64 de GitHub ;
+  - Windows x86-64 avec MinGW-w64 GCC (MSYS2 UCRT64) ;
+  - Windows ARM64 avec Clang (MSYS2 CLANGARM64).
+
+  Les outils et bibliothèques compilés sont publiés comme artefacts.
+- **Pourquoi MinGW et non MSVC :** le code utilise des extensions GCC/Clang (`__builtin_*`, `__attribute__`). MSVC demanderait un portage séparé, qui reste ouvert (ISSUE-010).
+- **Fibres Windows :** `ps2_fiber.c` a maintenant une branche Windows écrite avec l'API Fibers (`CreateFiberEx`, `SwitchToFiber`). Comme une fibre ne peut pas être réarmée sur place, `reset` la détruit puis la recrée. Cette branche n'est compilée et testée que par la CI Windows ⚠.
+- **Limites :**
+  - Arch Linux ARM64 n'est pas couvert : il n'existe pas d'image Docker officielle d'Arch pour ARM64.
+  - Aucune ISO n'est disponible dans la CI. Les tests sur le jeu y sont donc « ignorés », et la CI ne prouve pas que le jeu tourne sur ces plateformes.
+  - Les tests Vulkan et SDL dépendent des pilotes logiciels des runners : ils peuvent y être ignorés.

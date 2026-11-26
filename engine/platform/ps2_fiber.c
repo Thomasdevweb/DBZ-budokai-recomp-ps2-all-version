@@ -1,6 +1,74 @@
-#if !defined(__linux__)
-#error "ps2_fiber.c: only the POSIX ucontext implementation exists (Linux); Windows Fibers not written yet"
+#if defined(_WIN32)
+/* Windows: the Fibers API (compiled and run by the CI on Windows; DEC-055).
+ * The stack's guard page is the system's own. A fiber cannot be re-armed in
+ * place: reset deletes it and creates it again (never the running one). */
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
+#include "platform/ps2_fiber.h"
+
+#include <stdlib.h>
+#include <windows.h>
+
+struct Ps2Fiber {
+    void* h;
+    size_t stack;
+    void (*fn)(void*);
+    void* arg;
+};
+
+static Ps2Fiber main_fiber;
+
+Ps2Fiber* ps2_fiber_self_main(void) {
+    if (!main_fiber.h) main_fiber.h = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiber(NULL);
+    if (!main_fiber.h) abort();
+    return &main_fiber;
+}
+
+static VOID CALLBACK trampoline(LPVOID p) {
+    Ps2Fiber* f = (Ps2Fiber*)p;
+    f->fn(f->arg);
+    abort(); /* fn must not return */
+}
+
+static int arm(Ps2Fiber* f) {
+    f->h = CreateFiberEx(0, f->stack, FIBER_FLAG_FLOAT_SWITCH, trampoline, f);
+    return f->h != NULL;
+}
+
+Ps2Fiber* ps2_fiber_create(size_t stack_bytes, void (*fn)(void*), void* arg) {
+    Ps2Fiber* f = calloc(1, sizeof *f);
+    if (!f) return NULL;
+    f->stack = stack_bytes;
+    f->fn = fn;
+    f->arg = arg;
+    if (!arm(f)) { free(f); return NULL; }
+    return f;
+}
+
+void ps2_fiber_reset(Ps2Fiber* f, void (*fn)(void*), void* arg) {
+    if (f->h == GetCurrentFiber()) abort(); /* the running fiber cannot be deleted */
+    DeleteFiber(f->h);
+    f->fn = fn;
+    f->arg = arg;
+    if (!arm(f)) abort();
+}
+
+void ps2_fiber_switch(Ps2Fiber* from, Ps2Fiber* to, int final) {
+    (void)from;
+    (void)final;
+    SwitchToFiber(to->h);
+}
+
+void ps2_fiber_destroy(Ps2Fiber* f) {
+    if (!f || f == &main_fiber) return;
+    DeleteFiber(f->h);
+    free(f);
+}
+
+#elif !defined(__linux__)
+#error "ps2_fiber.c: fibers exist for Linux (ucontext) and Windows (Fibers API) only"
+#else
 #define _GNU_SOURCE
 #include "platform/ps2_fiber.h"
 
@@ -106,3 +174,5 @@ void ps2_fiber_destroy(Ps2Fiber* f) {
     munmap(f->map, f->map_size);
     free(f);
 }
+
+#endif
