@@ -99,11 +99,17 @@ def main():
     p = lambda n: os.path.join(a.out, n)
     eng = os.path.join(SRC, "engine")
     # 1-2. recompilation and the game module (cached)
+    def fresh(*names):  # the recompilers never overwrite a file: remove the old outputs first
+        for n in names:
+            if os.path.exists(p(n)):
+                os.remove(p(n))
     if a.rebuild or not newer(p("module.o"), recomp, a.iso):
+        fresh("module.c", "image.bin", "r.json", "module.o")
         run([recomp, a.iso, "--select", "all", "--out", p("module.c"), "--image-out", p("image.bin"), "--report", p("r.json")])
         print("compiling the game module (about 3 minutes)...", flush=True)
         run([cc, "-std=c11", "-O2", "-w", "-I" + eng, "-c", p("module.c"), "-o", p("module.o")])
     if a.rebuild or not newer(p("vu1.o"), vurecomp, a.iso):
+        fresh("vu1.c", "vu1.json", "vu1.o")
         run([vurecomp, a.iso, "--out", p("vu1.c"), "--report", p("vu1.json")])
         run([cc, "-std=c11", "-O2", "-w", "-I" + eng, "-c", p("vu1.c"), "-o", p("vu1.o")])
     entry = json.load(open(p("r.json")))["entry"]

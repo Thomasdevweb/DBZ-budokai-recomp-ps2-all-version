@@ -777,4 +777,5 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Limites :**
   - pas d'Arch Linux ARM64 ni 32 bits : il n'existe pas d'image Docker officielle ;
   - aucune ISO dans la CI : les tests du jeu y sont « ignorés », et la CI ne prouve pas que le jeu tourne sur ces plateformes ;
-  - sur les runners, `gs-vulkan` plante (lavapipe en conteneur, non reproduit en local ⚠) et `homebrew-selftest` voit une image `gs2d_tex` différente sous Debian (Mesa 25.0, LLVM 19) : à étudier (ISSUE-085).
+  - les runners Windows n'ont pas de pilote Vulkan : `gs-vulkan` y est ignoré et le rendu n'y est que compilé ⚠.
+  - Les échecs de `gs-vulkan` et de `homebrew-selftest` vus aux premiers runs (ISSUE-085) venaient d'un bug du moteur. Ce n'était pas un défaut des pilotes. Depuis la correction, toutes les cibles passent leurs tests.

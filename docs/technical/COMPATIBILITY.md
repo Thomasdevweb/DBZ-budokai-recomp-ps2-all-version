@@ -33,12 +33,14 @@ Utiliser les états : Non testé, En cours, Réussi, Échec, Partiel.
 
 | Cible | Compilation | Tests (`ctest`, sans ISO) |
 |---|---|---|
-| Arch Linux x86-64 | Réussie | 21/22 : `gs-vulkan` plante dans lavapipe (ISSUE-085) |
-| Debian x86-64 | Réussie | 20/22 : `gs-vulkan`, `homebrew-selftest` (ISSUE-085) |
+| Arch Linux x86-64 | Réussie | 22/22 (lavapipe, Mesa 26.3, interlock de pixels) |
+| Debian x86-64 | Réussie | 22/22 (lavapipe, Mesa 25.0, barrières) |
 | Debian x86 (32 bits, `-m32`) | Réussie | 17/17 (sans SDL3 ni Vulkan) |
-| Debian ARM64 | Réussie | 20/22 : `gs-vulkan`, `homebrew-selftest` (ISSUE-085) |
-| Windows x86-64 (MinGW GCC) | Réussie | 22/22 |
+| Debian ARM64 | Réussie | 22/22 (lavapipe, Mesa 25.0, barrières) |
+| Windows x86-64 (MinGW GCC) | Réussie | 22/22 dont `gs-vulkan` ignoré (pas de pilote Vulkan sur le runner) |
 | Windows x86 (MinGW GCC, 32 bits) | Réussie | 17/17 (sans SDL3 ni Vulkan) |
-| Windows ARM64 (Clang) | Réussie | 21/22 : `homebrew-selftest` (ISSUE-085) |
+| Windows ARM64 (Clang) | Réussie | 22/22 dont `gs-vulkan` ignoré (pas de pilote Vulkan sur le runner) |
+
+Résultats du run 45836348405 (2026-11-26), après la correction d'ISSUE-085. Le rendu Vulkan n'est exécuté par la CI que sous Linux ; sous Windows il est seulement compilé ⚠.
 
 Les tests du jeu (`game-boot`, `vu-game`, `recomp-game-probe`) sont ignorés en CI : aucune ISO n'y est disponible. Le jeu n'a été exécuté que sous Linux x86-64.
