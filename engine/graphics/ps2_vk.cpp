@@ -331,6 +331,7 @@ void barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags sa, Vk
 void on_prim(void* user, const Ps2GsPrim* p);
 void on_flush(void* user) { ps2_vk_flush(static_cast<Ps2Vk*>(user)); }
 int on_writes(void* user, uint32_t lo, uint32_t hi);
+int on_touches(void* user, uint32_t lo, uint32_t hi);
 
 void push_vertex(Ps2Vk* vk, float px, float py, const Ps2GsVertex& v, uint32_t pid, const float* stq) {
     Vertex o;
@@ -411,6 +412,18 @@ int on_writes(void* user, uint32_t lo, uint32_t hi) {
     if (vk->prims.empty()) return 0;
     return overlaps(target_blocks(vk->fbp * 32u, vk->fbw, vk->area), {lo, hi}) ||
            (vk->uses_z && overlaps(target_blocks(vk->zbp * 32u, vk->fbw, vk->area), {lo, hi}));
+}
+// ... or read them as a texture: the pages copied to the GPU at the flush
+// (DEC-059). A transfer that touches neither may write local memory with
+// primitives still pending.
+int on_touches(void* user, uint32_t lo, uint32_t hi) {
+    auto* vk = static_cast<Ps2Vk*>(user);
+    if (vk->prims.empty()) return 0;
+    if (on_writes(user, lo, hi)) return 1;
+    if (hi - lo >= kBlocks) return !vk->tex_pages.empty();
+    for (uint32_t pg = lo / 32u; pg <= (hi - 1u) / 32u; ++pg)
+        if (vk->tex_page[pg % kPages]) return 1;
+    return 0;
 }
 
 void on_prim(void* user, const Ps2GsPrim* p) {
@@ -796,6 +809,7 @@ void ps2_vk_attach(Ps2Vk* vk, Ps2Gs* gs) {
     gs->prim = on_prim;
     gs->flush = on_flush;
     gs->writes = on_writes;
+    gs->touches = on_touches;
     gs->user = vk;
 }
 

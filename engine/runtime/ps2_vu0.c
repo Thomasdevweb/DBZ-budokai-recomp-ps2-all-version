@@ -39,19 +39,34 @@ static uint32_t opnd(const Ps2Ctx* c, unsigned ft, unsigned sel, unsigned lane) 
 #define VACC(name, expr) \
     void name(Ps2Ctx* c, unsigned dest, unsigned fs, unsigned ft, unsigned sel) { LANES(expr) accput(c, dest, r); }
 
-VFD(ps2_vadd, ps2fi_add(a, b, &fl))
-VFD(ps2_vsub, ps2fi_sub(a, b, &fl))
-VFD(ps2_vmul, ps2fi_mul(a, b, &fl))
-/* multiply-add: product truncated, then sum truncated (two roundings, to confirm) */
-VFD(ps2_vmadd, ps2fi_add(x, ps2fi_mul(a, b, &fl), &fl))
-VFD(ps2_vmsub, ps2fi_sub(x, ps2fi_mul(a, b, &fl), &fl))
+/* add / sub / mul and the multiply-adds: four lanes at once (ps2fi_op4,
+ * DEC-058), same bits as lane by lane. op: 0 add, 1 sub, 2 mul, 3 madd,
+ * 4 msub; multiply-add: product truncated, then sum truncated (two
+ * roundings, to confirm). */
+static void arith4(Ps2Ctx* c, uint32_t r[4], int op, unsigned fs, unsigned ft, unsigned sel) {
+    uint32_t a[4], b[4], fl = 0;
+    for (unsigned i = 0; i < 4; ++i) { a[i] = vget(c, fs, i); b[i] = opnd(c, ft, sel, i); }
+    if (op < 3) { ps2fi_op4(r, a, b, op, &fl); return; }
+    ps2fi_op4(a, a, b, 2, &fl);
+    ps2fi_op4(r, c->vacc, a, op - 3, &fl);
+}
+#define VFD4(name, op) \
+    void name(Ps2Ctx* c, unsigned dest, unsigned fd, unsigned fs, unsigned ft, unsigned sel) { uint32_t r[4]; arith4(c, r, op, fs, ft, sel); vput(c, fd, dest, r); }
+#define VACC4(name, op) \
+    void name(Ps2Ctx* c, unsigned dest, unsigned fs, unsigned ft, unsigned sel) { uint32_t r[4]; arith4(c, r, op, fs, ft, sel); accput(c, dest, r); }
+
+VFD4(ps2_vadd, 0)
+VFD4(ps2_vsub, 1)
+VFD4(ps2_vmul, 2)
+VFD4(ps2_vmadd, 3)
+VFD4(ps2_vmsub, 4)
 VFD(ps2_vmax, ps2fi_key(a) >= ps2fi_key(b) ? a : b)
 VFD(ps2_vmini, ps2fi_key(a) <= ps2fi_key(b) ? a : b)
-VACC(ps2_vadda, ps2fi_add(a, b, &fl))
-VACC(ps2_vsuba, ps2fi_sub(a, b, &fl))
-VACC(ps2_vmula, ps2fi_mul(a, b, &fl))
-VACC(ps2_vmadda, ps2fi_add(x, ps2fi_mul(a, b, &fl), &fl))
-VACC(ps2_vmsuba, ps2fi_sub(x, ps2fi_mul(a, b, &fl), &fl))
+VACC4(ps2_vadda, 0)
+VACC4(ps2_vsuba, 1)
+VACC4(ps2_vmula, 2)
+VACC4(ps2_vmadda, 3)
+VACC4(ps2_vmsuba, 4)
 
 /* Outer product halves: lane i uses fs[(i+1)%3] * ft[(i+2)%3]. */
 void ps2_vopmula(Ps2Ctx* c, unsigned fs, unsigned ft) {

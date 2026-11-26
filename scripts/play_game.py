@@ -42,6 +42,7 @@ them on the game's thread. --rebuild forces
 step 1-2 again; --tools DIR names the build directory holding ps2-recomp.
 """
 import argparse
+import glob
 import json
 import os
 import shutil
@@ -111,12 +112,15 @@ def main():
         for n in names:
             if os.path.exists(p(n)):
                 os.remove(p(n))
-    if a.rebuild or not newer(p("module.o"), recomp, a.iso):
+    # the generated C includes the runtime headers (inline helpers, structures):
+    # a change there must rebuild it too
+    headers = glob.glob(os.path.join(eng, "runtime", "*.h")) + glob.glob(os.path.join(eng, "graphics", "*.h"))
+    if a.rebuild or not newer(p("module.o"), recomp, a.iso, *headers):
         fresh("module.c", "image.bin", "r.json", "module.o")
         run([recomp, a.iso, "--select", "all", "--out", p("module.c"), "--image-out", p("image.bin"), "--report", p("r.json")])
         print("compiling the game module (about 3 minutes)...", flush=True)
         run([cc, "-std=c11", "-O2", "-w", "-I" + eng, "-c", p("module.c"), "-o", p("module.o")])
-    if a.rebuild or not newer(p("vu1.o"), vurecomp, a.iso):
+    if a.rebuild or not newer(p("vu1.o"), vurecomp, a.iso, *headers):
         fresh("vu1.c", "vu1.json", "vu1.o")
         run([vurecomp, a.iso, "--out", p("vu1.c"), "--report", p("vu1.json")])
         run([cc, "-std=c11", "-O2", "-w", "-I" + eng, "-c", p("vu1.c"), "-o", p("vu1.o")])

@@ -151,19 +151,20 @@ typedef struct RunnerFrames {
 } RunnerFrames;
 static RunnerFrames frames;
 
-static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h) {
+/* field: CSR FIELD of the VBLANK shown (it toggles at each VBLANK start from 0) */
+static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field) {
 #ifdef PS2_RUNNER_WINDOW
-    return ps2_live_capture(gs, rgba, cap, w, h);
+    return ps2_live_capture(gs, rgba, cap, w, h, field);
 #else
     uint32_t pw = 0, ph = 0;
     *w = *h = 0;
-    if (!ps2_gs_display(gs, NULL, 0, &pw, &ph) || !pw || !ph) return 0;
+    if (!ps2_gs_display_field(gs, NULL, 0, &pw, &ph, field) || !pw || !ph) return 0;
     size_t px = (size_t)pw * ph;
     if (px > *cap) {
         uint8_t* p = realloc(*rgba, px * 4);
         if (p) { *rgba = p; *cap = px; }
     }
-    if (px <= *cap && ps2_gs_display(gs, *rgba, *cap, &pw, &ph)) { *w = pw; *h = ph; return 1; }
+    if (px <= *cap && ps2_gs_display_field(gs, *rgba, *cap, &pw, &ph, field)) { *w = pw; *h = ph; return 1; }
     return 0;
 #endif
 }
@@ -178,7 +179,7 @@ static void frame_sum(RunnerFrames* f, uint64_t n) {
 /* GS worker, at the mark of VBLANK n */
 static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
     RunnerFrames* f = (RunnerFrames*)user;
-    capture(gs, &f->buf, &f->cap, &f->w, &f->h);
+    capture(gs, &f->buf, &f->cap, &f->w, &f->h, (uint32_t)(n & 1u));
     frame_sum(f, n);
     ps2_mutex_lock(&f->m);
 #ifdef PS2_RUNNER_WINDOW
@@ -216,7 +217,7 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
         ps2_mutex_unlock(&f->m);
         return;
     }
-    capture(f->gs, &f->buf, &f->cap, &f->w, &f->h);
+    capture(f->gs, &f->buf, &f->cap, &f->w, &f->h, f->gs->csr_field);
     frame_sum(f, n);
 #ifdef PS2_RUNNER_WINDOW
     if (f->live && !ps2_live_present(f->live, f->buf, f->w, f->h, f->k->pal)) { f->closed = 1; ps2_fault(c, PS2_FAULT_STOP, 0, 0); }

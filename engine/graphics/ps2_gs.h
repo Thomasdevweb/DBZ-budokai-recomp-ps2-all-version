@@ -166,6 +166,11 @@ typedef struct Ps2Gs {
      * source may be drawn to (NULL: always flush). The renderer keeps the
      * CLUT of each pending primitive itself (it reads clut_loads). */
     int (*writes)(void* user, uint32_t block_lo, uint32_t block_hi);
+    /* optional: non-zero when pending primitives may write, or read as a
+     * texture, a word of the 64-word blocks [lo, hi). Used by host -> local
+     * transfers to flush only when they overwrite something pending
+     * primitives use (DEC-059; NULL: always flush). */
+    int (*touches)(void* user, uint32_t block_lo, uint32_t block_hi);
     void* user;
 
     /* counters */
@@ -247,9 +252,17 @@ size_t ps2_gs_trx_read(Ps2Gs* gs, uint8_t* out, size_t qwords);
  * if both, PS2_GSU_MERGE counted), read from DISPFB/DISPLAY. Writes width
  * and height; if rgba is non-NULL and holds at least max_pixels pixels,
  * fills it with R,G,B,255 bytes. Returns 0 if no circuit is enabled or the
- * format is unsupported. Interlaced frame mode (SMODE2 INT = FFMD = 1): each
- * framebuffer line fills two picture lines (both fields read it). */
+ * format is unsupported. Interlaced field mode (SMODE2 INT = FFMD = 1): each
+ * framebuffer line fills two picture lines (it is one line of one field),
+ * and the even field (CSR FIELD = 0) is shown one picture line lower than
+ * the odd one, as the television places it ⚠ (direction measured on the
+ * game, DEC-057): games that draw each field half a line apart
+ * (SLPS-25174) then show a still picture instead of one that moves up and
+ * down by a line at every field (DEC-057). ps2_gs_display uses the GS's
+ * current CSR FIELD; ps2_gs_display_field takes it from the caller (field of
+ * the VBLANK being shown, when the GS runs on another thread). */
 int ps2_gs_display(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height);
+int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height, uint32_t field);
 
 #ifdef __cplusplus
 }

@@ -771,18 +771,31 @@ static void display(void) {
         }
     CHECK(!bad);
     CHECK_EQ(ps2_gs_display(&gs, img, 10, &w, &h), 0); /* buffer too small */
-    /* interlaced, FFMD = 1: 32 picture lines from 16 framebuffer lines, each twice */
+    /* interlaced, FFMD = 1: 32 picture lines from 16 framebuffer lines, each
+     * twice; the even field (FIELD = 0) one picture line lower (DEC-057) */
     ps2_gs_priv_write(&gs, PS2_GSP_SMODE2, 3);
-    CHECK_EQ(ps2_gs_display(&gs, img, 64 * 32, &w, &h), 1);
-    CHECK_EQ(h, 32);
-    bad = 0;
-    for (uint32_t y = 0; y < 32; ++y)
-        for (uint32_t x = 0; x < 64; ++x) {
-            uint32_t p = pattern(x + 10, y / 2 + 5);
-            const uint8_t* o = img + 4 * (y * 64 + x);
-            if (o[0] != (uint8_t)p || o[1] != (uint8_t)(p >> 8) || o[2] != (uint8_t)(p >> 16)) bad = 1;
-        }
-    CHECK(!bad);
+    for (uint32_t field = 0; field <= 3; ++field) { /* 2, 3: only bit 0 counts */
+        CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, field), 1);
+        CHECK_EQ(h, 32);
+        uint32_t low = (field & 1u) ? 0 : 1;
+        bad = 0;
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 64; ++x) {
+                uint32_t p = pattern(x + 10, (y < low ? 0 : (y - low) / 2) + 5);
+                const uint8_t* o = img + 4 * (y * 64 + x);
+                if (o[0] != (uint8_t)p || o[1] != (uint8_t)(p >> 8) || o[2] != (uint8_t)(p >> 16)) bad = 1;
+            }
+        CHECK(!bad);
+    }
+    /* ps2_gs_display: the GS's own CSR FIELD */
+    static uint8_t ref[64 * 32 * 4];
+    for (uint32_t field = 0; field <= 1; ++field) {
+        gs.csr_field = field;
+        CHECK_EQ(ps2_gs_display_field(&gs, ref, 64 * 32, &w, &h, field), 1);
+        CHECK_EQ(ps2_gs_display(&gs, img, 64 * 32, &w, &h), 1);
+        CHECK(memcmp(ref, img, sizeof ref) == 0);
+    }
+    gs.csr_field = 0;
     for (uint64_t m = 0; m <= 2; ++m) {               /* progressive, or interlaced field mode: every line */
         ps2_gs_priv_write(&gs, PS2_GSP_SMODE2, m);
         CHECK_EQ(ps2_gs_display(&gs, img, 64 * 32, &w, &h), 1);

@@ -29,7 +29,7 @@ int main(void) {
     CHECK_EQ(ps2_live_wait_ns(&start, 1000, 1, 0, &rs), 16683333u);
     CHECK_EQ(ps2_live_wait_ns(&start, 1000 + 16683333u, 1, 0, &rs), 0); /* exactly due */
     CHECK_EQ(start, 1000);
-    uint64_t late2 = 1000 + ps2_live_frame_ns(10, 0) + ps2_live_frame_ns(3, 0) - 1; /* frame 10, just under 3 frames late */
+    uint64_t late2 = 1000 + ps2_live_frame_ns(10, 0) + ps2_live_frame_ns(PS2_LIVE_RESYNC, 0) - 1; /* frame 10, just under the limit */
     CHECK_EQ(ps2_live_wait_ns(&start, late2, 10, 0, &rs), 0);
     CHECK_EQ(rs, 0);
     CHECK_EQ(start, 1000);

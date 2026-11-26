@@ -5,6 +5,7 @@
  * (docs/technical/VU1_PHASE5.md), not produced by the code under test. */
 #include "graphics/ps2_gs.h"
 #include "runtime/ps2_hw.h"
+#include "runtime/ps2_float.h"
 
 #include <setjmp.h>
 #include <stdio.h>
@@ -618,7 +619,85 @@ static void vif_regs(void) {
     free(ctx.ram);
 }
 
+/* DEC-058: the exact host-double path of add / sub / mul gives the same bits
+ * and flags as the integer reference model, on hand-picked edge cases (with
+ * values worked out by hand) and on random operands built to reach every
+ * branch (close exponents, cancellations, exponent 255, overflow, zero). */
+static uint64_t fp_state = 0x9e3779b97f4a7c15ull;
+static uint32_t fp_rand(void) { fp_state ^= fp_state << 13; fp_state ^= fp_state >> 7; fp_state ^= fp_state << 17; return (uint32_t)fp_state; }
+static void float_fast_path(void) {
+    uint32_t fl = 0;
+    CHECK_EQ(ps2fi_add(0x3f800000u, 0x3f800000u, &fl), 0x40000000u); /* 1 + 1 = 2 */
+    CHECK_EQ(ps2fi_sub(0x3f800000u, 0x3f800000u, &fl), 0u);          /* 1 - 1 = +0 */
+    CHECK_EQ(ps2fi_sub(0x3f800001u, 0x3f800000u, &fl), 0x34000000u); /* 2^-23 */
+    CHECK_EQ(fl, 0u);
+    /* 1 - 2^-24 (exponents 24 apart, fast path): 0.99999994 truncated stays
+     * 0x3f7fffff; 1 - 2^-25 (25 apart, reference path): 0x3f7fffff too */
+    CHECK_EQ(ps2fi_sub(0x3f800000u, 0x33800000u, &fl), 0x3f7fffffu);
+    CHECK_EQ(ps2fi_sub(0x3f800000u, 0x33000000u, &fl), 0x3f7fffffu);
+    CHECK_EQ(ps2fi_add(0x3f800000u, 0x33800000u, &fl), 0x3f800000u); /* 1 + 2^-24 truncated: 1 */
+    CHECK_EQ(fl, 0u);
+    CHECK_EQ(ps2fi_add(0x7fffffffu, 0x7fffffffu, &fl), 0x7fffffffu); /* exponent 255: saturates */
+    CHECK_EQ(fl, PS2_FCR31_O);
+    fl = 0;
+    CHECK_EQ(ps2fi_mul(0x7f800000u, 0x3f800000u, &fl), 0x7f800000u); /* 2^128 * 1: an ordinary value */
+    CHECK_EQ(ps2fi_mul(0xc0000000u, 0x7f800000u, &fl), 0xffffffffu); /* -2 * 2^128: -max, O */
+    CHECK_EQ(fl, PS2_FCR31_O);
+    fl = 0;
+    CHECK_EQ(ps2fi_mul(0x00800000u, 0x00800000u, &fl), 0u); /* 2^-126 squared: +0, U */
+    CHECK_EQ(fl, PS2_FCR31_U);
+    fl = 0;
+    CHECK_EQ(ps2fi_mul(0x80000001u, 0x3f800000u, &fl), 0x80000000u); /* denormal = zero, sign kept */
+    CHECK_EQ(ps2fi_mul(0x3fffffffu, 0x3fffffffu, &fl), 0x407ffffeu); /* (2 - 2^-23)^2 truncated */
+    CHECK_EQ(fl, 0u);
+    unsigned long long bad = 0;
+    for (uint32_t i = 0; i < 4000000u; ++i) {
+        uint32_t a = fp_rand(), b = fp_rand();
+        switch (i & 3u) {
+        case 1: b = (b & 0x807fffffu) | ((a & 0x7f800000u) ^ (fp_rand() % 32u) << 23); break; /* close exponents */
+        case 2: b = a ^ (fp_rand() & 0xffu) ^ (fp_rand() & 1u) << 31; break;                    /* cancellations */
+        case 3: a = (a & 0x80ffffffu) | 0x7f000000u | (fp_rand() & 1u) << 30; break;             /* exponents 254-255 */
+        default: if ((fp_rand() & 63u) == 0) b &= 0x807fffffu; break;                             /* zero / denormal */
+        }
+        uint32_t f1 = 0, f2 = 0;
+        if (ps2fi_add(a, b, &f1) != ps2fi_addsub_ref(a, b, 0, &f2) || f1 != f2) ++bad;
+        f1 = f2 = 0;
+        if (ps2fi_sub(a, b, &f1) != ps2fi_addsub_ref(a, b, 1, &f2) || f1 != f2) ++bad;
+        f1 = f2 = 0;
+        if (ps2fi_mul(a, b, &f1) != ps2fi_mul_ref(a, b, &f2) || f1 != f2) ++bad;
+    }
+    CHECK_EQ(bad, 0);
+    /* four lanes at once: same bits and flags as four scalar reference calls */
+    bad = 0;
+    for (uint32_t i = 0; i < 2000000u; ++i) {
+        uint32_t a[4], b[4], r[4], e[4];
+        for (unsigned k = 0; k < 4; ++k) {
+            a[k] = fp_rand();
+            if ((i & 3u) == 3u && (fp_rand() & 1u)) a[k] = (a[k] & 0x80ffffffu) | 0x7f000000u; /* exponents 254-255 */
+            if ((fp_rand() & 31u) == 0) a[k] &= 0x807fffffu;                                    /* zero / denormal */
+            b[k] = fp_rand();
+            if ((i & 3u) == 1u) b[k] = (b[k] & 0x807fffffu) | ((a[k] & 0x7f800000u) ^ (fp_rand() % 32u) << 23);
+            if ((i & 3u) == 2u) b[k] = a[k] ^ (fp_rand() & 0xffu) ^ (fp_rand() & 1u) << 31;
+            if ((fp_rand() & 31u) == 0) b[k] &= 0x807fffffu;
+        }
+        for (int op = 0; op < 3; ++op) {
+            uint32_t f1 = 0, f2 = 0;
+            ps2fi_op4(r, a, b, op, &f1);
+            for (unsigned k = 0; k < 4; ++k) e[k] = op == 2 ? ps2fi_mul_ref(a[k], b[k], &f2) : ps2fi_addsub_ref(a[k], b[k], op, &f2);
+            if (memcmp(r, e, sizeof r) != 0 || f1 != f2) ++bad;
+        }
+    }
+    CHECK_EQ(bad, 0);
+    { /* r may be an operand */
+        uint32_t a[4] = {0x3f800000u, 0x40000000u, 0u, 0x80000000u}, b[4] = {0x3f800000u, 0x3f800000u, 0x3f800000u, 0x80000000u}, fl = 0;
+        ps2fi_op4(a, a, b, 0, &fl);
+        CHECK_EQ(a[0], 0x40000000u); CHECK_EQ(a[1], 0x40400000u); CHECK_EQ(a[2], 0x3f800000u); CHECK_EQ(a[3], 0x80000000u); /* -0 + -0 = -0 */
+        CHECK_EQ(fl, 0u);
+    }
+}
+
 int main(void) {
+    float_fast_path();
     vram = calloc(PS2_GS_VRAM_WORDS, 4);
     if (!vram) return 2;
     arith();

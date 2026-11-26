@@ -215,18 +215,21 @@ PS2_VU_INLINE void ps2_vu_arith(Ps2Vu* v, uint32_t r[4], unsigned op, unsigned f
     if (sel == PS2_VU_SEL_Q) b = ps2_vu_q(v);
     else if (sel == PS2_VU_SEL_I) b = v->i;
     else if (sel < 4) b = ps2_vu_vf(v, ft, sel);
+    uint32_t x[4], y[4];
     for (unsigned k = 0; k < 4; ++k) {
-        uint32_t a = ps2_vu_vf(v, fs, k), y = sel == PS2_VU_SEL_VEC ? ps2_vu_vf(v, ft, k) : b;
-        switch (op) {
-        case 0: r[k] = ps2fi_add(a, y, &fl); break;
-        case 1: r[k] = ps2fi_sub(a, y, &fl); break;
-        case 2: r[k] = ps2fi_mul(a, y, &fl); break;
-        case 3: r[k] = ps2fi_add(v->acc[k], ps2fi_mul(a, y, &fl), &fl); break; /* two roundings (to confirm) */
-        case 4: r[k] = ps2fi_sub(v->acc[k], ps2fi_mul(a, y, &fl), &fl); break;
-        case 5: r[k] = ps2fi_key(a) >= ps2fi_key(y) ? a : y; break;
-        default: r[k] = ps2fi_key(a) <= ps2fi_key(y) ? a : y; break;
-        }
+        x[k] = ps2_vu_vf(v, fs, k);
+        y[k] = sel == PS2_VU_SEL_VEC ? ps2_vu_vf(v, ft, k) : b;
     }
+    switch (op) { /* four lanes at once (ps2fi_op4, DEC-058) */
+    case 0: ps2fi_op4(r, x, y, 0, &fl); return;
+    case 1: ps2fi_op4(r, x, y, 1, &fl); return;
+    case 2: ps2fi_op4(r, x, y, 2, &fl); return;
+    case 3: ps2fi_op4(x, x, y, 2, &fl); ps2fi_op4(r, v->acc, x, 0, &fl); return; /* two roundings (to confirm) */
+    case 4: ps2fi_op4(x, x, y, 2, &fl); ps2fi_op4(r, v->acc, x, 1, &fl); return;
+    default: break;
+    }
+    for (unsigned k = 0; k < 4; ++k)
+        r[k] = op == 5 ? (ps2fi_key(x[k]) >= ps2fi_key(y[k]) ? x[k] : y[k]) : (ps2fi_key(x[k]) <= ps2fi_key(y[k]) ? x[k] : y[k]);
 }
 static inline void ps2_vu_abs(Ps2Vu* v, uint32_t r[4], unsigned fs) {
     for (unsigned k = 0; k < 4; ++k) r[k] = ps2_vu_vf(v, fs, k) & 0x7fffffffu;

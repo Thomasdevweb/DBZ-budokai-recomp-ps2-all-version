@@ -808,3 +808,34 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - vitesse : 296 s pour 6 000 VBLANK avec le rendu CPU, contre 82 s avec Vulkan sur la RTX, pour 100 s de jeu. Le rendu CPU convient comme secours et comme référence, pas encore pour jouer en temps réel (ISSUE-086) ;
   - les écarts d'arrondi avec le GS réel sont inconnus pour les deux rendus ⚠.
 - **Suite :** une troisième API (OpenGL 4.x pour Linux et Windows, ou Direct3D 11 pour Windows), sur la même interface et avec le même test.
+
+## DEC-057 — Image entrelacée : chaque trame décalée d'une ligne dans le PCRTC
+- **Date :** 2026-11-26. **Statut :** acceptée.
+- **Contexte :** l'utilisateur voyait l'image « sauter pixel par pixel ». SLPS-25174 dessine par trames (SMODE2 INT = FFMD = 1) : il alterne OFY 0x7900 / 0x7908, donc chaque trame est décalée d'une demi-ligne d'image. Le PCRTC affichait les deux trames à la même hauteur : l'image tremblait d'une ligne à chaque VBLANK.
+- **Décision :**
+  - nouvelle fonction `ps2_gs_display_field(gs, rgba, max, w, h, field)` ; `ps2_gs_display` l'appelle avec `csr_field` ;
+  - en mode trame, la trame paire (CSR FIELD = 0) est affichée une ligne d'image plus bas. Le sens a été mesuré sur le jeu (image stable dans ce sens, tremblement dans l'autre) ; le comportement exact d'un téléviseur réel n'est pas vérifié ⚠ ;
+  - `ps2_live_capture` et le runner sans fenêtre passent la trame courante.
+- **Tests :** `tests/gs/test_gs.c` vérifie les deux trames (0 à 3) et l'égalité `ps2_gs_display` = `ps2_gs_display_field(csr_field)`.
+
+## DEC-058 — Flottants VU : calcul exact en double, quatre voies SSE2
+- **Date :** 2026-11-26. **Statut :** acceptée.
+- **Contexte :** le modèle entier des flottants PS2 (DEC-02x, `ps2_float.h`) était le premier coût CPU des trames 3D lourdes (VU1 sur son fil), ce qui faisait passer le jeu sous le temps réel et couper le son.
+- **Décision :**
+  - les modèles entiers restent comme référence (`ps2fi_addsub_ref`, `ps2fi_mul_ref`) ;
+  - chemin rapide scalaire : les opérandes sont convertis en double sans perte, l'addition (exposants à moins de 24 d'écart) ou la multiplication est exacte en double, puis le résultat est tronqué vers zéro à 24 bits de mantisse et ramené dans la plage PS2 (drapeaux O/U, pas d'infini ni de NaN) ;
+  - chemin SSE2 à quatre voies (`ps2fi_op4`) pour VU1 (`ps2_vu_arith` : add, sub, mul, madd, msub) et VU0 (macro-instructions vectorielles). Toute voie hors du cas simple (exposant 255, écart > 24, dépassement, résultat sous 2^-126) repasse par le chemin scalaire ;
+  - sans SSE2 (ARM64, x86 32 bits sans SSE2) seul le chemin scalaire sert ; il n'a pas été mesuré sur ces cibles ⚠.
+- **Tests :** `tests/vu/test_vu.c` (`float_fast_path`) : cas limites vérifiés à la main, 4 millions d'opérations aléatoires contre les modèles de référence, 2 millions d'appels à quatre voies, recouvrement des registres. Les sommes d'images de SLPS-25174 (5 600 VBLANK) sont identiques avant et après.
+- **Gain :** chemin VU1 environ 3 fois plus rapide.
+
+## DEC-059 — Son sans coupure dans les cinématiques : vidages GS ciblés, DMA par blocs, avance de 80 ms
+- **Date :** 2026-11-26. **Statut :** acceptée.
+- **Contexte :** l'utilisateur entendait le son sauter pendant les cinématiques d'introduction. Mesure image par image : dans les passages lourds (VBLANK 2 850 à 3 010 et 5 464 à 5 488), le jeu prend du retard sur le temps réel. Quand le retard dépasse l'avance du son (60 ms), le tampon se vide ; une resynchronisation de `ps2_live` perd aussi l'avance pour de bon.
+- **Décision :**
+  - nouveau crochet `touches(user, bloc_bas, bloc_haut)` dans `Ps2Gs` : un transfert hôte → mémoire locale ne vide le rendu que si les primitives en attente écrivent ou lisent comme texture ces blocs (pages entières de la destination). Vulkan l'implémente (`on_touches`) ; sans crochet, vidage comme avant. Dans 5 464 à 5 488, la trame passe de 24,5 à 18,5 ms ;
+  - `ps2_hw` (DMA avec fils actifs) remet au fil VIF1/GIF des suites contiguës de qwords (jusqu'à 1 024) au lieu d'un qword à la fois. Le fil VIF garde le traitement qword par qword (une commande en erreur n'abandonne que la fin de son qword) ;
+  - `PS2_AUDIO_LEAD_MS` 60 → 80 ms et `PS2_LIVE_RESYNC` 3 → 5 trames : un retard de moins de 5 trames est rattrapé en affichant les trames suivantes sans attente, ce qui garde la vitesse moyenne du jeu égale au temps réel. La simulation n'est jamais plus rapide que la console sur la durée (CLAUDE.md section 13) ; le rattrapage d'un court retard est la seule exception ;
+  - `play_game.py` recompile `module.o` et `vu1.o` quand un en-tête de `engine/runtime` ou `engine/graphics` change.
+- **Mesures (fenêtre en direct, 6 000 VBLANK sans START, Vulkan sur RTX 5060) :** 5 trous et 9 resynchronisations au départ ; après DEC-058 et les blocs DMA, 2 à 3 trous et 6 resynchronisations ; avec le crochet `touches`, 0 à 1 trou ; avec 80 ms et 5 trames, 0 trou sur 3 passages, 3 resynchronisations, toutes au démarrage (trames 1, 3, 5). Sommes d'images inchangées.
+- **Limites :** l'avance de 80 ms retarde le son de 80 ms par rapport à l'image (peu perceptible, non mesuré auprès de joueurs ⚠). Les trames les plus lourdes restent au-dessus de 16,7 ms ; une machine plus lente que celle du test peut encore couper le son.

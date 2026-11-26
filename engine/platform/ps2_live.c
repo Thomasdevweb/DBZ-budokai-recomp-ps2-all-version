@@ -74,16 +74,16 @@ static void show(Ps2Live* l) {
     else ps2_window_present(l->win, black, 1, 1);
 }
 
-int ps2_live_capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h) {
+int ps2_live_capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field) {
     uint32_t pw = 0, ph = 0;
     *w = *h = 0;
-    if (!ps2_gs_display(gs, NULL, 0, &pw, &ph) || !pw || !ph) return 0;
+    if (!ps2_gs_display_field(gs, NULL, 0, &pw, &ph, field) || !pw || !ph) return 0;
     size_t px = (size_t)pw * ph;
     if (px > *cap) {
         uint8_t* p = realloc(*rgba, px * 4);
         if (p) { *rgba = p; *cap = px; }
     }
-    if (px <= *cap && ps2_gs_display(gs, *rgba, *cap, &pw, &ph)) { *w = pw; *h = ph; return 1; }
+    if (px <= *cap && ps2_gs_display_field(gs, *rgba, *cap, &pw, &ph, field)) { *w = pw; *h = ph; return 1; }
     return 0;
 }
 
@@ -103,7 +103,7 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
 
 int ps2_live_frame(Ps2Live* l, Ps2Gs* gs, int pal) {
     if (!ps2_window_poll(l->win)) return 0;
-    ps2_live_capture(gs, &l->rgba, &l->cap, &l->w, &l->h);
+    ps2_live_capture(gs, &l->rgba, &l->cap, &l->w, &l->h, gs->csr_field);
     return pace_and_show(l, pal);
 }
 

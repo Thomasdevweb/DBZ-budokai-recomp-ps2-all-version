@@ -6,9 +6,12 @@
  * Pacing: the guest clock is not real time (1 cycle per instruction). With
  * pacing on, frame n is not shown before start + n / rate (59.94 Hz NTSC,
  * 50 Hz PAL): the program never runs faster than the console's display
- * rate. When the host is behind by more than PS2_LIVE_RESYNC frames (slow
- * host, long load), the schedule restarts from now instead of running fast
- * to catch up (CLAUDE.md section 13: the simulation is never sped up).
+ * rate. A frame that comes late is shown at once, and the next ones too
+ * until the schedule is met again: a delay of less than PS2_LIVE_RESYNC
+ * frames is caught up, which keeps the game's average speed (and the sound)
+ * on real time. When the host is behind by more (slow host, long load), the
+ * schedule restarts from now instead of running fast for long (CLAUDE.md
+ * section 13: the simulation is never sped up beyond the console's rate).
  * The window's own VSync is turned off while pacing, so that the two do not
  * add up. */
 #ifndef PS2_LIVE_H
@@ -23,7 +26,12 @@
 extern "C" {
 #endif
 
-#define PS2_LIVE_RESYNC 3 /* frames behind before the schedule restarts */
+/* Frames behind before the schedule restarts: about the sound's lead
+ * (PS2_AUDIO_LEAD_MS), so that a short heavy passage is caught up (the
+ * frames due are shown at once, the game's average speed stays the
+ * console's) and the queued sound keeps its lead; a restart drops that
+ * delay for good, and the sound's lead with it (DEC-059). */
+#define PS2_LIVE_RESYNC 5
 
 typedef struct Ps2Live Ps2Live;
 
@@ -43,8 +51,9 @@ int ps2_live_frame(Ps2Live* l, Ps2Gs* gs, int pal);
 /* The same in two halves, when the GS runs on another thread (ps2_pipe.h):
  * capture reads the picture of gs into *rgba (grown as needed, *cap in
  * pixels; no SDL call, any thread), returns 0 and w = h = 0 if none;
- * present shows a captured picture (NULL: black) with the pacing above. */
-int ps2_live_capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h);
+ * present shows a captured picture (NULL: black) with the pacing above.
+ * field: CSR FIELD of the VBLANK captured (ps2_gs_display_field). */
+int ps2_live_capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field);
 int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, int pal);
 /* Keeps showing the last picture until the window is closed. */
 void ps2_live_hold(Ps2Live* l);

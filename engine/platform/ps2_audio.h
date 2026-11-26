@@ -20,7 +20,10 @@ extern "C" {
 
 #define PS2_AUDIO_RATE 48000
 #define PS2_AUDIO_MAX_QUEUE_MS 200
-#define PS2_AUDIO_LEAD_MS 60 /* queued before playing starts, and again after an underrun */
+/* queued before playing starts, and again after an underrun: the delay the
+ * game may fall behind real time without a gap (DEC-059: 80 ms covers the
+ * heaviest passage of SLPS-25174's introduction on the reference PC) */
+#define PS2_AUDIO_LEAD_MS 80
 
 typedef struct Ps2Audio Ps2Audio;
 

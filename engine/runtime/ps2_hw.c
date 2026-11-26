@@ -39,6 +39,27 @@ static void sink(Ps2Hw* hw, Ps2DmaChan* ch, const uint8_t* q, size_t words) {
 
 /* Sends qwc quadwords from address a; returns 0 if the runaway limit was hit. */
 static int send(Ps2Ctx* c, Ps2Hw* hw, Ps2DmaChan* ch, uint32_t a, uint32_t qwc, uint64_t* budget, uint32_t pc) {
+    if (hw->pipe) { /* worker threads: the same quadwords, handed over by runs */
+        for (uint32_t i = 0; i < qwc;) {
+            if (*budget == 0) { ++hw->unsupported[PS2_HWU_DMA_RUNAWAY]; return 0; }
+            uint32_t at = a + 16u * i;
+            const uint8_t* q = dma_qword(c, at, pc); /* checks the address as one by one */
+            /* quadwords contiguous in host memory up to the end of RAM or of the
+             * scratchpad (where the address wraps), at most 1024 at a time */
+            uint32_t room = (at & 0x80000000u) ? (PS2_SPR_SIZE - (at & (PS2_SPR_SIZE - 16u))) / 16u
+                                               : (PS2_RAM_SIZE - (at & 0x7ffffff0u)) / 16u;
+            uint32_t n = qwc - i;
+            if (n > room) n = room;
+            if (n > 1024u) n = 1024u;
+            if (n > *budget) n = (uint32_t)*budget;
+            if (ch == &hw->d2) ps2_pipe_gif(hw->pipe, q, n);
+            else ps2_pipe_vif_qwords(hw->pipe, q, n);
+            *budget -= n;
+            hw->dma_qwords += n;
+            i += n;
+        }
+        return 1;
+    }
     for (uint32_t i = 0; i < qwc; ++i) {
         if (*budget == 0) { ++hw->unsupported[PS2_HWU_DMA_RUNAWAY]; return 0; }
         --*budget;

@@ -279,6 +279,26 @@ static void trx_host_data(Ps2Gs* gs, const uint8_t* d, size_t n) {
     }
 }
 
+/* Blocks a host -> local transfer may write (DEC-059): whole page rows of
+ * the destination, with the page geometry of locate (PSMT8: 128 x 64,
+ * PSMT4: 128 x 128 and buffer width counted in 128-pixel pages; 16-bit
+ * formats 64 x 64; 32/24-bit formats, Z and the 8H/4HL/4HH formats 64 x 32).
+ * Every block when the rectangle leaves the buffer width or wraps at 2048
+ * (conservative: the caller then flushes). */
+static void trx_dest_blocks(const Ps2Gs* gs, uint32_t* lo, uint32_t* hi) {
+    uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
+    uint32_t psm = bits(b, 56, 6), dbp = bits(b, 32, 14), dbw = bits(b, 48, 6);
+    uint32_t dx = bits(pos, 32, 11), dy = bits(pos, 48, 11), rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
+    int t8 = psm == PS2_PSMT8, t4 = psm == PS2_PSMT4;
+    uint32_t pw = (t8 || t4) ? 128u : 64u, ph = t4 ? 128u : (t8 || ps2_gs_psm_bits(psm) == 16) ? 64u : 32u;
+    uint32_t per_row = (t8 || t4) ? dbw >> 1 : dbw;
+    *lo = 0;
+    *hi = PS2_GS_VRAM_WORDS / 64u;
+    if (per_row == 0 || dx + rrw > per_row * pw || dy + rrh > 2048u) return;
+    *lo = dbp + dy / ph * per_row * 32u;
+    *hi = dbp + ((dy + rrh - 1u) / ph + 1u) * per_row * 32u;
+}
+
 static void trx_start(Ps2Gs* gs, uint32_t xdir) {
     uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
     uint32_t rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
@@ -288,7 +308,11 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
     gs->trx_bits = 0;
     gs->trx_nbits = 0;
     if (xdir == 3) return; /* transmission deactivated */
-    if (gs->flush) gs->flush(gs->user); /* drawn pixels must be in local memory first */
+    if (gs->flush) { /* drawn pixels must be in local memory first */
+        uint32_t lo, hi;
+        if (xdir == 0) trx_dest_blocks(gs, &lo, &hi);
+        if (xdir != 0 || !gs->touches || gs->touches(gs->user, lo, hi)) gs->flush(gs->user);
+    }
     uint32_t dpsm = bits(b, 56, 6), spsm = bits(b, 24, 6);
     if (xdir == 1) { /* local -> host: read by ps2_gs_trx_read (DEC-050) */
         if (!ps2_gs_psm_valid(spsm)) { ++gs->unsupported[PS2_GSU_PSM]; return; }
@@ -760,6 +784,10 @@ uint64_t ps2_gs_priv_read(const Ps2Gs* gs, uint32_t off) {
 
 /* ---- PCRTC read-out -------------------------------------------------------- */
 int ps2_gs_display(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height) {
+    return ps2_gs_display_field(gs, rgba, max_pixels, width, height, gs->csr_field);
+}
+
+int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height, uint32_t field) {
     if (gs->flush) gs->flush(gs->user);
     uint64_t pmode = gs->priv[PS2_GSP_PMODE >> 4];
     int en1 = (int)(pmode & 1), en2 = (int)((pmode >> 1) & 1);
@@ -781,13 +809,19 @@ int ps2_gs_display(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width,
      * fields, but each field reads the same framebuffer lines, so the buffer
      * holds half of them and each line is shown twice (once per field). The
      * game's own setup shows it (SLPS-25174: DH 447, drawing scissor 0-223,
-     * second buffer 0x46 pages = 640 x 224 x 4 bytes further). With FFMD = 0
-     * the fields read alternate lines of a full-height buffer: read as is. */
+     * second buffer 0x46 pages = 640 x 224 x 4 bytes further). The even field
+     * (CSR FIELD = 0) sits one picture line lower on the screen (DEC-057):
+     * picture line y shows field line (y - 1) / 2 there, the top line
+     * repeating field line 0; the odd field shows line y / 2.
+     * With FFMD = 0 the fields read alternate lines of a full-height buffer:
+     * read as is. */
     uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
     int halve = (smode2 & 3u) == 3u;
-    for (uint32_t y = 0; y < h; ++y)
+    uint32_t low = halve ? (~field & 1u) : 0; /* even field: one line lower */
+    for (uint32_t y = 0; y < h; ++y) {
+        uint32_t row = halve ? (y < low ? 0 : (y - low) / 2) : y;
         for (uint32_t x = 0; x < w; ++x) {
-            uint32_t p = ps2_gs_read_pixel(gs->vram, psm, bp, bw, dbx + x, dby + (halve ? y / 2 : y));
+            uint32_t p = ps2_gs_read_pixel(gs->vram, psm, bp, bw, dbx + x, dby + row);
             /* 16-bit: 5 bits per channel shifted left by 3 (low bits zero, to confirm) */
             if (is16) p = (p & 0x1fu) << 3 | (p >> 5 & 0x1fu) << 11 | (p >> 10 & 0x1fu) << 19;
             uint8_t* o = rgba + 4 * ((size_t)y * w + x);
@@ -796,5 +830,6 @@ int ps2_gs_display(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width,
             o[2] = (uint8_t)(p >> 16);
             o[3] = 255;
         }
+    }
     return 1;
 }
