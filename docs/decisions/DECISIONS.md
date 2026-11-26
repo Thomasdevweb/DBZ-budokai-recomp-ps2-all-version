@@ -714,18 +714,67 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Pourquoi ce n'est pas de l'émulation :** AMSOUND n'est pas exécuté ; l'allocation passe par le tas IOP natif.
 - **Limites :** la fonction 0x12 (`amMidiSetSq`), qui donne ces données à MODMIDI, n'est pas écrite (ISSUE-084). Aucun son.
 
-## DEC-055 — Intégration continue GitHub : Linux et Windows, x86-64 et ARM64
-- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : build CMake sur GitHub pour Windows et Linux, Arch Linux et Debian, ARM et x86-64).
-- **Décision :** le workflow `.github/workflows/build.yml` configure, compile (Release, Ninja) et lance `ctest` à chaque push. Il couvre cinq cibles :
-  - Debian trixie x86-64 et Arch Linux x86-64, chacune dans un conteneur officiel ;
-  - Debian trixie ARM64, sur un runner ARM64 de GitHub ;
-  - Windows x86-64 avec MinGW-w64 GCC (MSYS2 UCRT64) ;
-  - Windows ARM64 avec Clang (MSYS2 CLANGARM64).
+## DEC-054 — Chemin MIDI de MODMIDI réécrit en C, fonctions 0x12, 0x13, 0x15 et 0x16 d'AMSOUND (jalon 5.39)
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « Tout le chemin MIDI »).
+- **Décision :** `engine/runtime/ps2_iop_midi.c` réécrit en C tout le chemin MIDI de MODMIDI, d'après l'analyse statique (`MODMIDI_ANALYSIS.md`) :
+  - les exports 4, 5, 6 et 14 à 24 : Init, ATick, Load, SelectMidi, PlaySwitch, SetLocation, les volumes et les cinq fonctions de tempo ;
+  - l'interpréteur 0xf88, c'est-à-dire :
+    - les statuts 8x à Ex, avec la table Ax du bloc et les contrôleurs mémorisés ;
+    - les boucles NRPN (0x63/0x06/0x26, 8 entrées) ;
+    - les métas 2f et 51, le SysEx F0 et F7 ;
+  - `sendChMsg`, avec le débordement du flux de 0x408 octets ;
+  - les « notes off » de fin ;
+  - le renvoi de l'état des canaux au lancement.
 
-  Les outils et bibliothèques compilés sont publiés comme artefacts.
-- **Pourquoi MinGW et non MSVC :** le code utilise des extensions GCC/Clang (`__builtin_*`, `__attribute__`). MSVC demanderait un portage séparé, qui reste ouvert (ISSUE-010).
-- **Fibres Windows :** `ps2_fiber.c` a maintenant une branche Windows écrite avec l'API Fibers (`CreateFiberEx`, `SwitchToFiber`). Comme une fibre ne peut pas être réarmée sur place, `reset` la détruit puis la recrée. Cette branche n'est compilée et testée que par la CI Windows ⚠.
+  AMSOUND reprend ses fonctions :
+  - 0x12 `amMidiSetSq` : libération du bloc précédent, chargement, masques vers le flux de la séquence, bloc 0 à l'instant 0 ;
+  - 0x13 `amMidiPlaySq` : refus pendant un transfert BD sur un port de la séquence ;
+  - 0x15 `amMidiSetVolume` et 0x16 `amMidiSetTempo` ;
+  - `amMidiCheckSqEnd` et le tic MIDI, à leur place dans l'ordre du tic de 240 Hz.
+
+  `amMidiStopAll` (fonctions 0x11 et 0x14) appelle maintenant le vrai `PlaySwitch(0)`.
+- **Hors périmètre :** la partie « Song » de MODMIDI (exports 7 à 13), qu'AMSOUND n'importe pas, et les quatre rappels d'environnement, toujours à 0 dans AMSOUND.
+- **Fautes visibles** à la place des comportements indéfinis du module :
+  - une neuvième entrée de boucle (écrite hors de la table) ;
+  - une division par zéro : division du bloc, tempo relatif ou BPM nul ;
+  - un pas MIDI nul au tic (boucle sans fin) ;
+  - plus de 2^24 événements dans un pas ;
+  - un identifiant de séquence autre que 0 pour les fonctions 0x12, 0x13 et 0x16 d'AMSOUND (hors des tables d'un octet).
+- **Comportements du module conservés,** même s'ils surprennent :
+  - un octet de statut consomme aussi l'octet suivant. Pour F0, la longueur est donc lue après cet octet ;
+  - 8x n'a qu'un octet de donnée ;
+  - les canaux « utilisés » ne sont pas remis à zéro par SelectMidi ;
+  - la fonction 0x12 libère le bloc précédent même si c'est le même, puis l'utilise ;
+  - l'octet « en lecture » n'est pas remis à zéro par 0x12.
+- **Pourquoi ce n'est pas de l'émulation :** MODMIDI n'est ni chargé ni exécuté. Ses règles sont du C natif qui lit les données MIDI du jeu dans la mémoire IOP native.
+- **Validation :**
+  - scénario J5 de `iop` (données synthétiques couvrant chaque règle, 8 cas de faute) ;
+  - mutations 92/96, les 4 restantes équivalentes ;
+  - les 119 séquences du disque jouées jusqu'à `ff 2f`, sans faute ni débordement : 5 956 messages de canal, exactement le nombre de statuts du décodage statique.
 - **Limites :**
-  - Arch Linux ARM64 n'est pas couvert : il n'existe pas d'image Docker officielle d'Arch pour ARM64.
-  - Aucune ISO n'est disponible dans la CI. Les tests sur le jeu y sont donc « ignorés », et la CI ne prouve pas que le jeu tourne sur ces plateformes.
-  - Les tests Vulkan et SDL dépendent des pilotes logiciels des runners : ils peuvent y être ignorés.
+  - aucun son : les messages MIDI vont dans un flux enregistré ; le synthétiseur MODHSYN n'est pas écrit ;
+  - le flux est vidé à chaque tic ⚠ ;
+  - aucune comparaison avec la console réelle.
+
+## DEC-055 — Build GitHub à chaque push : Linux et Windows, x86-64, x86 et ARM64
+- **Date :** 2026-11-26. **Statut :** acceptée (demandes de l'utilisateur : compilation CMake sur GitHub à chaque push, avec Arch Linux, Debian, ARM64, x64 et x86).
+- **Décision :** le workflow `.github/workflows/build.yml` compile le moteur (Release, Ninja) à chaque push, sur sept cibles :
+
+  | Cible | Environnement | Compilateur |
+  |---|---|---|
+  | Arch Linux x86-64 | conteneur `archlinux:latest` | GCC |
+  | Debian x86-64 | conteneur `debian:trixie` | GCC |
+  | Debian x86 (32 bits) | conteneur `debian:trixie`, multilib `-m32` | GCC |
+  | Debian ARM64 | runner ARM64, conteneur `debian:trixie` | GCC |
+  | Windows x86-64 | MSYS2 UCRT64 | MinGW-w64 GCC |
+  | Windows x86 (32 bits) | MSYS2 MINGW32 | MinGW-w64 GCC |
+  | Windows ARM64 | runner `windows-11-arm`, MSYS2 CLANGARM64 | Clang |
+
+  Un job échoue si la compilation échoue. Les tests (`ctest`) sont lancés ensuite **à titre d'information** : leur échec est visible sur l'étape mais ne fait pas échouer le job, comme demandé (« juste la compilation »). Les programmes et bibliothèques compilés sont publiés comme artefacts.
+- **Pourquoi MinGW et non MSVC :** le code utilise des extensions GCC/Clang (`__builtin_*`, `__attribute__`). Un portage MSVC reste ouvert (ISSUE-010).
+- **Pourquoi `-m32` et non un conteneur i386 :** les actions GitHub (Node.js 64 bits) ne tournent pas dans un conteneur 32 bits. Le x86 Linux est donc compilé en multilib, sans SDL3 ni Vulkan (bibliothèques i386 non installées) : fenêtre, audio et rendu Vulkan n'y sont pas compilés. C'est aussi le cas de Windows x86 (paquets SDL3/Vulkan MINGW32 non garantis par MSYS2).
+- **Fibres Windows :** `ps2_fiber.c` a une branche Windows avec l'API Fibers (`CreateFiberEx`, `SwitchToFiber`). Une fibre ne pouvant pas être réarmée sur place, `reset` la détruit puis la recrée. Cette branche n'est compilée et testée que par la CI ⚠.
+- **Limites :**
+  - pas d'Arch Linux ARM64 ni 32 bits : il n'existe pas d'image Docker officielle ;
+  - aucune ISO dans la CI : les tests du jeu y sont « ignorés », et la CI ne prouve pas que le jeu tourne sur ces plateformes ;
+  - sur les runners, `gs-vulkan` plante (lavapipe en conteneur, non reproduit en local ⚠) et `homebrew-selftest` voit une image `gs2d_tex` différente sous Debian (Mesa 25.0, LLVM 19) : à étudier (ISSUE-085).

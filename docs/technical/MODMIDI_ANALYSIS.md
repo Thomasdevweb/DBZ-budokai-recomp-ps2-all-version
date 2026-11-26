@@ -1,6 +1,6 @@
 # MODMIDI — analyse statique (préparation du jalon 5.39)
 
-Date : 2026-11-26. Statut : **analyse seulement**, aucun code écrit. Demande de l'utilisateur : « Analyse d'abord » (avant de décider de réécrire MODMIDI en C pour la fonction 0x12 d'AMSOUND, ISSUE-084).
+Date : 2026-11-26. Statut : **Testé** — le chemin MIDI est réécrit en C dans `engine/runtime/ps2_iop_midi.c` (jalon 5.39, DEC-054, demande « Tout le chemin MIDI »). Analyse faite d'abord à la demande de l'utilisateur (« Analyse d'abord »). La partie « Song » (exports 7 à 13) reste non commencée : AMSOUND ne l'utilise pas.
 
 Rien n'est vérifié sur console. Les points marqués ⚠ ne sont pas établis.
 
@@ -117,3 +117,12 @@ Un script de contrôle hors dépôt (`midiscan.py`, dans le répertoire temporai
 4. Tests : données synthétiques (comme J4) qui couvrent chaque règle, et un test sur les 119 séquences du disque. Ce dernier vérifierait que chacune se joue jusqu'à `ff 2f` avec l'interpréteur natif (test ISO, comme `game-boot`).
 
 Aucun son ne sortira encore : les messages iront dans les flux, comme pour MODSESQ, jusqu'à ce que MODHSYN (synthé) soit écrit (ISSUE-061).
+
+## Ce qui a été écrit (jalon 5.39, DEC-054)
+L'utilisateur a choisi « Tout le chemin MIDI ». Les points 1 et 2 ci-dessus sont écrits, ainsi que les boucles NRPN et la table Ax du point 3 (la partie **Song** reste non commencée).
+- **Boucles NRPN :** la fin de 0x8fc–0x958 a été lue. La fin d'une boucle saute au début enregistré, autant de fois que le compteur fixé au premier passage (0 = sans fin). Il n'y a pas de saut pendant `SetLocation`. Le rappel env +0x4c n'est jamais posé par AMSOUND.
+- **Tests :**
+  - données synthétiques pour chaque règle (scénario J5 de `iop`) ;
+  - les 119 séquences du disque jouées jusqu'à `ff 2f` par un programme ponctuel hors du dépôt. Les 5 956 messages de canal envoyés égalent les statuts du décodage statique.
+
+  Le test ISO permanent proposé au point 4 n'est pas écrit ⚠.
