@@ -310,10 +310,14 @@ void update_descriptors(Ps2Vk* vk) {
     vkUpdateDescriptorSets(vk->dev, 5, w, 0, nullptr);
 }
 
-bool ensure_buffer(Ps2Vk* vk, Buffer& b, VkDeviceSize need, VkBufferUsageFlags usage) {
+// grown: set when the buffer was replaced. A new VkBuffer may get the same handle
+// value as the destroyed one (lavapipe reuses the freed memory), so callers must
+// not compare handles to decide whether descriptors need rewriting (ISSUE-085).
+bool ensure_buffer(Ps2Vk* vk, Buffer& b, VkDeviceSize need, VkBufferUsageFlags usage, bool* grown = nullptr) {
     if (b.size >= need) return true;
     VkDeviceSize size = std::max<VkDeviceSize>(need, b.size * 2);
     free_buffer(vk, b);
+    if (grown) *grown = true;
     return make_buffer(vk, b, size, usage);
 }
 
@@ -804,13 +808,12 @@ void ps2_vk_flush(Ps2Vk* vk) {
     if (vk->uses_z) gather(vk->gs, PS2_PSMZ32, zbp, vk->fbw, r, static_cast<uint32_t*>(vk->zb_stage.map)); // Z width = FBW (to confirm)
 
     bool ok = ensure_buffer(vk, vk->vbuf, vk->verts.size() * sizeof(Vertex), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
-    VkBuffer old_p = vk->pbuf.buf;
-    ok = ok && ensure_buffer(vk, vk->pbuf, vk->prims.size() * sizeof(PrimRec), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    bool grown = false;
+    ok = ok && ensure_buffer(vk, vk->pbuf, vk->prims.size() * sizeof(PrimRec), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &grown);
     if (!ok) { reset_pending(vk); return; }
-    VkBuffer old_c = vk->clut_buf.buf;
-    ok = ok && ensure_buffer(vk, vk->clut_buf, std::max<size_t>(vk->cluts.size(), 512) * sizeof(uint16_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    ok = ok && ensure_buffer(vk, vk->clut_buf, std::max<size_t>(vk->cluts.size(), 512) * sizeof(uint16_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &grown);
     if (!ok) { reset_pending(vk); return; }
-    if (vk->pbuf.buf != old_p || vk->clut_buf.buf != old_c) update_descriptors(vk);
+    if (grown) update_descriptors(vk);
     std::memcpy(vk->vbuf.map, vk->verts.data(), vk->verts.size() * sizeof(Vertex));
     std::memcpy(vk->pbuf.map, vk->prims.data(), vk->prims.size() * sizeof(PrimRec));
     if (vk->uses_tex) { // textures read local memory as it is before this flush's primitives

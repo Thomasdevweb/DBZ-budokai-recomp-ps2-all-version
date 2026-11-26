@@ -30,7 +30,7 @@ built with -DPS2_RUNNER_WINDOW shows the picture live (SDL offscreen video
 driver): one frame per guest VBLANK, same picture, and pacing at the NTSC
 rate (34 frames take at least 33 frame times of wall-clock time).
 
-Usage: run_homebrew.py <ps2-recomp> <ps2-disasm> <ps2-vurecomp> <c-compiler> <source-dir> [<c++-compiler> <shader-dir>]
+Usage: run_homebrew.py <ps2-recomp> <ps2-disasm> <ps2-vurecomp> <c-compiler> <source-dir> [<c++-compiler> <shader-dir> <vulkan-library>]
 
 For each optimisation level, tests/homebrew/selftest.c is compiled for the
 EE with clang (mipsel, MIPS II subset shared with the R5900), linked with
@@ -61,12 +61,30 @@ def run(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
+def print_pixel_diff(got, expected):
+    """First differing pixels and their bounding box (diagnostic for the CI logs)."""
+    parts = expected.split(maxsplit=4)  # P6, width, height, maxval, pixels
+    if len(parts) < 5 or parts[0] != b"P6":
+        return
+    w = int(parts[1])
+    head = len(expected) - w * int(parts[2]) * 3
+    bad = [i for i in range(0, len(expected) - head, 3) if got[head + i:head + i + 3] != expected[head + i:head + i + 3]]
+    if not bad:
+        return
+    xs, ys = [i // 3 % w for i in bad], [i // 3 // w for i in bad]
+    print(f"  {len(bad)} pixels differ, box x {min(xs)}..{max(xs)} y {min(ys)}..{max(ys)}")
+    for i in bad[:6]:
+        print(f"    ({i // 3 % w},{i // 3 // w}) got {got[head + i:head + i + 3].hex()} expected {expected[head + i:head + i + 3].hex()}")
+
+
 def main():
-    if len(sys.argv) not in (6, 8):
+    if len(sys.argv) not in (6, 9):
         print(__doc__)
         return 2
     recomp, disasm, vurecomp, cc, src = sys.argv[1:6]
-    cxx, shader_dir = (sys.argv[6], sys.argv[7]) if len(sys.argv) == 8 else (None, None)
+    # the Vulkan import library as CMake found it: its name differs by platform
+    # (libvulkan.so on Linux, libvulkan-1.dll.a with MinGW), so no "-lvulkan"
+    cxx, shader_dir, vk_lib = sys.argv[6:9] if len(sys.argv) == 9 else (None, None, None)
     clang, lld = shutil.which("clang"), shutil.which("ld.lld")
     if not clang or not lld:
         print("SKIP: clang and ld.lld are required to build the homebrew")
@@ -162,7 +180,7 @@ def main():
                     for i, c_src in enumerate(sources):
                         objs.append(p(f"o{i}.o"))
                         run([cc, *cflags, "-DPS2_RUNNER_VK", "-c", c_src, "-o", objs[-1]])
-                    run([cxx, *objs, vk_obj, "-lvulkan", "-o", p("runner")])
+                    run([cxx, *objs, vk_obj, vk_lib, "-o", p("runner")])
                 else:
                     run([cc, *cflags, *sources, "-o", p("runner")])
                 try:  # a lost FINISH or DMA completion would make the program wait forever
@@ -203,6 +221,7 @@ def main():
                     if got and len(got) == len(expected_ppm):
                         diff = sum(1 for a, b in zip(got, expected_ppm) if a != b)
                         print(f"  {diff} bytes differ")
+                        print_pixel_diff(got, expected_ppm)
                 if prog == "vsync" and lvl == "-O1":
                     failures += live_window(cc, cflags, sources, src, p, rep, expected_ppm)
     if tables == 0:

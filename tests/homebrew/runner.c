@@ -423,7 +423,8 @@ int main(int argc, char** argv) {
 #ifdef PS2_RUNNER_WINDOW
     {
         char werr[256];
-        frames.live = ps2_live_create("PS2 native", !env_off("PS2_RUNNER_PACE"), werr, sizeof werr);
+        const char* title = getenv("PS2_RUNNER_TITLE");  // window title, e.g. the game's name
+        frames.live = ps2_live_create(title && *title ? title : "PS2 native", !env_off("PS2_RUNNER_PACE"), werr, sizeof werr);
         if (!frames.live) fprintf(stderr, "runner: window: %s\n", werr);
         else frames.want = 1;
     }

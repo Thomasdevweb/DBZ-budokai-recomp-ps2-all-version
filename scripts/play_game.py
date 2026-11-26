@@ -10,8 +10,9 @@ user's disc):
   2. C compilation at -O2 (the game module takes about 3 minutes, once);
   3. link of the runner with the live window, the keyboard / gamepad input
      (SDL3, DEC-027/028) and the memory card (DEC-035);
-  4. run. The window shows the PCRTC picture at every VBLANK, paced to real
-     time at most (never faster).
+  4. run. The window ("Dragon Ball Z Budokai"; PS2_RUNNER_TITLE overrides it)
+     shows the PCRTC picture at every VBLANK, paced to real time at most
+     (never faster).
 
 Nothing is emulated: the game's code is translated to C ahead of time and the
 console services are native (DEC-001). The ADX sound of the game (CRI PSM
@@ -125,6 +126,7 @@ def main():
     # 4. run
     print(KEYS, flush=True)
     env = dict(os.environ, PS2_RUNNER_ISO=a.iso)
+    env.setdefault("PS2_RUNNER_TITLE", "Dragon Ball Z Budokai")
     env.setdefault("PS2_RUNNER_THREADS", "1")  # VIF1/VU1 and GS on worker threads (DEC-046; 0: synchronous)
     if not a.no_render:
         env.setdefault("PS2_VK_HARDWARE", "1")  # the host GPU (PS2_VK_HARDWARE=0: llvmpipe, software)

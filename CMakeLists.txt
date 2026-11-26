@@ -225,7 +225,7 @@ if(Vulkan_FOUND AND PS2_GLSLANG)
   set_target_properties(ps2-vk-tests PROPERTIES LINKER_LANGUAGE CXX)
   add_test(NAME gs-vulkan COMMAND ps2-vk-tests)
   # the homebrew test builds its own runner with the renderer (gs2d_draw)
-  set(PS2_HOMEBREW_VK_ARGS ${CMAKE_CXX_COMPILER} ${PS2_SHADER_DIR})
+  set(PS2_HOMEBREW_VK_ARGS ${CMAKE_CXX_COMPILER} ${PS2_SHADER_DIR} ${Vulkan_LIBRARY})
   # LeakSanitizer reports allocations made by the Vulkan driver's own threads
   # (lavapipe, unknown module at exit): leak detection is off for this test only.
   set_tests_properties(gs-vulkan PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
