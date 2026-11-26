@@ -1868,8 +1868,8 @@ static void f_main_k(Ps2Ctx* cc) {
 }
 
 /* L: memory card server (DEC-023). mc_case 0: init, port checks, unknown
- * function, sceMcGetInfo on the card images (DEC-035), reset; 1: a function
- * not implemented faults; 2: no server without the module */
+ * function, sceMcGetInfo on the card images (DEC-035), file functions, reset;
+ * 1: a function not implemented (format) faults; 2: no server without the module */
 static int mc_case;
 #define MC_INFO 0x00219000u
 /* sceMcGetInfo(port, slot, &type, &free, &format): result, then the 0xc0-byte
@@ -1954,6 +1954,102 @@ static void mc_getdir(uint32_t sd, uint32_t buf) {
     }
     iop.mcard[0] = iop.mcard[1] = NULL;
 }
+/* file functions over RPC on a formatted card (port 0) */
+#define MC_DATA 0x0021a000u
+#define MC_RDATA 0x00219800u
+static int32_t mc_rpc(uint32_t sd, uint32_t buf, uint32_t fno, const uint32_t w[6], const char* name) {
+    for (int i = 0; i < 6; ++i) st(XDATA + 4u * (uint32_t)i, w[i]);
+    if (name) put_str(XDATA + 0x14, name);
+    st(RECV, 0x12345678u);
+    call(sd, buf, fno, name ? 0x14 + (uint32_t)strlen(name) + 1 : 0x60, 4);
+    return (int32_t)ld(RECV);
+}
+static uint8_t mc_pat(uint32_t i) { return (uint8_t)(i * 13u + 5u); }
+static void mc_files(uint32_t sd, uint32_t buf) {
+    static const Ps2McTime t = {0, 0, 12, 1, 1, 2026};
+    Ps2McCard card;
+    CHECK(ps2_mcard_init_blank(&card));
+    ps2_mcard_format(&card, &t);
+    iop.mcard[0] = &card;
+    CHECK_EQ(mc_info(sd, buf, 0, 0, 7), -1);
+    const uint32_t mk[6] = {0, 0, 0x40, 0, 0, 0}, cr[6] = {0, 0, 0x203, 0, 0, 0}, rd[6] = {0, 0, 1, 0, 0, 0};
+    CHECK_EQ(mc_rpc(sd, buf, 2, mk, "/BISLPS-25174DBZ"), 0);                 /* mkdir */
+    int32_t fd = mc_rpc(sd, buf, 2, cr, "/BISLPS-25174DBZ/save");
+    CHECK_EQ(fd, 0);
+    /* write 300 bytes: 16 in the packet (head), the rest from EE memory */
+    for (uint32_t i = 0; i < 16; ++i) ps2_st(&c, XDATA + 0x20 + i, 1, mc_pat(i), 0);
+    for (uint32_t i = 16; i < 300; ++i) ps2_st(&c, MC_DATA + 0x100 + i - 16, 1, mc_pat(i), 0);
+    const uint32_t wr[6] = {(uint32_t)fd, 0, 0, 284, 0, 16};
+    for (int i = 0; i < 6; ++i) st(XDATA + 4u * (uint32_t)i, wr[i]);
+    st(XDATA + 0x18, MC_DATA + 0x100);
+    st(RECV, 0);
+    call(sd, buf, 6, 0x60, 4);
+    CHECK_EQ((int32_t)ld(RECV), 300);
+    const uint32_t cl[6] = {(uint32_t)fd, 0, 0, 0, 0, 0};
+    CHECK_EQ(mc_rpc(sd, buf, 3, cl, NULL), 0);                               /* close */
+    CHECK_EQ(mc_rpc(sd, buf, 3, cl, NULL), -5);                              /* closed already */
+    /* read back to an EE buffer 0x30 into a line: head 16, lines 256, tail 28 */
+    fd = mc_rpc(sd, buf, 2, rd, "/BISLPS-25174DBZ/save");
+    CHECK_EQ(fd, 0);
+    for (uint32_t i = 0; i < 0x200; i += 4) st(MC_DATA + 0x400 + i, 0xeeeeeeeeu);
+    for (uint32_t i = 0; i < 0xc0; i += 4) st(MC_RDATA + i, 0x5a5a5a5au);
+    uint32_t ea = MC_DATA + 0x430;
+    st(XDATA, (uint32_t)fd); st(XDATA + 0xc, 300); st(XDATA + 0x18, ea); st(XDATA + 0x1c, MC_RDATA);
+    call(sd, buf, 5, 0x60, 4);
+    CHECK_EQ((int32_t)ld(RECV), 300);
+    CHECK_EQ(ld(MC_RDATA), 16); CHECK_EQ(ld(MC_RDATA + 4), 28);
+    CHECK_EQ(ld(MC_RDATA + 8), ea); CHECK_EQ(ld(MC_RDATA + 0xc), ea + 272);
+    int ok = 1;
+    for (uint32_t i = 0; i < 16; ++i) ok &= ps2_ld(&c, MC_RDATA + 0x10 + i, 1, 0, 0) == mc_pat(i);
+    for (uint32_t i = 0; i < 256; ++i) ok &= ps2_ld(&c, ea + 16 + i, 1, 0, 0) == mc_pat(16 + i);
+    for (uint32_t i = 0; i < 28; ++i) ok &= ps2_ld(&c, MC_RDATA + 0x50 + i, 1, 0, 0) == mc_pat(272 + i);
+    CHECK(ok);
+    CHECK_EQ(ld(ea), 0xeeeeeeeeu);                                           /* the head is libmc's to copy */
+    CHECK_EQ(ld(ea + 272), 0xeeeeeeeeu);
+    CHECK_EQ(ld(MC_RDATA + 0x90), 0);                                        /* the rest of the block (stack) */
+    /* seek back, a read past the end: the short chunk's partial line goes to the tail */
+    const uint32_t sk[6] = {(uint32_t)fd, 0, 0, 0, 0, 0};
+    CHECK_EQ(mc_rpc(sd, buf, 4, sk, NULL), 0);
+    ea = MC_DATA + 0x400;
+    st(XDATA, (uint32_t)fd); st(XDATA + 0xc, 400); st(XDATA + 0x18, ea); st(XDATA + 0x1c, MC_RDATA);
+    call(sd, buf, 5, 0x60, 4);
+    CHECK_EQ((int32_t)ld(RECV), 300);
+    CHECK_EQ(ld(MC_RDATA), 0); CHECK_EQ(ld(MC_RDATA + 4), 44); CHECK_EQ(ld(MC_RDATA + 0xc), ea + 256);
+    CHECK_EQ(ps2_ld(&c, ea + 255, 1, 0, 0), mc_pat(255));
+    CHECK_EQ(ps2_ld(&c, MC_RDATA + 0x50 + 43, 1, 0, 0), mc_pat(299));
+    const uint32_t sk2[6] = {(uint32_t)fd, 0, 0, 0, 0xfffffff6u, 2};       /* SEEK_END - 10 */
+    CHECK_EQ(mc_rpc(sd, buf, 4, sk2, NULL), 290);
+    st(XDATA, (uint32_t)fd); st(XDATA + 4, 0); st(XDATA + 8, 0);
+    call(sd, buf, 0xa, 0x60, 4);                                             /* flush */
+    CHECK_EQ((int32_t)ld(RECV), 0);
+    /* a write on a read-only handle; delete while open */
+    st(XDATA, (uint32_t)fd); st(XDATA + 0xc, 4); st(XDATA + 0x14, 0); st(XDATA + 0x18, MC_DATA);
+    call(sd, buf, 6, 0x60, 4);
+    CHECK_EQ((int32_t)ld(RECV), -5);
+    const uint32_t dl[6] = {0, 0, 0, 0, 0, 0};
+    CHECK_EQ(mc_rpc(sd, buf, 0xf, dl, "/BISLPS-25174DBZ/save"), -5);
+    CHECK_EQ(mc_rpc(sd, buf, 3, cl, NULL), 0);
+    /* entry space, chdir (the path goes to the EE), file info, delete */
+    CHECK_EQ(mc_rpc(sd, buf, 0x12, dl, "/BISLPS-25174DBZ"), 1);
+    const uint32_t cd[6] = {0, 0, 0, 0, MC_DATA + 0x800, 0};
+    CHECK_EQ(mc_rpc(sd, buf, 0xc, cd, "/BISLPS-25174DBZ"), 0);
+    CHECK_EQ(ld(MC_DATA + 0x800), 0x5349422fu);              /* "/BIS" */
+    CHECK_EQ(mc_rpc(sd, buf, 0xc, cd, "/"), 0);
+    for (uint32_t i = 0; i < 0x40; i += 4) st(MC_DATA + 0xc00 + i, 0);
+    put_str(MC_DATA + 0xc20, "other");
+    const uint32_t si[6] = {0, 0, 0x10, 0, MC_DATA + 0xc00, 0};
+    CHECK_EQ(mc_rpc(sd, buf, 0xe, si, "/BISLPS-25174DBZ/save"), 0);
+    CHECK_EQ(mc_dir(sd, buf, 0, "/BISLPS-25174DBZ/o*", 0, 4), 1);
+    CHECK_EQ(ld(MC_TABLE + 0x10), 300);
+    CHECK_EQ(mc_rpc(sd, buf, 0xf, dl, "/BISLPS-25174DBZ/other"), 0);
+    CHECK_EQ(mc_dir(sd, buf, 0, "/BISLPS-25174DBZ/o*", 0, 4), 0);
+    CHECK_EQ(mc_rpc(sd, buf, 0xf, dl, "/BISLPS-25174DBZ"), 0);
+    CHECK(card.dirty);
+    CHECK_EQ(iop.mc->opens, 3);
+    CHECK_EQ(iop.mc->written_bytes, 300);
+    iop.mcard[0] = NULL;
+    ps2_mcard_free(&card);
+}
 static void mc_getinfo(uint32_t sd, uint32_t buf) {
     static const Ps2McTime t = {0, 0, 12, 1, 1, 2026};
     Ps2McCard fmt, blank, broken;
@@ -2031,7 +2127,7 @@ static void f_main_l(Ps2Ctx* cc) {
     CHECK_EQ(iop.unsupported[PS2_IOPU_MODULE_NO_NATIVE], 0);
     uint32_t mbuf, msd = bind(PS2_MC_SID, &mbuf);
     CHECK(msd != 0 && mbuf != 0);
-    if (mc_case == 1) call(msd, mbuf, 2, 0x30, 4);
+    if (mc_case == 1) call(msd, mbuf, 0x10, 0x30, 4);
     for (int i = 0; i < 12; i += 4) st(XDATA + (uint32_t)i, 0x5a5a5a5au);
     call(msd, mbuf, 0xfe, 0x30, 0xc);           /* sceMcInit: result, MCSERV and MCMAN versions */
     CHECK_EQ(ld(RECV), 0);
@@ -2056,6 +2152,7 @@ static void f_main_l(Ps2Ctx* cc) {
     CHECK_EQ(iop.mc->per_fno[1], 17);
     mc_getdir(msd, mbuf);
     CHECK_EQ(iop.mc->per_fno[0xd], 16);
+    mc_files(msd, mbuf);
     iop_reset();
     CHECK(iop.mc == NULL);
     sys(4, 0, 0, 0, 0);
@@ -2648,7 +2745,7 @@ int main(void) {
     for (mc_case = 0; mc_case <= 3; ++mc_case) {
         CHECK_EQ(run(F_MAIN_L), mc_case ? PS2_FAULT_IOP : PS2_FAULT_EXIT);
         if (mc_case) CHECK_EQ(fault_addr, PS2_MC_SID);
-        if (mc_case == 1) CHECK_EQ(iop.fault_fno, 2);
+        if (mc_case == 1) CHECK_EQ(iop.fault_fno, 0x10);
         if (mc_case == 3) CHECK_EQ(iop.fault_fno, 0xd);
         if (mc_case == 3) CHECK(strstr(iop.fault_what, "unreadable") != NULL);
         ps2_mcard_free(&mc_fx);

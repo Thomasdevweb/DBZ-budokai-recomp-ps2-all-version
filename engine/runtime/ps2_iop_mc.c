@@ -75,7 +75,6 @@ static int32_t mcman_getdir(Ps2Iop* p, uint32_t port, uint32_t slot, const char*
     struct Ps2McPort* s = slot_state(p, port, slot);
     r = ps2_mcard_getdir(p->mcard[port], &s->info, &p->mc->dir, name, flags & 0xffffu, maxent, out);
     if (r == PS2_MC_RES_BROKEN) fault(p, 0xd, "MCSERV: memory card image unreadable (directory chain outside the card)");
-    if (r == PS2_MC_RES_UNSUPPORTED) fault(p, 0xd, "MCSERV: path with \"..\" not implemented yet");
     return r; /* below -9 MCMAN also drops its handles and cache: none is kept here */
 }
 
@@ -85,6 +84,75 @@ static int32_t free_clusters(Ps2Iop* p, uint32_t port, uint32_t slot) {
     Ps2McCard* card = s ? p->mcard[port] : NULL;
     if (!s || s->form <= 0 || s->type != 2 || !card || !card->raw) return 0;
     return ps2_mcard_free_clusters(card, &s->info);
+}
+
+static void now(Ps2Iop* p, Ps2McTime* t) { /* 0x20b0: the CDVD clock, BCD converted */
+    unsigned f[6];
+    ps2_iop_clock_now(p, f);
+    t->sec = (uint8_t)f[0]; t->min = (uint8_t)f[1]; t->hour = (uint8_t)f[2];
+    t->day = (uint8_t)f[3]; t->month = (uint8_t)f[4]; t->year = (uint16_t)f[5];
+}
+
+/* results the image cannot give on a console: a card whose FAT leaves the
+ * card, a case of MCMAN not reproduced */
+static int32_t checked(Ps2Iop* p, uint32_t fno, int32_t r) {
+    if (r == PS2_MC_RES_BROKEN) fault(p, fno, "MCSERV: memory card image unreadable (chain outside the card)");
+    if (r == PS2_MC_RES_UNSUPPORTED) fault(p, fno, "MCSERV: case of MCMAN not implemented yet");
+    return r;
+}
+
+/* a handle given by the EE (exports 7-10, 14): -5 unless open */
+static Ps2McFile* handle(Ps2Iop* p, uint32_t fd) {
+    return (fd < PS2_MC_FILES && p->mc->fh[fd].status) ? &p->mc->fh[fd] : NULL;
+}
+
+/* MCMAN exports 7 (McClose) and 14 (McFlush): the entry is marked closed */
+static int32_t close_or_flush(Ps2Iop* p, uint32_t fno, uint32_t fd, int closing) {
+    Ps2McFile* f = handle(p, fd);
+    if (!f) return PS2_MC_RES_DENIED;
+    if (closing) f->status = 0;
+    int32_t r = check_card(p, f->port, 0);
+    if (r != PS2_MC_RES_SUCCEED) return r;
+    if (f->unknown2) {
+        Ps2McTime t;
+        now(p, &t);
+        f->unknown2 = 0;
+        r = checked(p, fno, ps2_mcard_update_entry(p->mcard[f->port], &slot_state(p, f->port, 0)->info, f, &t));
+        if (r != PS2_MC_RES_SUCCEED) f->status = 0;
+    }
+    return r;
+}
+
+/* MCMAN export 8 (McRead) */
+static int32_t mc_read(Ps2Iop* p, uint32_t fd, uint8_t* out, int32_t n) {
+    Ps2McFile* f = handle(p, fd);
+    if (!f || !f->rd) return PS2_MC_RES_DENIED;
+    int32_t r = check_card(p, f->port, 0);
+    if (r != PS2_MC_RES_SUCCEED) return r;
+    r = checked(p, 5, ps2_mcard_read(p->mcard[f->port], &slot_state(p, f->port, 0)->info, f, out, n));
+    if (r < 0) f->status = 0;
+    else { ++p->mc->reads; p->mc->read_bytes += (uint64_t)r; }
+    return r;
+}
+
+/* MCMAN export 9 (McWrite) */
+static int32_t mc_write(Ps2Iop* p, uint32_t fd, const uint8_t* in, int32_t n) {
+    Ps2McFile* f = handle(p, fd);
+    if (!f || !f->wr) return PS2_MC_RES_DENIED;
+    int32_t r = check_card(p, f->port, 0);
+    if (r != PS2_MC_RES_SUCCEED) return r;
+    Ps2McTime t;
+    now(p, &t);
+    r = checked(p, 6, ps2_mcard_write(p->mcard[f->port], &slot_state(p, f->port, 0)->info, f, in, n, &t));
+    if (r < 0) f->status = 0;
+    else { ++p->mc->writes; p->mc->written_bytes += (uint64_t)r; }
+    return r;
+}
+
+/* the name in the server buffer (+0x14 onwards, NUL-terminated within it) */
+static void svr_name(Ps2Iop* p, uint32_t buf, char name[PS2_MC_SVRBUF - 0x14 + 1]) {
+    memcpy(name, ps2_iop_mem(p, buf + 0x14, PS2_MC_SVRBUF - 0x14), PS2_MC_SVRBUF - 0x14);
+    name[PS2_MC_SVRBUF - 0x14] = 0;
 }
 
 int ps2_iop_mc_start(Ps2Iop* p) {
@@ -97,7 +165,24 @@ int ps2_iop_mc_start(Ps2Iop* p) {
     return 1;
 }
 
+static uint32_t mc_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize);
+
+/* after each request: a card changed and no longer being written is handed to
+ * the host (MCMAN's data is on the card once its cache is flushed, which every
+ * file function does before returning) */
 uint32_t ps2_iop_mc_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) {
+    uint32_t r = mc_call(p, fno, buf, ssize);
+    for (int port = 0; port < 2; ++port) {
+        Ps2McCard* card = p->mcard[port];
+        if (!card || !card->dirty || !p->mcard_changed) continue;
+        int writing = 0;
+        for (int i = 0; i < PS2_MC_FILES; ++i) writing |= p->mc->fh[i].status && p->mc->fh[i].port == port && p->mc->fh[i].wr;
+        if (!writing) p->mcard_changed(p->mcard_changed_user, port);
+    }
+    return r;
+}
+
+static uint32_t mc_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) {
     Ps2IopMc* m = p->mc;
     (void)buf; (void)ssize;
     ++m->calls;
@@ -164,8 +249,151 @@ uint32_t ps2_iop_mc_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         SW(p, m->reply, (uint32_t)r);
         return m->reply;
     }
-    case 2: case 3: case 4: case 5: case 6: case 0xa: case 0xc: case 0xe:
-    case 0xf: case 0x10: case 0x11: case 0x12: case 0x14: case 0x33:
+    case 2: { /* 0x6a8 sceMcOpen(buf = {port, slot, flags, .., name at +0x14}): MCMAN export 6 */
+        uint32_t port = LW(p, buf), slot = LW(p, buf + 4), flags = LW(p, buf + 8);
+        char name[PS2_MC_SVRBUF - 0x14 + 1];
+        svr_name(p, buf, name);
+        int32_t r = check_card(p, port, slot);
+        if (r == PS2_MC_RES_SUCCEED) {
+            Ps2McTime t;
+            now(p, &t);
+            r = checked(p, fno, ps2_mcard_open(p->mcard[port], &slot_state(p, port, slot)->info, m->fh, (int)port, name, flags, &t));
+        }
+        ++m->opens;
+        SW(p, m->reply, (uint32_t)r);
+        return m->reply;
+    }
+    case 3: /* 0x6d8 sceMcClose(buf = {fd}): export 7 */
+        SW(p, m->reply, (uint32_t)close_or_flush(p, fno, LW(p, buf), 1));
+        return m->reply;
+    case 0xa: /* 0xec0 sceMcFlush(buf = {fd}): export 14 */
+        SW(p, m->reply, (uint32_t)close_or_flush(p, fno, LW(p, buf), 0));
+        return m->reply;
+    case 4: { /* 0x6fc sceMcSeek(buf = {fd, .., .., .., offset, origin}): export 10 */
+        Ps2McFile* f = handle(p, LW(p, buf));
+        int32_t off = (int32_t)LW(p, buf + 0x10), r;
+        uint32_t origin = LW(p, buf + 0x14);
+        if (!f) r = PS2_MC_RES_DENIED;
+        else if ((r = check_card(p, f->port, 0)) == PS2_MC_RES_SUCCEED) {
+            int64_t at = origin == 0 ? off : origin == 2 ? (int64_t)f->size + off : (int64_t)f->pos + off; /* SEEK_SET, SEEK_END, else SEEK_CUR */
+            f->pos = at < 0 ? 0u : (uint32_t)at;
+            r = (int32_t)f->pos;
+        }
+        SW(p, m->reply, (uint32_t)r);
+        return m->reply;
+    }
+    case 5: { /* 0x72c sceMcRead(buf = {fd, .., .., size, .., .., ee buffer, ee rdata}) */
+        uint32_t fd = LW(p, buf), ea = LW(p, buf + 0x18);
+        int32_t size = (int32_t)LW(p, buf + 0xc), total = 0, err = 0;
+        /* rdata: {head size, tail size, head address, tail address, head[64],
+         * tail[64]}: the parts of the EE buffer that are not whole 64-byte
+         * lines, which libmc copies itself (DMA moves whole lines) */
+        uint8_t rd[0xc0];
+        memset(rd, 0, sizeof rd);             /* 0x90-0xc0: MCSERV's stack, sent too (0 here ⚠) */
+        int32_t hsize = size <= 0x40 ? size : (int32_t)(((ea - 1u) & ~0x3fu) - (ea - 0x40u));
+        size -= hsize;
+        int32_t tsize = size & 0x3f;
+        size -= tsize;
+        uint32_t taddr = tsize ? ea + (uint32_t)hsize + (uint32_t)size : 0, haddr = 0;
+        int done = 0;
+        if (hsize) {
+            int32_t r = mc_read(p, fd, rd + 0x10, hsize);
+            if (r < 0) { hsize = 0; tsize = 0; err = r; done = 1; }
+            else {
+                total = r; haddr = ea; ea += (uint32_t)r;
+                if (r != hsize) { hsize = r; tsize = 0; done = 1; }
+            }
+        }
+        while (!done && size > 0) {
+            int32_t chunk = size > 0x2000 ? 0x2000 : size;
+            int32_t r = mc_read(p, fd, m->buf, chunk);
+            if (r < 0) { tsize = 0; err = r; done = 1; break; }
+            int32_t whole = r;
+            if (r != chunk) {                 /* short: its last partial line goes to the tail */
+                int32_t t = r & 0x3f;
+                tsize = t;
+                if (t) { taddr = ea + (uint32_t)(r & ~0x3f); memcpy(rd + 0x50, m->buf + (r & ~0x3f), (size_t)t); }
+                whole = r - t;
+            }
+            if (whole) memcpy(ps2_iop_ee_mem(p, ea, (uint32_t)whole), m->buf, (size_t)whole); /* sceSifSetDma */
+            total += r; size -= r; ea += (uint32_t)r;
+            if (r != chunk) done = 1;
+        }
+        if (!done && tsize) {
+            int32_t r = mc_read(p, fd, rd + 0x50, tsize);
+            if (r < 0) { tsize = 0; err = r; }
+            else { total += r; tsize = r; }
+        }
+        put32(rd, (uint32_t)hsize); put32(rd + 4, (uint32_t)tsize); put32(rd + 8, haddr); put32(rd + 0xc, taddr);
+        memcpy(ps2_iop_ee_mem(p, LW(p, buf + 0x1c), sizeof rd), rd, sizeof rd);
+        SW(p, m->reply, (uint32_t)(err ? err : total));
+        return m->reply;
+    }
+    case 6: { /* 0x9b0 sceMcWrite(buf = {fd, .., .., size, .., head size, ee buffer, .., head[] at +0x20}) */
+        uint32_t fd = LW(p, buf), ea = LW(p, buf + 0x18);
+        int32_t hsize = (int32_t)LW(p, buf + 0x14), size = (int32_t)LW(p, buf + 0xc), total = 0, r = 0;
+        if (hsize) {
+            if (hsize > 0x40) fault(p, fno, "MCSERV: write head longer than a line");
+            r = mc_write(p, fd, ps2_iop_mem(p, buf + 0x20, (uint32_t)hsize), hsize);
+            if (r != hsize) { SW(p, m->reply, (uint32_t)r); return m->reply; }
+            total = r;
+        }
+        while (size > 0) {
+            int32_t chunk = size > 0x2000 ? 0x2000 : size;
+            memcpy(m->buf, ps2_iop_ee_mem(p, ea, (uint32_t)chunk), (size_t)chunk); /* 0x10a8: sceSifGetOtherData */
+            r = mc_write(p, fd, m->buf, chunk);
+            if (r != chunk) { total = r >= 0 ? r + total : r; break; }
+            total += chunk; size -= chunk; ea += (uint32_t)chunk;
+        }
+        SW(p, m->reply, (uint32_t)total);
+        return m->reply;
+    }
+    case 0xc: { /* 0xc14 sceMcChdir(buf = {port, slot, .., .., ee buffer, name at +0x14}): export 15,
+                * then 0x400 bytes of the module buffer go to the EE whatever the result */
+        uint32_t port = LW(p, buf), slot = LW(p, buf + 4);
+        char name[PS2_MC_SVRBUF - 0x14 + 1];
+        svr_name(p, buf, name);
+        int32_t r = check_card(p, port, slot);
+        if (r == PS2_MC_RES_SUCCEED) {
+            char cur[0x400];
+            r = checked(p, fno, ps2_mcard_chdir(p->mcard[port], &slot_state(p, port, slot)->info, name, cur));
+            if (r == PS2_MC_RES_SUCCEED) { memset(m->buf, 0, 0x400); memcpy(m->buf, cur, strlen(cur) + 1); }
+        }
+        memcpy(ps2_iop_ee_mem(p, LW(p, buf + 0x10), 0x400), m->buf, 0x400);
+        SW(p, m->reply, (uint32_t)r);
+        return m->reply;
+    }
+    case 0xe: { /* 0xee4 sceMcSetFileInfo(buf = {port, slot, flags, .., ee table, name}): export 16 */
+        uint32_t port = LW(p, buf), slot = LW(p, buf + 4), flags = LW(p, buf + 8);
+        char name[PS2_MC_SVRBUF - 0x14 + 1];
+        svr_name(p, buf, name);
+        memcpy(m->buf, ps2_iop_ee_mem(p, LW(p, buf + 0x10), 0x40), 0x40); /* sceSifGetOtherData */
+        int32_t r = check_card(p, port, slot);
+        if (r == PS2_MC_RES_SUCCEED)
+            r = checked(p, fno, ps2_mcard_setinfo(p->mcard[port], &slot_state(p, port, slot)->info, name, m->buf, flags));
+        SW(p, m->reply, (uint32_t)r);
+        return m->reply;
+    }
+    case 0xf: { /* 0xe90 sceMcDelete(buf = {port, slot, flags, .., .., name}): export 13 */
+        uint32_t port = LW(p, buf), slot = LW(p, buf + 4), flags = LW(p, buf + 8);
+        char name[PS2_MC_SVRBUF - 0x14 + 1];
+        svr_name(p, buf, name);
+        int32_t r = check_card(p, port, slot);
+        if (r == PS2_MC_RES_SUCCEED)
+            r = checked(p, fno, ps2_mcard_delete(p->mcard[port], &slot_state(p, port, slot)->info, m->fh, (int)port, name, flags));
+        SW(p, m->reply, (uint32_t)r);
+        return m->reply;
+    }
+    case 0x12: { /* 0xe64 sceMcGetEntSpace(buf = {port, slot, .., .., .., name}): export 23 */
+        uint32_t port = LW(p, buf), slot = LW(p, buf + 4);
+        char name[PS2_MC_SVRBUF - 0x14 + 1];
+        svr_name(p, buf, name);
+        int32_t r = check_card(p, port, slot);
+        if (r == PS2_MC_RES_SUCCEED) r = checked(p, fno, ps2_mcard_entspace(p->mcard[port], &slot_state(p, port, slot)->info, name));
+        SW(p, m->reply, (uint32_t)r);
+        return m->reply;
+    }
+    case 0x10: case 0x11: case 0x14: case 0x33:
         fault(p, fno, "MCSERV: function not implemented yet");
     default:
         /* not in the module's dispatch (0x310): nothing is called and the reply

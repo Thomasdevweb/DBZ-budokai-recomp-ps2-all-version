@@ -147,6 +147,10 @@ typedef struct Ps2Iop {
     struct Ps2IopSdr* sdr;    /* native SDR driver (ps2_iop_sdr.c), NULL until SDRDRV.IRX is loaded */
     struct Ps2IopMc* mc;      /* native memory card server (ps2_iop_mc.c), NULL until MCSERV.IRX is loaded */
     struct Ps2McCard* mcard[2]; /* card in each port (slot 0), set by the host; NULL: no card (not owned) */
+    /* called by MCSERV after a request that changed the card in `port`, once no
+     * handle is open for writing on it: the host may store the image (NULL: none) */
+    void (*mcard_changed)(void* user, int port);
+    void* mcard_changed_user;
     struct Ps2IopPad* pad;    /* native pad driver (ps2_iop_pad.c), NULL until PADMAN.IRX is loaded */
     /* Host input (DEC-027), may be NULL: called at each VBLANK of the pad
      * driver, before its polls, for every port with a DualShock 2 plugged in.
@@ -177,6 +181,9 @@ void ps2_iop_free(Ps2Iop* iop);
 /* For the native module drivers (ps2_iop_cri.c): checked IOP / EE memory,
  * IOP static area, PS2_FAULT_IOP naming a server and a function. */
 uint8_t* ps2_iop_mem(Ps2Iop* p, uint32_t iop_addr, uint32_t n);
+/* Console clock now (the sceCdReadClock time, DEC-045): sec, min, hour, day,
+ * month, year (binary). MCMAN dates its directory entries with it. */
+void ps2_iop_clock_now(const Ps2Iop* p, unsigned f[6]);
 uint8_t* ps2_iop_ee_mem(Ps2Iop* p, uint32_t ee_addr, uint32_t n);
 uint32_t ps2_iop_static(Ps2Iop* p, uint32_t size);
 /* IOP heap (shared by SifAllocIopHeap and the native modules' AllocSysMemory):

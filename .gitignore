@@ -6,3 +6,5 @@ games/*/output/
 games/*/recomp/
 *.recomp.c
 .claude/
+save/
+config/display.ini

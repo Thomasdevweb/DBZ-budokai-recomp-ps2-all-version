@@ -25,3 +25,5 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 
 - 2026-11-26 : jouabilité de SLPS-25174 — image stable en mode trame (DEC-057), flottants VU rapides (DEC-058), son sans coupure dans l'introduction sur la machine de test (DEC-059).
 - 2026-11-26 : première partie complète de SLPS-25174 (menu, mode Histoire, combat contre Raditz) sans faute ; voix à 24 kHz, canal DMA 8, décodage VIF par blocs (DEC-060). Sauvegarde sur la carte : écriture pas encore réécrite.
+- 2026-11-26 : sauvegardes de SLPS-25174 — écriture sur la carte mémoire réécrite en C (ouverture, création, écriture, lecture, fermeture, suppression, répertoires, infos de fichier), carte dans `save/card0.ps2`, réécrite dès que le jeu a fini de sauvegarder (DEC-061). Testé : création puis chargement par le jeu.
+- 2026-11-26 : réglages d'affichage (`config/display.ini` : taille de fenêtre, plein écran, filtres net / lissé / « sharp », mise à l'échelle entière ; F11) (DEC-062). Rendu à résolution interne supérieure : décision d'architecture à prendre (ISSUE-091).

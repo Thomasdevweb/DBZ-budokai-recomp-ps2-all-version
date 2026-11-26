@@ -1,6 +1,7 @@
 /* Live presentation (DEC-028): the picture read out from the PCRTC is shown
  * at every guest VBLANK while the program runs, in the window of
- * ps2_window.h (4:3, nearest neighbour), and the window's events are
+ * ps2_window.h (4:3; size, fullscreen and filter set by ps2_live_display),
+ * and the window's events are
  * processed so that the keyboard reaches SDL (host input, DEC-027).
  *
  * Pacing: the guest clock is not real time (1 cycle per instruction). With
@@ -55,6 +56,9 @@ int ps2_live_frame(Ps2Live* l, Ps2Gs* gs, int pal);
  * field: CSR FIELD of the VBLANK captured (ps2_gs_display_field). */
 int ps2_live_capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field);
 int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, int pal);
+/* Display settings of the window (ps2_window.h): size, fullscreen, filter. */
+struct Ps2DisplayOptions;
+void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
 /* Keeps showing the last picture until the window is closed. */
 void ps2_live_hold(Ps2Live* l);
 Ps2LiveStats ps2_live_stats(const Ps2Live* l);

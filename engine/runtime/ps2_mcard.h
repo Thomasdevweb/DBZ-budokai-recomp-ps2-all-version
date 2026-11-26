@@ -35,6 +35,7 @@ extern "C" {
 #define PS2_MC_RES_NOENTRY -4
 #define PS2_MC_RES_DENIED -5
 #define PS2_MC_RES_NOTEMPTY -6
+#define PS2_MC_RES_UPLIMIT -7    /* no free file handle */
 #define PS2_MC_RES_BROKEN -100  /* image whose FAT points outside the card (native only) */
 #define PS2_MC_RES_UNSUPPORTED -101 /* a case of MCMAN not reproduced yet (native only) */
 
@@ -59,6 +60,7 @@ typedef struct Ps2McInfo {
     uint32_t ifc_list[32];
     int32_t bad_block_list[32];
     uint32_t max_allocatable;     /* computed as MCMAN does (0x4374) */
+    uint32_t cwd[2];              /* current directory: place of its entry (cluster, index); the root's "." = 0, 0 */
 } Ps2McInfo;
 
 /* A blank card: every byte erased. Returns 0 if out of host memory. */
@@ -110,6 +112,46 @@ typedef struct Ps2McDirSearch {
  * Returns the number of entries or a result code (-4 no such directory). */
 int32_t ps2_mcard_getdir(const Ps2McCard* c, const Ps2McInfo* info, Ps2McDirSearch* s, const char* dirname,
                          uint32_t flags, int32_t maxent, uint8_t* out);
+
+/* ---- file functions of MCMAN (PS2 card) ----------------------------------
+ * Each change is written to the image at once (pages and their ECC); see
+ * ps2_mcard.c. Flags are libmc's: read 1, write 2, mkdir 0x40, create 0x200. */
+#define PS2_MC_FILES 3          /* MCMAN's file handles (MAX_FDHANDLES) */
+typedef struct Ps2McFile {
+    uint8_t status;             /* open */
+    uint8_t rd, wr, dir;        /* may read, may write, a directory */
+    uint8_t unknown2;           /* written since opened or flushed (the entry is not marked closed) */
+    uint8_t port;
+    uint32_t pos, size;
+    int32_t first;              /* first cluster, -1 none yet */
+    uint32_t cluster, index;    /* place of its entry */
+    uint32_t pcluster, pindex;  /* place of the entry of its directory */
+} Ps2McFile;
+
+/* 0x440: 0 if the name holds a control character, '?' or '*' */
+int ps2_mcard_checkpath(const char* name);
+/* McOpen of a PS2 card (0x6b50): the handle (0-2) or a result code; mkdir
+ * returns 0. Directories can be created in the root only, as the game's
+ * MCMAN does. */
+int32_t ps2_mcard_open(Ps2McCard* c, Ps2McInfo* info, Ps2McFile fh[PS2_MC_FILES], int port, const char* name,
+                       uint32_t flags, const Ps2McTime* now);
+/* 0x60b0: writes the handle's state to its entry (first cluster, size,
+ * modified date, "closed" bit 0x80 set unless f->unknown2) and the date to
+ * its directory's entry */
+int32_t ps2_mcard_update_entry(Ps2McCard* c, const Ps2McInfo* info, const Ps2McFile* f, const Ps2McTime* now);
+int32_t ps2_mcard_read(const Ps2McCard* c, const Ps2McInfo* info, Ps2McFile* f, uint8_t* buf, int32_t n);
+int32_t ps2_mcard_write(Ps2McCard* c, const Ps2McInfo* info, Ps2McFile* f, const uint8_t* buf, int32_t n,
+                        const Ps2McTime* now);
+/* McDelete with flags 0 (flags != 0, undelete: PS2_MC_RES_UNSUPPORTED) */
+int32_t ps2_mcard_delete(Ps2McCard* c, const Ps2McInfo* info, const Ps2McFile fh[PS2_MC_FILES], int port,
+                         const char* name, uint32_t flags);
+/* McSetFileInfo (0x590c): tbl is a 0x40-byte sceMcTblGetDir */
+int32_t ps2_mcard_setinfo(Ps2McCard* c, const Ps2McInfo* info, const char* name, const uint8_t tbl[0x40],
+                          uint32_t flags);
+/* McChDir: info->cwd changes; cur receives the new path ("/" or "/DIR") */
+int32_t ps2_mcard_chdir(const Ps2McCard* c, Ps2McInfo* info, const char* name, char cur[0x400]);
+/* McGetEntSpace: free entries of a directory */
+int32_t ps2_mcard_entspace(const Ps2McCard* c, const Ps2McInfo* info, const char* name);
 
 #ifdef __cplusplus
 }

@@ -54,6 +54,7 @@
 #endif
 #ifdef PS2_RUNNER_WINDOW
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
+#include "platform/ps2_window.h" /* display settings (DEC-062) */
 #endif
 #ifdef PS2_RUNNER_INPUT
 #include "platform/ps2_host_input.h" /* host keyboard and gamepad -> DualShock 2 (DEC-027) */
@@ -173,6 +174,18 @@ static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t
     return 0;
 #endif
 }
+
+#ifdef PS2_RUNNER_DISC
+/* the game's card after a save: written to card0.ps2 at once (iop.mcard_changed) */
+static char runner_mc_path[1100];
+static void runner_mcard_changed(void* user, int port) {
+    static uint64_t saves;
+    Ps2McCard* card = (Ps2McCard*)user;
+    (void)port;
+    if (ps2_mcard_save(card, runner_mc_path) != PS2_MCS_OK) fprintf(stderr, "runner: memory card 0 not saved\n");
+    else if (++saves <= 3 || saves % 100 == 0) fprintf(stderr, "runner: memory card 0 saved (%llu)\n", (unsigned long long)saves);
+}
+#endif
 
 static void frame_snap(const RunnerFrames* f, uint64_t n) {
     if (!f->snap_dir || !f->w || !f->h || n % f->snap_every) return;
@@ -378,7 +391,7 @@ int main(int argc, char** argv) {
     /* memory card in port 0 (port 1 empty): PS2_RUNNER_MC_DIR, else the user's
      * data directory; a missing card0.ps2 is created formatted */
     static Ps2McCard card0;
-    char mc_dir[1024], mc_path[1100] = "";
+    char mc_dir[1024], *mc_path = runner_mc_path;
     {
         const char* d = getenv("PS2_RUNNER_MC_DIR");
         if (d && d[0]) snprintf(mc_dir, sizeof mc_dir, "%s", d);
@@ -386,7 +399,12 @@ int main(int argc, char** argv) {
         Ps2McTime now;
         ps2_mcard_now(&now);
         int r = mc_dir[0] ? ps2_mcard_load_or_create(&card0, mc_dir, 0, &now) : PS2_MCS_ERR_PATH;
-        if (r >= 0) { iop.mcard[0] = &card0; ps2_mcard_path(mc_dir, 0, mc_path, sizeof mc_path); }
+        if (r >= 0) {
+            iop.mcard[0] = &card0;
+            ps2_mcard_path(mc_dir, 0, runner_mc_path, sizeof runner_mc_path);
+            iop.mcard_changed = runner_mcard_changed; /* the game saved: card0.ps2 written at once */
+            iop.mcard_changed_user = &card0;
+        }
         fprintf(stderr, "runner: memory card 0: %s (%s)\n", r == PS2_MCS_CREATED ? "created formatted" : r == PS2_MCS_OK ? "loaded" : "none", r < 0 ? "error" : "card0.ps2");
     }
 #endif
@@ -481,6 +499,25 @@ int main(int argc, char** argv) {
         frames.live = ps2_live_create(title && *title ? title : "PS2 native", !env_off("PS2_RUNNER_PACE"), werr, sizeof werr);
         if (!frames.live) fprintf(stderr, "runner: window: %s\n", werr);
         else frames.want = 1;
+        /* PS2_RUNNER_DISPLAY=file: display settings (window size, fullscreen,
+         * filter, integer scaling; ps2_display_parse) */
+        const char* dcfg = getenv("PS2_RUNNER_DISPLAY");
+        if (frames.live && dcfg && *dcfg) {
+            Ps2DisplayOptions o;
+            ps2_display_defaults(&o);
+            FILE* f = fopen(dcfg, "rb");
+            char text[8192], perr[300];
+            size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+            if (f) fclose(f);
+            text[n] = 0;
+            if (!f) fprintf(stderr, "runner: display settings %s: cannot read\n", dcfg);
+            else if (!ps2_display_parse(&o, text, perr, sizeof perr)) fprintf(stderr, "runner: display settings %s: ignored from %s\n", dcfg, perr);
+            if (f) {
+                ps2_live_display(frames.live, &o);
+                fprintf(stderr, "runner: display: %s, window %dx%d, filter %s%s\n", o.fullscreen ? "fullscreen" : "windowed", o.width, o.height,
+                        o.filter == PS2_FILTER_SHARP ? "sharp" : o.filter == PS2_FILTER_LINEAR ? "linear" : "nearest", o.integer_scale ? ", integer scaling" : "");
+            }
+        }
     }
 #endif
     {

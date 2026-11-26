@@ -5,8 +5,10 @@ Date : 2026-11-22. Plateforme : Linux x86-64. Décision : DEC-023.
 | Partie | Statut |
 |---|---|
 | Serveur 0x80000400, `sceMcInit` (0xfe), test de port (0x15), numéros hors aiguillage | **Testé** |
-| 16 fonctions d'accès aux cartes (ouverture, lecture, écriture, répertoires, formatage…) | **Non commencé** (une faute visible signale leur appel) |
-| Stockage des cartes sur le PC | **Non commencé** (décision à prendre avec l'utilisateur, voir plus bas) |
+| `sceMcGetInfo`, `sceMcGetDir` (DEC-035, DEC-036) | **Testé** |
+| Fichiers : ouverture et création, lecture, écriture, fermeture, flush, seek, chdir, infos de fichier, suppression, entrées libres (DEC-061) | **Testé** (le jeu crée et recharge sa sauvegarde) |
+| Formatage (0x10), déformatage (0x11), 0x14, 0x33 | **Non commencé** (une faute visible signale leur appel) |
+| Stockage des cartes sur le PC : image brute de 8 Mo (DEC-035), `save/card0.ps2` avec `play_game.py` (DEC-061) | **Testé** |
 
 Rien n'est vérifié sur console.
 
@@ -158,10 +160,10 @@ Mutations : 34 erreurs volontaires dans `ps2_mcard.c`, `ps2_mcard_store.c` et `p
 - Entrée de 0x40 octets : création +0, modification +8, taille +0x10 (fichiers seulement), mode +0x14, deuxième demi-mot +0x16, attr +0x18, nom +0x20 (32 octets).
 
 **Chemins** (0x630c, 0x66b0)
-- « / » part de l'entrée (0,0) ; un chemin relatif part du répertoire courant, ici la racine (sceMcChdir, fonction 0x0c, n'est pas encore écrit ⚠).
+- « / » part de l'entrée (0,0) ; un chemin relatif part du répertoire courant (la racine tant que `sceMcChdir`, fonction 0x0c, ne l'a pas changé ; DEC-061).
 - Chaque répertoire traversé doit avoir les droits 0x5 (lecture + exécution), sinon −5.
 - Les noms sont comparés exactement : strncmp sur max(longueur du composant, longueur du nom).
-- Un composant « .. » donne une faute « pas encore implémenté ».
+- Un composant « .. » mène au répertoire parent (le « . » du parent ; la racine est son propre parent), depuis DEC-061.
 - Une chaîne de FAT qui sort de la carte donne la faute `iop` « memory card image unreadable ». Le code d'erreur de MCMAN n'est pas connu ⚠.
 
 **Motifs** (0x520) : « ? » prend un caractère (la fin du nom suffit) ; « * » essaie chaque occurrence du caractère suivant ; un « ? » après « * » ne prend rien. Ces règles sont reproduites telles quelles.
@@ -184,3 +186,36 @@ Mutations : 39 erreurs volontaires.
 - Il demande `/BISLPS-25174DBZ/BISLPS-25174DBZ`, maxent 1 : pas de sauvegarde, −4.
 - Il affiche ensuite ses logos : **BANDAI** (VBLANK 250), puis **Dimps** (VBLANK 800). Ce sont les premières images réelles du jeu ; la moitié basse de l'écran reste unie (entrelacement ignoré, ISSUE-023).
 - Il baisse le volume général de 0x3fff à 1 (AMSOUND 0x1d, 309 appels), puis s'arrête après **1 141 VBLANK** sur AMSOUND 0x21, `amSoundOff` (ISSUE-067).
+
+## Écriture des fichiers, sauvegardes (DEC-061)
+**Requêtes de MCSERV** (tampon du serveur ; nom à +0x14)
+| Fonction | Gestionnaire | Requête | MCMAN |
+|---|---|---|---|
+| 2 `sceMcOpen` | 0x6a8 | port +0, slot +4, drapeaux +8 | export 6 |
+| 3 `sceMcClose` | 0x6d8 | descripteur +0 | export 7 |
+| 4 `sceMcSeek` | 0x6fc | descripteur +0, décalage +0x10, origine +0x14 (0 début, 1 courant, 2 fin) | export 10 |
+| 5 `sceMcRead` | 0x72c | descripteur +0, taille +0xc, tampon EE +0x18, bloc `rdata` EE +0x1c | export 8 |
+| 6 `sceMcWrite` | 0x9b0 | descripteur +0, taille +0xc, taille du début +0x14, tampon EE +0x18, début à +0x20 | export 9 |
+| 0x0a `sceMcFlush` | 0xec0 | descripteur +0 | export 14 |
+| 0x0c `sceMcChdir` | 0xc14 | port, slot, tampon EE +0x10 (0x400 octets envoyés quel que soit le résultat) | export 15 |
+| 0x0e `sceMcSetFileInfo` | 0xee4 | port, slot, drapeaux +8, table EE de 0x40 octets +0x10 | export 16 |
+| 0x0f `sceMcDelete` | 0xe90 | port, slot, drapeaux +8 | export 13 |
+| 0x12 `sceMcGetEntSpace` | 0xe64 | port, slot | export 23 |
+
+**Lecture** (0x72c) : le début du tampon jusqu'à la ligne de 64 octets suivante (toute la taille si elle fait 64 octets ou moins) et la fin qui ne remplit pas une ligne sont lus dans un bloc `rdata` {taille du début, taille de la fin, adresse du début, adresse de la fin, début[64], fin[64]} ; les lignes entières vont directement dans le tampon EE par morceaux de 0x2000 octets. Une lecture courte arrête la suite ; la ligne partielle d'un morceau court passe dans la fin. Le bloc de 0xc0 octets part toujours vers l'EE ; ses 0x30 derniers octets sont de la pile de MCSERV (0 ici ⚠). Résultat : total lu, ou l'erreur.
+
+**Écriture** (0x9b0) : d'abord le début, depuis le paquet RPC ; une écriture courte rend son résultat. Puis le reste, lu dans la mémoire EE par morceaux de 0x2000 octets. Résultat : total écrit, ou l'erreur.
+
+**MCMAN, carte PS2** (ouverture 0x6b50, lecture 0x5c88, écriture 0x5e40, mise à jour de l'entrée 0x60b0, infos 0x590c)
+- Drapeaux : lecture 1, écriture 2, création de répertoire 0x40, création de fichier 0x200 (ajoute l'écriture).
+- Ouverture : nom vide ou avec contrôle, « ? », « * » → −4 ; trois descripteurs au plus (−7). Répertoire créé à la racine seulement (−5 ailleurs) ; entrée existante : −4. Fichier existant ouvert avec création : l'ancien est supprimé (chaîne libérée), son entrée est reprise. Deux descripteurs en écriture sur le même fichier : −5. Un répertoire ouvert donne un descripteur de liste (ni lecture ni écriture).
+- Nouvelle entrée : première entrée qui n'existe plus, sinon une de plus ; un cluster est ajouté au répertoire quand le dernier est plein (2 entrées par cluster). Fichier : mode 0x8417, cluster −1, taille 0. Répertoire : mode 0x8427, longueur 2, un cluster avec « . » (renvoie à l'entrée dans le parent) et « .. » (copie du « . » du parent).
+- Écriture : la première écriture après une ouverture ou un flush retire le bit « fermé » (0x80) de l'entrée ; la fermeture et le flush le remettent. Les clusters sont pris dans la FAT au fil de l'écriture (marqués fin de chaîne, puis chaînés). Taille, premier cluster et date de modification sont écrits dans l'entrée, la date aussi dans celle du répertoire. Carte pleine : −3.
+- Suppression : l'entrée perd le bit « existe » et sa chaîne est libérée (bit 31 retiré) ; répertoire non vide : −6 ; fichier ouvert : −5.
+- Répertoire courant : `sceMcChdir` le change et rend le chemin (« / » ou « /RÉP ») ; les chemins relatifs partent de lui, « .. » remonte.
+- Choix de ce projet ⚠ : écriture immédiate dans l'image (pas de cache, blocs de secours effacés), cluster libre le plus bas (ISSUE-090).
+
+**Stockage** : après chaque requête, une carte modifiée sans fichier ouvert en écriture est confiée à l'hôte ; le runner réécrit `card0.ps2` (fichier temporaire puis renommage). `play_game.py` utilise `save/card0.ps2`.
+
+**Tests** : `mcard` 639 vérifications, `iop` scénario L (fichiers par RPC). Le jeu : création de `/BISLPS-25174DBZ` (`icon.sys`, `icon0.ico`, données de 864 octets) puis chargement au démarrage suivant.
+

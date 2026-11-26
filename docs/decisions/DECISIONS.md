@@ -863,3 +863,32 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - en direct (22 000 VBLANK, jusqu'au combat) : 1 trou de son et 2 resynchronisations, contre 32 et 31 ;
   - tests : `vu` compare `ps2_vif1_qwords` à `ps2_vif1_words` sur 40 flux aléatoires (mémoire VU, code, registres, compteurs, sortie DIRECT ; mutations détectées) ; `gs` garde ses 600 transferts aléatoires comparés à `ps2_gs_write_pixel`.
 - **Limites :** le brouillard du GS n'est pas rendu (ISSUE-088). Le combat a été joué par un script, pas par une personne ; la jouabilité réelle (réactivité, ressenti) reste à confirmer par l'utilisateur ⚠.
+
+## DEC-061 — Sauvegardes : écriture sur la carte mémoire réécrite en C, carte dans `save/`
+- **Date :** 2026-11-26. **Statut :** acceptée (demande de l'utilisateur : « on doit pouvoir sauvegarder aussi nos parties […] la sauvegarde, ça doit être dans un fichier save »).
+- **Contexte :** à la question « créer les données de jeu ? » (après Nouvelle partie), répondre « oui » arrêtait le jeu sur la fonction 2 de MCSERV (ouverture), pas encore écrite. La partie de DEC-060 était passée par « non » (choix par défaut) : elle n'avait rien sauvegardé.
+- **Sources :** désassemblage du MCSERV et du MCMAN du jeu (`llvm-objdump`, modules lus comme données, jamais exécutés) ; ps2sdk MCMAN lu comme documentation pour les noms et la structure (DEC-006 ; rien n'est copié). Là où le module du jeu diffère de ps2sdk, le module du jeu fait foi :
+  - noms vérifiés (0x440 : ni caractère de contrôle, ni « ? », ni « * ») ;
+  - répertoires créés à la racine seulement (0x6d44) ; création refusée au-delà de 20 entrées hors racine (0x6d84) ;
+  - l'indicateur 0x10e00 vaut 0 : les entrées cachées ne sont pas trouvées, le bit « caché » est retiré à la création, `sceMcSetFileInfo` ne change le mode que d'un répertoire, sous le masque 0x180f.
+- **Décision :**
+  - `ps2_mcard.c` : fonctions de fichiers de MCMAN sur l'image (ouverture et création, lecture, écriture, mise à jour de l'entrée à la fermeture, suppression, infos de fichier, répertoire courant, entrées libres, « .. » dans les chemins). Chaque changement est écrit tout de suite dans l'image avec son ECC ; le cache de clusters de MCMAN et ses blocs de secours ne sont pas reproduits (ISSUE-090) ;
+  - `ps2_iop_mc.c` : fonctions 2 à 6, 0x0a, 0x0c, 0x0e, 0x0f et 0x12 de MCSERV avec leurs formats de requête. La lecture reproduit le découpage de MCSERV : début et fin de tampon qui ne remplissent pas une ligne de 64 octets envoyés dans le bloc `rdata`, que libmc recopie ; l'écriture prend le début dans le paquet RPC et le reste dans la mémoire EE par morceaux de 0x2000 octets ;
+  - dates des entrées : l'horloge de la console (DEC-045, `ps2_iop_clock_now`) ;
+  - après chaque requête, une carte modifiée sans fichier ouvert en écriture est passée à l'hôte (`Ps2Iop.mcard_changed`). Le runner réécrit alors `card0.ps2` (fichier temporaire puis renommage) : une sauvegarde ne dépend plus de la fermeture propre de la fenêtre ;
+  - `play_game.py` : carte dans `save/card0.ps2` à la racine du projet (dossier ignoré par git), `--save-dir` pour un autre dossier. L'ancienne carte de `~/.local/share/ps2-native/memcards` n'est pas reprise : elle ne pouvait rien contenir, l'écriture n'existait pas.
+- **Tests :** `mcard` (639 vérifications) : répertoire créé (racine agrandie d'un cluster), « . » et « .. », fichier écrit sur 3 clusters et relu, bit « fermé » 0x80, lecture seule, deux écrivains refusés, 3 descripteurs au plus, recréation qui libère l'ancienne chaîne, répertoire agrandi par clusters, suppression et réutilisation de l'entrée, répertoire non vide, renommage, attributs, répertoire courant (relatif, « .. », « . »), carte remplie jusqu'à −3 puis libérée, ECC de chaque page et contrôle de la carte à la fin. `iop` scénario L : les mêmes fonctions par RPC, avec début, lignes et fin de la lecture vérifiés octet par octet.
+- **Le jeu :** « oui » crée `/BISLPS-25174DBZ` avec `icon.sys` (964 octets), `icon0.ico` (39 714) et `BISLPS-25174DBZ` (864), puis le jeu continue. Au démarrage suivant, le menu propose « ロードゲーム », et la sauvegarde se charge (« ゲームデータをロードしました »). Partie de 24 000 VBLANK avec sauvegarde, jusqu'au combat contre Raditz : aucune faute.
+- **Limites :** l'image n'a jamais été relue par une vraie PS2 ni comparée à une vraie carte ⚠ (ISSUE-065, ISSUE-090). Formatage et déformatage (0x10, 0x11) ne sont pas écrits : le jeu ne les a pas appelés.
+
+## DEC-062 — Réglages d'affichage : taille, plein écran, filtres, mise à l'échelle entière
+- **Date :** 2026-11-26. **Statut :** acceptée pour les réglages ; le rendu à résolution supérieure reste à décider (ISSUE-091).
+- **Contexte :** demande de l'utilisateur : « faire une upscale de toutes les images pour que ce soit en full HD […] et mettre une configuration pour régler la résolution d'écran ».
+- **Décision :**
+  - `ps2_window` : `Ps2DisplayOptions` (taille de fenêtre, plein écran au format du bureau, filtre, mise à l'échelle entière) et `ps2_display_parse` (fichier `clé = valeur`). L'image reste toujours en 4:3, centrée (CLAUDE.md §11) ;
+  - filtres : `nearest` (pixels carrés, l'aspect d'origine), `linear` (bilinéaire), `sharp` (agrandissement par multiples entiers en répétant les pixels, puis bilinéaire pour le reste : net, sans pixels de tailles inégales) ;
+  - F11 ou Alt+Entrée passent en plein écran et en reviennent ;
+  - `play_game.py` crée `config/display.ini` (ignoré par git) au premier lancement : fenêtre 1440 × 1080, `filter = sharp`. Sans fichier, le runner garde l'affichage d'avant (960 × 720, `nearest`).
+- **Ce que cela ne fait pas :** le jeu dessine toujours dans la mémoire locale du GS, environ 640 × 448. Agrandir l'image ne crée pas de détails : les contours en escalier des personnages 3D restent visibles. Pour un vrai rendu en 1080p, il faudrait dessiner les primitives dans des tampons plus grands que la mémoire locale, alors que le jeu relit cette mémoire (copies, effets, textures tirées de l'image). C'est un changement d'architecture du rendu, proposé à l'utilisateur et pas commencé (ISSUE-091).
+- **Tests :** `window` (71 vérifications) : lecture du fichier (clés, commentaires, valeurs refusées, lignes appliquées jusqu'à l'erreur), rectangle 4:3 avec mise à l'échelle entière, présentation avec chaque filtre (pilote offscreen). Une image du combat a été rendue en 1440 × 1080 avec les trois filtres et comparée à l'œil.
+

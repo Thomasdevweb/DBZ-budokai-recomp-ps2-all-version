@@ -306,7 +306,15 @@ static int32_t dir_lookup(const Ps2McCard* c, const Ps2McInfo* info, const uint8
         where[1] = de_index(dot);
         return (r16(dot) & kModeHidden) && !kShowHidden ? 3 : 0;
     }
-    if (len == 2 && name[0] == '.' && name[1] == '.') return PS2_MC_RES_UNSUPPORTED; /* not reproduced yet */
+    if (len == 2 && name[0] == '.' && name[1] == '.') { /* the "." of the parent: its entry */
+        const uint8_t* dot = ps2_mcard_dir_entry(c, info, de_cluster(dir), 0);
+        const uint8_t* pdot = dot ? ps2_mcard_dir_entry(c, info, de_cluster(dot), 0) : NULL;
+        const uint8_t* e = pdot ? ps2_mcard_dir_entry(c, info, de_cluster(pdot), de_index(pdot)) : NULL;
+        if (!e) return PS2_MC_RES_BROKEN;
+        where[0] = de_cluster(pdot);
+        where[1] = de_index(pdot);
+        return (r16(e) & kModeHidden) && !kShowHidden ? 3 : 0;
+    }
     uint32_t n = r32(dir + 4);
     for (uint32_t i = 0; (int32_t)i < (int32_t)n; ++i) {
         const uint8_t* e = ps2_mcard_dir_entry(c, info, de_cluster(dir), i);
@@ -322,13 +330,14 @@ static int32_t dir_lookup(const Ps2McCard* c, const Ps2McInfo* info, const uint8
     return 1;
 }
 
-/* 0x630c: resolves path from the root ('/') or the current directory (the
- * root here: sceMcChdir is not reproduced). *found = the entry of the last
- * component (for "" or "/": the root's "."), where = its place. 0 found,
- * >0 not found (2: a directory on the way, 1 or 3: the last component), <0 error. */
+/* 0x630c: resolves path from the root ('/') or the current directory
+ * (info->cwd). *found = the entry of the last component (for "" or "/": the
+ * directory's "."), where = its place; when the last component is missing,
+ * where = the entry of the directory that would hold it. 0 found, >0 not found
+ * (2: a directory on the way, 1 or 3 (hidden): the last component), <0 error. */
 static int32_t resolve(const Ps2McCard* c, const Ps2McInfo* info, const char* path, const uint8_t** found, uint32_t where[2]) {
-    uint32_t at[2] = {0, 0};
-    if (*path == '/') ++path;
+    uint32_t at[2] = {info->cwd[0], info->cwd[1]};
+    if (*path == '/') { ++path; at[0] = 0; at[1] = 0; }
     const uint8_t* de = ps2_mcard_dir_entry(c, info, at[0], at[1]);
     if (!de) return PS2_MC_RES_BROKEN;
     if (!*path) {
@@ -429,4 +438,486 @@ int32_t ps2_mcard_getdir(const Ps2McCard* c, const Ps2McInfo* info, Ps2McDirSear
         --maxent;
     }
     return count;
+}
+
+/* ---- file functions (writes go straight to the image) -----------------------
+ * MCMAN keeps a cluster cache and writes it back at each flush (through the
+ * backup blocks, so that a write cut by a removed card can be redone). Here
+ * every change is written to the image at once, with its ECC: the card holds
+ * what MCMAN's flush would leave on it, the backup blocks stay erased (no
+ * interrupted write) ⚠. Offsets are those of the game's MCMAN; the ps2sdk
+ * sources (DEC-006) gave the names. */
+enum { kModeWrite = 0x2, kModeFile = 0x10, kModeClosed = 0x80, kMode0400 = 0x400, kModeCreate = 0x200,
+       kModeMkdir = 0x40, kDirPerCluster = PS2_MCARD_CLUSTER_PAGES * PS2_MCARD_PAGE / PS2_MCARD_DIRENT_SIZE };
+#define CLUSTER_BYTES (PS2_MCARD_CLUSTER_PAGES * PS2_MCARD_PAGE)
+
+/* recomputes the ECC of the page holding p (a pointer into the image) */
+static void seal(Ps2McCard* c, const uint8_t* p) {
+    size_t page = (size_t)(p - c->raw) / PS2_MCARD_RAW_PAGE;
+    uint8_t* d = c->raw + page * PS2_MCARD_RAW_PAGE;
+    memset(d + PS2_MCARD_PAGE, 0, PS2_MCARD_SPARE);
+    for (uint32_t s = 0; s < 4; ++s) ps2_mcard_ecc(d + 128 * s, d + PS2_MCARD_PAGE + 3 * s);
+    c->dirty = 1;
+}
+static uint8_t* entry_mut(Ps2McCard* c, const Ps2McInfo* info, uint32_t cluster, uint32_t index) {
+    return (uint8_t*)ps2_mcard_dir_entry(c, info, cluster, index);
+}
+static void set_time(uint8_t* d, const Ps2McTime* t) {
+    d[0] = 0; d[1] = t->sec; d[2] = t->min; d[3] = t->hour; d[4] = t->day; d[5] = t->month;
+    w16(d + 6, t->year);
+}
+static int fat_set(Ps2McCard* c, const Ps2McInfo* info, uint32_t n, uint32_t v) { /* McSetFATentry */
+    uint32_t fat_cl = n / kFatPerCluster, ifc_i = fat_cl / kFatPerCluster;
+    if (ifc_i >= 32) return 0;
+    const uint8_t* ifc = cluster_data(c, info->ifc_list[ifc_i], 4 * (fat_cl % kFatPerCluster));
+    uint8_t* fat = ifc ? (uint8_t*)cluster_data(c, r32(ifc), 4 * (n % kFatPerCluster)) : NULL;
+    if (!fat) return 0;
+    w32(fat, v);
+    seal(c, fat);
+    return 1;
+}
+/* 0x51a4 with reserve set: the first free cluster (bit 31 clear), marked as
+ * the end of a chain. MCMAN starts at a hint (the last cluster taken, lowered
+ * when a chain is freed); the scan here starts at 0, so the lowest free
+ * cluster is taken ⚠ (the same one unless MCMAN's hint skipped a free cluster). */
+static int32_t find_free(Ps2McCard* c, const Ps2McInfo* info) {
+    for (uint32_t i = 0; i < info->max_allocatable; ++i) {
+        uint32_t v;
+        if (!fat_entry(c, info, i, &v)) return PS2_MC_RES_BROKEN;
+        if (v & 0x80000000u) continue;
+        if (!fat_set(c, info, i, 0xffffffffu)) return PS2_MC_RES_BROKEN;
+        return (int32_t)i;
+    }
+    return PS2_MC_RES_FULL;
+}
+/* first entry of directory desc (its entry) that does not exist, else its length */
+static uint32_t first_free_slot(const Ps2McCard* c, const Ps2McInfo* info, const uint8_t* desc) {
+    uint32_t n = r32(desc + 4);
+    for (uint32_t i = 0; (int32_t)i < (int32_t)n; ++i) {
+        const uint8_t* e = ps2_mcard_dir_entry(c, info, de_cluster(desc), i);
+        if (!e || !(r16(e) & kModeExists)) return i;
+    }
+    return n;
+}
+
+static const Ps2McFile* handle_on(const Ps2McFile fh[PS2_MC_FILES], int port, uint32_t cluster, uint32_t index) {
+    for (int i = 0; i < PS2_MC_FILES; ++i)
+        if (fh[i].status && fh[i].port == port && fh[i].cluster == cluster && fh[i].index == index) return &fh[i];
+    return NULL;
+}
+
+/* 0x7dac McSetDirEntryState(.., 0): the entry stops existing, its clusters are
+ * freed (bit 31 cleared along the chain). */
+static int32_t remove_entry(Ps2McCard* c, const Ps2McInfo* info, const Ps2McFile fh[PS2_MC_FILES], int port,
+                            uint32_t cluster, uint32_t index) {
+    uint8_t* e = entry_mut(c, info, cluster, index);
+    if (!e) return PS2_MC_RES_BROKEN;
+    if (e[0x40] == '.' && (e[0x41] == 0 || e[0x41] == '.')) return PS2_MC_RES_NOENTRY;
+    if (handle_on(fh, port, cluster, index)) return PS2_MC_RES_DENIED;
+    w16(e, r16(e) & (kModeExists - 1u));
+    seal(c, e);
+    int32_t n = (int32_t)de_cluster(e);
+    if (n < 0) return PS2_MC_RES_SUCCEED;
+    for (uint32_t guard = 0;; ++guard) {
+        uint32_t v;
+        if (guard > PS2_MCARD_CLUSTERS || !fat_entry(c, info, (uint32_t)n, &v)) return PS2_MC_RES_BROKEN;
+        v &= 0x7fffffffu;
+        if (!fat_set(c, info, (uint32_t)n, v)) return PS2_MC_RES_BROKEN;
+        if (v == 0x7fffffffu) return PS2_MC_RES_SUCCEED;
+        n = (int32_t)v;
+    }
+}
+
+/* 0x4bb8 McCreateDirentry: the first cluster of a new directory, "." and ".."
+ * (the root's form is written by the format) */
+static int32_t create_dir_cluster(Ps2McCard* c, const Ps2McInfo* info, uint32_t parent_cluster, uint32_t index,
+                                  uint32_t cluster, const uint8_t created[8]) {
+    const uint8_t* pdot = ps2_mcard_dir_entry(c, info, parent_cluster, 0);
+    if (!pdot || info->alloc_offset + cluster >= PS2_MCARD_CLUSTERS) return PS2_MC_RES_BROKEN;
+    uint8_t cl[CLUSTER_BYTES];
+    memset(cl, 0, sizeof cl);
+    uint8_t *dot = cl, *dd = cl + PS2_MCARD_DIRENT_SIZE;
+    w16(dot, 0x8427);
+    memcpy(dot + 0x08, created, 8);
+    memcpy(dot + 0x18, created, 8);
+    w32(dot + 0x10, parent_cluster);
+    w32(dot + 0x14, index);
+    dot[0x40] = '.';
+    w16(dd, 0x8427);
+    memcpy(dd + 0x08, pdot + 0x08, 8);
+    memcpy(dd + 0x18, pdot + 0x08, 8);
+    w32(dd + 0x10, de_cluster(pdot));
+    w32(dd + 0x14, de_index(pdot));
+    dd[0x40] = '.'; dd[0x41] = '.';
+    write_cluster(c, info->alloc_offset + cluster, cl);
+    return PS2_MC_RES_SUCCEED;
+}
+
+int32_t ps2_mcard_open(Ps2McCard* c, Ps2McInfo* info, Ps2McFile fh[PS2_MC_FILES], int port, const char* name,
+                       uint32_t flags, const Ps2McTime* now) { /* 0x6b50 */
+    if (flags & kModeCreate) flags |= kModeWrite;
+    if (!name[0]) return PS2_MC_RES_NOENTRY;
+    if (!ps2_mcard_checkpath(name)) return PS2_MC_RES_NOENTRY;
+    int fd = 0;
+    while (fd < PS2_MC_FILES && fh[fd].status) ++fd;
+    if (fd == PS2_MC_FILES) return PS2_MC_RES_UPLIMIT;
+    Ps2McFile* f = &fh[fd];
+    memset(f, 0, sizeof *f);
+    int creating = (flags & (kModeCreate | kModeMkdir)) != 0;
+    const uint8_t* found = NULL;
+    uint32_t where[2];
+    int32_t r = resolve(c, info, name, &found, where);
+    if (r < 0) return r;
+    if (r == 0 && flags == 0 && !(r16(found) & kModeExists)) r = 1;
+    if (r == 2) return PS2_MC_RES_NOENTRY;
+    if (r == 3) return PS2_MC_RES_DENIED;
+    if (r == 0 && (flags & kModeMkdir)) return PS2_MC_RES_NOENTRY;
+    if (r != 0 && (flags & kModeMkdir) && (where[0] != info->rootdir_cluster || where[1] != 0))
+        return PS2_MC_RES_DENIED;                        /* directories only in the root (0x6d44) */
+    uint32_t maxent = 0;
+    if (creating && r != 0) {
+        const uint8_t* d = ps2_mcard_dir_entry(c, info, where[0], where[1]);
+        if (!d) return PS2_MC_RES_BROKEN;
+        maxent = first_free_slot(c, info, d);
+        if (maxent >= 20 && where[0] != info->rootdir_cluster) return PS2_MC_RES_DENIED; /* 0x6d84 */
+    }
+    if (r == 1 && !creating) return PS2_MC_RES_NOENTRY;
+    f->first = -1;
+    f->port = (uint8_t)port;
+    f->rd = (flags & kModeRead) != 0;
+    f->wr = (flags & kModeWrite) != 0;
+    f->cluster = where[0];
+    f->index = where[1];
+    if (r == 0) {
+        uint16_t mode = r16(found);
+        if (!kShowHidden) {
+            if (f->wr && !(mode & kModeWrite)) return PS2_MC_RES_DENIED;
+            if ((flags & kModeRead) && !(mode & kModeRead)) return PS2_MC_RES_DENIED;
+        }
+        const uint8_t* dot = ps2_mcard_dir_entry(c, info, where[0], 0);
+        if (!dot) return PS2_MC_RES_BROKEN;
+        f->pcluster = de_cluster(dot);
+        f->pindex = de_index(dot);
+        if (mode & kModeDir) {                            /* a directory: a handle for listing it */
+            if (!kShowHidden && (mode & (kModeRead | kModeExec)) != (kModeRead | kModeExec)) return PS2_MC_RES_DENIED;
+            f->first = (int32_t)de_cluster(found);
+            f->size = r32(found + 4);
+            f->rd = f->wr = 0;
+            f->dir = 1;
+            f->status = 1;
+            return fd;
+        }
+        if (flags & kModeWrite)
+            for (int i = 0; i < PS2_MC_FILES; ++i)
+                if (i != fd && fh[i].status && fh[i].port == port && fh[i].cluster == where[0] &&
+                    fh[i].index == where[1] && fh[i].wr) return PS2_MC_RES_DENIED;
+        if (!(flags & kModeCreate)) {                     /* an existing file */
+            f->first = (int32_t)de_cluster(found);
+            f->size = r32(found + 4);
+            if (f->rd) f->rd = (mode & kModeRead) != 0;
+            if (f->wr) f->wr = (mode & kModeWrite) != 0;
+            f->status = 1;
+            return fd;
+        }
+        r = remove_entry(c, info, fh, port, where[0], where[1]); /* created again: the old one is deleted */
+        if (r == PS2_MC_RES_BROKEN) return r;
+        if (r != PS2_MC_RES_SUCCEED) return -43;
+        const uint8_t* d = ps2_mcard_dir_entry(c, info, f->pcluster, f->pindex);
+        if (!d) return PS2_MC_RES_BROKEN;
+        maxent = first_free_slot(c, info, d);
+    } else {
+        f->pcluster = where[0];
+        f->pindex = where[1];
+    }
+    /* the directory that receives the entry: one more entry when none is free,
+     * and one more cluster when its last one is full */
+    uint8_t* desc = entry_mut(c, info, f->pcluster, f->pindex);
+    if (!desc) return PS2_MC_RES_BROKEN;
+    uint32_t length = r32(desc + 4);
+    if (length == maxent) {
+        if (length % kDirPerCluster == 0) {
+            uint32_t n = de_cluster(desc);
+            for (int32_t i = (int32_t)(length / kDirPerCluster) - 1; i != -1; --i) {
+                uint32_t v;
+                if (!fat_entry(c, info, n, &v)) return PS2_MC_RES_BROKEN;
+                if ((int32_t)v >= -1) {
+                    int32_t k = find_free(c, info);
+                    if (k < 0) return k;
+                    v = (uint32_t)k | 0x80000000u;
+                    if (!fat_set(c, info, n, v)) return PS2_MC_RES_BROKEN;
+                }
+                n = v & 0x7fffffffu;
+            }
+        }
+        ++length;
+    }
+    const char* base = name;
+    for (const char* q; (q = strchr(base, '/')) != NULL;) base = q + 1;
+    int32_t newdir = 0;
+    if (flags & kModeMkdir) {
+        newdir = find_free(c, info);
+        if (newdir < 0) return newdir;
+    }
+    uint8_t* e = entry_mut(c, info, de_cluster(desc), maxent);
+    if (!e) return PS2_MC_RES_BROKEN;
+    memset(e, 0, PS2_MCARD_DIRENT_SIZE);
+    strncpy((char*)e + 0x40, base, 0x20);
+    set_time(e + 0x08, now);
+    set_time(e + 0x18, now);
+    if (!kShowHidden) flags &= ~(uint32_t)kModeHidden;
+    uint32_t extra = (flags & kModeHidden) | (flags & 0x1800u);
+    if (flags & kModeMkdir) {
+        w16(e, 0x8427u | extra);
+        w32(e + 4, 2);
+        w32(e + 0x10, (uint32_t)newdir);
+    } else {
+        w16(e, 0x8417u | extra);
+        w32(e + 0x10, 0xffffffffu);
+    }
+    seal(c, e);
+    if (flags & kModeMkdir) {
+        r = create_dir_cluster(c, info, de_cluster(desc), maxent, (uint32_t)newdir, e + 0x08);
+        if (r != PS2_MC_RES_SUCCEED) return r == PS2_MC_RES_BROKEN ? r : -46;
+    }
+    desc = entry_mut(c, info, f->pcluster, f->pindex); /* the directory's entry: length, modified */
+    if (!desc) return PS2_MC_RES_BROKEN;
+    w32(desc + 4, length);
+    set_time(desc + 0x18, now);
+    seal(c, desc);
+    if (flags & kModeMkdir) return PS2_MC_RES_SUCCEED;
+    f->cluster = de_cluster(desc);
+    f->index = maxent;
+    f->unknown2 = 1;
+    f->status = 1;
+    return fd;
+}
+
+int32_t ps2_mcard_update_entry(Ps2McCard* c, const Ps2McInfo* info, const Ps2McFile* f, const Ps2McTime* now) { /* 0x60b0 */
+    uint8_t* e = entry_mut(c, info, f->cluster, f->index);
+    if (!e) return -31;
+    w16(e, f->unknown2 ? (r16(e) & 0xff7fu) : (r16(e) | kModeClosed));
+    set_time(e + 0x18, now);
+    w32(e + 0x10, (uint32_t)f->first);
+    w32(e + 4, f->size);
+    seal(c, e);
+    uint8_t* d = entry_mut(c, info, f->pcluster, f->pindex);
+    if (!d) return PS2_MC_RES_BROKEN;
+    memcpy(d + 0x18, e + 0x18, 8);
+    seal(c, d);
+    return PS2_MC_RES_SUCCEED;
+}
+
+/* 0x4dd8 (fatRseek): the cluster (relative to the card) holding f->pos, or
+ * PS2_MC_RES_FULL when the chain is shorter */
+static int32_t cluster_at(const Ps2McCard* c, const Ps2McInfo* info, const Ps2McFile* f) {
+    uint32_t k = f->pos / CLUSTER_BYTES;
+    int32_t n = f->first;
+    if (n < 0) return PS2_MC_RES_FULL;
+    for (; k; --k) {
+        uint32_t v;
+        if (!fat_entry(c, info, (uint32_t)n, &v)) return PS2_MC_RES_BROKEN;
+        if ((int32_t)v >= -1) return PS2_MC_RES_FULL;
+        n = (int32_t)(v & 0x7fffffffu);
+    }
+    if (info->alloc_offset + (uint32_t)n >= PS2_MCARD_CLUSTERS) return PS2_MC_RES_BROKEN;
+    return (int32_t)(info->alloc_offset + (uint32_t)n);
+}
+
+/* 0x4f6c (fatWseek): extends the chain up to the cluster of f->pos */
+static int32_t extend(Ps2McCard* c, const Ps2McInfo* info, Ps2McFile* f, const Ps2McTime* now) {
+    uint32_t k = f->pos / CLUSTER_BYTES;
+    if (f->first < 0) {
+        int32_t n = find_free(c, info);
+        if (n < 0) return n == PS2_MC_RES_BROKEN ? n : PS2_MC_RES_FULL;
+        f->first = n;
+        int32_t r = ps2_mcard_update_entry(c, info, f, now);
+        if (r != PS2_MC_RES_SUCCEED) return r;
+    }
+    uint32_t n = (uint32_t)f->first;
+    for (; k; --k) {
+        uint32_t v;
+        if (!fat_entry(c, info, n, &v)) return PS2_MC_RES_BROKEN;
+        if (v == 0xffffffffu) {
+            int32_t m = find_free(c, info);
+            if (m < 0) return m;
+            v = (uint32_t)m | 0x80000000u;
+            if (!fat_set(c, info, n, v)) return PS2_MC_RES_BROKEN;
+        }
+        n = v & 0x7fffffffu;
+    }
+    return PS2_MC_RES_SUCCEED;
+}
+
+int32_t ps2_mcard_read(const Ps2McCard* c, const Ps2McInfo* info, Ps2McFile* f, uint8_t* buf, int32_t n) { /* 0x5c88 */
+    if ((int32_t)f->pos >= (int32_t)f->size) return 0;
+    int32_t left = (int32_t)(f->size - f->pos), done = 0;
+    if (n > left) n = left;
+    while (n > 0) {
+        uint32_t off = f->pos % CLUSTER_BYTES;
+        int32_t size = (int32_t)(CLUSTER_BYTES - off) < n ? (int32_t)(CLUSTER_BYTES - off) : n;
+        int32_t cl = cluster_at(c, info, f);
+        if (cl <= 0) return cl;
+        for (int32_t i = 0; i < size;) {             /* a cluster spans two pages */
+            uint32_t o = off + (uint32_t)i, in = PS2_MCARD_PAGE - o % PS2_MCARD_PAGE;
+            uint32_t m = (uint32_t)(size - i) < in ? (uint32_t)(size - i) : in;
+            memcpy(buf + done + i, cluster_data(c, (uint32_t)cl, o), m);
+            i += (int32_t)m;
+        }
+        done += size;
+        n -= size;
+        f->pos += (uint32_t)size;
+    }
+    return done;
+}
+
+int32_t ps2_mcard_write(Ps2McCard* c, const Ps2McInfo* info, Ps2McFile* f, const uint8_t* buf, int32_t n,
+                        const Ps2McTime* now) { /* 0x5e40 */
+    int32_t r;
+    if (n && !f->unknown2) {                         /* first write since opened or flushed: not closed */
+        f->unknown2 = 1;
+        if ((r = ps2_mcard_update_entry(c, info, f, now)) != PS2_MC_RES_SUCCEED) return r;
+    }
+    int32_t done = 0;
+    while (n > 0) {
+        int32_t cl = cluster_at(c, info, f);
+        if (cl == PS2_MC_RES_FULL) {
+            r = extend(c, info, f, now);
+            if (r == PS2_MC_RES_FULL) return PS2_MC_RES_FULL;
+            if (r != PS2_MC_RES_SUCCEED) return r;
+            cl = cluster_at(c, info, f);
+        }
+        if (cl < 0) return cl;
+        uint32_t off = f->pos % CLUSTER_BYTES;
+        int32_t size = (int32_t)(CLUSTER_BYTES - off) < n ? (int32_t)(CLUSTER_BYTES - off) : n;
+        for (int32_t i = 0; i < size;) {
+            uint32_t o = off + (uint32_t)i, in = PS2_MCARD_PAGE - o % PS2_MCARD_PAGE;
+            uint32_t m = (uint32_t)(size - i) < in ? (uint32_t)(size - i) : in;
+            uint8_t* d = (uint8_t*)cluster_data(c, (uint32_t)cl, o);
+            memcpy(d, buf + done + i, m);
+            seal(c, d);
+            i += (int32_t)m;
+        }
+        f->pos += (uint32_t)size;
+        if (f->pos > f->size) f->size = f->pos;
+        n -= size;
+        done += size;
+    }
+    if ((r = ps2_mcard_update_entry(c, info, f, now)) != PS2_MC_RES_SUCCEED) return r;
+    return done;
+}
+
+int ps2_mcard_checkpath(const char* s) { /* 0x440: no control character, '?' or '*' */
+    for (; *s; ++s)
+        if (*s == '?' || *s == '*' || (uint8_t)*s < 0x20) return 0;
+    return 1;
+}
+
+int32_t ps2_mcard_delete(Ps2McCard* c, const Ps2McInfo* info, const Ps2McFile fh[PS2_MC_FILES], int port,
+                         const char* name, uint32_t flags) { /* mcman_delete2 */
+    if (flags) return PS2_MC_RES_UNSUPPORTED;        /* undelete: not reproduced */
+    const uint8_t* e;
+    uint32_t where[2];
+    int32_t r = resolve(c, info, name, &e, where);
+    if (r > 0) return PS2_MC_RES_NOENTRY;
+    if (r < 0) return r;
+    if (!(r16(e) & kModeExists)) return PS2_MC_RES_NOENTRY;
+    if (!kShowHidden && !(r16(e) & kModeWrite)) return PS2_MC_RES_DENIED;
+    if (de_cluster(e) == 0 && de_index(e) == 0) return PS2_MC_RES_NOENTRY;
+    if (r16(e) & kModeDir)
+        for (uint32_t i = 2; (int32_t)i < (int32_t)r32(e + 4); ++i) {
+            const uint8_t* s = ps2_mcard_dir_entry(c, info, de_cluster(e), i);
+            if (!s) return PS2_MC_RES_BROKEN;
+            if (r16(s) & kModeExists) return PS2_MC_RES_NOTEMPTY;
+        }
+    return remove_entry(c, info, fh, port, where[0], where[1]);
+}
+
+int32_t ps2_mcard_setinfo(Ps2McCard* c, const Ps2McInfo* info, const char* name, const uint8_t tbl[0x40],
+                          uint32_t flags) { /* 0x590c */
+    const uint8_t* found;
+    uint32_t where[2];
+    int32_t r = resolve(c, info, name, &found, where);
+    if (r == 3) return PS2_MC_RES_DENIED;
+    if (r > 0) return PS2_MC_RES_NOENTRY;
+    if (r < 0) return r;
+    if (where[0] == 0 && where[1] < 2) return PS2_MC_RES_DENIED;   /* the root's "." and ".." */
+    if (flags & kModeFile) {                                        /* renamed */
+        char nn[0x21];
+        memcpy(nn, tbl + 0x20, 0x20);
+        nn[0x20] = 0;
+        if (!strcmp(nn, ".") || !strcmp(nn, "..") || !nn[0] || strchr(nn, '/') || where[1] < 2) return PS2_MC_RES_NOENTRY;
+        if (!ps2_mcard_checkpath(nn)) return PS2_MC_RES_NOENTRY;
+        const uint8_t* dot = ps2_mcard_dir_entry(c, info, where[0], 0);
+        const uint8_t* d = dot ? ps2_mcard_dir_entry(c, info, de_cluster(dot), de_index(dot)) : NULL;
+        if (!d) return PS2_MC_RES_BROKEN;
+        uint32_t w2[2];
+        int32_t k = dir_lookup(c, info, d, nn, strlen(nn), w2);
+        if (k < 0) return k;
+        if (k == 0) return PS2_MC_RES_NOENTRY;
+        if (k == 2) return PS2_MC_RES_DENIED;
+    }
+    uint8_t* e = entry_mut(c, info, where[0], where[1]);
+    if (!e) return PS2_MC_RES_BROKEN;
+    uint32_t mask = kShowHidden ? 0xffff7fcfu : 0x180fu;
+    if (flags & 0x8) memcpy(e + 0x20, tbl + 0x18, 4);              /* attr */
+    if ((flags & 0x4) && (r16(e) & kModeDir)) w16(e, (r16(e) & ~mask) | (r16(tbl + 0x14) & mask));
+    if ((flags & kModeCreate) && (r16(e) & kModeDir)) w16(e, (r16(e) & ~mask) | (r16(tbl + 0x14) & mask));
+    if (flags & 0x1) memcpy(e + 0x08, tbl + 0x00, 8);              /* created */
+    if (flags & 0x2) memcpy(e + 0x18, tbl + 0x08, 8);              /* modified */
+    if (flags & kModeFile) { strncpy((char*)e + 0x40, (const char*)tbl + 0x20, 0x20); e[0x5f] = 0; }
+    seal(c, e);
+    return PS2_MC_RES_SUCCEED;
+}
+
+int32_t ps2_mcard_chdir(const Ps2McCard* c, Ps2McInfo* info, const char* name, char cur[0x400]) { /* mcman_chdir */
+    const uint8_t* e;
+    uint32_t where[2];
+    int32_t r = resolve(c, info, name, &e, where);
+    if (r < 0) return r;
+    if (r == 1 || r == 2) return PS2_MC_RES_NOENTRY;
+    info->cwd[0] = where[0];
+    info->cwd[1] = where[1];
+    uint32_t cl = where[0];
+    if (!strcmp((const char*)e + 0x40, "..") && !(e = ps2_mcard_dir_entry(c, info, cl, 0))) return PS2_MC_RES_BROKEN;
+    if (!strcmp((const char*)e + 0x40, ".")) {
+        info->cwd[0] = de_cluster(e);
+        info->cwd[1] = de_index(e);
+        cl = de_cluster(e);
+        if (!(e = ps2_mcard_dir_entry(c, info, cl, de_index(e)))) return PS2_MC_RES_BROKEN;
+    }
+    /* the path, from the directory up to the root (whose entry is ".") */
+    cur[0] = 0;
+    for (int guard = 0; strcmp((const char*)e + 0x40, "."); ++guard) {
+        if (guard > 64) return PS2_MC_RES_BROKEN;
+        char nm[33];
+        memcpy(nm, e + 0x40, 32);
+        nm[32] = 0;
+        size_t len = strlen(nm), have = strlen(cur);
+        if (have + len + 2 >= 0x400) return PS2_MC_RES_BROKEN;
+        if (have) { memmove(cur + len + 1, cur, have + 1); cur[len] = '/'; memcpy(cur, nm, len); }
+        else memcpy(cur, nm, len + 1);
+        const uint8_t* dot = ps2_mcard_dir_entry(c, info, cl, 0);
+        if (!dot) return PS2_MC_RES_BROKEN;
+        cl = de_cluster(dot);
+        if (!(e = ps2_mcard_dir_entry(c, info, cl, de_index(dot)))) return PS2_MC_RES_BROKEN;
+    }
+    memmove(cur + 1, cur, strlen(cur) + 1);
+    cur[0] = '/';
+    return PS2_MC_RES_SUCCEED;
+}
+
+int32_t ps2_mcard_entspace(const Ps2McCard* c, const Ps2McInfo* info, const char* name) { /* mcman_getentspace */
+    const uint8_t* e;
+    uint32_t where[2];
+    int32_t r = resolve(c, info, name, &e, where);
+    if (r > 0) return PS2_MC_RES_NOENTRY;
+    if (r < 0) return r;
+    uint32_t n = r32(e + 4);
+    int32_t space = (int32_t)(n & 1u);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint8_t* s = ps2_mcard_dir_entry(c, info, de_cluster(e), i);
+        if (!s) return PS2_MC_RES_BROKEN;
+        if (!(r16(s) & kModeExists)) ++space;
+    }
+    return space;
 }

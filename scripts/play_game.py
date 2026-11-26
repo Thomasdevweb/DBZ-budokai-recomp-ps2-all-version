@@ -20,8 +20,15 @@ output, DEC-041) goes to the default audio device through SDL3
 (PS2_RUNNER_AUDIO=0 turns it off; PS2_RUNNER_WAV=file.wav also records it).
 The run stops at the current frontier (the first IOP function not implemented
 yet, if the game reaches one); the last picture stays on screen until the
-window is closed. The memory card is the user's card0.ps2 (created empty
-if absent) in ~/.local/share/ps2-native/memcards.
+window is closed. The memory card is save/card0.ps2 in the project folder
+(created empty and formatted if absent; never versioned): the game's saves go
+there and the file is rewritten as soon as the game has finished saving.
+--save-dir DIR (or PS2_RUNNER_MC_DIR) picks another folder.
+
+Display: config/display.ini (created with the defaults at the first run,
+never versioned; --display FILE picks another one) sets the window size,
+fullscreen, the scaling filter (nearest, linear, sharp) and integer scaling.
+The picture stays 4:3. F11 or Alt+Enter switch fullscreen while playing.
 
 Test run: --vblanks N stops after N VBLANKs (6000 = 100 s) with the window
 open the whole time, so pictures, cut-scenes and sound can be watched; the
@@ -73,6 +80,24 @@ def newer(out, *deps):
     return os.path.exists(out) and all(os.path.getmtime(out) >= os.path.getmtime(d) for d in deps)
 
 
+DISPLAY_DEFAULTS = """# Display settings of the game window (read at each start).
+# The picture is always shown 4:3, as on the console, centred with black
+# borders. These settings only change how it is enlarged: the game itself
+# still draws at its own resolution (about 640x448).
+
+# window size in pixels (windowed mode)
+window = 1440x1080
+# 1: fullscreen at the desktop's resolution (F11 or Alt+Enter switch while playing)
+fullscreen = 0
+# nearest: square pixels, as the console's picture is (the pixels show)
+# linear:  bilinear smoothing (soft, slightly blurred)
+# sharp:   enlarged by whole multiples, then smoothed for the rest (sharp, even pixels)
+filter = sharp
+# 1: picture height a whole multiple of the console's (wider black border)
+integer_scale = 0
+"""
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--iso", default=os.environ.get("PS2_TEST_ISO_SLPS25174"), help="the game's ISO (your own copy)")
@@ -86,6 +111,10 @@ def main():
     ap.add_argument("--vblanks", type=int, default=0,
                     help="test run: stop after N VBLANKs (60 per second), window open all along, then print the counters")
     ap.add_argument("--wav", help="also record the sound into this WAV file")
+    ap.add_argument("--display", default=os.path.join(SRC, "config", "display.ini"),
+                    help="display settings file (created with the defaults if absent)")
+    ap.add_argument("--save-dir", default=os.environ.get("PS2_RUNNER_MC_DIR") or os.path.join(SRC, "save"),
+                    help="folder of the memory card image card0.ps2 (default: save/ in the project)")
     a = ap.parse_args()
     if a.no_render:
         a.renderer = "none"
@@ -157,6 +186,18 @@ def main():
               "'runner: audio ... dropped=N underruns=N' tells whether the sound skipped (0 = never)", flush=True)
     if a.wav:
         env["PS2_RUNNER_WAV"] = os.path.abspath(a.wav)
+    display = os.path.abspath(a.display)
+    if not os.path.exists(display):
+        os.makedirs(os.path.dirname(display), exist_ok=True)
+        with open(display, "w", encoding="utf-8") as f:
+            f.write(DISPLAY_DEFAULTS)
+        print(f"display settings created: {display}", flush=True)
+    env["PS2_RUNNER_DISPLAY"] = display
+    print(f"display settings: {display} (F11 or Alt+Enter: fullscreen)", flush=True)
+    save_dir = os.path.abspath(a.save_dir)
+    os.makedirs(save_dir, exist_ok=True)
+    env["PS2_RUNNER_MC_DIR"] = save_dir
+    print(f"memory card: {os.path.join(save_dir, 'card0.ps2')}", flush=True)
     return subprocess.run([p("runner-live"), p("image.bin"), entry, p("last.ppm")], env=env).returncode
 
 

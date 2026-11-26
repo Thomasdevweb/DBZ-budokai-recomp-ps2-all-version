@@ -288,7 +288,7 @@ static void cd_read(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf) {
  * second, minute, hour, pad, day, month, year, in BCD, year 2000 + yy. Result
  * 1 (done), stat 0. The time is the fixed start date plus the guest time. */
 static uint8_t bcd(unsigned v) { return (uint8_t)((v / 10u) << 4 | v % 10u); }
-static void cd_clock(Ps2Iop* p, uint32_t buf) {
+void ps2_iop_clock_now(const Ps2Iop* p, unsigned f[6]) {
     int64_t t = (p->clock_epoch ? p->clock_epoch : PS2_IOP_CLOCK_DEFAULT_EPOCH) + (int64_t)(p->c->clock / PS2_EE_HZ);
     unsigned sec = (unsigned)(t % 60), min = (unsigned)(t / 60 % 60), hour = (unsigned)(t / 3600 % 24);
     int64_t days = t / 86400;
@@ -305,12 +305,17 @@ static void cd_clock(Ps2Iop* p, uint32_t buf) {
         if (days < n) break;
         days -= n;
     }
+    f[0] = sec; f[1] = min; f[2] = hour; f[3] = (unsigned)days + 1u; f[4] = month; f[5] = year;
+}
+static void cd_clock(Ps2Iop* p, uint32_t buf) {
+    unsigned f[6];
+    ps2_iop_clock_now(p, f);
     uint8_t* b = ps2_iop_mem(p, buf, 16);
     memset(b, 0, 16);
     b[0] = 1;                                   /* result: done */
     b[4] = 0;                                   /* stat */
-    b[5] = bcd(sec); b[6] = bcd(min); b[7] = bcd(hour);
-    b[9] = bcd((unsigned)days + 1u); b[10] = bcd(month); b[11] = bcd(year % 100u);
+    b[5] = bcd(f[0]); b[6] = bcd(f[1]); b[7] = bcd(f[2]);
+    b[9] = bcd(f[3]); b[10] = bcd(f[4]); b[11] = bcd(f[5] % 100u);
 }
 
 static uint32_t srv_cd(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uint32_t ssize, uint32_t rsize) {

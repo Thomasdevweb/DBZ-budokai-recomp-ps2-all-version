@@ -46,6 +46,8 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
     return l;
 }
 
+void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) { ps2_window_apply(l->win, o); }
+
 void ps2_live_destroy(Ps2Live* l) {
     if (!l) return;
     ps2_window_destroy(l->win);

@@ -39,6 +39,9 @@ typedef struct Ps2IopMc {
     uint64_t detects, infos;
     Ps2McDirSearch dir;        /* sceMcGetDir listing in progress (MCMAN globals, one for the module) */
     uint64_t getdirs, getdir_entries; /* sceMcGetDir calls, entries sent to the EE */
+    Ps2McFile fh[PS2_MC_FILES]; /* MCMAN's file handles (module-wide) */
+    uint8_t buf[0x2000];       /* MCSERV's module buffer (bss 0x12a0): staging of reads, writes, chdir */
+    uint64_t opens, writes, written_bytes, reads, read_bytes; /* diagnostics */
     /* diagnostics */
     uint64_t calls, port_checks, unknown, per_fno[0x100];
 } Ps2IopMc;

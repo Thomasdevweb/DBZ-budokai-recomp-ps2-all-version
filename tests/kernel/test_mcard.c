@@ -414,7 +414,9 @@ static void test_getdir(void) {
     CHECK_EQ(gd(&c, &info, &s, "/HID/*", 0, 4, out), PS2_MC_RES_NOENTRY);      /* hidden: not found */
     CHECK_EQ(gd(&c, &info, &s, "/NOPE/x/*", 0, 4, out), PS2_MC_RES_NOENTRY);
     CHECK_EQ(gd(&c, &info, &s, "//*", 0, 8, out), 2);            /* "/" then an empty component: the root */
-    CHECK_EQ(gd(&c, &info, &s, "/BISLPS-25174DBZ/../*", 0, 4, out), PS2_MC_RES_UNSUPPORTED);
+    CHECK_EQ(gd(&c, &info, &s, "/BISLPS-25174DBZ/../*", 0, 4, out), 2); /* "..": the root */
+    CHECK_EQ(gd(&c, &info, &s, "/BISLPS-25174DBZ/../BISLPS-25174DBZ/*", 0, 8, out), 3);
+    CHECK_EQ(gd(&c, &info, &s, "/../*", 0, 4, out), 2);         /* the root's parent: the root */
     CHECK_EQ(gd(&c, &info, &s, "/./*", 0, 8, out), 2);
     CHECK_EQ(s.index, 6);
     s.cluster = -1;
@@ -461,7 +463,215 @@ static void test_getdir(void) {
     ps2_mcard_free(&c);
 }
 
+/* every page's spare area holds the ECC of its data */
+static int ecc_ok(const Ps2McCard* c) {
+    for (uint32_t pg = 0; pg < PS2_MCARD_PAGES; ++pg) {
+        const uint8_t* d = c->raw + (size_t)pg * PS2_MCARD_RAW_PAGE;
+        int erased = 1;
+        for (uint32_t i = 0; i < PS2_MCARD_RAW_PAGE && erased; ++i) erased = d[i] == PS2_MCARD_ERASED;
+        if (erased) continue;
+        for (uint32_t k = 0; k < 4; ++k) {
+            uint8_t e[3];
+            ps2_mcard_ecc(d + 128 * k, e);
+            if (memcmp(e, d + PS2_MCARD_PAGE + 3 * k, 3) != 0) return 0;
+        }
+        for (uint32_t i = 12; i < 16; ++i) if (d[PS2_MCARD_PAGE + i]) return 0;
+    }
+    return 1;
+}
+static uint16_t mode_of(const uint8_t* e) { return (uint16_t)(e[0] | e[1] << 8); }
+
+static void test_files(void) {
+    Ps2McCard c;
+    Ps2McInfo info;
+    Ps2McFile fh[PS2_MC_FILES];
+    Ps2McDirSearch s = {-1, 0, 0, 0};
+    uint8_t out[16 * 0x40], data[5000], back[5000];
+    char cur[0x400];
+    static const Ps2McTime T2 = {1, 2, 3, 4, 5, 2027};
+    memset(fh, 0, sizeof fh);
+    for (int i = 0; i < (int)sizeof data; ++i) data[i] = (uint8_t)(i * 7 + (i >> 8));
+    CHECK(ps2_mcard_init_blank(&c));
+    ps2_mcard_format(&c, &T);
+    CHECK_EQ(ps2_mcard_probe(&c, &info), 0);
+    int32_t free0 = ps2_mcard_free_clusters(&c, &info);
+    CHECK_EQ(ps2_mcard_checkpath("A?"), 0);
+    CHECK_EQ(ps2_mcard_checkpath("a\x01"), 0);
+    CHECK_EQ(ps2_mcard_checkpath("/BISLPS-25174DBZ/x.dat"), 1);
+
+    /* mkdir (open with 0x40): in the root only */
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ", 0x40, &T2), 0);
+    CHECK_EQ(fh[0].status, 0);                                   /* no handle for a mkdir */
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ", 0x40, &T2), PS2_MC_RES_NOENTRY); /* exists */
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/SUB", 0x40, &T2), PS2_MC_RES_DENIED);
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/NO/SUB", 0x40, &T2), PS2_MC_RES_NOENTRY);
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/A*", 0x40, &T2), PS2_MC_RES_NOENTRY);
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "", 0x203, &T2), PS2_MC_RES_NOENTRY);
+    CHECK_EQ(ps2_mcard_free_clusters(&c, &info), free0 - 2);  /* the root's second cluster, the directory */
+    CHECK_EQ(r32(ps2_mcard_dir_entry(&c, &info, 0, 2) + 0x10), 2);
+    const uint32_t dcl = 2;
+    const uint8_t* root = ps2_mcard_dir_entry(&c, &info, 0, 0);
+    CHECK_EQ(r32(root + 4), 3);                                  /* ".", "..", the directory */
+    CHECK_EQ(root[0x18 + 6] | root[0x18 + 7] << 8, 2027);        /* the root's "." modified */
+    const uint8_t* d = ps2_mcard_dir_entry(&c, &info, 0, 2);
+    CHECK_EQ(mode_of(d), 0x8427); CHECK_EQ(r32(d + 4), 2); CHECK_EQ(r32(d + 0x10), dcl);
+    CHECK(strcmp((const char*)d + 0x40, "BISLPS-25174DBZ") == 0);
+    CHECK_EQ(d[0x08 + 1], 1); CHECK_EQ(d[0x08 + 5], 5);          /* created at T2 */
+    const uint8_t* dot = ps2_mcard_dir_entry(&c, &info, dcl, 0), *dd = ps2_mcard_dir_entry(&c, &info, dcl, 1);
+    CHECK(strcmp((const char*)dot + 0x40, ".") == 0); CHECK_EQ(mode_of(dot), 0x8427);
+    CHECK_EQ(r32(dot + 0x10), 0); CHECK_EQ(r32(dot + 0x14), 2); CHECK_EQ(r32(dot + 4), 0);
+    CHECK(strcmp((const char*)dd + 0x40, "..") == 0); CHECK_EQ(mode_of(dd), 0x8427);
+    CHECK_EQ(r32(dd + 0x10), 0); CHECK_EQ(r32(dd + 0x14), 0);
+    CHECK_EQ(dd[0x08 + 5], 11);                                  /* created: the root's date (T) */
+    CHECK_EQ(gd(&c, &info, &s, "/BISLPS-25174DBZ/*", 0, 8, out), 2); /* "." and ".." */
+
+    /* a new file: written across clusters, read back */
+    int32_t fd = ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/save.dat", 0x203, &T2);
+    CHECK_EQ(fd, 0);
+    CHECK_EQ(fh[0].wr, 1); CHECK_EQ(fh[0].rd, 1); CHECK_EQ(fh[0].unknown2, 1); CHECK_EQ(fh[0].first, -1);
+    d = ps2_mcard_dir_entry(&c, &info, dcl, 2);
+    CHECK_EQ(mode_of(d), 0x8417); CHECK_EQ(r32(d + 0x10), 0xffffffffu); CHECK_EQ(r32(d + 4), 0);
+    CHECK_EQ(r32(ps2_mcard_dir_entry(&c, &info, 0, 2) + 4), 3);  /* the directory: one more entry */
+    CHECK_EQ(ps2_mcard_write(&c, &info, &fh[0], data, 1000, &T2), 1000);
+    CHECK_EQ(ps2_mcard_write(&c, &info, &fh[0], data + 1000, 2000, &T2), 2000);
+    CHECK_EQ(fh[0].size, 3000); CHECK_EQ(fh[0].pos, 3000);
+    d = ps2_mcard_dir_entry(&c, &info, dcl, 2);
+    CHECK_EQ(r32(d + 4), 3000); CHECK_EQ(mode_of(d), 0x8417);   /* not closed yet */
+    CHECK_EQ(ps2_mcard_free_clusters(&c, &info), free0 - 6);     /* + the directory's second cluster, 3 of data */
+    fh[0].pos = 0;
+    memset(back, 0, sizeof back);
+    CHECK_EQ(ps2_mcard_read(&c, &info, &fh[0], back, 5000), 3000); /* up to the end of the file */
+    CHECK(memcmp(back, data, 3000) == 0);
+    CHECK_EQ(ps2_mcard_read(&c, &info, &fh[0], back, 10), 0);
+    fh[0].unknown2 = 0;                                          /* McClose */
+    CHECK_EQ(ps2_mcard_update_entry(&c, &info, &fh[0], &T2), 0);
+    fh[0].status = 0;
+    d = ps2_mcard_dir_entry(&c, &info, dcl, 2);
+    CHECK_EQ(mode_of(d), 0x8497);                                /* closed */
+    uint32_t first = r32(d + 0x10);
+    CHECK_EQ(first, 4);
+    CHECK_EQ(gd(&c, &info, &s, "/BISLPS-25174DBZ/s*", 0, 8, out), 1);
+    CHECK_EQ(r32(out + 0x10), 3000);
+    /* read only: no write */
+    fd = ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/save.dat", 1, &T2);
+    CHECK_EQ(fd, 0); CHECK_EQ(fh[0].wr, 0); CHECK_EQ(fh[0].size, 3000);
+    fh[0].pos = 1500;
+    CHECK_EQ(ps2_mcard_read(&c, &info, &fh[0], back, 1000), 1000);
+    CHECK(memcmp(back, data + 1500, 1000) == 0);
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/save.dat", 2, &T2), 1); /* a writer besides a reader */
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/save.dat", 2, &T2), PS2_MC_RES_DENIED); /* two writers */
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ", 0, &T2), 2); /* a directory handle */
+    CHECK_EQ(fh[2].dir, 1); CHECK_EQ(fh[2].size, 3);
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ", 0, &T2), PS2_MC_RES_UPLIMIT);
+    CHECK_EQ(ps2_mcard_delete(&c, &info, fh, 0, "/BISLPS-25174DBZ/save.dat", 0), PS2_MC_RES_DENIED); /* open */
+    memset(fh, 0, sizeof fh);
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/none", 1, &T2), PS2_MC_RES_NOENTRY);
+
+    /* created again: the old clusters are freed, the entry reused */
+    fd = ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/save.dat", 0x202, &T2);
+    CHECK_EQ(fd, 0);
+    CHECK_EQ(fh[0].index, 2);
+    CHECK_EQ(ps2_mcard_free_clusters(&c, &info), free0 - 3);
+    CHECK_EQ(ps2_mcard_write(&c, &info, &fh[0], data + 7, 10, &T2), 10);
+    CHECK_EQ(ps2_mcard_read(&c, &info, &fh[0], back, 10), PS2_MC_RES_SUCCEED); /* pos at the end */
+    fh[0].status = 0;
+    CHECK_EQ(r32(ps2_mcard_dir_entry(&c, &info, dcl, 2) + 0x10), 4); /* the lowest free cluster again */
+    CHECK_EQ(r32(ps2_mcard_dir_entry(&c, &info, 0, 2) + 4), 3);
+    /* the directory grows by clusters (2 entries each) */
+    char nm[64];
+    for (int i = 0; i < 5; ++i) {
+        snprintf(nm, sizeof nm, "/BISLPS-25174DBZ/f%d", i);
+        fd = ps2_mcard_open(&c, &info, fh, 0, nm, 0x202, &T2);
+        CHECK_EQ(fd, 0);
+        CHECK_EQ(fh[0].index, (uint32_t)(3 + i));
+        CHECK_EQ(ps2_mcard_write(&c, &info, &fh[0], data, 100 * (i + 1), &T2), 100 * (i + 1));
+        fh[0].status = 0;
+    }
+    CHECK_EQ(r32(ps2_mcard_dir_entry(&c, &info, 0, 2) + 4), 8);
+    CHECK(ps2_mcard_dir_entry(&c, &info, dcl, 7) != NULL);
+    CHECK(ps2_mcard_dir_entry(&c, &info, dcl, 8) == NULL);
+    CHECK_EQ(gd(&c, &info, &s, "/BISLPS-25174DBZ/*", 0, 16, out), 8);
+    CHECK_EQ(ps2_mcard_free_clusters(&c, &info), free0 - 11); /* root +1, directory 4, data 1 + 5 */
+    CHECK_EQ(ps2_mcard_entspace(&c, &info, "/BISLPS-25174DBZ"), 0);
+    /* deletions: the entry stays, not existing; the slot is used again */
+    CHECK_EQ(ps2_mcard_delete(&c, &info, fh, 0, "/BISLPS-25174DBZ", 0), PS2_MC_RES_NOTEMPTY);
+    CHECK_EQ(ps2_mcard_delete(&c, &info, fh, 0, "/BISLPS-25174DBZ/f1", 0), 0);
+    CHECK_EQ(ps2_mcard_delete(&c, &info, fh, 0, "/BISLPS-25174DBZ/f1", 0), PS2_MC_RES_NOENTRY);
+    CHECK_EQ(ps2_mcard_delete(&c, &info, fh, 0, "/BISLPS-25174DBZ/f1", 1), PS2_MC_RES_UNSUPPORTED);
+    CHECK_EQ(ps2_mcard_entspace(&c, &info, "/BISLPS-25174DBZ"), 1);
+    CHECK_EQ(ps2_mcard_free_clusters(&c, &info), free0 - 10);
+    CHECK_EQ(mode_of(ps2_mcard_dir_entry(&c, &info, dcl, 4)), 0x0417); /* never closed: no 0x80 */
+    fd = ps2_mcard_open(&c, &info, fh, 0, "/BISLPS-25174DBZ/g", 0x202, &T2);
+    CHECK_EQ(fh[0].index, 4);
+    fh[0].status = 0;
+    CHECK_EQ(r32(ps2_mcard_dir_entry(&c, &info, 0, 2) + 4), 8);
+    CHECK_EQ(ps2_mcard_delete(&c, &info, fh, 0, "/", 0), PS2_MC_RES_NOENTRY);
+
+    /* file info: dates, attr, rename; the mode of a directory only, under mask 0x180f */
+    uint8_t tbl[0x40];
+    memset(tbl, 0, sizeof tbl);
+    for (int i = 0; i < 8; ++i) { tbl[i] = (uint8_t)(0x10 + i); tbl[8 + i] = (uint8_t)(0x20 + i); }
+    tbl[0x14] = 0xff; tbl[0x15] = 0xff;
+    w32(tbl + 0x18, 0xcafe);
+    strcpy((char*)tbl + 0x20, "renamed");
+    CHECK_EQ(ps2_mcard_setinfo(&c, &info, "/BISLPS-25174DBZ/f0", tbl, 0x1f), 0);
+    d = ps2_mcard_dir_entry(&c, &info, dcl, 3);
+    CHECK(strcmp((const char*)d + 0x40, "renamed") == 0);
+    CHECK_EQ(d[0x08], 0x10); CHECK_EQ(d[0x18 + 7], 0x27); CHECK_EQ(r32(d + 0x20), 0xcafe);
+    CHECK_EQ(mode_of(d), 0x8417);                                /* a file keeps its mode */
+    CHECK_EQ(ps2_mcard_setinfo(&c, &info, "/BISLPS-25174DBZ/f2", tbl, 0x10), PS2_MC_RES_NOENTRY); /* name taken */
+    strcpy((char*)tbl + 0x20, "a/b");
+    CHECK_EQ(ps2_mcard_setinfo(&c, &info, "/BISLPS-25174DBZ/f2", tbl, 0x10), PS2_MC_RES_NOENTRY);
+    CHECK_EQ(ps2_mcard_setinfo(&c, &info, "/BISLPS-25174DBZ", tbl, 0x4), 0);
+    CHECK_EQ(mode_of(ps2_mcard_dir_entry(&c, &info, 0, 2)), (0x8427 & ~0x180f) | 0x180f);
+    tbl[0x14] = 0x27; tbl[0x15] = 0x84;
+    CHECK_EQ(ps2_mcard_setinfo(&c, &info, "/BISLPS-25174DBZ", tbl, 0x4), 0);
+    CHECK_EQ(mode_of(ps2_mcard_dir_entry(&c, &info, 0, 2)), 0x8427);
+    CHECK_EQ(ps2_mcard_setinfo(&c, &info, "/", tbl, 0x4), PS2_MC_RES_DENIED);
+    CHECK_EQ(ps2_mcard_setinfo(&c, &info, "/nothing", tbl, 0x4), PS2_MC_RES_NOENTRY);
+
+    /* the current directory */
+    CHECK_EQ(ps2_mcard_chdir(&c, &info, "/BISLPS-25174DBZ", cur), 0);
+    CHECK(strcmp(cur, "/BISLPS-25174DBZ") == 0);
+    CHECK_EQ(info.cwd[0], 0); CHECK_EQ(info.cwd[1], 2);
+    fd = ps2_mcard_open(&c, &info, fh, 0, "renamed", 1, &T2);
+    CHECK_EQ(fd, 0); CHECK_EQ(fh[0].size, 100);
+    fh[0].status = 0;
+    CHECK_EQ(gd(&c, &info, &s, "f*", 0, 8, out), 3);             /* f2, f3, f4 */
+    CHECK_EQ(ps2_mcard_chdir(&c, &info, "..", cur), 0);
+    CHECK(strcmp(cur, "/") == 0);
+    CHECK_EQ(info.cwd[0], 0); CHECK_EQ(info.cwd[1], 0);
+    CHECK_EQ(ps2_mcard_chdir(&c, &info, "BISLPS-25174DBZ/.", cur), 0);
+    CHECK(strcmp(cur, "/BISLPS-25174DBZ") == 0);
+    CHECK_EQ(ps2_mcard_chdir(&c, &info, "/nothing", cur), PS2_MC_RES_NOENTRY);
+    CHECK_EQ(ps2_mcard_chdir(&c, &info, "/", cur), 0);
+    CHECK(strcmp(cur, "/") == 0);
+
+    /* the card filled up */
+    fd = ps2_mcard_open(&c, &info, fh, 0, "/BIG", 0x202, &T2);
+    CHECK_EQ(fd, 0);
+    int32_t total = 0, r;
+    static uint8_t big[64 * 1024];
+    memset(big, 0x5a, sizeof big);
+    while ((r = ps2_mcard_write(&c, &info, &fh[0], big, (int32_t)sizeof big, &T2)) == (int32_t)sizeof big) total += r;
+    CHECK_EQ(r, PS2_MC_RES_FULL);
+    CHECK_EQ(ps2_mcard_free_clusters(&c, &info), 0);
+    CHECK_EQ(ps2_mcard_open(&c, &info, fh, 0, "/DIR2", 0x40, &T2), PS2_MC_RES_FULL);
+    fh[0].status = 0;
+    CHECK(total > 7 * 1024 * 1024);
+    CHECK_EQ(ps2_mcard_delete(&c, &info, fh, 0, "/BIG", 0), 0);
+    CHECK_EQ(ps2_mcard_free_clusters(&c, &info), free0 - 10);    /* g holds no cluster */
+
+    /* the card stays valid: ECC of every page, probe */
+    CHECK(ecc_ok(&c));
+    Ps2McInfo again;
+    CHECK_EQ(ps2_mcard_probe(&c, &again), 0);
+    CHECK(c.dirty);
+    ps2_mcard_free(&c);
+}
+
 int main(void) {
+    test_files();
     test_match();
     test_getdir();
     test_ecc();
