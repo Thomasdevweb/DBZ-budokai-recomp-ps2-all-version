@@ -35,3 +35,7 @@ PS2_TEST_ISO_SLPS25174="/chemin/vers/jeu.iso" python3 tools/run_tests.py
 Le code généré par `ps2-recomp` est dérivé du jeu : il ne doit être ni versionné ni distribué.
 
 L'ISO est ouverte en lecture seule ; l'extraction refuse un dossier non vide et n'écrase jamais de fichier.
+
+## Jouer (Linux, Steam Deck)
+- PC Linux, depuis les sources : `python3 -I scripts/play_game.py --iso "/chemin/jeu.iso"`, ou `build/<dir>/ps2-launcher` après un build CMake.
+- Steam Deck : l'archive `DBZ-Budokai-Native-Linux-x86_64.tar.gz` (artefact du job CI « Steam Deck package ») contient le lanceur, le compilateur Zig et un `LISEZMOI.txt`. Au premier lancement, le lanceur demande l'ISO, recompile le jeu pour la machine, puis le lance (DEC-063). Aucun jeu n'est fourni.

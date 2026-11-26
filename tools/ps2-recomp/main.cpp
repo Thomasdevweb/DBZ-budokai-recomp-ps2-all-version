@@ -3,6 +3,7 @@
 //   ps2-recomp <image.iso | program.elf> --out module.c
 //              [--select leaf|all] [--func 0xADDR]... [--max-insns N]
 //              [--ir out.txt] [--report out.json] [--image-out image.bin]
+//              [--split N]
 //
 // --select leaf (default): functions without any call, tail call or
 //     indirect jump, entirely inside the supported integer subset, of at
@@ -11,6 +12,9 @@
 // --select all: every discovered function; instructions outside the subset
 //     become runtime faults (PS2_FAULT_UNSUPPORTED).
 // --func: explicit list (overrides --select).
+// --split N: the C module is written as N files <out>.0.c ... <out>.N-1.c
+//     that compile separately (in parallel) and link together; part 0 holds
+//     the dispatch table.
 // --image-out: loadable segments of the executable for test harnesses
 //     ("PS2IMG01", u32 count, then per segment u32 vaddr, u32 mem_size,
 //     u32 file_size, file bytes; little-endian).
@@ -38,7 +42,7 @@ namespace {
 
 int usage() {
     std::fprintf(stderr, "usage: ps2-recomp <image.iso|program.elf> --out module.c [--select leaf|all] [--func 0xADDR]...\n"
-                         "                  [--max-insns N] [--ir out.txt] [--report out.json] [--image-out image.bin]\n");
+                         "                  [--max-insns N] [--ir out.txt] [--report out.json] [--image-out image.bin] [--split N]\n");
     return 2;
 }
 
@@ -69,7 +73,7 @@ int main(int argc, char** argv) {
     std::filesystem::path input, out_path, ir_path, report_path, image_path;
     std::string select = "leaf";
     std::set<std::uint32_t> explicit_funcs;
-    std::size_t max_insns = 200;
+    std::size_t max_insns = 200, split = 0;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         bool has = i + 1 < argc;
@@ -80,6 +84,7 @@ int main(int argc, char** argv) {
         else if (a == "--select" && has) select = argv[++i];
         else if (a == "--func" && has) explicit_funcs.insert(static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 16)));
         else if (a == "--max-insns" && has) max_insns = std::strtoul(argv[++i], nullptr, 10);
+        else if (a == "--split" && has) split = std::strtoul(argv[++i], nullptr, 10);
         else if (!a.empty() && a[0] == '-') return usage();
         else if (input.empty()) input = a;
         else return usage();
@@ -111,7 +116,16 @@ int main(int argc, char** argv) {
         for (auto e : explicit_funcs)
             if (!res.functions.count(e)) throw FormatError("--func " + hex8(e) + " is not a discovered function");
 
-        write_text(out_path, backend::emit_c(chosen));
+        if (split == 0) write_text(out_path, backend::emit_c(chosen));
+        else {
+            // --split N: <out>.0.c ... <out>.N-1.c (parallel compilation)
+            auto parts = backend::emit_c_parts(chosen, split);
+            for (std::size_t k = 0; k < parts.size(); ++k) {
+                auto p = out_path;
+                p.replace_extension("." + std::to_string(k) + ".c");
+                write_text(p, parts[k]);
+            }
+        }
         if (!ir_path.empty()) {
             std::string s;
             for (const auto& f : chosen) s += ir::to_string(f) + "\n";

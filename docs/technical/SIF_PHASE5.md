@@ -25,7 +25,7 @@ Aucune instruction IOP n'est lue ni exécutée. `IOPRP243.IMG` n'est lu que comm
 | `engine/runtime/ps2_iop.{h,c}` | registres SIF, services 0x6b, 0x76–0x7a, protocole de commandes et RPC, serveurs natifs, registres D5/D6/D7 |
 | `engine/runtime/ps2_kernel.{h,c}` | point d'extension (services, événements datés, travail à chaque point d'événement) ; `Deci2Call` (0x7c) refusé |
 | `engine/iso/ps2_disc.{h,cpp}` | interface C au disque (recherche, lecture de secteurs) au-dessus d'`IsoImage` |
-| `tests/homebrew/runner.c` | installe l'IOP ; avec `-DPS2_RUNNER_DISC`, ouvre l'image nommée par `PS2_RUNNER_ISO`. Diagnostics (5.19) : `PS2_RUNNER_VBLANKS=N` arrête le programme à la VBLANK N (code 6) et affiche alors l'état de chaque thread ; `PS2_RUNNER_PEEK=adresse,...` affiche des mots de la mémoire invitée à cet arrêt |
+| `engine/host/ps2_runner.c` (anciennement `tests/homebrew/runner.c`, déplacé par DEC-063) | installe l'IOP ; avec `-DPS2_RUNNER_DISC`, ouvre l'image nommée par `PS2_RUNNER_ISO`. Diagnostics (5.19) : `PS2_RUNNER_VBLANKS=N` arrête le programme à la VBLANK N (code 6) et affiche alors l'état de chaque thread ; `PS2_RUNNER_PEEK=adresse,...` affiche des mots de la mémoire invitée à cet arrêt |
 
 ## Règles appliquées
 ⚠ = déduit du code client documenté ou choisi par ce projet, non confirmé.

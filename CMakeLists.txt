@@ -282,6 +282,42 @@ else()
   message(STATUS "SDL3 not found: presentation window not built")
 endif()
 
+# DEC-063: game host for the launcher (Linux). The recompiled game is not
+# linked in: ps2-game loads it as a shared library built on the user's
+# machine (PS2_RUNNER_GAMELIB) and exports the whole runtime to it.
+if(UNIX AND NOT APPLE AND SDL3_FOUND AND TARGET ps2vk)
+  add_executable(ps2-game engine/host/ps2_runner.c)
+  target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
+                             PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK)
+  target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2vk ps2live
+                        ps2hostinput ps2audio ${CMAKE_DL_LIBS})
+  set_target_properties(ps2-game PROPERTIES ENABLE_EXPORTS ON LINKER_LANGUAGE CXX)
+
+  # launcher: ISO choice, recompilation on this machine, start (DEC-063)
+  find_package(Git QUIET)
+  set(PS2_VERSION "dev")
+  if(GIT_FOUND)
+    execute_process(COMMAND ${GIT_EXECUTABLE} describe --always --dirty WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                    OUTPUT_VARIABLE PS2_GIT_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(PS2_GIT_VERSION)
+      set(PS2_VERSION ${PS2_GIT_VERSION})
+    endif()
+  endif()
+  add_executable(ps2-launcher launcher/ps2_launcher.c launcher/launcher_core.c)
+  target_compile_definitions(ps2-launcher PRIVATE PS2_VERSION="${PS2_VERSION}" PS2_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+  target_link_libraries(ps2-launcher PRIVATE ps2engine SDL3::SDL3)
+  set_target_properties(ps2-launcher PROPERTIES LINKER_LANGUAGE CXX)
+  # paths are cut on purpose by snprintf (messages on screen)
+  target_compile_options(ps2-launcher PRIVATE $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation -Wno-restrict>)
+  add_dependencies(ps2-launcher ps2-game ps2-recomp ps2-vurecomp)
+  # the launcher's own check of the compiler and of the game host (no ISO)
+  add_test(NAME launcher-toolchain COMMAND ps2-launcher --check-toolchain)
+  set_tests_properties(launcher-toolchain PROPERTIES ENVIRONMENT "XDG_DATA_HOME=${CMAKE_BINARY_DIR}/launcher-data")
+endif()
+add_executable(ps2-launcher-tests tests/launcher/test_launcher.c launcher/launcher_core.c)
+target_include_directories(ps2-launcher-tests PRIVATE launcher)
+add_test(NAME launcher COMMAND ps2-launcher-tests)
+
 # Real-game validation (needs PS2_TEST_ISO_SLPS25174, skipped otherwise).
 if(Python3_FOUND)
   add_test(NAME recomp-game-probe

@@ -157,7 +157,7 @@ def main():
     # 3. runtime and runner (rebuilt every time: a few seconds)
     defs = ["-DPS2_RUNNER_DISC", "-DPS2_RUNNER_VU1", "-DPS2_RUNNER_WINDOW", "-DPS2_RUNNER_INPUT", "-DPS2_RUNNER_AUDIO"] + (["-DPS2_RUNNER_VK"] if use_vk else [])
     objs = [p("module.o"), p("vu1.o")]
-    for f in RUNTIME + ["tests/homebrew/runner.c"]:
+    for f in RUNTIME + ["engine/host/ps2_runner.c"]:
         objs.append(p(os.path.basename(f) + ".o"))
         run([cc, "-std=c11", "-O2", *defs, "-I" + eng, *[x for x in sdl if x.startswith("-I")], "-c", os.path.join(SRC, f), "-o", objs[-1]])
     for f in DISC:

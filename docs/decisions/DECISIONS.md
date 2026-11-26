@@ -892,3 +892,37 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Ce que cela ne fait pas :** le jeu dessine toujours dans la mémoire locale du GS, environ 640 × 448. Agrandir l'image ne crée pas de détails : les contours en escalier des personnages 3D restent visibles. Pour un vrai rendu en 1080p, il faudrait dessiner les primitives dans des tampons plus grands que la mémoire locale, alors que le jeu relit cette mémoire (copies, effets, textures tirées de l'image). C'est un changement d'architecture du rendu, proposé à l'utilisateur et pas commencé (ISSUE-091).
 - **Tests :** `window` (71 vérifications) : lecture du fichier (clés, commentaires, valeurs refusées, lignes appliquées jusqu'à l'erreur), rectangle 4:3 avec mise à l'échelle entière, présentation avec chaque filtre (pilote offscreen). Une image du combat a été rendue en 1440 × 1080 avec les trois filtres et comparée à l'œil.
 
+## DEC-063 — Lanceur et paquet Steam Deck : le jeu est recompilé et compilé sur la machine de l'utilisateur
+- **Date :** 2026-11-26. **Statut :** acceptée (choix de l'utilisateur : Zig embarqué, dossier `.tar.gz`).
+- **Contexte :** l'utilisateur veut un exécutable pour le Steam Deck qui demande l'emplacement de l'ISO, recompile le jeu et le lance. Le code du jeu vient de l'ISO de l'utilisateur : il ne peut pas être distribué compilé (CLAUDE.md §20). Il faut donc le produire sur le Deck, qui n'a pas de compilateur C (SteamOS en lecture seule).
+- **Options comparées :**
+  - Zig embarqué (environ 50 Mo, licence MIT, un seul binaire avec clang, lld et ses en-têtes libc) : **choisi** ;
+  - clang et lld de LLVM, élagués (environ 150 Mo, en-têtes à fournir) ;
+  - recompiler sur un PC puis copier : écarté, le Deck ne demanderait plus l'ISO.
+- **Décision :**
+  - `ps2-recomp --split N` et `ps2-vurecomp --split N` écrivent le module en N fichiers C compilés en parallèle. Chaque fichier reprend l'en-tête et tous les prototypes ; les corps sont répartis dans l'ordre des adresses, équilibrés par taille ; la partie 0 porte la table. Avec `N = 1`, la sortie est identique à celle d'avant. Les tables sont marquées `PS2_EXPORT` (visibilité par défaut), le reste est compilé en `-fvisibility=hidden` : les appels entre fonctions du jeu restent directs ;
+  - `ps2-game` (hôte du jeu, `engine/host/ps2_runner.c`, ancien runner des tests déplacé) charge le jeu depuis `game.so` (`PS2_RUNNER_GAMELIB`, `dlopen` avec `RTLD_NOW`) et exporte tout le runtime (`--whole-archive`, `-rdynamic`). `ps2-game --check-lib` vérifie qu'une bibliothèque se charge, tous symboles résolus ;
+  - `ps2-launcher` (C11 + SDL3, logique testable dans `launcher_core.c`) :
+    - sélecteur d'ISO à la croix directionnelle (A ouvrir, B parent, Y emplacements dont `/run/media` pour la carte SD), glisser-déposer, fenêtre de fichiers du bureau en option ;
+    - vérification du disque par SYSTEM.CNF (BOOT2 = SLPS_251.74) ;
+    - recompilation en processus séparés (`SDL_CreateProcess`), compilation avec une tâche par processeur logique, édition de liens, puis `--check-lib`. Le tout se fait dans `build-new`, renommé en `game` seulement si tout a réussi ;
+    - réutilisation tant que l'ISO (chemin, taille, date), la version, les outils et le compilateur ne changent pas (`build.stamp`) ;
+    - lancement de `ps2-game` (carte dans `save/`, `display.ini` en plein écran 1280 × 800 si `SteamDeck=1`), journaux `build.log` et `game.log` ;
+  - les données sont dans le dossier utilisateur de SDL (`~/.local/share/ps2-native/dbz-budokai/`) ;
+  - `scripts/package_steamdeck.py` assemble le dossier et l'archive : `Lancer.sh`, `bin/`, `include/runtime/`, SDL3 dans `lib/`, Zig dans `toolchain/zig/`, `LISEZMOI.txt` avec la glibc minimale ;
+  - nouveau job CI « Steam Deck package » (Debian trixie) : téléchargement de Zig 0.14.1 depuis ziglang.org, signature vérifiée par minisign avec la clé publique de Zig ⚠ (clé recopiée, non comparée à une seconde source ici ; une clé fausse ferait échouer le job, sans risque d'accepter une archive non signée), paquet, `--check-toolchain` avec Zig, archive publiée en artefact.
+- **Ce n'est pas de l'émulation :** le lanceur ne fait que piloter les outils de recompilation statique et le compilateur. Le jeu s'exécute en code natif dans `ps2-game`, comme avec `play_game.py` (DEC-001).
+- **Tests :**
+  - `unit` : découpage EE et VU ;
+  - `launcher` : 99 vérifications (SYSTEM.CNF, empreinte, réglages, rapport, lignes de commande, sélecteur) ;
+  - `launcher-toolchain` : bibliothèque d'une fonction qui appelle le runtime, compilée puis chargée par `ps2-game` ;
+  - en local avec l'ISO : compilation complète par le lanceur en 60 s (GCC, 12 tâches ; le module seul prenait 3 minutes). `game.so` donne des images et des compteurs identiques à l'exécutable lié statiquement sur 3 000 VBLANK, avec la même vitesse (50,8 s contre 51,1 s), compilé par GCC comme par clang (le compilateur interne de Zig) ;
+  - interface menée par un script (`PS2_LAUNCHER_SCRIPT`, captures d'écran) : choix de l'ISO dans le sélecteur, puis Jouer ; le jeu tourne 900 VBLANK dans sa fenêtre, puis le lanceur revient.
+- **Limites (ISSUE-092) :**
+  - jamais essayé sur un Steam Deck ;
+  - la compilation par Zig n'est vérifiée que sur une bibliothèque d'une fonction : l'utilisateur a refusé le téléchargement local de Zig, et la CI n'a pas l'ISO ;
+  - la glibc minimale n'est pas comparée à celle de SteamOS ⚠ ;
+  - texte du lanceur en ASCII (police intégrée de SDL) ;
+  - vitesse du jeu sur le Deck inconnue (ISSUE-068) ;
+  - Linux seulement (`dlopen`) : Windows garde `play_game.py`.
+

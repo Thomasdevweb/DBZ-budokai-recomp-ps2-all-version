@@ -175,7 +175,7 @@ def main():
         subprocess.run([vurecomp, iso, "--out", p("vu1.c"), "--report", p("vu1.json")], check=True)
         subprocess.run([cc, "-std=c11", "-O0", "-w", "-I" + engine, "-c", p("vu1.c"), "-o", p("vu1.o")], check=True)
         objs = [p("module.o"), p("vu1.o")]
-        for f in ("tests/homebrew/runner.c", "engine/runtime/ps2_runtime.c", "engine/runtime/ps2_fpu.c", "engine/runtime/ps2_vu0.c",
+        for f in ("engine/host/ps2_runner.c", "engine/runtime/ps2_runtime.c", "engine/runtime/ps2_fpu.c", "engine/runtime/ps2_vu0.c",
                   "engine/runtime/ps2_kernel.c", "engine/runtime/ps2_timer.c", "engine/runtime/ps2_iop.c", "engine/runtime/ps2_iop_cri.c", "engine/runtime/ps2_iop_am.c", "engine/runtime/ps2_iop_sesq.c", "engine/runtime/ps2_iop_midi.c", "engine/runtime/ps2_iop_sdr.c", "engine/runtime/ps2_iop_mc.c", "engine/runtime/ps2_mcard.c", "engine/platform/ps2_mcard_store.c", "engine/runtime/ps2_iop_pad.c", "engine/input/ps2_ds2.c", "engine/runtime/ps2_hw.c", "engine/runtime/ps2_vu1.c",
                   "engine/runtime/ps2_vif.c", "engine/runtime/ps2_pipe.c", "engine/graphics/ps2_gs.c", "engine/graphics/ps2_gs_sw.c", "engine/platform/ps2_fiber.c"):
             objs.append(p(os.path.basename(f) + ".o"))

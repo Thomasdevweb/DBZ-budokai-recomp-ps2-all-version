@@ -22,6 +22,13 @@ struct CEmitOptions {
 
 std::string emit_c(const std::vector<ir::Function>& functions, const CEmitOptions& opt = {});
 
+// Same module split into `parts` C files that compile separately (in
+// parallel) and link together: each repeats the header and every prototype,
+// bodies go in address order balanced by size, part 0 holds the table.
+// parts == 1 gives exactly emit_c().
+std::vector<std::string> emit_c_parts(const std::vector<ir::Function>& functions, std::size_t parts,
+                                      const CEmitOptions& opt = {});
+
 std::string c_function_name(std::uint32_t entry);
 
 } // namespace ps2::backend

@@ -111,7 +111,7 @@ def main():
             run([recomp, p("selftest.elf"), "--select", "all", "--out", p("module.c"), "--image-out", p("image.bin"),
                  "--report", p("report.json")], capture_output=True)
             rep = json.load(open(p("report.json")))
-            run([cc, "-std=c11", "-O1", "-DPS2_BUDGET", "-I" + os.path.join(src, "engine"), os.path.join(hb, "runner.c"),
+            run([cc, "-std=c11", "-O1", "-DPS2_BUDGET", "-I" + os.path.join(src, "engine"), os.path.join(src, "engine", "host", "ps2_runner.c"),
                  p("module.c"), os.path.join(rt, "ps2_runtime.c"), os.path.join(rt, "ps2_fpu.c"), os.path.join(rt, "ps2_vu0.c"),
                  os.path.join(rt, "ps2_kernel.c"), os.path.join(rt, "ps2_timer.c"), os.path.join(rt, "ps2_iop.c"), os.path.join(rt, "ps2_iop_cri.c"), os.path.join(rt, "ps2_iop_am.c"), os.path.join(rt, "ps2_iop_sesq.c"), os.path.join(rt, "ps2_iop_midi.c"), os.path.join(rt, "ps2_iop_sdr.c"), os.path.join(rt, "ps2_iop_mc.c"), os.path.join(rt, "ps2_mcard.c"), os.path.join(rt, "ps2_iop_pad.c"), os.path.join(rt, "..", "input", "ps2_ds2.c"), os.path.join(rt, "ps2_hw.c"), os.path.join(rt, "ps2_vu1.c"),
                  os.path.join(rt, "ps2_vif.c"), os.path.join(rt, "ps2_pipe.c"), os.path.join(src, "engine", "graphics", "ps2_gs.c"), os.path.join(src, "engine", "graphics", "ps2_gs_sw.c"),
@@ -166,7 +166,7 @@ def main():
                 run([recomp, p("prog.elf"), "--select", "all", "--out", p("module.c"), "--image-out", p("image.bin"),
                      "--report", p("report.json")], capture_output=True)
                 rep = json.load(open(p("report.json")))
-                sources = [os.path.join(hb, "runner.c"), p("module.c"), os.path.join(rt, "ps2_runtime.c"),
+                sources = [os.path.join(src, "engine", "host", "ps2_runner.c"), p("module.c"), os.path.join(rt, "ps2_runtime.c"),
                            os.path.join(rt, "ps2_fpu.c"), os.path.join(rt, "ps2_vu0.c"), os.path.join(rt, "ps2_kernel.c"), os.path.join(rt, "ps2_timer.c"), os.path.join(rt, "ps2_iop.c"), os.path.join(rt, "ps2_iop_cri.c"), os.path.join(rt, "ps2_iop_am.c"), os.path.join(rt, "ps2_iop_sesq.c"), os.path.join(rt, "ps2_iop_midi.c"), os.path.join(rt, "ps2_iop_sdr.c"), os.path.join(rt, "ps2_iop_mc.c"), os.path.join(rt, "ps2_mcard.c"), os.path.join(rt, "ps2_iop_pad.c"), os.path.join(rt, "..", "input", "ps2_ds2.c"),
                            os.path.join(rt, "ps2_hw.c"), os.path.join(rt, "ps2_vu1.c"), os.path.join(rt, "ps2_vif.c"), os.path.join(rt, "ps2_pipe.c"),
                            os.path.join(src, "engine", "graphics", "ps2_gs.c"), os.path.join(src, "engine", "graphics", "ps2_gs_sw.c"),

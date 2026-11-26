@@ -9,7 +9,9 @@
 // with the micro memory at MSCAL). --raw takes microcode files directly
 // (tests). --list writes the disassembly of every image. Nothing is
 // executed. Outputs refuse to overwrite existing files and are derived from
-// the user's game: they must not be distributed.
+// the user's game: they must not be distributed. --split N writes the module
+// as N files <out>.0.c ... <out>.N-1.c compiled in parallel (part 0 holds the
+// table).
 #include "core/error.hpp"
 #include "core/json_writer.hpp"
 #include "loader/executable.hpp"
@@ -18,6 +20,8 @@
 #include "vu/vu_recomp.hpp"
 
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -29,7 +33,7 @@ using namespace ps2;
 namespace {
 
 int usage() {
-    std::fprintf(stderr, "usage: ps2-vurecomp <image.iso|program.elf> --out vu1.c [--report out.json] [--list out.txt]\n"
+    std::fprintf(stderr, "usage: ps2-vurecomp <image.iso|program.elf> --out vu1.c [--report out.json] [--list out.txt] [--split N]\n"
                          "       ps2-vurecomp --raw <name>:<micro-address>:<code.bin>... --out vu1.c [...]\n");
     return 2;
 }
@@ -47,12 +51,14 @@ std::uint32_t rd32(const std::uint8_t* p) {
 int main(int argc, char** argv) {
     std::filesystem::path input, out_path, report_path, list_path;
     std::vector<std::string> raws;
+    std::size_t split = 0;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         bool has = i + 1 < argc;
         if (a == "--out" && has) out_path = argv[++i];
         else if (a == "--report" && has) report_path = argv[++i];
         else if (a == "--list" && has) list_path = argv[++i];
+        else if (a == "--split" && has) split = std::strtoul(argv[++i], nullptr, 10);
         else if (a == "--raw" && has) raws.push_back(argv[++i]);
         else if (!a.empty() && a[0] != '-' && input.empty()) input = a;
         else return usage();
@@ -89,8 +95,16 @@ int main(int argc, char** argv) {
             }
         }
         vu::Stats st;
-        std::string c = vu::emit_module(images, st);
-        write_text(out_path, c);
+        if (split == 0) write_text(out_path, vu::emit_module(images, st));
+        else {
+            // --split N: <out>.0.c ... <out>.N-1.c (parallel compilation)
+            auto parts = vu::emit_module_parts(images, split, st);
+            for (std::size_t k = 0; k < parts.size(); ++k) {
+                auto p = std::filesystem::path(out_path);
+                p.replace_extension("." + std::to_string(k) + ".c");
+                write_text(p, parts[k]);
+            }
+        }
         if (!list_path.empty()) {
             std::string l;
             for (const auto& im : images) {

@@ -1,6 +1,7 @@
 # Build of the engine with CMake at every push (DEC-055):
 #   Linux:   Arch Linux x86-64, Debian x86-64, Debian x86 (32-bit), Debian ARM64
 #   Windows: x86-64 (MinGW GCC), x86 (MinGW GCC, 32-bit), ARM64 (Clang)
+#   Steam Deck package: Linux x86-64 launcher with the Zig compiler (DEC-063)
 # A job fails when the build fails. The tests run after the build for
 # information only (continue-on-error): their result is shown on the step.
 # No ISO is available here: the tests that need the game report "skipped".
@@ -130,4 +131,52 @@ jobs:
           path: |
             build/ci/*.exe
             build/ci/*.a
+          if-no-files-found: error
+
+  # DEC-063: Steam Deck / Linux x86-64 package (launcher + game host +
+  # recompilers + SDL3 + the official Zig compiler, signature checked with
+  # the Zig Software Foundation's minisign key). The package's own
+  # --check-toolchain then compiles and loads a library with that Zig.
+  steamdeck:
+    name: Steam Deck package (Linux x86-64)
+    runs-on: ubuntu-24.04
+    container: "debian:trixie"
+    env:
+      ZIG_VERSION: "0.14.1"
+      ZIG_PUBKEY: "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential cmake ninja-build python3 curl xz-utils minisign \
+            libsdl3-dev libvulkan-dev glslang-tools binutils
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          cmake -S . -B build/deck -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/deck --parallel
+      - name: Download and verify Zig
+        run: |
+          f="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
+          curl -fsSLo "$f" "https://ziglang.org/download/${ZIG_VERSION}/$f"
+          curl -fsSLo "$f.minisig" "https://ziglang.org/download/${ZIG_VERSION}/$f.minisig"
+          minisign -Vm "$f" -P "$ZIG_PUBKEY"
+          sha256sum "$f"
+          mkdir zig-unpacked
+          tar -xJf "$f" -C zig-unpacked --strip-components=1
+      - name: Package
+        run: python3 -I scripts/package_steamdeck.py --build build/deck --out dist --zig zig-unpacked
+      - name: Self-test of the package with Zig
+        run: |
+          XDG_DATA_HOME="$PWD/deck-data" dist/DBZ-Budokai-Native-Linux-x86_64/Lancer.sh --check-toolchain | tee check.txt
+          grep -q "compilateur: .*toolchain/zig/zig cc" check.txt
+      - name: Launcher unit tests
+        run: ctest --test-dir build/deck -R "^launcher$|^unit$" --output-on-failure
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DBZ-Budokai-Native-Linux-x86_64
+          path: dist/DBZ-Budokai-Native-Linux-x86_64.tar.gz
           if-no-files-found: error

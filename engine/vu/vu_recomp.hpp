@@ -42,5 +42,9 @@ std::string emit_image(const Image& im, Stats& st);
 // Whole translation unit: functions, code arrays, and the table
 //   const Ps2VuImage ps2_vu1_images[]; const size_t ps2_vu1_image_count;
 std::string emit_module(const std::vector<Image>& images, Stats& st);
+// Same module as `parts` C files compiled separately (in parallel) and linked
+// together: image functions get external linkage, part 0 holds their
+// prototypes, the code arrays and the table. parts == 1 gives emit_module().
+std::vector<std::string> emit_module_parts(const std::vector<Image>& images, std::size_t parts, Stats& st);
 
 } // namespace ps2::vu

@@ -39,7 +39,8 @@ microcode VU ─► vu (vu_recomp, émission C directe) ─► *.c
 | input | description native de la DualShock 2 par son protocole (`ps2_ds2`, DEC-025) ; table de correspondance des entrées de l'hôte, sans SDL (`ps2_input`, DEC-027) ; lecture SDL3 du clavier et des manettes dans `platform/ps2_host_input` (implémentés) ; présentation en direct à chaque VBLANK invité avec cadence dans `platform/ps2_live` (DEC-028, implémentée) | platform |
 | debugger / profiler | correspondances d'adresses, traces, mesures | runtime |
 | tools | CLI `ps2-analyze`, `ps2-disasm`, `ps2-recomp` | modules ci-dessus |
-| launcher | UI, pilote les outils via CLI/API ; aucune logique de compilation | tools (interface) |
+| host | hôte du jeu `engine/host/ps2_runner.c` (ancien runner des tests) : installe le runtime, les services IOP, le rendu, la fenêtre, l'entrée et le son, puis appelle le code recompilé. Exécutable `ps2-game` (Linux, DEC-063) : le code du jeu est chargé depuis une bibliothèque partagée compilée sur la machine (`PS2_RUNNER_GAMELIB`), le runtime lui est exporté | runtime, graphics, platform, iso |
+| launcher | `ps2-launcher` (DEC-063, C11 + SDL3) : choix de l'ISO à la manette, vérification de SYSTEM.CNF, recompilation par les outils en processus séparés, compilation parallèle avec le Zig embarqué ou `cc`, lancement de `ps2-game`. Aucune logique de compilation ni d'exécution du jeu : il pilote les outils par leur ligne de commande. Logique sans fenêtre dans `launcher_core.c` (testée) | tools (CLI), host (processus), iso (`ps2_disc`) |
 
 Les dépendances sont acycliques. Les modules ne sont créés qu'au moment où une phase en a besoin.
 

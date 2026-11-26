@@ -1,0 +1,82 @@
+/* Launcher logic without any window (DEC-063), tested on its own.
+ *
+ * The launcher (ps2_launcher.c) asks for the user's ISO, recompiles the game
+ * on this machine (ps2-recomp, ps2-vurecomp, then a C compiler: the bundled
+ * Zig on the Steam Deck, the system's cc otherwise) into a shared library,
+ * and starts the game host ps2-game with it. Nothing here runs PS2 code. */
+#ifndef PS2_LAUNCHER_CORE_H
+#define PS2_LAUNCHER_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define LC_PATH 1024
+#define LC_MAX_ARGS 40
+
+/* Boot executable named by SYSTEM.CNF ("BOOT2 = cdrom0:\SLPS_251.74;1"):
+ * writes "SLPS_251.74" to out. 1 if found. */
+int lc_boot_name(const char* cnf, size_t cnf_size, char* out, size_t out_size);
+/* 1 if the boot name is the one game this engine reconstructs (SLPS-25174). */
+int lc_is_supported(const char* boot_name);
+
+/* What a build depends on; the build is reused only if all are equal. */
+typedef struct LcStamp {
+    char version[64];        /* engine version the launcher was built from */
+    char iso[LC_PATH];
+    uint64_t iso_size;
+    int64_t iso_mtime;
+    uint64_t tools_size;     /* sum of the sizes of ps2-recomp, ps2-vurecomp, ps2-game */
+    int64_t tools_mtime;     /* latest of their modification times */
+    char compiler[LC_PATH];  /* compiler command used */
+} LcStamp;
+/* "key=value" lines. */
+void lc_stamp_write(const LcStamp* s, char* out, size_t out_size);
+/* 1 if every key was read. */
+int lc_stamp_read(LcStamp* s, const char* text);
+int lc_stamp_equal(const LcStamp* a, const LcStamp* b);
+
+/* Launcher settings (launcher.ini): last ISO and last folder of the picker. */
+typedef struct LcSettings {
+    char iso[LC_PATH];
+    char folder[LC_PATH];
+} LcSettings;
+void lc_settings_write(const LcSettings* s, char* out, size_t out_size);
+void lc_settings_read(LcSettings* s, const char* text);
+
+/* "entry": "00100008" from ps2-recomp's report. 1 if found (8 hex digits). */
+int lc_report_entry(const char* json, char* out9);
+
+/* Compiler command: the bundled Zig ("zig cc") if zig_path is non-empty,
+ * else cc_env (the CC variable) if set, else "cc". Fills prefix[] (pointers
+ * into the given strings or literals) and returns its length (1 or 2). */
+int lc_compiler(const char* zig_path, const char* cc_env, const char* prefix[2]);
+
+/* Arguments (NULL-terminated) to compile one generated C file to a
+ * position-independent object, or to link the objects into the library.
+ * The pointers refer to the given strings; storage holds the -I option. */
+int lc_compile_args(const char* const prefix[], int nprefix, const char* include_dir, const char* src, const char* obj,
+                    char* storage, size_t storage_size, const char* argv[LC_MAX_ARGS]);
+int lc_link_args(const char* const prefix[], int nprefix, const char* const objs[], int nobjs, const char* out,
+                 const char* argv[], int max_args);
+
+/* Picker entries: folders first, then .iso files (any case), each group
+ * sorted by name without case; hidden names (starting with '.') left out. */
+typedef struct LcEntry {
+    char name[256];
+    int is_dir;
+} LcEntry;
+int lc_entry_wanted(const char* name, int is_dir);
+void lc_entries_sort(LcEntry* e, int n);
+/* Parent folder of path ("/a/b" -> "/a", "/a" -> "/"); in place. */
+void lc_parent(char* path);
+/* dir + "/" + name, without doubling the separator. 0 if it does not fit. */
+int lc_join(char* out, size_t out_size, const char* dir, const char* name);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

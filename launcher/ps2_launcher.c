@@ -1,0 +1,1078 @@
+/* Launcher (DEC-063): asks for the user's ISO, recompiles the game on this
+ * machine, then starts it. Made for the Steam Deck (gamepad only, 1280x800,
+ * no compiler installed) and usable on any Linux PC.
+ *
+ *   ps2-launcher                 window: choose the ISO, build, play
+ *   ps2-launcher --iso FILE      same, with this ISO already chosen
+ *   ps2-launcher --build FILE    no window: build only (progress on stdout)
+ *   ps2-launcher --check-toolchain
+ *                                no window: compiles a one-function library
+ *                                with the chosen compiler and loads it in
+ *                                ps2-game (package self-test)
+ *
+ * Steps of a build, in <data>/build-new (moved to <data>/game when it is
+ * complete, so an interrupted build never leaves a half library in use):
+ *   1. ps2-recomp and ps2-vurecomp read the executable from the ISO and write
+ *      the game as C, split in parts (--split);
+ *   2. the parts are compiled in parallel (one job per logical CPU) by the
+ *      bundled Zig (toolchain/zig/zig cc) or else $CC / cc;
+ *   3. the objects are linked into game.so, which ps2-game --check-lib loads
+ *      once (every symbol resolved) before the build is accepted.
+ * The build is reused while the ISO (path, size, date), the engine version,
+ * the tools and the compiler stay the same (build.stamp).
+ *
+ * <data> is SDL's per-user folder (~/.local/share/ps2-native/dbz-budokai/):
+ * launcher.ini, display.ini (DEC-062), save/card0.ps2 (DEC-061), the build,
+ * build.log and game.log. Nothing of the ISO is copied there except what the
+ * recompilers derive from it; the ISO itself is only read.
+ *
+ * Nothing here executes PS2 code: the game runs in ps2-game, natively
+ * (DEC-001). */
+#include "launcher_core.h"
+#include "iso/ps2_disc.h"
+
+#include <SDL3/SDL.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef PS2_VERSION
+#define PS2_VERSION "dev"
+#endif
+#ifndef PS2_SOURCE_DIR
+#define PS2_SOURCE_DIR ""
+#endif
+
+#define TITLE "Dragon Ball Z Budokai"
+#define MODULE_PARTS 8
+#define VU_PARTS 6
+#define MAX_UNITS (MODULE_PARTS + VU_PARTS)
+#define MAX_JOBS 16
+
+/* ---------------------------------------------------------------- paths -- */
+
+typedef struct Paths {
+    char base[LC_PATH];    /* folder of the launcher executable */
+    char tools[LC_PATH];   /* ps2-recomp, ps2-vurecomp, ps2-game */
+    char include[LC_PATH]; /* engine headers the generated C includes */
+    char zig[LC_PATH];     /* bundled Zig, or empty */
+    char data[LC_PATH];    /* per-user data */
+} Paths;
+
+static int is_file(const char* p) {
+    SDL_PathInfo i;
+    return SDL_GetPathInfo(p, &i) && i.type == SDL_PATHTYPE_FILE;
+}
+static int is_dir(const char* p) {
+    SDL_PathInfo i;
+    return SDL_GetPathInfo(p, &i) && i.type == SDL_PATHTYPE_DIRECTORY;
+}
+
+static void strip_slash(char* p) {
+    size_t n = strlen(p);
+    while (n > 1 && p[n - 1] == '/') p[--n] = 0;
+}
+
+static int find_paths(Paths* p, char* err, size_t err_size) {
+    memset(p, 0, sizeof *p);
+    const char* b = SDL_GetBasePath();
+    if (!b) { snprintf(err, err_size, "dossier du lanceur introuvable: %s", SDL_GetError()); return 0; }
+    snprintf(p->base, sizeof p->base, "%s", b);
+    strip_slash(p->base);
+    char t[LC_PATH];
+    /* package layout: bin/ next to the launcher; build tree: same folder */
+    lc_join(p->tools, sizeof p->tools, p->base, "bin");
+    lc_join(t, sizeof t, p->tools, "ps2-game");
+    if (!is_file(t)) snprintf(p->tools, sizeof p->tools, "%s", p->base);
+    const char* et = getenv("PS2_LAUNCHER_TOOLS");
+    if (et && *et) snprintf(p->tools, sizeof p->tools, "%s", et);
+    static const char* const need[] = {"ps2-recomp", "ps2-vurecomp", "ps2-game"};
+    for (int i = 0; i < 3; ++i) {
+        lc_join(t, sizeof t, p->tools, need[i]);
+        if (!is_file(t)) { snprintf(err, err_size, "outil manquant: %s", t); return 0; }
+    }
+    lc_join(p->include, sizeof p->include, p->base, "include");
+    if (!is_dir(p->include)) lc_join(p->include, sizeof p->include, PS2_SOURCE_DIR, "engine");
+    lc_join(t, sizeof t, p->include, "runtime/ps2_runtime.h");
+    if (!is_file(t)) { snprintf(err, err_size, "en-tetes du moteur introuvables: %s", p->include); return 0; }
+    lc_join(p->zig, sizeof p->zig, p->base, "toolchain/zig/zig");
+    if (!is_file(p->zig)) p->zig[0] = 0;
+    char* d = SDL_GetPrefPath("ps2-native", "dbz-budokai");
+    if (!d) { snprintf(err, err_size, "dossier de donnees: %s", SDL_GetError()); return 0; }
+    snprintf(p->data, sizeof p->data, "%s", d);
+    SDL_free(d);
+    strip_slash(p->data);
+    return 1;
+}
+
+static void data_path(const Paths* p, char* out, size_t n, const char* name) { lc_join(out, n, p->data, name); }
+
+static char* load_text(const char* path) {
+    size_t n = 0;
+    char* t = (char*)SDL_LoadFile(path, &n); /* SDL adds a terminating zero */
+    return t;
+}
+
+static int save_text(const char* path, const char* text) { return SDL_SaveFile(path, text, strlen(text)) ? 1 : 0; }
+
+/* removes a folder this launcher created (only files and one level of it) */
+static SDL_EnumerationResult rm_cb(void* u, const char* dirname, const char* fname) {
+    (void)u;
+    char p[LC_PATH];
+    snprintf(p, sizeof p, "%s%s", dirname, fname);
+    SDL_RemovePath(p);
+    return SDL_ENUM_CONTINUE;
+}
+static void remove_build_dir(const char* dir) {
+    if (!is_dir(dir)) return;
+    SDL_EnumerateDirectory(dir, rm_cb, NULL);
+    SDL_RemovePath(dir);
+}
+
+/* ------------------------------------------------------------ processes -- */
+
+typedef struct Proc {
+    SDL_Process* p;
+    char label[96];
+    char last[160]; /* last output line */
+    size_t last_len;
+} Proc;
+
+static SDL_IOStream* g_log; /* build.log or game.log */
+
+static int proc_start(Proc* pr, const char* const argv[], SDL_Environment* env, const char* label, int to_log) {
+    memset(pr, 0, sizeof *pr);
+    snprintf(pr->label, sizeof pr->label, "%s", label);
+    if (g_log) {
+        char line[2048];
+        int n = snprintf(line, sizeof line, "+");
+        for (int i = 0; argv[i] && n < (int)sizeof line - 2; ++i) n += snprintf(line + n, sizeof line - (size_t)n, " %s", argv[i]);
+        SDL_WriteIO(g_log, line, strlen(line));
+        SDL_WriteIO(g_log, "\n", 1);
+    }
+    SDL_PropertiesID pp = SDL_CreateProperties();
+    SDL_SetPointerProperty(pp, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)argv);
+    if (env) SDL_SetPointerProperty(pp, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
+    SDL_SetNumberProperty(pp, SDL_PROP_PROCESS_CREATE_STDIN_NUMBER, SDL_PROCESS_STDIO_NULL);
+    SDL_SetNumberProperty(pp, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, to_log ? SDL_PROCESS_STDIO_APP : SDL_PROCESS_STDIO_INHERITED);
+    if (to_log) SDL_SetBooleanProperty(pp, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    pr->p = SDL_CreateProcessWithProperties(pp);
+    SDL_DestroyProperties(pp);
+    if (!pr->p) {
+        snprintf(pr->last, sizeof pr->last, "%s: %s", argv[0], SDL_GetError());
+        return 0;
+    }
+    return 1;
+}
+
+/* copies the available output to the log; keeps the last line */
+static void proc_pump(Proc* pr) {
+    SDL_IOStream* out = pr->p ? SDL_GetProcessOutput(pr->p) : NULL;
+    if (!out) return;
+    char buf[4096];
+    for (;;) {
+        size_t n = SDL_ReadIO(out, buf, sizeof buf);
+        if (n == 0) break;
+        if (g_log) SDL_WriteIO(g_log, buf, n);
+        for (size_t i = 0; i < n; ++i) {
+            if (buf[i] == '\n') { pr->last_len = 0; continue; } /* the line stays shown until the next one starts */
+            if (pr->last_len == 0) pr->last[0] = 0;
+            if (pr->last_len + 1 < sizeof pr->last) { pr->last[pr->last_len++] = buf[i]; pr->last[pr->last_len] = 0; }
+        }
+    }
+}
+
+/* 1 when finished (exit code in *code) */
+static int proc_done(Proc* pr, int* code) {
+    proc_pump(pr);
+    int c = 0;
+    if (!SDL_WaitProcess(pr->p, false, &c)) return 0;
+    proc_pump(pr);
+    *code = c;
+    SDL_DestroyProcess(pr->p);
+    pr->p = NULL;
+    return 1;
+}
+
+static void proc_kill(Proc* pr) {
+    if (!pr->p) return;
+    SDL_KillProcess(pr->p, true);
+    int c;
+    SDL_WaitProcess(pr->p, true, &c);
+    SDL_DestroyProcess(pr->p);
+    pr->p = NULL;
+}
+
+/* ---------------------------------------------------------------- build -- */
+
+enum { B_IDLE, B_RECOMP, B_COMPILE, B_LINK, B_CHECK, B_DONE, B_FAILED };
+
+typedef struct Build {
+    int state;
+    char iso[LC_PATH];
+    char work[LC_PATH], final_dir[LC_PATH];
+    const char* cc[2];
+    int ncc;
+    char cc_text[LC_PATH];
+    SDL_Environment* env;
+    Proc run[MAX_JOBS];
+    int unit_of[MAX_JOBS]; /* compile unit of each running job, -1: other */
+    int running;
+    int jobs;
+    char src[MAX_UNITS][LC_PATH], obj[MAX_UNITS][LC_PATH];
+    int units, next_unit, units_done;
+    Uint64 started;
+    char error[512];
+    char status[160];
+    LcStamp stamp;
+} Build;
+
+static void tools_stamp(const Paths* p, LcStamp* s) {
+    static const char* const t[] = {"ps2-recomp", "ps2-vurecomp", "ps2-game"};
+    for (int i = 0; i < 3; ++i) {
+        char f[LC_PATH];
+        SDL_PathInfo info;
+        lc_join(f, sizeof f, p->tools, t[i]);
+        if (SDL_GetPathInfo(f, &info)) {
+            s->tools_size += info.size;
+            if (info.modify_time > s->tools_mtime) s->tools_mtime = info.modify_time;
+        }
+    }
+}
+
+static void make_stamp(const Paths* p, const char* iso, const char* compiler, LcStamp* s) {
+    memset(s, 0, sizeof *s);
+    snprintf(s->version, sizeof s->version, "%s", PS2_VERSION);
+    snprintf(s->iso, sizeof s->iso, "%s", iso);
+    snprintf(s->compiler, sizeof s->compiler, "%s", compiler);
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(iso, &info)) { s->iso_size = info.size; s->iso_mtime = info.modify_time; }
+    tools_stamp(p, s);
+}
+
+static void compiler_of(const Paths* p, Build* b) {
+    b->ncc = lc_compiler(p->zig, getenv("CC"), b->cc);
+    snprintf(b->cc_text, sizeof b->cc_text, "%s%s%s", b->cc[0], b->ncc > 1 ? " " : "", b->ncc > 1 ? b->cc[1] : "");
+}
+
+/* 1 if <data>/game holds a build of this ISO with these tools */
+static int build_is_current(const Paths* p, const char* iso) {
+    Build tmp;
+    compiler_of(p, &tmp);
+    LcStamp want, have;
+    make_stamp(p, iso, tmp.cc_text, &want);
+    char f[LC_PATH];
+    data_path(p, f, sizeof f, "game/build.stamp");
+    char* t = load_text(f);
+    int ok = t && lc_stamp_read(&have, t) && lc_stamp_equal(&want, &have);
+    SDL_free(t);
+    data_path(p, f, sizeof f, "game/game.so");
+    return ok && is_file(f);
+}
+
+static void fail(Build* b, const char* fmt, const char* a, const char* c) {
+    snprintf(b->error, sizeof b->error, fmt, a ? a : "", c ? c : "");
+    b->state = B_FAILED;
+    if (g_log) { SDL_WriteIO(g_log, b->error, strlen(b->error)); SDL_WriteIO(g_log, "\n", 1); }
+}
+
+static void stop_all(Build* b) {
+    for (int i = 0; i < MAX_JOBS; ++i) proc_kill(&b->run[i]);
+    b->running = 0;
+}
+
+static void build_start(const Paths* p, Build* b, const char* iso) {
+    memset(b, 0, sizeof *b);
+    snprintf(b->iso, sizeof b->iso, "%s", iso);
+    data_path(p, b->work, sizeof b->work, "build-new");
+    data_path(p, b->final_dir, sizeof b->final_dir, "game");
+    compiler_of(p, b);
+    make_stamp(p, iso, b->cc_text, &b->stamp);
+    b->started = SDL_GetTicks();
+    int cores = SDL_GetNumLogicalCPUCores();
+    b->jobs = cores < 1 ? 1 : cores > MAX_JOBS ? MAX_JOBS : cores;
+    char lf[LC_PATH];
+    data_path(p, lf, sizeof lf, "build.log");
+    if (g_log) SDL_CloseIO(g_log);
+    g_log = SDL_IOFromFile(lf, "w");
+    remove_build_dir(b->work);
+    if (!SDL_CreateDirectory(b->work)) { fail(b, "dossier %s: impossible a creer%s", b->work, ""); return; }
+    b->env = SDL_CreateEnvironment(true);
+    char zc[LC_PATH];
+    data_path(p, zc, sizeof zc, "zig-cache");
+    SDL_SetEnvironmentVariable(b->env, "ZIG_GLOBAL_CACHE_DIR", zc, true);
+    SDL_SetEnvironmentVariable(b->env, "ZIG_LOCAL_CACHE_DIR", zc, true);
+    /* 1. both recompilers at once */
+    static char recomp[LC_PATH], vurecomp[LC_PATH], out_m[LC_PATH], out_v[LC_PATH], img[LC_PATH], rep[LC_PATH], vrep[LC_PATH];
+    static char sp_m[8], sp_v[8];
+    lc_join(recomp, sizeof recomp, p->tools, "ps2-recomp");
+    lc_join(vurecomp, sizeof vurecomp, p->tools, "ps2-vurecomp");
+    lc_join(out_m, sizeof out_m, b->work, "module.c");
+    lc_join(out_v, sizeof out_v, b->work, "vu1.c");
+    lc_join(img, sizeof img, b->work, "image.bin");
+    lc_join(rep, sizeof rep, b->work, "recomp.json");
+    lc_join(vrep, sizeof vrep, b->work, "vu1.json");
+    snprintf(sp_m, sizeof sp_m, "%d", MODULE_PARTS);
+    snprintf(sp_v, sizeof sp_v, "%d", VU_PARTS);
+    const char* a1[] = {recomp, b->iso, "--select", "all", "--out", out_m, "--split", sp_m, "--image-out", img, "--report", rep, NULL};
+    const char* a2[] = {vurecomp, b->iso, "--out", out_v, "--split", sp_v, "--report", vrep, NULL};
+    for (int i = 0; i < MAX_JOBS; ++i) b->unit_of[i] = -1;
+    if (!proc_start(&b->run[0], a1, b->env, "recompilation du code du jeu (EE)", 1) ||
+        !proc_start(&b->run[1], a2, b->env, "recompilation des microprogrammes VU1", 1)) {
+        fail(b, "%s%s", b->run[0].p ? b->run[1].last : b->run[0].last, "");
+        stop_all(b);
+        return;
+    }
+    b->running = 2;
+    b->state = B_RECOMP;
+    snprintf(b->status, sizeof b->status, "Recompilation statique du jeu...");
+}
+
+static int free_slot(Build* b) {
+    for (int i = 0; i < MAX_JOBS; ++i)
+        if (!b->run[i].p) return i;
+    return -1;
+}
+
+static void start_units(const Paths* p, Build* b) {
+    while (b->running < b->jobs && b->next_unit < b->units) {
+        int s = free_slot(b);
+        if (s < 0) return;
+        int u = b->next_unit++;
+        static char inc[MAX_JOBS][LC_PATH + 4];
+        const char* argv[LC_MAX_ARGS];
+        lc_compile_args(b->cc, b->ncc, p->include, b->src[u], b->obj[u], inc[s], sizeof inc[s], argv);
+        if (!proc_start(&b->run[s], argv, b->env, "compilation", 1)) { fail(b, "%s%s", b->run[s].last, ""); stop_all(b); return; }
+        b->unit_of[s] = u;
+        ++b->running;
+    }
+}
+
+static void build_tick(const Paths* p, Build* b) {
+    if (b->state == B_IDLE || b->state == B_DONE || b->state == B_FAILED) return;
+    for (int i = 0; i < MAX_JOBS; ++i) {
+        Proc* pr = &b->run[i];
+        int code;
+        if (!pr->p || !proc_done(pr, &code)) continue;
+        --b->running;
+        if (code != 0) {
+            fail(b, "echec (%s): voir build.log%s", pr->label, "");
+            snprintf(b->status, sizeof b->status, "%s", pr->last);
+            stop_all(b);
+            return;
+        }
+        if (b->state == B_COMPILE) ++b->units_done;
+        b->unit_of[i] = -1;
+    }
+    if (b->state == B_RECOMP && b->running == 0) {
+        /* parts written by --split */
+        b->units = 0;
+        for (int k = 0; k < MODULE_PARTS + VU_PARTS; ++k) {
+            char n[32];
+            if (k < MODULE_PARTS) snprintf(n, sizeof n, "module.%d.c", k);
+            else snprintf(n, sizeof n, "vu1.%d.c", k - MODULE_PARTS);
+            lc_join(b->src[b->units], LC_PATH, b->work, n);
+            snprintf(b->obj[b->units], LC_PATH, "%s.o", b->src[b->units]);
+            if (!is_file(b->src[b->units])) { fail(b, "fichier attendu absent: %s%s", b->src[b->units], ""); return; }
+            ++b->units;
+        }
+        b->state = B_COMPILE;
+        snprintf(b->status, sizeof b->status, "Compilation native (%s, %d taches)...", b->cc_text, b->jobs);
+    }
+    if (b->state == B_COMPILE) {
+        start_units(p, b);
+        if (b->state == B_FAILED) return;
+        if (b->units_done == b->units && b->running == 0) {
+            static char so[LC_PATH];
+            const char* objs[MAX_UNITS];
+            for (int u = 0; u < b->units; ++u) objs[u] = b->obj[u];
+            lc_join(so, sizeof so, b->work, "game.so");
+            const char* argv[LC_MAX_ARGS];
+            lc_link_args(b->cc, b->ncc, objs, b->units, so, argv, LC_MAX_ARGS);
+            if (!proc_start(&b->run[0], argv, b->env, "edition de liens", 1)) { fail(b, "%s%s", b->run[0].last, ""); return; }
+            b->running = 1;
+            b->state = B_LINK;
+            snprintf(b->status, sizeof b->status, "Edition de liens de game.so...");
+        }
+    } else if (b->state == B_LINK && b->running == 0) {
+        static char game[LC_PATH], so[LC_PATH];
+        lc_join(game, sizeof game, p->tools, "ps2-game");
+        lc_join(so, sizeof so, b->work, "game.so");
+        SDL_SetEnvironmentVariable(b->env, "PS2_RUNNER_GAMELIB", so, true);
+        const char* argv[] = {game, "--check-lib", NULL};
+        if (!proc_start(&b->run[0], argv, b->env, "verification de game.so", 1)) { fail(b, "%s%s", b->run[0].last, ""); return; }
+        b->running = 1;
+        b->state = B_CHECK;
+        snprintf(b->status, sizeof b->status, "Verification de la bibliotheque...");
+    } else if (b->state == B_CHECK && b->running == 0) {
+        /* keep what the game needs, drop the C sources and objects */
+        for (int u = 0; u < b->units; ++u) { SDL_RemovePath(b->src[u]); SDL_RemovePath(b->obj[u]); }
+        char st[4096], f[LC_PATH];
+        lc_stamp_write(&b->stamp, st, sizeof st);
+        lc_join(f, sizeof f, b->work, "build.stamp");
+        if (!save_text(f, st)) { fail(b, "ecriture de %s impossible%s", f, ""); return; }
+        remove_build_dir(b->final_dir);
+        if (!SDL_RenamePath(b->work, b->final_dir)) { fail(b, "renommage de %s impossible%s", b->work, ""); return; }
+        b->state = B_DONE;
+        snprintf(b->status, sizeof b->status, "Pret (%.0f s).", (double)(SDL_GetTicks() - b->started) / 1000.0);
+        if (g_log) { SDL_WriteIO(g_log, b->status, strlen(b->status)); SDL_WriteIO(g_log, "\n", 1); }
+    }
+}
+
+static void build_end(Build* b) {
+    stop_all(b);
+    if (b->env) SDL_DestroyEnvironment(b->env);
+    b->env = NULL;
+    if (g_log) SDL_CloseIO(g_log);
+    g_log = NULL;
+}
+
+/* 0..1 */
+static float build_progress(const Build* b) {
+    switch (b->state) {
+    case B_RECOMP: return 0.05f;
+    case B_COMPILE: return 0.10f + 0.85f * (float)b->units_done / (float)(b->units ? b->units : 1);
+    case B_LINK: return 0.96f;
+    case B_CHECK: return 0.98f;
+    case B_DONE: return 1.0f;
+    default: return 0.0f;
+    }
+}
+
+/* ------------------------------------------------------------- ISO check -- */
+
+/* 1 if the ISO opens and boots SLPS_251.74; else a message in err */
+static int check_iso(const char* iso, char* err, size_t err_size) {
+    char e[256];
+    Ps2Disc* d = ps2_disc_open(iso, e, sizeof e);
+    if (!d) { snprintf(err, err_size, "ISO illisible: %s", e); return 0; }
+    uint32_t lsn = 0, size = 0;
+    int ok = 0;
+    if (!ps2_disc_find(d, "/SYSTEM.CNF", &lsn, &size) || size == 0 || size > 16384) {
+        snprintf(err, err_size, "pas de SYSTEM.CNF: ce n'est pas un disque PS2");
+    } else {
+        uint8_t buf[16384];
+        uint32_t secs = (size + 2047u) / 2048u;
+        char boot[64];
+        if (!ps2_disc_read(d, lsn, secs, buf)) snprintf(err, err_size, "lecture de SYSTEM.CNF impossible");
+        else if (!lc_boot_name((const char*)buf, size, boot, sizeof boot)) snprintf(err, err_size, "SYSTEM.CNF sans ligne BOOT2");
+        else if (!lc_is_supported(boot))
+            snprintf(err, err_size, "jeu %s non pris en charge (attendu: SLPS_251.74, Dragon Ball Z Budokai JP)", boot);
+        else ok = 1;
+    }
+    ps2_disc_close(d);
+    return ok;
+}
+
+/* ----------------------------------------------------------------- game -- */
+
+static int game_launch(const Paths* p, const char* iso, Proc* game, char* err, size_t err_size) {
+    char f[LC_PATH];
+    data_path(p, f, sizeof f, "game/recomp.json");
+    char* rep = load_text(f);
+    char entry[9];
+    int ok = rep && lc_report_entry(rep, entry);
+    SDL_free(rep);
+    if (!ok) { snprintf(err, err_size, "rapport de recompilation illisible: %s", f); return 0; }
+    static char exe[LC_PATH], img[LC_PATH], ppm[LC_PATH], so[LC_PATH], save[LC_PATH], disp[LC_PATH];
+    lc_join(exe, sizeof exe, p->tools, "ps2-game");
+    data_path(p, img, sizeof img, "game/image.bin");
+    data_path(p, ppm, sizeof ppm, "last.ppm");
+    data_path(p, so, sizeof so, "game/game.so");
+    data_path(p, save, sizeof save, "save");
+    data_path(p, disp, sizeof disp, "display.ini");
+    SDL_CreateDirectory(save);
+    if (!is_file(disp)) {
+        /* Steam sets SteamDeck=1 in Game Mode: fullscreen at the panel size */
+        const char* deck = getenv("SteamDeck");
+        save_text(disp, deck && deck[0] == '1' ? "window = 1280x800\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\n"
+                                               : "window = 1440x1080\nfullscreen = 0\nfilter = sharp\ninteger_scale = 0\n");
+    }
+    SDL_Environment* env = SDL_CreateEnvironment(true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_ISO", iso, true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAMELIB", so, true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_MC_DIR", save, true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_DISPLAY", disp, true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TITLE", TITLE, false);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_THREADS", "1", false);
+    SDL_SetEnvironmentVariable(env, "PS2_VK_HARDWARE", "1", false);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_HOLD", "0", false);
+    char lf[LC_PATH];
+    data_path(p, lf, sizeof lf, "game.log");
+    if (g_log) SDL_CloseIO(g_log);
+    g_log = SDL_IOFromFile(lf, "w");
+    const char* argv[] = {exe, img, entry, ppm, NULL};
+    ok = proc_start(game, argv, env, "jeu", 1);
+    SDL_DestroyEnvironment(env);
+    if (!ok) snprintf(err, err_size, "%s", game->last);
+    return ok;
+}
+
+/* ------------------------------------------------------------- headless -- */
+
+static int headless_build(const Paths* p, const char* iso) {
+    char err[512];
+    if (!check_iso(iso, err, sizeof err)) { fprintf(stderr, "ps2-launcher: %s\n", err); return 1; }
+    Build b;
+    build_start(p, &b, iso);
+    int last = -1;
+    while (b.state != B_DONE && b.state != B_FAILED) {
+        build_tick(p, &b);
+        int pc = (int)(build_progress(&b) * 100.0f);
+        if (pc != last) { printf("[%3d%%] %s\n", pc, b.status); fflush(stdout); last = pc; }
+        SDL_Delay(50);
+    }
+    int ok = b.state == B_DONE;
+    if (!ok) fprintf(stderr, "ps2-launcher: %s\n%s\n", b.error, b.status);
+    else printf("%s\nbibliotheque: %s/game.so\n", b.status, b.final_dir);
+    build_end(&b);
+    return ok ? 0 : 1;
+}
+
+/* compiles a one-function module that calls the runtime, loads it in ps2-game */
+static int check_toolchain(const Paths* p) {
+    char dir[LC_PATH], src[LC_PATH], obj[LC_PATH], so[LC_PATH], game[LC_PATH];
+    data_path(p, dir, sizeof dir, "toolchain-check");
+    remove_build_dir(dir);
+    if (!SDL_CreateDirectory(dir)) { fprintf(stderr, "ps2-launcher: %s: %s\n", dir, SDL_GetError()); return 1; }
+    lc_join(src, sizeof src, dir, "m.c");
+    lc_join(obj, sizeof obj, dir, "m.c.o");
+    lc_join(so, sizeof so, dir, "game.so");
+    lc_join(game, sizeof game, p->tools, "ps2-game");
+    static const char text[] =
+        "#include \"runtime/ps2_runtime.h\"\n#include \"runtime/ps2_vu1.h\"\n"
+        "#define PS2_EXPORT __attribute__((visibility(\"default\")))\n"
+        "void f_00100000(Ps2Ctx* c) { ps2_fault(c, PS2_FAULT_UNSUPPORTED, 0x00100000u, 0u); }\n"
+        "PS2_EXPORT const Ps2FuncEntry ps2_module_functions[] = {{0x00100000u, f_00100000}};\n"
+        "PS2_EXPORT const size_t ps2_module_function_count = 1;\n"
+        "PS2_EXPORT const Ps2VuImage ps2_vu1_images[1] = {{0, 0, 0, 0, 0}};\n"
+        "PS2_EXPORT const size_t ps2_vu1_image_count = 0;\n";
+    if (!save_text(src, text)) { fprintf(stderr, "ps2-launcher: cannot write %s\n", src); return 1; }
+    Build b;
+    memset(&b, 0, sizeof b);
+    compiler_of(p, &b);
+    printf("compilateur: %s\nen-tetes: %s\n", b.cc_text, p->include);
+    SDL_Environment* env = SDL_CreateEnvironment(true);
+    char zc[LC_PATH];
+    data_path(p, zc, sizeof zc, "zig-cache");
+    SDL_SetEnvironmentVariable(env, "ZIG_GLOBAL_CACHE_DIR", zc, true);
+    SDL_SetEnvironmentVariable(env, "ZIG_LOCAL_CACHE_DIR", zc, true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAMELIB", so, true);
+    char inc[LC_PATH + 4];
+    const char* a1[LC_MAX_ARGS];
+    lc_compile_args(b.cc, b.ncc, p->include, src, obj, inc, sizeof inc, a1);
+    const char* objs[] = {obj};
+    const char* a2[LC_MAX_ARGS];
+    lc_link_args(b.cc, b.ncc, objs, 1, so, a2, LC_MAX_ARGS);
+    const char* a3[] = {game, "--check-lib", NULL};
+    const char* const* steps[] = {a1, a2, a3};
+    int rc = 0;
+    for (int s = 0; s < 3 && rc == 0; ++s) {
+        Proc pr;
+        if (!proc_start(&pr, steps[s], env, "check", 0)) { fprintf(stderr, "ps2-launcher: %s\n", pr.last); rc = 1; break; }
+        int code = 0;
+        while (!proc_done(&pr, &code)) SDL_Delay(10);
+        if (code != 0) { fprintf(stderr, "ps2-launcher: step %d failed (exit %d)\n", s + 1, code); rc = 1; }
+    }
+    SDL_DestroyEnvironment(env);
+    printf(rc == 0 ? "chaine de compilation: OK\n" : "chaine de compilation: ECHEC\n");
+    return rc;
+}
+
+/* ------------------------------------------------------------------- UI -- */
+
+enum { S_HOME, S_PICK, S_BUILD, S_GAME, S_MESSAGE };
+enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_PLACES, A_DESKTOP, A_QUIT };
+
+typedef struct Ui {
+    SDL_Window* win;
+    SDL_Renderer* ren;
+    Paths paths;
+    LcSettings set;
+    int screen, sel;
+    /* picker */
+    char folder[LC_PATH];
+    LcEntry* ents;
+    int nents, cap, top, place;
+    /* message */
+    char msg[3][200];
+    int msg_return;
+    Build b;
+    Proc game;
+    int play_after_build;
+    Uint32 dialog_event;
+    void (*snap_next)(void* user, SDL_Renderer* r); /* scripted test drive only */
+    void* snap_user;
+} Ui;
+
+static void save_settings(Ui* u) {
+    char t[3 * LC_PATH], f[LC_PATH];
+    lc_settings_write(&u->set, t, sizeof t);
+    data_path(&u->paths, f, sizeof f, "launcher.ini");
+    save_text(f, t);
+}
+
+static void message(Ui* u, int back_to, const char* a, const char* b, const char* c) {
+    snprintf(u->msg[0], sizeof u->msg[0], "%s", a ? a : "");
+    snprintf(u->msg[1], sizeof u->msg[1], "%s", b ? b : "");
+    snprintf(u->msg[2], sizeof u->msg[2], "%s", c ? c : "");
+    u->msg_return = back_to;
+    u->screen = S_MESSAGE;
+}
+
+static SDL_EnumerationResult list_cb(void* user, const char* dirname, const char* fname) {
+    Ui* u = (Ui*)user;
+    char full[LC_PATH];
+    snprintf(full, sizeof full, "%s%s", dirname, fname);
+    int d = is_dir(full);
+    if (!lc_entry_wanted(fname, d)) return SDL_ENUM_CONTINUE;
+    if (u->nents == u->cap) {
+        int nc = u->cap ? u->cap * 2 : 64;
+        LcEntry* ne = (LcEntry*)SDL_realloc(u->ents, (size_t)nc * sizeof *ne);
+        if (!ne) return SDL_ENUM_FAILURE;
+        u->ents = ne;
+        u->cap = nc;
+    }
+    snprintf(u->ents[u->nents].name, sizeof u->ents[u->nents].name, "%s", fname);
+    u->ents[u->nents].is_dir = d;
+    ++u->nents;
+    return SDL_ENUM_CONTINUE;
+}
+
+static void open_folder(Ui* u, const char* path) {
+    if (!is_dir(path)) return;
+    snprintf(u->folder, sizeof u->folder, "%s", path);
+    strip_slash(u->folder);
+    u->nents = 0;
+    SDL_EnumerateDirectory(u->folder, list_cb, u);
+    lc_entries_sort(u->ents, u->nents);
+    u->sel = u->top = 0;
+}
+
+/* places the picker cycles through (Y / Tab): home, downloads, SD cards */
+static void next_place(Ui* u) {
+    const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME);
+    const char* dl = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS);
+    const char* places[] = {home, dl, "/run/media", "/media", "/mnt", "/"};
+    for (int i = 0; i < 6; ++i) {
+        u->place = (u->place + 1) % 6;
+        if (places[u->place] && is_dir(places[u->place])) { open_folder(u, places[u->place]); return; }
+    }
+}
+
+static void choose_iso(Ui* u, const char* path) {
+    char err[512];
+    if (!check_iso(path, err, sizeof err)) { message(u, S_PICK, "Cette ISO ne convient pas.", err, path); return; }
+    snprintf(u->set.iso, sizeof u->set.iso, "%s", path);
+    snprintf(u->set.folder, sizeof u->set.folder, "%s", u->folder);
+    save_settings(u);
+    u->screen = S_HOME;
+    u->sel = 0;
+}
+
+static void SDLCALL dialog_cb(void* user, const char* const* files, int filter) {
+    (void)filter;
+    Ui* u = (Ui*)user;
+    if (!files || !files[0]) return;
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = u->dialog_event;
+    e.user.data1 = SDL_strdup(files[0]);
+    SDL_PushEvent(&e);
+}
+
+static void start_build(Ui* u, int play) {
+    build_start(&u->paths, &u->b, u->set.iso);
+    u->play_after_build = play;
+    u->screen = S_BUILD;
+}
+
+static void play(Ui* u) {
+    if (!u->set.iso[0] || !is_file(u->set.iso)) { u->screen = S_PICK; open_folder(u, u->set.folder[0] ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME)); return; }
+    if (!build_is_current(&u->paths, u->set.iso)) { start_build(u, 1); return; }
+    char err[512];
+    if (!game_launch(&u->paths, u->set.iso, &u->game, err, sizeof err)) { message(u, S_HOME, "Le jeu n'a pas pu demarrer.", err, NULL); return; }
+    SDL_HideWindow(u->win);
+    u->screen = S_GAME;
+}
+
+static void act(Ui* u, int a) {
+    switch (u->screen) {
+    case S_HOME: {
+        const int n = 4;
+        if (a == A_UP) u->sel = (u->sel + n - 1) % n;
+        else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
+        else if (a == A_OK) {
+            if (u->sel == 0) play(u);
+            else if (u->sel == 1) {
+                u->screen = S_PICK;
+                open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME));
+            } else if (u->sel == 2) {
+                if (u->set.iso[0]) start_build(u, 0);
+                else message(u, S_HOME, "Choisis d'abord l'ISO du jeu.", NULL, NULL);
+            } else SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
+        } else if (a == A_QUIT) SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
+        break;
+    }
+    case S_PICK: {
+        int n = u->nents + 1; /* row 0: parent folder */
+        if (a == A_UP) u->sel = (u->sel + n - 1) % n;
+        else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
+        else if (a == A_LEFT) u->sel = u->sel > 10 ? u->sel - 10 : 0;
+        else if (a == A_RIGHT) u->sel = u->sel + 10 < n ? u->sel + 10 : n - 1;
+        else if (a == A_PLACES) next_place(u);
+        else if (a == A_DESKTOP) {
+            static const SDL_DialogFileFilter f[] = {{"Image de disque PS2", "iso;ISO"}};
+            SDL_ShowOpenFileDialog(dialog_cb, u, u->win, f, 1, u->folder, false);
+        } else if (a == A_BACK) {
+            if (strcmp(u->folder, "/") == 0) { u->screen = S_HOME; u->sel = 1; }
+            else { char pth[LC_PATH]; snprintf(pth, sizeof pth, "%s", u->folder); lc_parent(pth); open_folder(u, pth); }
+        } else if (a == A_OK) {
+            char pth[LC_PATH];
+            if (u->sel == 0) { snprintf(pth, sizeof pth, "%s", u->folder); lc_parent(pth); open_folder(u, pth); break; }
+            const LcEntry* e = &u->ents[u->sel - 1];
+            if (!lc_join(pth, sizeof pth, u->folder, e->name)) break;
+            if (e->is_dir) open_folder(u, pth);
+            else choose_iso(u, pth);
+        } else if (a == A_QUIT) { u->screen = S_HOME; u->sel = 1; }
+        break;
+    }
+    case S_BUILD:
+        if (a == A_BACK || a == A_QUIT) {
+            if (u->b.state != B_DONE && u->b.state != B_FAILED) { build_end(&u->b); message(u, S_HOME, "Compilation annulee.", NULL, NULL); }
+        }
+        break;
+    case S_MESSAGE:
+        if (a == A_OK || a == A_BACK || a == A_QUIT) {
+            u->screen = u->msg_return;
+            if (u->screen == S_PICK) open_folder(u, u->folder);
+        }
+        break;
+    default: break;
+    }
+}
+
+/* ---- drawing: SDL's built-in 8x8 font (ASCII only), scaled to the window */
+
+typedef struct Pen { SDL_Renderer* r; float scale, w, h; } Pen;
+
+static void color(Pen* p, Uint8 r, Uint8 g, Uint8 b) { SDL_SetRenderDrawColor(p->r, r, g, b, 255); }
+/* the built-in font has ASCII only: accented Latin letters lose their accent
+ * (folder names such as "Téléchargements"), other characters become '?' */
+static void ascii_fold(const char* s, char* out, size_t n) {
+    static const char latin1[65] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYTsaaaaaaaceeeeiiiidnooooo/ouuuuyty";
+    size_t o = 0;
+    for (const unsigned char* c = (const unsigned char*)s; *c && o + 1 < n;) {
+        if (*c < 0x80) { out[o++] = (char)*c++; continue; }
+        unsigned cp = 0;
+        int len = (*c & 0xe0) == 0xc0 ? 2 : (*c & 0xf0) == 0xe0 ? 3 : (*c & 0xf8) == 0xf0 ? 4 : 1;
+        if (len == 2 && (c[1] & 0xc0) == 0x80) cp = ((unsigned)(*c & 0x1f) << 6) | (c[1] & 0x3fu);
+        out[o++] = cp >= 0xc0 && cp <= 0xff ? latin1[cp - 0xc0] : '?';
+        for (int i = 0; i < len && *c; ++i) ++c;
+    }
+    out[o] = 0;
+}
+static void text(Pen* p, float col, float row, const char* s) {
+    char b[LC_PATH + 8];
+    ascii_fold(s, b, sizeof b);
+    SDL_RenderDebugText(p->r, col * 8.0f, row * 10.0f, b);
+}
+static void bar(Pen* p, float col, float row, float cols, float frac) {
+    SDL_FRect o = {col * 8.0f, row * 10.0f, cols * 8.0f, 8.0f};
+    SDL_RenderRect(p->r, &o);
+    SDL_FRect i = {o.x + 1, o.y + 1, (o.w - 2) * (frac < 0 ? 0 : frac > 1 ? 1 : frac), o.h - 2};
+    SDL_RenderFillRect(p->r, &i);
+}
+/* text cut to the columns available, keeping the end of long paths */
+static void text_fit(Pen* p, float col, float row, const char* s, int cols) {
+    size_t n = strlen(s);
+    if (cols < 4) return;
+    if ((int)n <= cols) { text(p, col, row, s); return; }
+    char b[LC_PATH + 4];
+    snprintf(b, sizeof b, "...%s", s + n - (size_t)(cols - 3));
+    text(p, col, row, b);
+}
+
+static void draw(Ui* u) {
+    int ow = 0, oh = 0;
+    SDL_GetRenderOutputSize(u->ren, &ow, &oh);
+    /* about 80 columns and 40 rows at least: 2x on the Deck (1280x800) and at 1080p */
+    float sc = (float)((ow / 640 < oh / 400) ? ow / 640 : oh / 400);
+    Pen p = {u->ren, sc < 1.0f ? 1.0f : sc, 0, 0};
+    SDL_SetRenderScale(u->ren, p.scale, p.scale);
+    p.w = (float)ow / p.scale;
+    p.h = (float)oh / p.scale;
+    const int cols = (int)(p.w / 8.0f) - 4, rows = (int)(p.h / 10.0f);
+    color(&p, 12, 14, 24);
+    SDL_RenderClear(u->ren);
+    color(&p, 255, 170, 40);
+    text(&p, 2, 1, TITLE " - moteur natif PS2");
+    color(&p, 120, 130, 150);
+    text(&p, 2, 2, "recompilation statique, sans emulation (version " PS2_VERSION ")");
+    switch (u->screen) {
+    case S_HOME: {
+        color(&p, 200, 205, 215);
+        text(&p, 2, 4, "ISO :");
+        text_fit(&p, 8, 4, u->set.iso[0] ? u->set.iso : "(aucune, choisis-la)", cols - 6);
+        int cur = u->set.iso[0] && build_is_current(&u->paths, u->set.iso);
+        text(&p, 2, 5, cur ? "Jeu compile : pret" : "Jeu compile : a faire (1 a 5 minutes, une seule fois)");
+        text(&p, 2, 6, u->paths.zig[0] ? "Compilateur : Zig embarque" : "Compilateur : celui du systeme (cc)");
+        static const char* const items[] = {"Jouer", "Choisir l'ISO", "Recompiler", "Quitter"};
+        for (int i = 0; i < 4; ++i) {
+            if (i == u->sel) { color(&p, 255, 170, 40); text(&p, 3, 9.0f + 1.5f * (float)i, ">"); }
+            else color(&p, 200, 205, 215);
+            text(&p, 5, 9.0f + 1.5f * (float)i, items[i]);
+        }
+        color(&p, 120, 130, 150);
+        text_fit(&p, 2, (float)rows - 3, "Donnees et sauvegardes :", cols);
+        text_fit(&p, 2, (float)rows - 2, u->paths.data, cols);
+        break;
+    }
+    case S_PICK: {
+        color(&p, 200, 205, 215);
+        text_fit(&p, 2, 4, u->folder, cols);
+        int vis = rows - 9;
+        if (vis < 1) vis = 1;
+        if (u->sel < u->top) u->top = u->sel;
+        if (u->sel >= u->top + vis) u->top = u->sel - vis + 1;
+        for (int r = 0; r < vis; ++r) {
+            int i = u->top + r;
+            if (i > u->nents) break;
+            char line[300];
+            if (i == 0) snprintf(line, sizeof line, "[..] dossier parent");
+            else snprintf(line, sizeof line, "%s%s", u->ents[i - 1].is_dir ? "[D] " : "    ", u->ents[i - 1].name);
+            if (i == u->sel) color(&p, 255, 170, 40);
+            else if (i > 0 && !u->ents[i - 1].is_dir) color(&p, 140, 220, 140);
+            else color(&p, 200, 205, 215);
+            text_fit(&p, 4, 6.0f + (float)r, line, cols - 2);
+            if (i == u->sel) text(&p, 2, 6.0f + (float)r, ">");
+        }
+        if (u->nents == 0) { color(&p, 120, 130, 150); text(&p, 4, 7, "(aucun dossier ni fichier .iso ici)"); }
+        color(&p, 120, 130, 150);
+        text(&p, 2, (float)rows - 2, "A: ouvrir/choisir  B: dossier parent  Y: emplacements  X: fenetre du bureau");
+        break;
+    }
+    case S_BUILD: {
+        Build* b = &u->b;
+        color(&p, 200, 205, 215);
+        text(&p, 2, 4, "Preparation du jeu pour cette machine");
+        text_fit(&p, 2, 6, b->status, cols);
+        color(&p, 255, 170, 40);
+        bar(&p, 2, 8, (float)cols, build_progress(b));
+        color(&p, 200, 205, 215);
+        char t[128];
+        if (b->state == B_COMPILE) snprintf(t, sizeof t, "parties compilees: %d / %d", b->units_done, b->units);
+        else t[0] = 0;
+        text(&p, 2, 10, t);
+        snprintf(t, sizeof t, "temps: %.0f s", (double)(SDL_GetTicks() - b->started) / 1000.0);
+        text(&p, 2, 11, t);
+        color(&p, 120, 130, 150);
+        for (int i = 0, r = 0; i < MAX_JOBS && r < 4; ++i)
+            if (b->run[i].p && b->run[i].last[0]) text_fit(&p, 2, 13.0f + (float)r++, b->run[i].last, cols);
+        text(&p, 2, (float)rows - 2, "B: annuler");
+        break;
+    }
+    case S_MESSAGE:
+        color(&p, 255, 120, 100);
+        text_fit(&p, 2, 5, u->msg[0], cols);
+        color(&p, 200, 205, 215);
+        text_fit(&p, 2, 7, u->msg[1], cols);
+        text_fit(&p, 2, 8, u->msg[2], cols);
+        color(&p, 120, 130, 150);
+        text(&p, 2, (float)rows - 2, "A: continuer");
+        break;
+    default: break;
+    }
+    if (u->snap_next) { u->snap_next(u->snap_user, u->ren); u->snap_next = NULL; } /* before Present: the frame is still there */
+    SDL_RenderPresent(u->ren);
+}
+
+static int action_of(const SDL_Event* e) {
+    if (e->type == SDL_EVENT_KEY_DOWN) {
+        switch (e->key.key) {
+        case SDLK_UP: return A_UP;
+        case SDLK_DOWN: return A_DOWN;
+        case SDLK_LEFT: case SDLK_PAGEUP: return A_LEFT;
+        case SDLK_RIGHT: case SDLK_PAGEDOWN: return A_RIGHT;
+        case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: return A_OK;
+        case SDLK_BACKSPACE: return A_BACK;
+        case SDLK_ESCAPE: return A_QUIT;
+        case SDLK_TAB: return A_PLACES;
+        case SDLK_O: return A_DESKTOP;
+        default: return A_NONE;
+        }
+    }
+    if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+        switch (e->gbutton.button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_UP: return A_UP;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return A_DOWN;
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return A_LEFT;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return A_RIGHT;
+        case SDL_GAMEPAD_BUTTON_SOUTH: case SDL_GAMEPAD_BUTTON_START: return A_OK;
+        case SDL_GAMEPAD_BUTTON_EAST: return A_BACK;
+        case SDL_GAMEPAD_BUTTON_NORTH: return A_PLACES;
+        case SDL_GAMEPAD_BUTTON_WEST: return A_DESKTOP;
+        default: return A_NONE;
+        }
+    }
+    return A_NONE;
+}
+
+/* PS2_LAUNCHER_SCRIPT=a,b,...: test drive of the window, one step per
+ * frame: up down left right ok back places quit, wait (10 frames), snap
+ * (picture written as PS2_LAUNCHER_SNAP_DIR/NN.bmp). The script ends the
+ * launcher after its last step. Not meant for players. */
+typedef struct Script { char steps[64][16]; int n, at, wait, snaps; const char* dir; } Script;
+static void script_load(Script* s) {
+    memset(s, 0, sizeof *s);
+    const char* v = getenv("PS2_LAUNCHER_SCRIPT");
+    s->dir = getenv("PS2_LAUNCHER_SNAP_DIR");
+    if (!v) { s->n = -1; return; }
+    char b[1024];
+    snprintf(b, sizeof b, "%s", v);
+    for (char* tk = strtok(b, ","); tk && s->n < 64; tk = strtok(NULL, ",")) snprintf(s->steps[s->n++], 16, "%s", tk);
+}
+static void script_snap(void* user, SDL_Renderer* r) {
+    Script* s = (Script*)user;
+    if (!s->dir) return;
+    SDL_Surface* sf = SDL_RenderReadPixels(r, NULL);
+    if (!sf) return;
+    char f[LC_PATH];
+    snprintf(f, sizeof f, "%s/%02d.bmp", s->dir, s->snaps++);
+    SDL_SaveBMP(sf, f);
+    SDL_DestroySurface(sf);
+}
+/* the next step's action (A_NONE while waiting); 1 when the script is over */
+static int script_step(Script* s, int* action, int* snap) {
+    *action = A_NONE;
+    *snap = 0;
+    if (s->n < 0) return 0;
+    if (s->wait > 0) { --s->wait; return 0; }
+    if (s->at >= s->n) return 1;
+    const char* st = s->steps[s->at++];
+    static const char* const names[] = {"", "up", "down", "left", "right", "ok", "back", "places", "desktop", "quit"};
+    for (int i = 1; i < 10; ++i)
+        if (strcmp(st, names[i]) == 0) *action = i;
+    if (strcmp(st, "wait") == 0) s->wait = 10;
+    if (strcmp(st, "snap") == 0) *snap = 1;
+    return 0;
+}
+
+static int run_ui(const Paths* paths, const char* iso_arg) {
+    static Ui u;
+    u.paths = *paths;
+    char f[LC_PATH];
+    data_path(paths, f, sizeof f, "launcher.ini");
+    char* t = load_text(f);
+    if (t) lc_settings_read(&u.set, t);
+    SDL_free(t);
+    if (iso_arg) snprintf(u.set.iso, sizeof u.set.iso, "%s", iso_arg);
+    const char* deck = getenv("SteamDeck");
+    SDL_WindowFlags fl = SDL_WINDOW_RESIZABLE | (deck && deck[0] == '1' ? SDL_WINDOW_FULLSCREEN : 0);
+    if (!SDL_CreateWindowAndRenderer(TITLE, 1280, 800, fl, &u.win, &u.ren)) {
+        fprintf(stderr, "ps2-launcher: window: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_SetRenderVSync(u.ren, 1);
+    u.dialog_event = SDL_RegisterEvents(1);
+    if (iso_arg) {
+        char err[512];
+        if (!check_iso(iso_arg, err, sizeof err)) message(&u, S_HOME, "Cette ISO ne convient pas.", err, iso_arg);
+        else save_settings(&u);
+    }
+    int quit = 0;
+    Script sc;
+    script_load(&sc);
+    while (!quit) {
+        int sa = A_NONE, ssnap = 0;
+        if (u.screen != S_GAME && script_step(&sc, &sa, &ssnap)) break; /* paused while the game runs */
+        if (sa != A_NONE && u.screen != S_GAME) act(&u, sa);
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_QUIT) quit = 1;
+            else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
+            else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && u.screen != S_BUILD && u.screen != S_GAME) {
+                snprintf(u.folder, sizeof u.folder, "%s", e.drop.data);
+                lc_parent(u.folder);
+                choose_iso(&u, e.drop.data);
+            } else if (e.type == u.dialog_event) {
+                char* path = (char*)e.user.data1;
+                if (path && u.screen == S_PICK) choose_iso(&u, path);
+                SDL_free(path);
+            } else if (u.screen != S_GAME) {
+                int a = action_of(&e);
+                if (a != A_NONE) act(&u, a);
+            }
+        }
+        if (u.screen == S_BUILD) {
+            build_tick(&u.paths, &u.b);
+            if (u.b.state == B_DONE) {
+                build_end(&u.b);
+                if (u.play_after_build) play(&u);
+                else message(&u, S_HOME, "Le jeu est compile.", u.b.status, NULL);
+            } else if (u.b.state == B_FAILED) {
+                build_end(&u.b);
+                char lf[LC_PATH];
+                data_path(&u.paths, lf, sizeof lf, "build.log");
+                message(&u, S_HOME, "La compilation a echoue.", u.b.error, lf);
+            }
+        }
+        if (u.screen == S_GAME) {
+            int code = 0;
+            if (proc_done(&u.game, &code)) {
+                if (g_log) SDL_CloseIO(g_log);
+                g_log = NULL;
+                SDL_ShowWindow(u.win);
+                SDL_RaiseWindow(u.win);
+                u.screen = S_HOME;
+                u.sel = 0;
+                if (code != 0 && code != 5) {
+                    char m[96], lf[LC_PATH];
+                    snprintf(m, sizeof m, "Le jeu s'est arrete (code %d).", code);
+                    data_path(&u.paths, lf, sizeof lf, "game.log");
+                    message(&u, S_HOME, m, "Details dans le journal :", lf);
+                }
+            } else {
+                SDL_Delay(20);
+                continue;
+            }
+        }
+        if (ssnap) { u.snap_next = script_snap; u.snap_user = &sc; }
+        draw(&u);
+    }
+    if (u.screen == S_BUILD) build_end(&u.b);
+    if (u.game.p) proc_kill(&u.game);
+    SDL_free(u.ents);
+    SDL_DestroyRenderer(u.ren);
+    SDL_DestroyWindow(u.win);
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    const char* iso = NULL;
+    int mode = 0; /* 0 window, 1 build, 2 toolchain check */
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--iso") == 0 && i + 1 < argc) iso = argv[++i];
+        else if (strcmp(argv[i], "--build") == 0 && i + 1 < argc) { iso = argv[++i]; mode = 1; }
+        else if (strcmp(argv[i], "--check-toolchain") == 0) mode = 2;
+        else {
+            fprintf(stderr, "usage: ps2-launcher [--iso FILE | --build FILE | --check-toolchain]\n");
+            return 2;
+        }
+    }
+    SDL_SetAppMetadata(TITLE, PS2_VERSION, "ps2-native.dbz-budokai");
+    if (!SDL_Init(mode == 0 ? SDL_INIT_VIDEO | SDL_INIT_GAMEPAD : 0)) {
+        fprintf(stderr, "ps2-launcher: SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    Paths paths;
+    char err[512];
+    int rc;
+    if (!find_paths(&paths, err, sizeof err)) { fprintf(stderr, "ps2-launcher: %s\n", err); rc = 1; }
+    else if (mode == 1) rc = headless_build(&paths, iso);
+    else if (mode == 2) rc = check_toolchain(&paths);
+    else rc = run_ui(&paths, iso);
+    SDL_Quit();
+    return rc;
+}

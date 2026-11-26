@@ -1,0 +1,197 @@
+/* Launcher logic without any window (DEC-063). */
+#include "launcher_core.h"
+
+#include <ctype.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void copy(char* out, size_t out_size, const char* s, size_t n) {
+    if (!out_size) return;
+    if (n >= out_size) n = out_size - 1;
+    memcpy(out, s, n);
+    out[n] = 0;
+}
+
+int lc_boot_name(const char* cnf, size_t cnf_size, char* out, size_t out_size) {
+    size_t i = 0;
+    while (i < cnf_size) {
+        size_t end = i;
+        while (end < cnf_size && cnf[end] != '\n' && cnf[end] != '\r') ++end;
+        size_t j = i;
+        while (j < end && (cnf[j] == ' ' || cnf[j] == '\t')) ++j;
+        if (end - j >= 5 && strncmp(cnf + j, "BOOT2", 5) == 0) {
+            const char* eq = memchr(cnf + j, '=', end - j);
+            if (eq) {
+                /* the name follows the last ':' or '\' and stops at ';' or a blank */
+                const char* s = eq + 1;
+                for (const char* p = eq + 1; p < cnf + end; ++p)
+                    if (*p == ':' || *p == '\\' || *p == '/') s = p + 1;
+                while (s < cnf + end && (*s == ' ' || *s == '\t')) ++s;
+                const char* e = s;
+                while (e < cnf + end && *e != ';' && *e != ' ' && *e != '\t') ++e;
+                if (e > s) { copy(out, out_size, s, (size_t)(e - s)); return 1; }
+            }
+        }
+        i = end + 1;
+    }
+    return 0;
+}
+
+int lc_is_supported(const char* boot_name) {
+    const char* want = "SLPS_251.74";
+    for (size_t i = 0;; ++i) {
+        if (toupper((unsigned char)boot_name[i]) != want[i]) return 0;
+        if (!want[i]) return 1;
+    }
+}
+
+void lc_stamp_write(const LcStamp* s, char* out, size_t out_size) {
+    snprintf(out, out_size,
+             "version=%s\niso=%s\niso_size=%" PRIu64 "\niso_mtime=%" PRId64 "\ntools_size=%" PRIu64 "\ntools_mtime=%" PRId64
+             "\ncompiler=%s\n",
+             s->version, s->iso, s->iso_size, s->iso_mtime, s->tools_size, s->tools_mtime, s->compiler);
+}
+
+/* value of "key=" at the start of a line, up to the end of the line */
+static int value_of(const char* text, const char* key, char* out, size_t out_size) {
+    size_t kl = strlen(key);
+    for (const char* p = text; p && *p;) {
+        if (strncmp(p, key, kl) == 0 && p[kl] == '=') {
+            const char* v = p + kl + 1;
+            const char* e = v;
+            while (*e && *e != '\n' && *e != '\r') ++e;
+            copy(out, out_size, v, (size_t)(e - v));
+            return 1;
+        }
+        p = strchr(p, '\n');
+        if (p) ++p;
+    }
+    return 0;
+}
+
+int lc_stamp_read(LcStamp* s, const char* text) {
+    char b[64];
+    memset(s, 0, sizeof *s);
+    int ok = value_of(text, "version", s->version, sizeof s->version) && value_of(text, "iso", s->iso, sizeof s->iso) &&
+             value_of(text, "compiler", s->compiler, sizeof s->compiler);
+    if (ok && value_of(text, "iso_size", b, sizeof b)) s->iso_size = strtoull(b, NULL, 10); else ok = 0;
+    if (ok && value_of(text, "iso_mtime", b, sizeof b)) s->iso_mtime = strtoll(b, NULL, 10); else ok = 0;
+    if (ok && value_of(text, "tools_size", b, sizeof b)) s->tools_size = strtoull(b, NULL, 10); else ok = 0;
+    if (ok && value_of(text, "tools_mtime", b, sizeof b)) s->tools_mtime = strtoll(b, NULL, 10); else ok = 0;
+    return ok;
+}
+
+int lc_stamp_equal(const LcStamp* a, const LcStamp* b) {
+    return strcmp(a->version, b->version) == 0 && strcmp(a->iso, b->iso) == 0 && a->iso_size == b->iso_size &&
+           a->iso_mtime == b->iso_mtime && a->tools_size == b->tools_size && a->tools_mtime == b->tools_mtime &&
+           strcmp(a->compiler, b->compiler) == 0;
+}
+
+void lc_settings_write(const LcSettings* s, char* out, size_t out_size) {
+    snprintf(out, out_size, "iso=%s\nfolder=%s\n", s->iso, s->folder);
+}
+
+void lc_settings_read(LcSettings* s, const char* text) {
+    memset(s, 0, sizeof *s);
+    value_of(text, "iso", s->iso, sizeof s->iso);
+    value_of(text, "folder", s->folder, sizeof s->folder);
+}
+
+int lc_report_entry(const char* json, char* out9) {
+    const char* p = strstr(json, "\"entry\"");
+    if (!p) return 0;
+    p = strchr(p + 7, '"');
+    if (!p) return 0;
+    ++p;
+    for (int i = 0; i < 8; ++i)
+        if (!isxdigit((unsigned char)p[i])) return 0;
+    if (p[8] != '"') return 0;
+    memcpy(out9, p, 8);
+    out9[8] = 0;
+    return 1;
+}
+
+int lc_compiler(const char* zig_path, const char* cc_env, const char* prefix[2]) {
+    if (zig_path && *zig_path) { prefix[0] = zig_path; prefix[1] = "cc"; return 2; }
+    prefix[0] = cc_env && *cc_env ? cc_env : "cc";
+    prefix[1] = NULL;
+    return 1;
+}
+
+int lc_compile_args(const char* const prefix[], int nprefix, const char* include_dir, const char* src, const char* obj,
+                    char* storage, size_t storage_size, const char* argv[LC_MAX_ARGS]) {
+    /* -fvisibility=hidden: only the tables marked PS2_EXPORT leave the
+     * library, so calls between game functions stay direct (DEC-063) */
+    static const char* const flags[] = {"-std=c11", "-O2", "-w", "-fPIC", "-fvisibility=hidden"};
+    if (snprintf(storage, storage_size, "-I%s", include_dir) >= (int)storage_size) return 0;
+    int n = 0;
+    for (int i = 0; i < nprefix; ++i) argv[n++] = prefix[i];
+    for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i) argv[n++] = flags[i];
+    argv[n++] = storage;
+    argv[n++] = "-c";
+    argv[n++] = src;
+    argv[n++] = "-o";
+    argv[n++] = obj;
+    argv[n] = NULL;
+    return n;
+}
+
+int lc_link_args(const char* const prefix[], int nprefix, const char* const objs[], int nobjs, const char* out,
+                 const char* argv[], int max_args) {
+    if (nprefix + nobjs + 4 > max_args) return 0;
+    int n = 0;
+    for (int i = 0; i < nprefix; ++i) argv[n++] = prefix[i];
+    argv[n++] = "-shared";
+    for (int i = 0; i < nobjs; ++i) argv[n++] = objs[i];
+    argv[n++] = "-o";
+    argv[n++] = out;
+    argv[n] = NULL;
+    return n;
+}
+
+static int ends_iso(const char* name) {
+    size_t n = strlen(name);
+    return n > 4 && name[n - 4] == '.' && tolower((unsigned char)name[n - 3]) == 'i' &&
+           tolower((unsigned char)name[n - 2]) == 's' && tolower((unsigned char)name[n - 1]) == 'o';
+}
+
+int lc_entry_wanted(const char* name, int is_dir) {
+    if (!name[0] || name[0] == '.') return 0;
+    return is_dir || ends_iso(name);
+}
+
+static int casecmp(const char* a, const char* b) {
+    for (;; ++a, ++b) {
+        int x = tolower((unsigned char)*a), y = tolower((unsigned char)*b);
+        if (x != y || !x) return x - y;
+    }
+}
+
+static int entry_cmp(const void* pa, const void* pb) {
+    const LcEntry* a = (const LcEntry*)pa;
+    const LcEntry* b = (const LcEntry*)pb;
+    if (a->is_dir != b->is_dir) return b->is_dir - a->is_dir;
+    int c = casecmp(a->name, b->name);
+    return c ? c : strcmp(a->name, b->name);
+}
+
+void lc_entries_sort(LcEntry* e, int n) {
+    if (n > 1) qsort(e, (size_t)n, sizeof *e, entry_cmp);
+}
+
+void lc_parent(char* path) {
+    size_t n = strlen(path);
+    while (n > 1 && path[n - 1] == '/') path[--n] = 0;
+    char* s = strrchr(path, '/');
+    if (!s) { path[0] = 0; return; }
+    if (s == path) path[1] = 0;
+    else *s = 0;
+}
+
+int lc_join(char* out, size_t out_size, const char* dir, const char* name) {
+    size_t n = strlen(dir);
+    const char* sep = n && dir[n - 1] == '/' ? "" : "/";
+    return snprintf(out, out_size, "%s%s%s", dir, sep, name) < (int)out_size;
+}

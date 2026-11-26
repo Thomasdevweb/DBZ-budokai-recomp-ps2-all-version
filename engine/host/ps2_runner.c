@@ -22,7 +22,7 @@
  * the disc image named by the PS2_RUNNER_ISO environment variable. Built
  * with -DPS2_RUNNER_INPUT (SDL3), the host keyboard and first gamepad feed
  * the DualShock 2 of port 0 and its motors drive the gamepad's rumble
- * (DEC-027, default mapping of ps2_input.c). The sound the native drivers
+ * (DEC-027, default mapping of ps2_input.c; PS2_RUNNER_INPUT=0: none). The sound the native drivers
  * produce (DEC-041) is written to the WAV file named by PS2_RUNNER_WAV, and
  * built with -DPS2_RUNNER_AUDIO (SDL3) played on the default device
  * (PS2_RUNNER_AUDIO=0: not played).
@@ -33,6 +33,10 @@
  * PS2_RUNNER_SNAP_DIR=dir: the displayed picture is also written as
  * dir/fNNNNNN.ppm every PS2_RUNNER_SNAP_EVERY VBLANKs (default 60), to look
  * at a long scripted run (menus, fights) afterwards.
+ * Built with -DPS2_RUNNER_GAMELIB (Linux), the module and the VU1 images are
+ * not linked in: they are loaded at start from the shared library named by
+ * PS2_RUNNER_GAMELIB (the game recompiled on the user's machine, DEC-063);
+ * the executable exports the runtime the library calls (-rdynamic).
  * Exit status: the program's Exit() status, or 100 + fault kind. */
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_pipe.h"
@@ -62,19 +66,57 @@
 #ifdef PS2_RUNNER_AUDIO
 #include "platform/ps2_audio.h" /* host sound output (DEC-041) */
 #endif
-#ifdef PS2_RUNNER_VU1
-/* VU1 microprograms recompiled by ps2-vurecomp from the same executable */
-extern const Ps2VuImage ps2_vu1_images[];
-extern const size_t ps2_vu1_image_count;
-#endif
-
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef PS2_RUNNER_GAMELIB
+/* game module and VU1 images from a shared library (DEC-063) */
+#include <dlfcn.h>
+static const Ps2FuncEntry* gl_funcs;
+static size_t gl_func_count;
+#ifdef PS2_RUNNER_VU1
+static const Ps2VuImage* gl_vu1;
+static size_t gl_vu1_count;
+#endif
+static int load_gamelib(void) {
+    const char* path = getenv("PS2_RUNNER_GAMELIB");
+    if (!path || !*path) { fprintf(stderr, "runner: PS2_RUNNER_GAMELIB is not set\n"); return 0; }
+    void* h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) { fprintf(stderr, "runner: cannot load %s: %s\n", path, dlerror()); return 0; }
+    const Ps2FuncEntry* f = (const Ps2FuncEntry*)dlsym(h, "ps2_module_functions");
+    const size_t* n = (const size_t*)dlsym(h, "ps2_module_function_count");
+    if (!f || !n) { fprintf(stderr, "runner: %s holds no game module\n", path); return 0; }
+    gl_funcs = f;
+    gl_func_count = *n;
+#ifdef PS2_RUNNER_VU1
+    const Ps2VuImage* v = (const Ps2VuImage*)dlsym(h, "ps2_vu1_images");
+    const size_t* vn = (const size_t*)dlsym(h, "ps2_vu1_image_count");
+    if (!v || !vn) { fprintf(stderr, "runner: %s holds no VU1 images\n", path); return 0; }
+    gl_vu1 = v;
+    gl_vu1_count = *vn;
+#endif
+    fprintf(stderr, "runner: game library %s (%zu functions)\n", path, gl_func_count);
+    return 1; /* never closed: the code runs until exit */
+}
+#define RUNNER_FUNCS gl_funcs
+#define RUNNER_FUNC_COUNT gl_func_count
+#define RUNNER_VU1 gl_vu1
+#define RUNNER_VU1_COUNT gl_vu1_count
+#else
+#ifdef PS2_RUNNER_VU1
+/* VU1 microprograms recompiled by ps2-vurecomp from the same executable */
+extern const Ps2VuImage ps2_vu1_images[];
+extern const size_t ps2_vu1_image_count;
+#endif
 extern const Ps2FuncEntry ps2_module_functions[];
 extern const size_t ps2_module_function_count;
+#define RUNNER_FUNCS ps2_module_functions
+#define RUNNER_FUNC_COUNT ps2_module_function_count
+#define RUNNER_VU1 ps2_vu1_images
+#define RUNNER_VU1_COUNT ps2_vu1_image_count
+#endif
 
 static jmp_buf jb;
 static int fault_kind;
@@ -357,6 +399,11 @@ static int load_image(uint8_t* ram, const char* path) {
 }
 
 int main(int argc, char** argv) {
+#ifdef PS2_RUNNER_GAMELIB
+    /* --check-lib: loads PS2_RUNNER_GAMELIB (every symbol resolved now) and
+     * stops: the launcher's check of a freshly built library and toolchain */
+    if (argc == 2 && strcmp(argv[1], "--check-lib") == 0) return load_gamelib() ? 0 : 1;
+#endif
     if (argc != 3 && argc != 4) { fprintf(stderr, "usage: runner <image.bin> <entry-hex> [display.ppm]\n"); return 2; }
     static Ps2Ctx c;
     static Ps2Kernel k;
@@ -364,8 +411,11 @@ int main(int argc, char** argv) {
     c.ram = calloc(PS2_RAM_SIZE, 1);
     if (!c.ram || !load_image(c.ram, argv[1])) { fprintf(stderr, "runner: bad image\n"); return 2; }
     c.spr = spr;
-    c.funcs = ps2_module_functions;
-    c.func_count = ps2_module_function_count;
+#ifdef PS2_RUNNER_GAMELIB
+    if (!load_gamelib()) return 2;
+#endif
+    c.funcs = RUNNER_FUNCS;
+    c.func_count = RUNNER_FUNC_COUNT;
     c.fault = on_fault;
     c.budget = INT64_C(1) << 40;
     k.tty = tty;
@@ -435,18 +485,23 @@ int main(int argc, char** argv) {
 #ifdef PS2_RUNNER_INPUT
     static RunnerInput rin;
     {
-        char ierr[256];
-        rin.host = ps2_host_input_create(ierr, sizeof ierr);
-        if (!rin.host) fprintf(stderr, "runner: input: %s\n", ierr);
-        ps2_input_map_default(&rin.map);
-        iop.pad_input = runner_pad_input;
-        iop.pad_input_user = &rin;
+        /* PS2_RUNNER_INPUT=0: no host input (reproducible comparisons with a
+         * gamepad plugged in); scripted presses still apply */
+        const char* in = getenv("PS2_RUNNER_INPUT");
+        if (!(in && in[0] == '0')) {
+            char ierr[256];
+            rin.host = ps2_host_input_create(ierr, sizeof ierr);
+            if (!rin.host) fprintf(stderr, "runner: input: %s\n", ierr);
+            ps2_input_map_default(&rin.map);
+            iop.pad_input = runner_pad_input;
+            iop.pad_input_user = &rin;
+        }
     }
 #endif
 #ifdef PS2_RUNNER_VU1
     static Ps2Vu vu;
     static Ps2Vif1 vif;
-    ps2_vu1_init(&vu, &gs, ps2_vu1_images, ps2_vu1_image_count);
+    ps2_vu1_init(&vu, &gs, RUNNER_VU1, RUNNER_VU1_COUNT);
     ps2_vif1_init(&vif, &vu, &gs);
     ps2_hw_attach_vif1(&c, &hw, &vif);
 #endif
@@ -462,7 +517,7 @@ int main(int argc, char** argv) {
         if (strcmp(rn, "vulkan") == 0) {
             char vkerr[256];
             const char* vkhw = getenv("PS2_VK_HARDWARE");
-            Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1};
+            Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, 0};
             vk = ps2_vk_create(&vkopt, vkerr, sizeof vkerr);
             if (!vk && chosen) { fprintf(stderr, "runner: %s\n", vkerr); return 77; }
             if (vk) {
@@ -793,7 +848,7 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < PS2_AM_SEIN_PORTS; ++i)
                     if (a->sein_msgs[i]) {
                         fprintf(stderr, " | %d id=%x", i, a->sein_last_id[i]);
-                        for (int k = 0; k < 7; ++k) fprintf(stderr, "%s%02x", k ? "" : " last=", a->sein_last[i][k]);
+                        for (int j = 0; j < 7; ++j) fprintf(stderr, "%s%02x", j ? "" : " last=", a->sein_last[i][j]);
                     }
                 fprintf(stderr, "\n");
             }
@@ -810,11 +865,11 @@ int main(int argc, char** argv) {
                         (unsigned long long)a->midi_tempo_calls, a->midi.flags, a->midi.block, a->midi.now, a->midi.tempo,
                         (unsigned long long)a->midi_out.msgs, (unsigned long long)a->midi_out.bytes, (unsigned long long)a->midi_out.sysex,
                         (unsigned long long)a->midi_out.overruns);
-            for (int c = 0; c < 2; ++c)
-                if (a->effect[c].set) {
-                    const struct Ps2AmEffect* e = &a->effect[c];
-                    fprintf(stderr, "runner: am effect core%d mode=%x depth=%x/%x delay=%x feedback=%x cleared=%d param800=%x\n", c,
-                            e->mode, e->depth_l, e->depth_r, e->delay, e->feedback, e->cleared, a->sd_param_800[c]);
+            for (int core = 0; core < 2; ++core)
+                if (a->effect[core].set) {
+                    const struct Ps2AmEffect* e = &a->effect[core];
+                    fprintf(stderr, "runner: am effect core%d mode=%x depth=%x/%x delay=%x feedback=%x cleared=%d param800=%x\n", core,
+                            e->mode, e->depth_l, e->depth_r, e->delay, e->feedback, e->cleared, a->sd_param_800[core]);
                 }
             if (a->init) {
                 fprintf(stderr, "runner: am bd ticks=%llu transfers=%llu spu_bytes=%llu loads=%llu sound_offs=%llu voice_trans=%d total=%x done=%x banks:",
@@ -879,7 +934,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < PS2_VIFU_COUNT; ++i) vifu += vif.unsupported[i];
         fprintf(stderr, "runner: vu1 images=%zu runs=%llu kicks=%llu kick_qwords=%llu q_early=%llu clip_early=%llu "
                         "vif_cmds=%llu unpacked=%llu mpg=%llu direct=%llu vu_unsupported=%llu vif_unsupported=%llu\n",
-                ps2_vu1_image_count, (unsigned long long)vu.runs, (unsigned long long)vu.kicks, (unsigned long long)vu.kick_qwords,
+                RUNNER_VU1_COUNT, (unsigned long long)vu.runs, (unsigned long long)vu.kicks, (unsigned long long)vu.kick_qwords,
                 (unsigned long long)vu.q_early, (unsigned long long)vu.clip_early, (unsigned long long)vif.commands,
                 (unsigned long long)vif.unpacked, (unsigned long long)vif.mpg_insns, (unsigned long long)vif.direct_qwords,
                 (unsigned long long)vuu, (unsigned long long)vifu);

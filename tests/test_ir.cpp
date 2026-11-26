@@ -1,12 +1,15 @@
 #include "test.hpp"
 
 #include <algorithm>
+#include <cstdio>
+#include <stdexcept>
 
 #include "ee_asm.hpp"
 #include "backends/c/c_emitter.hpp"
 #include "ee/analysis.hpp"
 #include "ir/idle.hpp"
 #include "ir/lift.hpp"
+#include "vu/vu_recomp.hpp"
 
 using namespace ps2;
 using namespace asmt;
@@ -20,14 +23,14 @@ struct Lifted {
     ir::Function f;
 };
 
-Lifted lift_words(const std::vector<std::uint32_t>& words) {
+Lifted lift_words(const std::vector<std::uint32_t>& words, std::uint32_t base = BASE) {
     Lifted l;
     l.bytes = to_bytes(words);
-    ee::CodeImage img(BASE, l.bytes);
+    ee::CodeImage img(base, l.bytes);
     ee::AnalysisOptions opt;
     opt.scan_code_pointers = opt.scan_data_pointers = false;
-    auto r = ee::analyze_code(img, BASE, opt);
-    l.f = ir::lift(r.functions.at(BASE), img);
+    auto r = ee::analyze_code(img, base, opt);
+    l.f = ir::lift(r.functions.at(base), img);
     return l;
 }
 
@@ -160,6 +163,82 @@ TEST_CASE("c backend: emits module table and guest address comments") {
     CHECK(c.find("/* 00100000  addu") != std::string::npos);
     CHECK(c.find("{0x00100000u, f_00100000}") != std::string::npos);
     CHECK(c.find("ps2_module_function_count = 1") != std::string::npos);
+}
+
+TEST_CASE("c backend: split module = same functions, table in part 0 only") {
+    // three functions: jr ra / addu+jr ra / two addu+jr ra
+    std::vector<ir::Function> v;
+    v.push_back(lift_words({JR_RA, NOP}).f);
+    auto g = lift_words({R(a0, a1, v0, 0, 0x21), JR_RA, NOP}, BASE + 0x100);
+    v.push_back(g.f);
+    auto h = lift_words({R(a0, a1, v0, 0, 0x21), R(a0, a1, v1, 0, 0x21), JR_RA, NOP}, BASE + 0x200);
+    v.push_back(h.f);
+    auto one = backend::emit_c(v);
+    auto same = backend::emit_c_parts(v, 1);
+    CHECK_EQ(same.size(), 1u);
+    if (same.size() == 1) CHECK(same[0] == one);
+    for (std::size_t n : {2u, 3u, 5u}) {
+        auto parts = backend::emit_c_parts(v, n);
+        CHECK_EQ(parts.size(), n);
+        for (std::uint32_t e : {BASE, BASE + 0x100u, BASE + 0x200u}) {
+            char def[64], proto[64];
+            std::snprintf(def, sizeof def, "void f_%08x(Ps2Ctx* c) {", e);
+            std::snprintf(proto, sizeof proto, "void f_%08x(Ps2Ctx* c);", e);
+            std::size_t defs = 0;
+            for (std::size_t k = 0; k < parts.size(); ++k) {
+                CHECK(parts[k].find(proto) != std::string::npos); // every part declares every function
+                for (std::size_t p = 0; (p = parts[k].find(def, p)) != std::string::npos; ++p) ++defs;
+            }
+            CHECK_EQ(defs, 1u); // defined exactly once
+        }
+        CHECK(parts[0].find("ps2_module_function_count = 3") != std::string::npos);
+        for (std::size_t k = 1; k < parts.size(); ++k) CHECK(parts[k].find("ps2_module_functions[]") == std::string::npos);
+        // address order: a later function never lands in an earlier part
+        std::size_t pa = 0, pb = 0, pd = 0;
+        for (std::size_t k = 0; k < parts.size(); ++k) {
+            if (parts[k].find("void f_00100000(Ps2Ctx* c) {") != std::string::npos) pa = k;
+            if (parts[k].find("void f_00100100(Ps2Ctx* c) {") != std::string::npos) pb = k;
+            if (parts[k].find("void f_00100200(Ps2Ctx* c) {") != std::string::npos) pd = k;
+        }
+        CHECK(pa <= pb);
+        CHECK(pb <= pd);
+        if (n == 2) CHECK(pa < pd); // two parts: both used
+    }
+    CHECK_THROWS(std::invalid_argument, (backend::emit_c_parts(v, 0)));
+}
+
+TEST_CASE("vu recompiler: split module = same images, table in part 0 only") {
+    // nop | nop[E], nop | nop (end of program after the delay slot)
+    const std::vector<std::uint8_t> code = {0x3c, 0x03, 0x00, 0x80, 0xff, 0x02, 0x00, 0x40,
+                                            0x3c, 0x03, 0x00, 0x80, 0xff, 0x02, 0x00, 0x00};
+    std::vector<vu::Image> ims;
+    for (const char* n : {"vu1_a", "vu1_b", "vu1_c"}) {
+        vu::Image im;
+        im.name = n;
+        im.code = code;
+        ims.push_back(im);
+    }
+    vu::Stats s1, s2, s3;
+    auto one = vu::emit_module(ims, s1);
+    auto same = vu::emit_module_parts(ims, 1, s2);
+    CHECK_EQ(same.size(), 1u);
+    if (same.size() == 1) CHECK(same[0] == one);
+    CHECK(one.find("static void vu1_a(") != std::string::npos);
+    auto parts = vu::emit_module_parts(ims, 3, s3);
+    CHECK_EQ(parts.size(), 3u);
+    CHECK_EQ(s3.images, 3u);
+    for (const char* n : {"vu1_a", "vu1_b", "vu1_c"}) {
+        std::size_t defs = 0;
+        for (auto& p : parts) {
+            CHECK(p.find(std::string("static void ") + n + "(") == std::string::npos);
+            for (std::size_t q = 0; (q = p.find(std::string("void ") + n + "(Ps2Vu* v, uint32_t pc) {", q)) != std::string::npos; ++q) ++defs;
+        }
+        CHECK_EQ(defs, 1u);
+        CHECK(parts[0].find(std::string("void ") + n + "(Ps2Vu* v, uint32_t pc);") != std::string::npos);
+    }
+    CHECK(parts[0].find("ps2_vu1_image_count = 3") != std::string::npos);
+    for (std::size_t k = 1; k < parts.size(); ++k) CHECK(parts[k].find("ps2_vu1_images[") == std::string::npos);
+    CHECK_THROWS(std::invalid_argument, (vu::emit_module_parts(ims, 0, s3)));
 }
 
 namespace {
