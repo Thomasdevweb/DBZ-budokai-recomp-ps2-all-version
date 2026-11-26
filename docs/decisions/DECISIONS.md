@@ -952,6 +952,6 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - `Note2Pitch` supposé valoir 0x1000 au centre ;
   - cœurs mixés séparément ;
   - MIDI (port 15) muet ;
-  - niveau relatif musique / effets non comparé à la console ;
-  - écoute humaine à faire.
+  - niveau relatif musique / effets non comparé à la console.
+- **Écoute :** écoute par l'utilisateur le 2026-11-27 (extrait du combat) : « Yes, it's good ». Ce n'est pas une comparaison avec la console.
 

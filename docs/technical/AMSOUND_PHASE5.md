@@ -482,4 +482,4 @@ Mutations : **44/46**. Les 2 restantes sont équivalentes : la borne du pan de l
 - 507 notes finies d'elles-mêmes ; au plus 13 voix à la fois, aucun vol ;
 - 17,6 millions de trames mixées, aucune en retard.
 
-Pendant le combat, 0,27 % des échantillons de sortie saturent, quand musique et coups s'additionnent. La console sature aussi ses sommes, mais le niveau relatif musique / effets n'est pas comparé à la console ⚠. L'écoute humaine reste à faire.
+Pendant le combat, 0,27 % des échantillons de sortie saturent, quand musique et coups s'additionnent. La console sature aussi ses sommes, mais le niveau relatif musique / effets n'est pas comparé à la console ⚠. Écoute : écoute par l'utilisateur le 2026-11-27 (extrait du combat) : « Yes, it's good ».

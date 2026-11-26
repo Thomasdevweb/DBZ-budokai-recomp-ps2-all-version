@@ -1,0 +1,1215 @@
+diff --git a/engine/graphics/ps2_gs.c b/engine/graphics/ps2_gs.c
+index db848e2..1a89b70 100644
+--- a/engine/graphics/ps2_gs.c
++++ b/engine/graphics/ps2_gs.c
+@@ -831,11 +831,18 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t*
+     int is16 = psm == PS2_PSMCT16 || psm == PS2_PSMCT16S;
+     if (psm != PS2_PSMCT32 && psm != PS2_PSMCT24 && !is16) { ++gs->unsupported[PS2_GSU_PSM]; return 0; }
+     uint32_t w = (bits(dp, 32, 12) + 1) / (bits(dp, 23, 4) + 1), h = (bits(dp, 44, 11) + 1) / (bits(dp, 27, 2) + 1);
++    uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
++    uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
++    int halve = (smode2 & 3u) == 3u;
++    uint32_t low = halve ? (~field & 1u) : 0; /* even field: one line lower */
++    if (gs->picture && !is16) {
++        Ps2GsPicture pic = {psm, bp / 32u, bw, dbx, dby, w, h, halve, low};
++        if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) return 1;
++    }
+     *width = w;
+     *height = h;
+     if (!rgba) return 1;
+     if ((size_t)w * h > max_pixels) return 0;
+-    uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
+     /* Interlaced with FFMD = 1 (SMODE2 = 3): DH counts the lines of both
+      * fields, but each field reads the same framebuffer lines, so the buffer
+      * holds half of them and each line is shown twice (once per field). The
+@@ -846,9 +853,6 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t*
+      * repeating field line 0; the odd field shows line y / 2.
+      * With FFMD = 0 the fields read alternate lines of a full-height buffer:
+      * read as is. */
+-    uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
+-    int halve = (smode2 & 3u) == 3u;
+-    uint32_t low = halve ? (~field & 1u) : 0; /* even field: one line lower */
+     for (uint32_t y = 0; y < h; ++y) {
+         uint32_t row = halve ? (y < low ? 0 : (y - low) / 2) : y;
+         for (uint32_t x = 0; x < w; ++x) {
+diff --git a/engine/graphics/ps2_gs.h b/engine/graphics/ps2_gs.h
+index 11b84ff..af9fb67 100644
+--- a/engine/graphics/ps2_gs.h
++++ b/engine/graphics/ps2_gs.h
+@@ -110,6 +110,16 @@ typedef struct Ps2GsPrim {
+     uint64_t texa, fogcol, dthe, colclamp, pabe, fba, texclut, dimx;
+ } Ps2GsPrim;
+ 
++/* Picture the PCRTC shows (ps2_gs_display_field), handed to Ps2Gs.picture. */
++typedef struct Ps2GsPicture {
++    uint32_t psm;
++    uint32_t fbp, fbw;   /* DISPFB FBP (2048-word pages) and FBW */
++    uint32_t dbx, dby;   /* first pixel read */
++    uint32_t w, h;       /* picture size in PCRTC pixels and lines */
++    int halve;           /* interlaced field mode: each buffer line fills two picture lines */
++    uint32_t low;        /* halve: 1 if the field sits one picture line lower (even field) */
++} Ps2GsPicture;
++
+ typedef struct Ps2Gs {
+     uint32_t* vram; /* PS2_GS_VRAM_WORDS words, owned by the caller */
+ 
+@@ -171,6 +181,14 @@ typedef struct Ps2Gs {
+      * transfers to flush only when they overwrite something pending
+      * primitives use (DEC-059; NULL: always flush). */
+     int (*touches)(void* user, uint32_t block_lo, uint32_t block_hi);
++    /* optional (DEC-064): the PCRTC picture read by the renderer instead of
++     * local memory, e.g. from a buffer it draws at a higher resolution.
++     * Called by ps2_gs_display_field after the flush, for PSMCT32/24
++     * buffers only. Same contract as ps2_gs_display_field (rgba NULL: only
++     * the size), the size may be larger than the PCRTC's. Returns 0 to let
++     * the picture be read from local memory. */
++    int (*picture)(void* user, const struct Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* width,
++                   uint32_t* height);
+     void* user;
+ 
+     /* counters */
+diff --git a/engine/graphics/ps2_vk.cpp b/engine/graphics/ps2_vk.cpp
+index 5556470..439dc94 100644
+--- a/engine/graphics/ps2_vk.cpp
++++ b/engine/graphics/ps2_vk.cpp
+@@ -4,7 +4,9 @@
+ #include <vulkan/vulkan.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cmath>
++#include <memory>
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
+@@ -38,6 +40,12 @@ struct Vertex {
+ };
+ static_assert(sizeof(Vertex) == 48, "vertex layout");
+ 
++// keep in sync with the push_constant blocks of the shaders
++struct PushConstants {
++    float ndc[2];      // 2 * scale / target image size
++    uint32_t scale[2]; // image pixels per GS pixel
++};
++
+ struct Rect {
+     int x0 = 0, y0 = 0, x1 = -1, y1 = -1; // inclusive
+     bool empty() const { return x1 < x0 || y1 < y0; }
+@@ -62,6 +70,29 @@ struct Image {
+     VkImageView view = VK_NULL_HANDLE;
+ };
+ 
++// Internal resolution (DEC-064): a frame or Z buffer drawn again sx x sy
++// times larger. Local memory stays the reference: `mirror` holds, page by
++// page (64 x 32 pixels, 2048 words), the local memory the image stands for.
++// A page whose local memory no longer equals its mirror was written by
++// something else (transfer, a draw without the larger image): it is enlarged
++// again from local memory before use.
++constexpr uint32_t kHdLines = 512;  // GS lines held (16 page rows)
++constexpr size_t kHdMax = 8;        // images kept (least recently used dropped)
++struct HdTarget {
++    uint32_t bp = 0, bw = 0;  // FBP / ZBP (2048-word pages), FBW
++    bool z = false;           // Z buffer (PSMZ32 page layout), else frame (PSMCT32)
++    bool display = false;     // shown by the PCRTC: drawn at the larger size
++    uint32_t sx = 1, sy = 1;
++    uint32_t w1 = 0, h1 = 0;  // size in GS pixels
++    Image img;
++    bool init = false;        // layout set
++    std::vector<uint32_t> mirror;
++    std::vector<uint8_t> valid;
++    uint64_t used = 0;
++    uint32_t cols() const { return bw; }
++    uint32_t rows() const { return h1 / 32u; }
++};
++
+ } // namespace
+ 
+ struct Ps2Vk {
+@@ -110,6 +141,19 @@ struct Ps2Vk {
+     std::vector<uint32_t> tex_pages;
+ 
+     Ps2RenderStats stats{};
++
++    // internal resolution (DEC-064), used on the renderer's thread; the
++    // wanted scale may be set from another thread
++    std::atomic<int> want_scale{1};
++    int scale = 1;
++    std::vector<std::unique_ptr<HdTarget>> hd;
++    uint64_t hd_tick = 0;
++    VkDescriptorSet hd_set = VK_NULL_HANDLE;
++    Image tmp;                 // GS-resolution scratch image of the enlargements
++    bool tmp_init = false;
++    Buffer refresh_stage, hd_read;
++    uint32_t max_dim = 4096, max_viewport = 4096;
++    Ps2VkHdStats hd_stats{};
+ };
+ 
+ namespace {
+@@ -164,11 +208,11 @@ void free_buffer(Ps2Vk* vk, Buffer& b) {
+     b = Buffer{};
+ }
+ 
+-bool make_image(Ps2Vk* vk, Image& im) {
++bool make_image(Ps2Vk* vk, Image& im, uint32_t w = kDim, uint32_t h = kDim) {
+     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+     ii.imageType = VK_IMAGE_TYPE_2D;
+     ii.format = VK_FORMAT_R32_UINT;
+-    ii.extent = {kDim, kDim, 1};
++    ii.extent = {w, h, 1};
+     ii.mipLevels = 1;
+     ii.arrayLayers = 1;
+     ii.samples = VK_SAMPLE_COUNT_1_BIT;
+@@ -218,9 +262,10 @@ bool make_pipeline(Ps2Vk* vk) {
+     dl.bindingCount = 5;
+     dl.pBindings = b;
+     if (!VKCHECK(vk, vkCreateDescriptorSetLayout(vk->dev, &dl, nullptr, &vk->dsl))) return false;
+-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
++    // two sets: GS-resolution images, and the internal-resolution ones (DEC-064)
++    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
+     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+-    dp.maxSets = 1;
++    dp.maxSets = 2;
+     dp.poolSizeCount = 2;
+     dp.pPoolSizes = ps;
+     if (!VKCHECK(vk, vkCreateDescriptorPool(vk->dev, &dp, nullptr, &vk->dpool))) return false;
+@@ -229,9 +274,13 @@ bool make_pipeline(Ps2Vk* vk) {
+     da.descriptorSetCount = 1;
+     da.pSetLayouts = &vk->dsl;
+     if (!VKCHECK(vk, vkAllocateDescriptorSets(vk->dev, &da, &vk->dset))) return false;
++    if (!VKCHECK(vk, vkAllocateDescriptorSets(vk->dev, &da, &vk->hd_set))) return false;
++    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
+     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+     pl.setLayoutCount = 1;
+     pl.pSetLayouts = &vk->dsl;
++    pl.pushConstantRangeCount = 1;
++    pl.pPushConstantRanges = &pcr;
+     if (!VKCHECK(vk, vkCreatePipelineLayout(vk->dev, &pl, nullptr, &vk->layout))) return false;
+ 
+     VkShaderModule vs = shader(vk, gs_draw_vert, sizeof gs_draw_vert);
+@@ -292,15 +341,14 @@ bool make_pipeline(Ps2Vk* vk) {
+     return ok;
+ }
+ 
+-void update_descriptors(Ps2Vk* vk) {
+-    VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, vk->fb.view, VK_IMAGE_LAYOUT_GENERAL},
+-                                   {VK_NULL_HANDLE, vk->zb.view, VK_IMAGE_LAYOUT_GENERAL}};
++void write_set(Ps2Vk* vk, VkDescriptorSet set, VkImageView fbv, VkImageView zbv) {
++    VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, fbv, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, zbv, VK_IMAGE_LAYOUT_GENERAL}};
+     VkDescriptorBufferInfo bi[3] = {{vk->pbuf.buf, 0, VK_WHOLE_SIZE}, {vk->vram_buf.buf, 0, VK_WHOLE_SIZE},
+                                     {vk->clut_buf.buf, 0, VK_WHOLE_SIZE}};
+     VkWriteDescriptorSet w[5]{};
+     for (uint32_t i = 0; i < 5; ++i) {
+         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+-        w[i].dstSet = vk->dset;
++        w[i].dstSet = set;
+         w[i].dstBinding = i;
+         w[i].descriptorCount = 1;
+         w[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+@@ -309,6 +357,7 @@ void update_descriptors(Ps2Vk* vk) {
+     }
+     vkUpdateDescriptorSets(vk->dev, 5, w, 0, nullptr);
+ }
++void update_descriptors(Ps2Vk* vk) { write_set(vk, vk->dset, vk->fb.view, vk->zb.view); }
+ 
+ // grown: set when the buffer was replaced. A new VkBuffer may get the same handle
+ // value as the destroyed one (lavapipe reuses the freed memory), so callers must
+@@ -329,6 +378,7 @@ void barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags sa, Vk
+ }
+ 
+ void on_prim(void* user, const Ps2GsPrim* p);
++int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h);
+ void on_flush(void* user) { ps2_vk_flush(static_cast<Ps2Vk*>(user)); }
+ int on_writes(void* user, uint32_t lo, uint32_t hi);
+ int on_touches(void* user, uint32_t lo, uint32_t hi);
+@@ -338,8 +388,8 @@ void push_vertex(Ps2Vk* vk, float px, float py, const Ps2GsVertex& v, uint32_t p
+     // GS samples pixel (x, y) at integer window coordinates; Vulkan samples at
+     // the pixel centre (x + 0.5). Shifting by +0.5 aligns both, with the same
+     // top-left fill rule (to confirm). Exact in float for 12.4 values.
+-    o.x = (px + 0.5f) / 1024.0f - 1.0f;
+-    o.y = (py + 0.5f) / 1024.0f - 1.0f;
++    o.x = px + 0.5f; // the vertex shader maps GS pixels to the target image
++    o.y = py + 0.5f;
+     o.r = static_cast<float>(v.rgbaq_lo & 255u);
+     o.g = static_cast<float>(v.rgbaq_lo >> 8 & 255u);
+     o.b = static_cast<float>(v.rgbaq_lo >> 16 & 255u);
+@@ -630,6 +680,216 @@ void copy_rect(VkCommandBuffer cmd, const Buffer& b, const Image& im, const Rect
+     else vkCmdCopyImageToBuffer(cmd, im.img, VK_IMAGE_LAYOUT_GENERAL, b.buf, 1, &c);
+ }
+ 
++// ---- internal resolution (DEC-064) ----------------------------------------
++
++uint32_t pow2_at_least(uint32_t v) { uint32_t p = 1; while (p < v) p <<= 1; return p; }
++
++void image_barrier_init(VkCommandBuffer cmd, VkImage img) {
++    VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
++    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
++    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    ib.image = img;
++    ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++    ib.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT;
++    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
++}
++
++void drop_hd(Ps2Vk* vk) {
++    if (!vk->hd.empty()) vkDeviceWaitIdle(vk->dev);
++    for (auto& h : vk->hd) free_image(vk, h->img);
++    vk->hd.clear();
++}
++
++// the scale asked for (any thread) takes effect here, on the renderer's thread
++void apply_scale(Ps2Vk* vk) {
++    int want = vk->want_scale.load(std::memory_order_relaxed);
++    if (want == vk->scale) return;
++    drop_hd(vk);
++    vk->scale = want;
++}
++
++HdTarget* hd_find(Ps2Vk* vk, uint32_t bp, uint32_t bw, bool z) {
++    for (auto& h : vk->hd)
++        if (h->bp == bp && h->bw == bw && h->z == z) { h->used = ++vk->hd_tick; return h.get(); }
++    return nullptr;
++}
++
++// the larger image of (bp, bw, z) at sx x sy, made (or remade) if needed
++HdTarget* hd_get(Ps2Vk* vk, uint32_t bp, uint32_t bw, bool z, uint32_t sx, uint32_t sy) {
++    HdTarget* h = hd_find(vk, bp, bw, z);
++    if (h && h->sx == sx && h->sy == sy) return h;
++    uint32_t w1 = bw * 64u;
++    if (bw == 0 || w1 > kDim || w1 * sx > vk->max_dim || kHdLines * sy > vk->max_dim ||
++        pow2_at_least(w1 * sx) > vk->max_viewport || pow2_at_least(kHdLines * sy) > vk->max_viewport)
++        return nullptr;
++    vkDeviceWaitIdle(vk->dev);
++    if (h) {
++        free_image(vk, h->img);
++    } else {
++        if (vk->hd.size() >= kHdMax) { // drop the least recently used
++            auto old = std::min_element(vk->hd.begin(), vk->hd.end(), [](const auto& a, const auto& b) { return a->used < b->used; });
++            free_image(vk, (*old)->img);
++            vk->hd.erase(old);
++        }
++        vk->hd.push_back(std::make_unique<HdTarget>());
++        h = vk->hd.back().get();
++    }
++    h->bp = bp;
++    h->bw = bw;
++    h->z = z;
++    h->sx = sx;
++    h->sy = sy;
++    h->w1 = w1;
++    h->h1 = kHdLines;
++    h->init = false;
++    h->mirror.assign(size_t{h->cols()} * h->rows() * 2048u, 0);
++    h->valid.assign(size_t{h->cols()} * h->rows(), 0);
++    h->used = ++vk->hd_tick;
++    if (!make_image(vk, h->img, w1 * sx, kHdLines * sy)) {
++        free_image(vk, h->img);
++        vk->hd.pop_back();
++        return nullptr;
++    }
++    return h;
++}
++
++const uint32_t* vram_page(const Ps2Vk* vk, const HdTarget& t, uint32_t col, uint32_t row) {
++    return vk->gs->vram + size_t{(t.bp + row * t.bw + col) % kPages} * 2048u;
++}
++
++// Records the enlargement of the pages of t covering GS rectangle r whose
++// local memory changed since t last matched it. slot: half of `tmp` used
++// (frame and Z buffer refreshed in the same command buffer).
++void record_refresh(Ps2Vk* vk, VkCommandBuffer cmd, HdTarget& t, const Rect& r, uint32_t slot, uint32_t& staged) {
++    if (!t.init) { image_barrier_init(cmd, t.img.img); t.init = true; }
++    if (!vk->tmp_init) { image_barrier_init(cmd, vk->tmp.img); vk->tmp_init = true; }
++    std::vector<VkBufferImageCopy> copies;
++    std::vector<VkImageBlit> blits;
++    uint32_t c0 = static_cast<uint32_t>(r.x0) / 64u, c1 = static_cast<uint32_t>(r.x1) / 64u;
++    uint32_t r0 = static_cast<uint32_t>(r.y0) / 32u, r1 = static_cast<uint32_t>(r.y1) / 32u;
++    const uint32_t psm = t.z ? PS2_PSMZ32 : PS2_PSMCT32;
++    for (uint32_t row = r0; row <= r1 && row < t.rows(); ++row)
++        for (uint32_t col = c0; col <= c1 && col < t.cols(); ++col) {
++            size_t i = size_t{row} * t.cols() + col;
++            const uint32_t* src = vram_page(vk, t, col, row);
++            uint32_t* mir = t.mirror.data() + i * 2048u;
++            if (t.valid[i] && std::memcmp(mir, src, 8192u) == 0) continue;
++            if (staged >= kPages) return; // cannot happen: at most cols x rows <= kPages pages per call
++            Rect pr{static_cast<int>(col * 64u), static_cast<int>(row * 32u), static_cast<int>(col * 64u + 63u), static_cast<int>(row * 32u + 31u)};
++            gather(vk->gs, psm, t.bp * 32u, t.bw, pr, static_cast<uint32_t*>(vk->refresh_stage.map) + size_t{staged} * 2048u);
++            std::memcpy(mir, src, 8192u);
++            t.valid[i] = 1;
++            VkBufferImageCopy c{};
++            c.bufferOffset = VkDeviceSize{staged} * 8192u;
++            c.bufferRowLength = 64;
++            c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++            c.imageOffset = {pr.x0, pr.y0 + static_cast<int>(slot * kHdLines), 0};
++            c.imageExtent = {64, 32, 1};
++            copies.push_back(c);
++            VkImageBlit b{};
++            b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++            b.srcOffsets[0] = {pr.x0, pr.y0 + static_cast<int>(slot * kHdLines), 0};
++            b.srcOffsets[1] = {pr.x0 + 64, pr.y0 + 32 + static_cast<int>(slot * kHdLines), 1};
++            b.dstOffsets[0] = {pr.x0 * static_cast<int>(t.sx), pr.y0 * static_cast<int>(t.sy), 0};
++            b.dstOffsets[1] = {(pr.x0 + 64) * static_cast<int>(t.sx), (pr.y0 + 32) * static_cast<int>(t.sy), 1};
++            blits.push_back(b);
++            ++staged;
++        }
++    if (copies.empty()) return;
++    vk->hd_stats.pages_refreshed += copies.size();
++    // earlier uses of tmp / t (previous refresh, drawing) before these writes
++    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++            VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
++            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
++    vkCmdCopyBufferToImage(cmd, vk->refresh_stage.buf, vk->tmp.img, VK_IMAGE_LAYOUT_GENERAL, static_cast<uint32_t>(copies.size()), copies.data());
++    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
++    vkCmdBlitImage(cmd, vk->tmp.img, VK_IMAGE_LAYOUT_GENERAL, t.img.img, VK_IMAGE_LAYOUT_GENERAL, static_cast<uint32_t>(blits.size()),
++                   blits.data(), VK_FILTER_NEAREST);
++}
++
++// after drawing: t matches the local memory of the pages of r again
++void mirror_pages(Ps2Vk* vk, HdTarget& t, const Rect& r) {
++    for (uint32_t row = static_cast<uint32_t>(r.y0) / 32u; row <= static_cast<uint32_t>(r.y1) / 32u && row < t.rows(); ++row)
++        for (uint32_t col = static_cast<uint32_t>(r.x0) / 64u; col <= static_cast<uint32_t>(r.x1) / 64u && col < t.cols(); ++col) {
++            size_t i = size_t{row} * t.cols() + col;
++            std::memcpy(t.mirror.data() + i * 2048u, vram_page(vk, t, col, row), 8192u);
++            t.valid[i] = 1;
++        }
++}
++
++bool submit_wait(Ps2Vk* vk, VkCommandBuffer cmd) {
++    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
++    si.commandBufferCount = 1;
++    si.pCommandBuffers = &cmd;
++    bool ok = VKCHECK(vk, vkQueueSubmit(vk->queue, 1, &si, vk->fence)) &&
++              VKCHECK(vk, vkWaitForFences(vk->dev, 1, &vk->fence, VK_TRUE, UINT64_MAX));
++    vkResetFences(vk->dev, 1, &vk->fence);
++    return ok;
++}
++
++int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
++    auto* vk = static_cast<Ps2Vk*>(user);
++    apply_scale(vk);
++    if (vk->scale <= 1 || (pic->psm != PS2_PSMCT32 && pic->psm != PS2_PSMCT24) || !pic->w || !pic->h) return 0;
++    const uint32_t n = static_cast<uint32_t>(vk->scale), sx = n, sy = pic->halve ? 2u * n : n;
++    const uint32_t rows = pic->halve ? (pic->h + 1u) / 2u : pic->h; // buffer lines shown
++    if (pic->dbx + pic->w > pic->fbw * 64u || pic->dby + rows > kHdLines) return 0;
++    HdTarget* t = hd_get(vk, pic->fbp, pic->fbw, false, sx, sy);
++    if (!t) return 0;
++    t->display = true;
++    const uint32_t ow = pic->w * n, oh = pic->h * n;
++    *w = ow;
++    *h = oh;
++    if (!rgba) return 1;
++    if (size_t{ow} * oh > max_pixels) return 0;
++    const uint32_t iw = pic->w * sx, ih = rows * sy; // region of the larger image read
++    VkDeviceSize need = VkDeviceSize{iw} * ih * 4u;
++    if (vk->hd_read.size < need) {
++        free_buffer(vk, vk->hd_read);
++        if (!make_buffer(vk, vk->hd_read, need, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)) return 0;
++    }
++    VkCommandBuffer cmd = vk->cmd;
++    vkResetCommandBuffer(cmd, 0);
++    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
++    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
++    vkBeginCommandBuffer(cmd, &bi);
++    uint32_t staged = 0;
++    Rect r{static_cast<int>(pic->dbx), static_cast<int>(pic->dby), static_cast<int>(pic->dbx + pic->w - 1u), static_cast<int>(pic->dby + rows - 1u)};
++    record_refresh(vk, cmd, *t, r, 0, staged);
++    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
++            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
++    VkBufferImageCopy c{};
++    c.bufferRowLength = iw;
++    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++    c.imageOffset = {static_cast<int>(pic->dbx * sx), static_cast<int>(pic->dby * sy), 0};
++    c.imageExtent = {iw, ih, 1};
++    vkCmdCopyImageToBuffer(cmd, t->img.img, VK_IMAGE_LAYOUT_GENERAL, vk->hd_read.buf, 1, &c);
++    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
++    vkEndCommandBuffer(cmd);
++    if (!submit_wait(vk, cmd)) return 0;
++    ++vk->hd_stats.pictures;
++    // same placement as ps2_gs_display_field, n output lines per picture line:
++    // halve mode shows buffer line (y - low) / 2 on picture line y, so output
++    // line Y shows image line Y - low * n (the top lines repeat line 0)
++    const uint32_t* src = static_cast<const uint32_t*>(vk->hd_read.map);
++    const uint32_t shift = pic->halve ? pic->low * n : 0u;
++    for (uint32_t y = 0; y < oh; ++y) {
++        uint32_t line = y < shift ? 0u : y - shift;
++        if (line >= ih) line = ih - 1u;
++        const uint32_t* s = src + size_t{line} * iw;
++        uint8_t* o = rgba + size_t{y} * ow * 4u;
++        for (uint32_t x = 0; x < ow; ++x) {
++            uint32_t p = s[x];
++            o[4 * x] = static_cast<uint8_t>(p);
++            o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
++            o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
++            o[4 * x + 3] = 255;
++        }
++    }
++    return 1;
++}
++
+ void reset_pending(Ps2Vk* vk) {
+     for (uint32_t q : vk->tex_pages) vk->tex_page[q] = 0;
+     vk->tex_pages.clear();
+@@ -706,6 +966,12 @@ Ps2Vk* ps2_vk_create(const Ps2VkOptions* opt, char* err, size_t err_size) {
+     }
+     if (!vk->phys) { set_err("no Vulkan 1.3 device with dynamic rendering and fragment stores"); ps2_vk_destroy(vk); return nullptr; }
+     vkGetPhysicalDeviceMemoryProperties(vk->phys, &vk->memprops);
++    {
++        VkPhysicalDeviceProperties pr;
++        vkGetPhysicalDeviceProperties(vk->phys, &pr);
++        vk->max_dim = std::min({pr.limits.maxImageDimension2D, pr.limits.maxFramebufferWidth, pr.limits.maxFramebufferHeight});
++        vk->max_viewport = std::min(pr.limits.maxViewportDimensions[0], pr.limits.maxViewportDimensions[1]);
++    }
+     vkGetPhysicalDeviceQueueFamilyProperties(vk->phys, &n, nullptr);
+     std::vector<VkQueueFamilyProperties> fam(n);
+     vkGetPhysicalDeviceQueueFamilyProperties(vk->phys, &n, fam.data());
+@@ -771,6 +1037,8 @@ Ps2Vk* ps2_vk_create(const Ps2VkOptions* opt, char* err, size_t err_size) {
+          make_buffer(vk, vk->vram_buf, PS2_GS_VRAM_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) &&
+          make_buffer(vk, vk->clut_buf, sizeof(uint16_t) * 512, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+     ok = ok && make_pipeline(vk);
++    ok = ok && make_image(vk, vk->tmp, kDim, 2 * kHdLines) &&
++         make_buffer(vk, vk->refresh_stage, VkDeviceSize{kPages} * 8192u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+     if (!ok) { set_err("Vulkan resource creation failed"); ps2_vk_destroy(vk); return nullptr; }
+     update_descriptors(vk);
+     return vk;
+@@ -792,6 +1060,10 @@ void ps2_vk_destroy(Ps2Vk* vk) {
+         free_buffer(vk, vk->clut_buf);
+         free_image(vk, vk->fb);
+         free_image(vk, vk->zb);
++        free_image(vk, vk->tmp);
++        for (auto& h : vk->hd) free_image(vk, h->img);
++        free_buffer(vk, vk->refresh_stage);
++        free_buffer(vk, vk->hd_read);
+         if (vk->fence) vkDestroyFence(vk->dev, vk->fence, nullptr);
+         if (vk->cpool) vkDestroyCommandPool(vk->dev, vk->cpool, nullptr);
+         vkDestroyDevice(vk->dev, nullptr);
+@@ -810,6 +1082,7 @@ void ps2_vk_attach(Ps2Vk* vk, Ps2Gs* gs) {
+     gs->flush = on_flush;
+     gs->writes = on_writes;
+     gs->touches = on_touches;
++    gs->picture = on_picture;
+     gs->user = vk;
+ }
+ 
+@@ -828,6 +1101,24 @@ void ps2_vk_flush(Ps2Vk* vk) {
+     ok = ok && ensure_buffer(vk, vk->clut_buf, std::max<size_t>(vk->cluts.size(), 512) * sizeof(uint16_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &grown);
+     if (!ok) { reset_pending(vk); return; }
+     if (grown) update_descriptors(vk);
++    // internal resolution: drawn a second time into the larger images of a
++    // shown frame buffer and its Z buffer, when the area fits in them
++    apply_scale(vk);
++    HdTarget *hf = nullptr, *hz = nullptr;
++    if (vk->scale > 1) {
++        hf = hd_find(vk, vk->fbp, vk->fbw, false);
++        if (hf && !hf->display) hf = nullptr;
++        bool fits = hf && r.x1 < static_cast<int>(hf->w1) && r.y1 < static_cast<int>(hf->h1);
++        if (fits && vk->uses_z) {
++            hz = hd_get(vk, vk->zbp, vk->fbw, true, hf->sx, hf->sy);
++            fits = hz != nullptr;
++        }
++        if (hf && !fits) { ++vk->hd_stats.hd_skipped; hf = hz = nullptr; }
++        if (hf) {
++            ++vk->hd_stats.hd_flushes;
++            write_set(vk, vk->hd_set, hf->img.view, hz ? hz->img.view : vk->zb.view);
++        }
++    }
+     std::memcpy(vk->vbuf.map, vk->verts.data(), vk->verts.size() * sizeof(Vertex));
+     std::memcpy(vk->pbuf.map, vk->prims.data(), vk->prims.size() * sizeof(PrimRec));
+     if (vk->uses_tex) { // textures read local memory as it is before this flush's primitives
+@@ -855,43 +1146,61 @@ void ps2_vk_flush(Ps2Vk* vk) {
+         vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, ib);
+         vk->images_initialised = true;
+     }
++    if (hf) {
++        uint32_t staged = 0;
++        record_refresh(vk, cmd, *hf, r, 0, staged);
++        if (hz) record_refresh(vk, cmd, *hz, r, 1, staged);
++    }
+     copy_rect(cmd, vk->fb_stage, vk->fb, r, true);
+     if (vk->uses_z) copy_rect(cmd, vk->zb_stage, vk->zb, r, true);
+     barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->pipeline);
+-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->layout, 0, 1, &vk->dset, 0, nullptr);
+     VkDeviceSize zero = 0;
+     vkCmdBindVertexBuffers(cmd, 0, 1, &vk->vbuf.buf, &zero);
+-    VkViewport vp{0, 0, static_cast<float>(kDim), static_cast<float>(kDim), 0, 1};
+-    VkRect2D sc{{0, 0}, {kDim, kDim}};
+-    for (size_t g = 0; g < vk->groups.size(); ++g) {
+-        if (g) barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+-                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+-        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+-        ri.renderArea = sc;
+-        ri.layerCount = 1;
+-        vkCmdBeginRendering(cmd, &ri);
+-        vkCmdSetViewport(cmd, 0, 1, &vp);
+-        vkCmdSetScissor(cmd, 0, 1, &sc);
+-        vkCmdDraw(cmd, vk->groups[g].count, 1, vk->groups[g].first, 0);
+-        vkCmdEndRendering(cmd);
+-    }
++    // vertices are in GS pixels + 0.5; the viewport is a power of two in
++    // pixels of the target image, so in_pos * ndc - 1 then the viewport
++    // transform give in_pos * scale exactly
++    auto draw_pass = [&](VkDescriptorSet set, uint32_t sx, uint32_t sy, uint32_t img_w, uint32_t img_h) {
++        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->layout, 0, 1, &set, 0, nullptr);
++        uint32_t vw = pow2_at_least(img_w), vh = pow2_at_least(img_h);
++        PushConstants pc{{2.0f * static_cast<float>(sx) / static_cast<float>(vw), 2.0f * static_cast<float>(sy) / static_cast<float>(vh)}, {sx, sy}};
++        vkCmdPushConstants(cmd, vk->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
++        VkViewport vp{0, 0, static_cast<float>(vw), static_cast<float>(vh), 0, 1};
++        // only the pixels of the pending area (all of the image at GS resolution, as before)
++        VkRect2D sc = sx == 1 && sy == 1 ? VkRect2D{{0, 0}, {img_w, img_h}}
++                                         : VkRect2D{{static_cast<int>(r.x0 * sx), static_cast<int>(r.y0 * sy)},
++                                                    {static_cast<uint32_t>(r.x1 - r.x0 + 1) * sx, static_cast<uint32_t>(r.y1 - r.y0 + 1) * sy}};
++        for (size_t g = 0; g < vk->groups.size(); ++g) {
++            if (g) barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
++            VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
++            ri.renderArea = sc;
++            ri.layerCount = 1;
++            vkCmdBeginRendering(cmd, &ri);
++            vkCmdSetViewport(cmd, 0, 1, &vp);
++            vkCmdSetScissor(cmd, 0, 1, &sc);
++            vkCmdDraw(cmd, vk->groups[g].count, 1, vk->groups[g].first, 0);
++            vkCmdEndRendering(cmd);
++        }
++    };
++    draw_pass(vk->dset, 1, 1, kDim, kDim);
++    if (hf) draw_pass(vk->hd_set, hf->sx, hf->sy, hf->w1 * hf->sx, hf->h1 * hf->sy);
+     vk->stats.groups += vk->groups.size();
+     barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+     copy_rect(cmd, vk->fb_stage, vk->fb, r, false);
+     if (vk->uses_z) copy_rect(cmd, vk->zb_stage, vk->zb, r, false);
+     barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+     vkEndCommandBuffer(cmd);
+-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+-    si.commandBufferCount = 1;
+-    si.pCommandBuffers = &cmd;
+-    if (VKCHECK(vk, vkQueueSubmit(vk->queue, 1, &si, vk->fence)) &&
+-        VKCHECK(vk, vkWaitForFences(vk->dev, 1, &vk->fence, VK_TRUE, UINT64_MAX))) {
++    if (submit_wait(vk, cmd)) {
+         scatter(vk->gs, PS2_PSMCT32, fbp, vk->fbw, r, static_cast<const uint32_t*>(vk->fb_stage.map));
+         if (vk->uses_z) scatter(vk->gs, PS2_PSMZ32, zbp, vk->fbw, r, static_cast<const uint32_t*>(vk->zb_stage.map));
++        if (hf) mirror_pages(vk, *hf, r);
++        if (hz) mirror_pages(vk, *hz, r);
++    } else {
++        for (HdTarget* t : {hf, hz}) // contents unknown: enlarged again before use
++            if (t) std::fill(t->valid.begin(), t->valid.end(), 0);
+     }
+-    vkResetFences(vk->dev, 1, &vk->fence);
+     reset_pending(vk);
+ }
+ 
+@@ -899,4 +1208,22 @@ const char* ps2_vk_device_name(const Ps2Vk* vk) { return vk->name.c_str(); }
+ int ps2_vk_interlock(const Ps2Vk* vk) { return vk->interlock ? 1 : 0; }
+ Ps2RenderStats ps2_vk_stats(const Ps2Vk* vk) { return vk->stats; }
+ 
++int ps2_vk_set_scale(Ps2Vk* vk, int scale) {
++    if (scale < 1) scale = 1;
++    if (scale > 4) scale = 4;
++    // a 640-wide, 512-line buffer at this scale (twice vertically for field buffers)
++    while (scale > 1 && (640u * scale > vk->max_dim || kHdLines * 2u * scale > vk->max_dim ||
++                         pow2_at_least(kHdLines * 2u * static_cast<uint32_t>(scale)) > vk->max_viewport))
++        --scale;
++    vk->want_scale.store(scale, std::memory_order_relaxed);
++    return scale;
++}
++
++Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk) {
++    Ps2VkHdStats s = vk->hd_stats;
++    s.scale = vk->scale;
++    s.targets = static_cast<uint32_t>(vk->hd.size());
++    return s;
++}
++
+ } // extern "C"
+diff --git a/engine/graphics/ps2_vk.h b/engine/graphics/ps2_vk.h
+index 20b3df5..150df65 100644
+--- a/engine/graphics/ps2_vk.h
++++ b/engine/graphics/ps2_vk.h
+@@ -55,6 +55,26 @@ const char* ps2_vk_device_name(const Ps2Vk* vk);
+ int ps2_vk_interlock(const Ps2Vk* vk);
+ Ps2RenderStats ps2_vk_stats(const Ps2Vk* vk);
+ 
++/* Internal resolution (DEC-064). scale 1: GS resolution only (default).
++ * scale 2..4: the frame buffers the PCRTC shows, and their Z buffers, are
++ * drawn a second time scale times larger in each direction (twice that
++ * vertically for interlaced field buffers), and the picture is read from
++ * them (Ps2Gs.picture): more detail, not an enlarged picture. Local memory
++ * stays the reference and keeps the GS-resolution result; textures are
++ * read from it (render-to-texture effects keep the GS resolution). May be
++ * called from any thread: applied at the next flush or picture. Returns the
++ * scale that will be used (lowered to what the device supports). */
++int ps2_vk_set_scale(Ps2Vk* vk, int scale);
++typedef struct Ps2VkHdStats {
++    int scale;                 /* scale in use */
++    uint32_t targets;          /* larger images held */
++    uint64_t hd_flushes;       /* flushes drawn twice */
++    uint64_t hd_skipped;       /* flushes on a larger image drawn at GS resolution only (area outside it) */
++    uint64_t pages_refreshed;  /* 8 KiB pages enlarged again from local memory */
++    uint64_t pictures;         /* pictures read from a larger image */
++} Ps2VkHdStats;
++Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/engine/graphics/shaders/gs_draw.frag b/engine/graphics/shaders/gs_draw.frag
+index 54c0e26..a8cfdce 100644
+--- a/engine/graphics/shaders/gs_draw.frag
++++ b/engine/graphics/shaders/gs_draw.frag
+@@ -9,12 +9,17 @@
+ // draw never overlap), or, built with PS2_INTERLOCK, it runs inside an
+ // ordered pixel interlock (VK_EXT_fragment_shader_interlock, DEC-042).
+ // Points to confirm are marked "to confirm" (docs/technical/GS_PHASE5.md).
++// Internal resolution (DEC-064): the same rules drawn into an image pc.scale
++// times larger than the GS buffer; scissor and sprite texture mapping are
++// taken at the position of the fragment in GS pixels. pc.scale = (1, 1) is
++// the exact GS-resolution pass.
+ #version 450
+ #ifdef PS2_INTERLOCK
+ #extension GL_ARB_fragment_shader_interlock : require
+ layout(pixel_interlock_ordered) in;
+ #endif
+ 
++layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; } pc;
+ layout(set = 0, binding = 0, r32ui) uniform coherent uimage2D fb;
+ layout(set = 0, binding = 1, r32ui) uniform coherent uimage2D zb;
+ 
+@@ -177,14 +182,17 @@ int wrap(int c, uint mode, uint size_log2, uint mn, uint mx) {
+ 
+ int floordiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
+ 
+-// Texture colour at this fragment, in 1/16 texel coordinates.
+-uvec4 sample_texture(Prim p, uint x, uint y) {
++// Texture colour at this fragment (image pixel xy), in 1/16 texel coordinates.
++uvec4 sample_texture(Prim p, ivec2 xy) {
+     uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
+     int u16, v16;
+     if ((p.flags & F_SPRITE_UV) != 0u) {
+-        // sprite in UV mode: exact linear mapping from the integer sample position
+-        u16 = p.spx1 == p.spx0 ? p.spu0 : p.spu0 + floordiv((int(x) * 16 - p.spx0) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
+-        v16 = p.spy1 == p.spy0 ? p.spv0 : p.spv0 + floordiv((int(y) * 16 - p.spy0) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
++        // sprite in UV mode: exact linear mapping from the sample position, in
++        // 1/16 GS pixel: (pixel centre / scale) - 0.5, i.e. x * 16 at scale 1
++        int sx = int(pc.scale.x), sy = int(pc.scale.y);
++        int x16 = floordiv(xy.x * 16 + 8 - 8 * sx, sx), y16 = floordiv(xy.y * 16 + 8 - 8 * sy, sy);
++        u16 = p.spx1 == p.spx0 ? p.spu0 : p.spu0 + floordiv((x16 - p.spx0) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
++        v16 = p.spy1 == p.spy0 ? p.spv0 : p.spv0 + floordiv((y16 - p.spy0) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
+     } else if ((p.flags & F_FST) != 0u) {
+         u16 = int(floor(v_stq.x * 16.0));
+         v16 = int(floor(v_stq.y * 16.0));
+@@ -234,12 +242,12 @@ uvec4 texture_function(Prim p, uvec4 cf, uvec4 ct) {
+ void draw() {
+     Prim p = prims[v_pid];
+     ivec2 xy = ivec2(gl_FragCoord.xy);
+-    uint x = uint(xy.x), y = uint(xy.y);
++    uint x = uint(xy.x) / pc.scale.x, y = uint(xy.y) / pc.scale.y; // GS pixel (scissor)
+     if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) return;
+ 
+     uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
+                                           : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
+-    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, x, y));
++    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, xy));
+     uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
+     if ((p.flags & F_Z24) != 0u) z &= 0xffffffu; // to confirm: low 24 bits used
+ 
+diff --git a/engine/graphics/shaders/gs_draw.vert b/engine/graphics/shaders/gs_draw.vert
+index 3caffb6..13bd87b 100644
+--- a/engine/graphics/shaders/gs_draw.vert
++++ b/engine/graphics/shaders/gs_draw.vert
+@@ -1,8 +1,11 @@
+-// GS primitive vertex stage: positions arrive already in normalised device
+-// coordinates (computed exactly on the CPU from 12.4 fixed point, see
+-// ps2_vk.cpp); colour, Z and texture coordinates are passed through for interpolation
+-// (linear in screen space: the GS divides S/Q, T/Q per pixel).
++// GS primitive vertex stage: positions arrive in GS pixels + 0.5 (exact
++// from 12.4 fixed point, see ps2_vk.cpp) and are mapped to the target image:
++// pc.ndc = 2 * scale / image size. GS-resolution pass: 2 / 2048, a power of
++// two, so the product is exact. Internal-resolution pass (DEC-064): scale N
++// times the GS pixels. Colour, Z and texture coordinates are passed through
++// for interpolation (linear in screen space: the GS divides S/Q, T/Q per pixel).
+ #version 450
++layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; } pc;
+ layout(location = 0) in vec2 in_pos;
+ layout(location = 1) in vec4 in_col;
+ layout(location = 2) in float in_z;
+@@ -13,7 +16,7 @@ layout(location = 1) out float v_z;
+ layout(location = 2) flat out uint v_pid;
+ layout(location = 3) out vec3 v_stq;
+ void main() {
+-    gl_Position = vec4(in_pos, 0.0, 1.0);
++    gl_Position = vec4(in_pos * pc.ndc - 1.0, 0.0, 1.0);
+     v_col = in_col;
+     v_z = in_z;
+     v_pid = in_pid;
+diff --git a/engine/host/ps2_runner.c b/engine/host/ps2_runner.c
+index 862d950..58fc854 100644
+--- a/engine/host/ps2_runner.c
++++ b/engine/host/ps2_runner.c
+@@ -198,6 +198,10 @@ typedef struct RunnerFrames {
+ #endif
+ } RunnerFrames;
+ static RunnerFrames frames;
++static int runner_display_scale = 1; /* internal_scale of PS2_RUNNER_DISPLAY */
++#ifdef PS2_RUNNER_VK
++static int runner_set_scale(void* user, int scale) { return ps2_vk_set_scale((Ps2Vk*)user, scale); }
++#endif
+ 
+ /* field: CSR FIELD of the VBLANK shown (it toggles at each VBLANK start from 0) */
+ static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field) {
+@@ -569,12 +573,32 @@ int main(int argc, char** argv) {
+             else if (!ps2_display_parse(&o, text, perr, sizeof perr)) fprintf(stderr, "runner: display settings %s: ignored from %s\n", dcfg, perr);
+             if (f) {
+                 ps2_live_display(frames.live, &o);
++                runner_display_scale = o.internal_scale;
+                 fprintf(stderr, "runner: display: %s, window %dx%d, filter %s%s\n", o.fullscreen ? "fullscreen" : "windowed", o.width, o.height,
+                         o.filter == PS2_FILTER_SHARP ? "sharp" : o.filter == PS2_FILTER_LINEAR ? "linear" : "nearest", o.integer_scale ? ", integer scaling" : "");
+             }
+         }
+     }
+ #endif
++    {
++        /* internal resolution (DEC-064): PS2_RUNNER_SCALE=N, else the
++         * display settings; changed in the game's settings menu */
++        const char* sc = getenv("PS2_RUNNER_SCALE");
++        int want = sc && *sc ? atoi(sc) : runner_display_scale;
++        (void)want;
++#ifdef PS2_RUNNER_VK
++        if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_vk_set_scale(vk, want));
++#endif
++#ifdef PS2_RUNNER_WINDOW
++        if (frames.live) {
++            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY")};
++#ifdef PS2_RUNNER_VK
++            if (vk) { m.user = vk; m.set_scale = runner_set_scale; }
++#endif
++            ps2_live_menu(frames.live, &m);
++        }
++#endif
++    }
+     {
+         const char* sums = getenv("PS2_RUNNER_FRAME_SUMS");
+         if (sums && !(frames.sums = fopen(sums, "w"))) { fprintf(stderr, "runner: cannot write %s\n", sums); return 2; }
+diff --git a/engine/platform/ps2_live.c b/engine/platform/ps2_live.c
+index f64ee5a..dd61ce9 100644
+--- a/engine/platform/ps2_live.c
++++ b/engine/platform/ps2_live.c
+@@ -4,6 +4,7 @@
+ #include "platform/ps2_window.h"
+ 
+ #include <SDL3/SDL.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -16,6 +17,9 @@ struct Ps2Live {
+     size_t cap;       /* pixels in rgba */
+     uint32_t w, h;    /* last picture (0: black) */
+     Ps2LiveStats st;
++    Ps2LiveMenu menu;
++    char save_path[1024];
++    int scale;        /* internal scale in use */
+ };
+ 
+ /* NTSC field rate 60000/1001 Hz ⚠ (nominal; the console's exact rate comes
+@@ -46,7 +50,17 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
+     return l;
+ }
+ 
+-void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) { ps2_window_apply(l->win, o); }
++void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) {
++    ps2_window_apply(l->win, o);
++    l->scale = o->internal_scale;
++}
++
++void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m) {
++    l->menu = *m;
++    snprintf(l->save_path, sizeof l->save_path, "%s", m->save_path ? m->save_path : "");
++    l->menu.save_path = l->save_path;
++    l->scale = m->set_scale ? m->set_scale(m->user, m->scale > 0 ? m->scale : 1) : 1;
++}
+ 
+ void ps2_live_destroy(Ps2Live* l) {
+     if (!l) return;
+@@ -56,6 +70,74 @@ void ps2_live_destroy(Ps2Live* l) {
+ }
+ 
+ static void show(Ps2Live* l);
++
++/* The settings menu; returns 0 if the user chose to quit (or closed the window). */
++enum { M_SCALE, M_FILTER, M_FULL, M_RESUME, M_QUIT, M_COUNT };
++static int menu_loop(Ps2Live* l, int pal) {
++    static const char* const filters[] = {"net (pixels carres)", "lisse (bilineaire)", "net sans pixels inegaux"};
++    Ps2DisplayOptions o = ps2_window_options(l->win), before;
++    o.internal_scale = l->scale ? l->scale : 1;
++    before = o;
++    int sel = 0, quit = 0, done = 0;
++    while (!done) {
++        if (!ps2_window_poll(l->win)) { quit = 1; break; }
++        unsigned nav = ps2_window_nav(l->win);
++        if (nav & PS2_NAV_UP) sel = (sel + M_COUNT - 1) % M_COUNT;
++        if (nav & PS2_NAV_DOWN) sel = (sel + 1) % M_COUNT;
++        int step = (nav & PS2_NAV_RIGHT) ? 1 : (nav & PS2_NAV_LEFT) ? -1 : 0;
++        if ((nav & PS2_NAV_OK) && (sel == M_SCALE || sel == M_FILTER || sel == M_FULL)) step = 1;
++        if (step && sel == M_SCALE && l->menu.set_scale) {
++            int want = o.internal_scale + step;
++            if (want < 1) want = 4;
++            if (want > 4) want = 1;
++            int got = l->menu.set_scale(l->menu.user, want);
++            if (got != want && step > 0) got = l->menu.set_scale(l->menu.user, 1); /* above what the device takes: back to 1 */
++            o.internal_scale = l->scale = got;
++        } else if (step && sel == M_FILTER) {
++            o.filter = (o.filter + 3 + step) % 3;
++            ps2_window_apply(l->win, &o);
++        } else if (step && sel == M_FULL) {
++            o.fullscreen = !o.fullscreen;
++            ps2_window_apply(l->win, &o);
++        }
++        if ((nav & PS2_NAV_BACK) || ((nav & PS2_NAV_OK) && sel == M_RESUME)) done = 1;
++        if ((nav & PS2_NAV_OK) && sel == M_QUIT) { quit = 1; done = 1; }
++        char text[1024], res[64];
++        if (!l->menu.set_scale) snprintf(res, sizeof res, "indisponible (rendu CPU)");
++        else if (o.internal_scale == 1) snprintf(res, sizeof res, "1x (console)");
++        else snprintf(res, sizeof res, "%dx (%dx%d)", o.internal_scale, 640 * o.internal_scale, 448 * o.internal_scale);
++        snprintf(text, sizeof text,
++                 "Resolution interne : < %s >\nFiltre : < %s >\nPlein ecran : < %s >\nReprendre\nQuitter le jeu\n\n"
++                 "Haut/Bas : choisir   Gauche/Droite : changer\nA / Entree : valider   B / Echap : reprendre",
++                 res, filters[o.filter >= 0 && o.filter <= 2 ? o.filter : 0], o.fullscreen ? "oui" : "non");
++        ps2_window_set_menu(l->win, text, sel);
++        show(l);
++        SDL_Delay(16);
++    }
++    ps2_window_set_menu(l->win, NULL, 0);
++    o = ps2_window_options(l->win);
++    o.internal_scale = l->scale ? l->scale : 1;
++    if (l->save_path[0] && memcmp(&o, &before, sizeof o) != 0) {
++        char text[512];
++        ps2_display_format(&o, text, sizeof text);
++        FILE* f = fopen(l->save_path, "wb");
++        if (f) {
++            fputs(text, f);
++            fclose(f);
++        }
++    }
++    /* the buttons that closed the menu must not reach the game: wait for
++     * their release (at most a second) */
++    for (int i = 0; !quit && i < 60 && ps2_window_pad_held(l->win); ++i) {
++        if (!ps2_window_poll(l->win)) { quit = 1; break; }
++        show(l);
++        SDL_Delay(16);
++    }
++    /* pacing: the pause is not caught up */
++    l->start = SDL_GetTicksNS() - ps2_live_frame_ns(l->n, pal);
++    return !quit;
++}
++
+ static int pace_and_show(Ps2Live* l, int pal) {
+     if (l->pace) {
+         int resynced;
+@@ -100,12 +182,14 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
+         }
+         if (px <= l->cap) { memcpy(l->rgba, rgba, px * 4); l->w = w; l->h = h; }
+     }
++    if (ps2_window_menu_requested(l->win) && !menu_loop(l, pal)) return 0;
+     return pace_and_show(l, pal);
+ }
+ 
+ int ps2_live_frame(Ps2Live* l, Ps2Gs* gs, int pal) {
+     if (!ps2_window_poll(l->win)) return 0;
+     ps2_live_capture(gs, &l->rgba, &l->cap, &l->w, &l->h, gs->csr_field);
++    if (ps2_window_menu_requested(l->win) && !menu_loop(l, pal)) return 0;
+     return pace_and_show(l, pal);
+ }
+ 
+diff --git a/engine/platform/ps2_live.h b/engine/platform/ps2_live.h
+index 9a52949..a563e44 100644
+--- a/engine/platform/ps2_live.h
++++ b/engine/platform/ps2_live.h
+@@ -59,6 +59,21 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
+ /* Display settings of the window (ps2_window.h): size, fullscreen, filter. */
+ struct Ps2DisplayOptions;
+ void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
++/* Settings menu (DEC-064): opened by the inputs of
++ * ps2_window_menu_requested, it pauses the program (the frame being
++ * presented waits) and offers internal resolution, filter, fullscreen,
++ * resume and quit. set_scale applies an internal resolution and returns the
++ * one used (NULL: not available, e.g. CPU renderer). Settings that changed
++ * are written to save_path (display.ini, ps2_display_format) when the menu
++ * closes. The pacing schedule restarts after the pause (no catching up). */
++typedef struct Ps2LiveMenu {
++    void* user;
++    int (*set_scale)(void* user, int scale);
++    int scale;              /* internal scale to apply now (1..4) */
++    const char* save_path;
++} Ps2LiveMenu;
++void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
++
+ /* Keeps showing the last picture until the window is closed. */
+ void ps2_live_hold(Ps2Live* l);
+ Ps2LiveStats ps2_live_stats(const Ps2Live* l);
+diff --git a/engine/platform/ps2_window.c b/engine/platform/ps2_window.c
+index 906c2a9..96abe7c 100644
+--- a/engine/platform/ps2_window.c
++++ b/engine/platform/ps2_window.c
+@@ -15,6 +15,13 @@ struct Ps2Window {
+     SDL_Texture* mid;      /* SHARP: the picture enlarged by whole multiples */
+     int mw, mh;
+     Ps2DisplayOptions opt;
++    /* settings menu (DEC-064) */
++    int menu_req;          /* asked for, not yet taken */
++    unsigned nav;          /* PS2_NAV_* events not yet taken */
++    unsigned pad_prev;     /* gamepad buttons held at the previous poll */
++    char* menu;            /* text shown over the picture, NULL: none */
++    int menu_sel;
++    SDL_Gamepad* pads[4];
+ };
+ 
+ void ps2_display_defaults(Ps2DisplayOptions* o) {
+@@ -23,6 +30,14 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
+     o->fullscreen = 0;
+     o->filter = PS2_FILTER_NEAREST;
+     o->integer_scale = 0;
++    o->internal_scale = 1;
++}
++
++void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) {
++    static const char* const filters[] = {"nearest", "linear", "sharp"};
++    snprintf(out, out_size, "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %d\n", o->width,
++             o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0,
++             o->internal_scale);
+ }
+ 
+ static int parse_bool(const char* v, int* out) {
+@@ -61,6 +76,9 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t
+             if (!parse_bool(val, &o->fullscreen)) goto bad;
+         } else if (!strcmp(key, "integer_scale")) {
+             if (!parse_bool(val, &o->integer_scale)) goto bad;
++        } else if (!strcmp(key, "internal_scale")) {
++            if (strlen(val) != 1 || val[0] < '1' || val[0] > '4') goto bad;
++            o->internal_scale = val[0] - '0';
+         } else if (!strcmp(key, "filter")) {
+             if (!strcmp(val, "nearest")) o->filter = PS2_FILTER_NEAREST;
+             else if (!strcmp(val, "linear")) o->filter = PS2_FILTER_LINEAR;
+@@ -130,12 +148,57 @@ void ps2_window_destroy(Ps2Window* w) {
+     if (!w) return;
+     if (w->tex) SDL_DestroyTexture(w->tex);
+     if (w->mid) SDL_DestroyTexture(w->mid);
++    for (int i = 0; i < 4; ++i)
++        if (w->pads[i]) SDL_CloseGamepad(w->pads[i]);
++    free(w->menu);
+     if (w->ren) SDL_DestroyRenderer(w->ren);
+     if (w->win) SDL_DestroyWindow(w->win);
+     free(w);
+     SDL_Quit();
+ }
+ 
++/* the menu: SDL's 8x8 debug font, enlarged by a whole factor, on a dark box */
++static void draw_menu(Ps2Window* w, int ww, int wh) {
++    int lines = 1, cols = 0, c = 0;
++    for (const char* p = w->menu; *p; ++p) {
++        if (*p == '\n') { ++lines; c = 0; }
++        else if (++c > cols) cols = c;
++    }
++    int s = wh / (lines * 12 + 24);
++    if (s > ww / (cols * 8 + 32)) s = ww / (cols * 8 + 32);
++    if (s < 1) s = 1;
++    if (s > 4) s = 4;
++    int bw = (cols * 8 + 32) * s, bh = (lines * 12 + 20) * s;
++    float x0 = (float)((ww - bw) / 2), y0 = (float)((wh - bh) / 2);
++    SDL_SetRenderDrawBlendMode(w->ren, SDL_BLENDMODE_BLEND);
++    SDL_FRect box = {x0, y0, (float)bw, (float)bh};
++    SDL_SetRenderDrawColor(w->ren, 0, 0, 24, 215);
++    SDL_RenderFillRect(w->ren, &box);
++    SDL_SetRenderScale(w->ren, (float)s, (float)s);
++    const char* p = w->menu;
++    for (int i = 0; i < lines; ++i) {
++        const char* e = strchr(p, '\n');
++        size_t n = e ? (size_t)(e - p) : strlen(p);
++        char line[256];
++        if (n >= sizeof line) n = sizeof line - 1;
++        memcpy(line, p, n);
++        line[n] = 0;
++        float lx = x0 / (float)s + 16, ly = y0 / (float)s + 10 + (float)(i * 12);
++        if (i == w->menu_sel) {
++            SDL_FRect hl = {lx - 6, ly - 2, (float)(cols * 8 + 12), 12};
++            SDL_SetRenderDrawColor(w->ren, 230, 160, 20, 255);
++            SDL_RenderFillRect(w->ren, &hl);
++            SDL_SetRenderDrawColor(w->ren, 0, 0, 0, 255);
++        } else {
++            SDL_SetRenderDrawColor(w->ren, 235, 235, 235, 255);
++        }
++        SDL_RenderDebugText(w->ren, lx, ly, line);
++        p = e ? e + 1 : p + n;
++    }
++    SDL_SetRenderScale(w->ren, 1, 1);
++    SDL_SetRenderDrawBlendMode(w->ren, SDL_BLENDMODE_NONE);
++}
++
+ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height) {
+     if (!width || !height) return 0;
+     if (!w->tex || w->tw != width || w->th != height) {
+@@ -176,21 +239,100 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
+     SDL_SetRenderDrawColor(w->ren, 0, 0, 0, 255);
+     SDL_RenderClear(w->ren);
+     SDL_RenderTexture(w->ren, src, NULL, &dst);
++    if (w->menu) draw_menu(w, ww, wh);
+     return SDL_RenderPresent(w->ren) ? 1 : 0;
+ }
+ 
+ void ps2_window_set_vsync(Ps2Window* w, int on) { SDL_SetRenderVSync(w->ren, on ? 1 : 0); }
+ 
++/* gamepad buttons as PS2_NAV_* bits plus 64: Select, 128: Start, 256: a back paddle */
++static unsigned pad_buttons(Ps2Window* w) {
++    if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return 0;
++    int n = 0;
++    SDL_JoystickID* ids = SDL_GetGamepads(&n);
++    for (int i = 0; ids && i < n && i < 4; ++i)
++        if (!w->pads[i] || SDL_GetGamepadID(w->pads[i]) != ids[i]) {
++            if (w->pads[i]) SDL_CloseGamepad(w->pads[i]);
++            w->pads[i] = SDL_OpenGamepad(ids[i]);
++        }
++    SDL_free(ids);
++    static const struct { SDL_GamepadButton b; unsigned bit; } map[] = {
++        {SDL_GAMEPAD_BUTTON_DPAD_UP, PS2_NAV_UP},       {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PS2_NAV_DOWN},
++        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PS2_NAV_LEFT},   {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PS2_NAV_RIGHT},
++        {SDL_GAMEPAD_BUTTON_SOUTH, PS2_NAV_OK},         {SDL_GAMEPAD_BUTTON_EAST, PS2_NAV_BACK},
++        {SDL_GAMEPAD_BUTTON_BACK, 64},                  {SDL_GAMEPAD_BUTTON_START, 128},
++        {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, 256},         {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, 256},
++        {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, 256},         {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, 256},
++    };
++    unsigned held = 0;
++    for (int i = 0; i < 4; ++i) {
++        if (!w->pads[i]) continue;
++        if (i >= n) { SDL_CloseGamepad(w->pads[i]); w->pads[i] = NULL; continue; }
++        for (size_t k = 0; k < sizeof map / sizeof map[0]; ++k)
++            if (SDL_GetGamepadButton(w->pads[i], map[k].b)) held |= map[k].bit;
++    }
++    return held;
++}
++
+ int ps2_window_poll(Ps2Window* w) {
+     SDL_Event e;
+     while (SDL_PollEvent(&e)) {
+         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return 0;
+-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) return 0;
+         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
+             (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
+             w->opt.fullscreen = !w->opt.fullscreen;              /* F11 or Alt+Enter */
+             SDL_SetWindowFullscreen(w->win, w->opt.fullscreen ? true : false);
++            continue;
+         }
++        if (e.type != SDL_EVENT_KEY_DOWN) continue;
++        SDL_Keycode k = e.key.key;
++        if (!w->menu) {
++            if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_F1)) w->menu_req = 1;
++            continue;
++        }
++        if (k == SDLK_UP) w->nav |= PS2_NAV_UP;
++        else if (k == SDLK_DOWN) w->nav |= PS2_NAV_DOWN;
++        else if (k == SDLK_LEFT) w->nav |= PS2_NAV_LEFT;
++        else if (k == SDLK_RIGHT) w->nav |= PS2_NAV_RIGHT;
++        else if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) w->nav |= PS2_NAV_OK;
++        else if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE || k == SDLK_F1)) w->nav |= PS2_NAV_BACK;
++    }
++    unsigned held = pad_buttons(w), down = held & ~w->pad_prev;
++    w->pad_prev = held;
++    int combo = ((down & (64 | 128)) && (held & 64) && (held & 128)) || (down & 256);
++    if (!w->menu) {
++        if (combo) w->menu_req = 1;
++    } else {
++        w->nav |= down & 63u;
++        if (combo) w->nav |= PS2_NAV_BACK;
+     }
+     return 1;
+ }
++
++int ps2_window_menu_requested(Ps2Window* w) {
++    int r = w->menu_req;
++    w->menu_req = 0;
++    return r;
++}
++
++unsigned ps2_window_nav(Ps2Window* w) {
++    unsigned n = w->nav;
++    w->nav = 0;
++    return n;
++}
++
++unsigned ps2_window_pad_held(Ps2Window* w) { return w->pad_prev; }
++
++void ps2_window_set_menu(Ps2Window* w, const char* text, int selected) {
++    free(w->menu);
++    w->menu = NULL;
++    if (text) {
++        size_t n = strlen(text) + 1;
++        w->menu = malloc(n);
++        if (w->menu) memcpy(w->menu, text, n);
++    }
++    w->menu_sel = selected;
++    w->nav = 0;
++}
++
++Ps2DisplayOptions ps2_window_options(const Ps2Window* w) { return w->opt; }
+diff --git a/engine/platform/ps2_window.h b/engine/platform/ps2_window.h
+index 626ec1c..7b58026 100644
+--- a/engine/platform/ps2_window.h
++++ b/engine/platform/ps2_window.h
+@@ -21,9 +21,11 @@ extern "C" {
+ typedef struct Ps2Window Ps2Window;
+ 
+ /* Display settings (CLAUDE.md section 11: each one separate, the picture
+- * always 4:3). They change how the console's picture is scaled to the
+- * window, not the picture itself: the game still renders at its own
+- * resolution (GS local memory). */
++ * always 4:3). All but internal_scale change how the console's picture is
++ * scaled to the window, not the picture itself. internal_scale is the
++ * resolution the game is drawn at (DEC-064, Vulkan renderer only): N times
++ * the console's in each direction, the picture then has N times more
++ * pixels (not enlarged). */
+ enum { PS2_FILTER_NEAREST = 0, PS2_FILTER_LINEAR = 1, PS2_FILTER_SHARP = 2 };
+ typedef struct Ps2DisplayOptions {
+     int width, height;   /* window size in pixels (windowed mode) */
+@@ -34,14 +36,18 @@ typedef struct Ps2DisplayOptions {
+                           * without uneven pixel sizes) */
+     int integer_scale;   /* picture height a whole multiple of the source's
+                           * (black border around it) */
++    int internal_scale;  /* 1 (console resolution) .. 4 */
+ } Ps2DisplayOptions;
+-/* 960x720 windowed, nearest, no integer scaling */
++/* 960x720 windowed, nearest, no integer scaling, internal scale 1 */
+ void ps2_display_defaults(Ps2DisplayOptions* o);
+ /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
+  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
+- * integer_scale = 0|1. Keys left out keep their value. Returns 1, or 0 with
+- * the first bad line in err (the lines before it are applied). */
++ * integer_scale = 0|1, internal_scale = 1..4. Keys left out keep their
++ * value. Returns 1, or 0 with the first bad line in err (the lines before it
++ * are applied). */
+ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);
++/* Writes o in the format ps2_display_parse reads (every key). */
++void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size);
+ 
+ /* Returns NULL (message in err) if no video device is available. */
+ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size);
+@@ -52,6 +58,22 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
+ void ps2_window_set_vsync(Ps2Window* w, int on);
+ /* Processes window events; returns 0 once the user asked to close. */
+ int ps2_window_poll(Ps2Window* w);
++/* Settings menu (DEC-064). Asked for with Escape, F1, or on a gamepad
++ * Select + Start together or a back paddle: returns 1 once per request.
++ * While a menu is shown (ps2_window_set_menu), those inputs and the menu's
++ * own ones become navigation events instead, taken with ps2_window_nav. */
++int ps2_window_menu_requested(Ps2Window* w);
++enum { PS2_NAV_UP = 1, PS2_NAV_DOWN = 2, PS2_NAV_LEFT = 4, PS2_NAV_RIGHT = 8, PS2_NAV_OK = 16, PS2_NAV_BACK = 32 };
++/* Navigation events since the last call (PS2_NAV_* bits): arrows / D-pad,
++ * Enter or Space / A (south button), Escape or Backspace / B (east button). */
++unsigned ps2_window_nav(Ps2Window* w);
++/* Gamepad buttons held now (any gamepad; 0 if none), to wait for their release. */
++unsigned ps2_window_pad_held(Ps2Window* w);
++/* Shows a menu over the picture at the next presents: text of lines
++ * separated by '\n' (ASCII), line `selected` highlighted. NULL hides it. */
++void ps2_window_set_menu(Ps2Window* w, const char* text, int selected);
++/* Current settings (F11 changes fullscreen). */
++Ps2DisplayOptions ps2_window_options(const Ps2Window* w);
+ /* Applies display settings (window size, fullscreen, filter, scaling). */
+ void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o);
+ /* Destination rectangle of a picture in a window of size (ww, wh): the
