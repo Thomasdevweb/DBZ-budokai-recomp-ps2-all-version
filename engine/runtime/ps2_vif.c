@@ -143,6 +143,64 @@ void ps2_vif1_words(Ps2Vif1* f, const uint8_t* p, size_t n) {
     }
 }
 
+/* Data runs that need no per-word work: at most `avail` words of p, the
+ * command's data only. Returns the words taken (0: none, go word by word). */
+static size_t data_run(Ps2Vif1* f, const uint8_t* p, size_t avail) {
+    const uint32_t cmd = (f->code >> 24) & 0x7fu;
+    size_t k = 0;
+    if (cmd == 0x50 || cmd == 0x51) {                    /* DIRECT: whole quadwords */
+        if (f->pos & 3u) return 0;
+        size_t nq = (avail < f->left ? avail : f->left) / 4u;
+        if (!nq) return 0;
+        if (f->gif_out) { int ended; for (size_t i = 0; i < nq;) i += f->gif_out(f->gif_user, p + 16u * i, nq - i, &ended); }
+        else if (f->gs) ps2_gs_gif(f->gs, p, nq);
+        f->direct_qwords += nq;
+        k = 4u * nq;
+    } else if (cmd == 0x4a) {                            /* MPG: whole instructions */
+        if (f->pos & 1u) return 0;
+        size_t ni = (avail < f->left ? avail : f->left) / 2u;
+        if (!ni) return 0;
+        ps2_vu1_mpg(f->vu, f->up_addr, p, (uint32_t)ni);
+        f->up_addr += (uint32_t)ni;
+        f->mpg_insns += ni;
+        k = 2u * ni;
+    } else if ((cmd & 0x6fu) == 0x6cu) {                 /* UNPACK V4-32 (mask bit ignored, as word by word) */
+        if (f->up_lane || f->up_nacc || f->up_bits != 32u || f->up_vn != 4u) return 0;
+        size_t nv = (avail < f->left ? avail : f->left) / 4u;
+        if (nv > f->up_count) nv = f->up_count;
+        for (size_t i = 0; i < nv; ++i) memcpy(ps2_vu_qw(f->vu, f->up_addr++), p + 16u * i, 16);
+        f->up_count -= (uint32_t)nv;
+        f->unpacked += nv;
+        k = 4u * nv;
+    }
+    if (!k) return 0;
+    f->words_in += k;
+    f->pos += (uint32_t)k;
+    f->left -= (uint32_t)k;
+    return k;
+}
+
+void ps2_vif1_qwords(Ps2Vif1* f, const uint8_t* q, size_t n) {
+    const size_t words = 4u * n;
+    size_t i = 0;
+    while (i < words) {
+        if (f->left) {
+            size_t k = data_run(f, q + 4u * i, words - i);
+            if (k) { i += k; continue; }
+        }
+        uint32_t w = ps2_vu_rd32(q + 4u * i);
+        ++f->words_in;
+        ++i;
+        if (f->left == 0) {
+            if (!command(f, w)) i = (i + 3u) & ~(size_t)3u; /* the rest of this quadword cannot be decoded */
+            continue;
+        }
+        data(f, w);
+        ++f->pos;
+        --f->left;
+    }
+}
+
 /* ---- memory-mapped registers -------------------------------------------- */
 int ps2_vif1_reg_read(const Ps2Vif1* f, uint32_t off, uint32_t* v) {
     switch (off) {

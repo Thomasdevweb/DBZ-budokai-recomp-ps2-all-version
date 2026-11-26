@@ -839,3 +839,27 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - `play_game.py` recompile `module.o` et `vu1.o` quand un en-tête de `engine/runtime` ou `engine/graphics` change.
 - **Mesures (fenêtre en direct, 6 000 VBLANK sans START, Vulkan sur RTX 5060) :** 5 trous et 9 resynchronisations au départ ; après DEC-058 et les blocs DMA, 2 à 3 trous et 6 resynchronisations ; avec le crochet `touches`, 0 à 1 trou ; avec 80 ms et 5 trames, 0 trou sur 3 passages, 3 resynchronisations, toutes au démarrage (trames 1, 3, 5). Sommes d'images inchangées.
 - **Limites :** l'avance de 80 ms retarde le son de 80 ms par rapport à l'image (peu perceptible, non mesuré auprès de joueurs ⚠). Les trames les plus lourdes restent au-dessus de 16,7 ms ; une machine plus lente que celle du test peut encore couper le son.
+
+## DEC-060 — Première partie jouée : conversion ×2 de CRI ADX, canal DMA 8, appuis scriptés relâchés
+- **Date :** 2026-11-26. **Statut :** acceptée.
+- **Contexte :** test d'une vraie partie de SLPS-25174 (demande de l'utilisateur : « tester une vraie partie »). Trois obstacles, dans l'ordre :
+  1. dans le runner sans fenêtre, un appui scripté ne se relâchait jamais : START restait enfoncé depuis la trame 1 300 et l'écran titre ne voyait plus de nouvel appui (ISSUE-089) ;
+  2. START sur l'écran titre lance une voix à 24 000 Hz : `PSM_Start` s'arrêtait (« sampling rate other than 48000 Hz », ISSUE-070) ;
+  3. « Nouvelle partie » écrit D8_TADR (0x1000d030) depuis la routine DMA générique du jeu (0x14f598) : faute d'adresse.
+- **Décision :**
+  - runner : sans entrée de l'hôte, les boutons du port 0 repartent de zéro à chaque VBLANK, puis les appuis scriptés s'ajoutent. Liste d'appuis portée à 1 024 (scripts de partie complète). Nouveau `PS2_RUNNER_SNAP_DIR` / `PS2_RUNNER_SNAP_EVERY` : une image PPM toutes les N VBLANK, pour regarder une longue partie scriptée ;
+  - CRI ADX, conversion de fréquence lue dans `CRI_ADXI.IRX` (analyse statique, `llvm-objdump`) :
+    - `rcv_conv_init` choisit la méthode : copie (fréquences égales), ×2, ×3, ×4, sur-échantillonnage, sous-échantillonnage, décimation ;
+    - `rcv_convert_proc2` : sortie voulue = min(place, données × rapport), entre 0x20 et 0x200 échantillons, entrée = sortie / rapport ; morceau par morceau, la méthode dit ce qu'elle a pris et écrit ;
+    - `rcv_twofold` réécrit en C : un échantillon dû est écrit d'abord ; pour chaque entrée s : (préc + s) >> 1 puis s (somme sur 32 bits) ; si la place restante est impaire, une entrée de plus est prise et seul l'échantillon interpolé est écrit, s devient l'échantillon dû. Au démarrage, un échantillon est dû et le précédent vaut 0 si l'objet n'a jamais rien pris (`+0x2c` nul) ;
+    - les autres méthodes ne sont pas écrites : faute explicite avec la fréquence demandée (aucun flux de ce genre vu) ;
+  - `ps2_hw` : D8_TADR est gardé tel qu'écrit et relu. Le canal 8 n'a pas de mode chaîne source ; l'existence du registre sur la console n'est pas vérifiée ⚠.
+- **Tests :** `iop-cri` (662 vérifications) : `rcv_twofold` appelé directement avec des places de 1 à 10 échantillons (paires et impaires), dernier échantillon gardé, entrée vide refusée, extrêmes ; flux mono à 24 kHz à travers PSM identique, à la sortie, à la suite attendue ; 44 100 Hz donne une faute qui cite la fréquence.
+- **Partie scriptée (sans fenêtre, Vulkan, 28 000 VBLANK) :** intro, écran titre, menu (carte mémoire vide : « pas de données »), Nouvelle partie, création de la sauvegarde, menu principal, mode Histoire, chanson d'ouverture en 3D avec paroles, cinématiques (Raditz), écran des commandes, combat complet contre Raditz (coups, rayon, barres de vie), « YOU LOSE », « Continue? ». Aucune faute. Son : musique ADX à 48 kHz, voix à 24 kHz (2,5 Mo convertis), 228 séquences d'effets, MIDI joué.
+- **Vitesse du mode Histoire :** trois passages de cinématique étaient plus lents que le temps réel (VBLANK 9 600, 11 100 et 13 500 : 17 à 19 ms par image pendant 5 s ; 32 trous de son et 31 resynchronisations en direct sur 22 000 VBLANK). Profil (gprof, différence entre deux arrêts) :
+  - fil VIF1/VU1 : décodage VIF mot par mot. Nouveau `ps2_vif1_qwords` : les suites DIRECT, UNPACK V4-32 et MPG passent par blocs entiers ; le reste mot par mot, et une commande inconnue n'abandonne que la fin de son qword, comme avant ;
+  - fil GS : transferts hôte → mémoire locale PSMT8 (1,7 Mo par trame dans la chanson d'ouverture). `trx_fast` traite CT32 et T8 par segments de ligne à l'intérieur d'une page (adresse de page calculée une fois par segment) ;
+  - résultat sans fenêtre : 17,4 / 19,3 / 16,9 ms → 12,3 / 15,6 / 13,0 ms ; retard cumulé maximal 971 → 48 ms (sous les 80 ms d'avance du son). Sommes d'images de l'attraction (5 600 VBLANK) identiques ;
+  - en direct (22 000 VBLANK, jusqu'au combat) : 1 trou de son et 2 resynchronisations, contre 32 et 31 ;
+  - tests : `vu` compare `ps2_vif1_qwords` à `ps2_vif1_words` sur 40 flux aléatoires (mémoire VU, code, registres, compteurs, sortie DIRECT ; mutations détectées) ; `gs` garde ses 600 transferts aléatoires comparés à `ps2_gs_write_pixel`.
+- **Limites :** le brouillard du GS n'est pas rendu (ISSUE-088). Le combat a été joué par un script, pas par une personne ; la jouabilité réelle (réactivité, ressenti) reste à confirmer par l'utilisateur ⚠.

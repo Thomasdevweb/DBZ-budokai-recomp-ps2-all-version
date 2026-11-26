@@ -106,6 +106,7 @@ typedef struct Ps2Hw {
 #define PS2_HW_D8_CHCR 0x1000d000u
 #define PS2_HW_D8_MADR 0x1000d010u
 #define PS2_HW_D8_QWC 0x1000d020u
+#define PS2_HW_D8_TADR 0x1000d030u /* not used by channel 8 (no source chain); kept as written ⚠ */
 #define PS2_HW_D8_SADR 0x1000d080u
 #define PS2_HW_D9_CHCR 0x1000d400u
 #define PS2_HW_D9_MADR 0x1000d410u

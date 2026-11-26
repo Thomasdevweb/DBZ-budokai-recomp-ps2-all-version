@@ -61,6 +61,10 @@ typedef struct Ps2Vif1 {
 void ps2_vif1_init(Ps2Vif1* f, Ps2Vu* vu, struct Ps2Gs* gs);
 /* Feeds n 32-bit little-endian words. */
 void ps2_vif1_words(Ps2Vif1* f, const uint8_t* w, size_t n);
+/* Feeds n quadwords: the same result as ps2_vif1_words on each quadword in
+ * turn (an undefined command drops the rest of its quadword only), with
+ * whole runs of DIRECT, UNPACK V4-32 and MPG data handled in blocks. */
+void ps2_vif1_qwords(Ps2Vif1* f, const uint8_t* q, size_t n);
 
 /* Memory-mapped VIF1 registers (EE addresses 0x10003c00 + off, 32-bit).
  * STAT: VPS = 1 while a command waits for data, else 0 (idle); DBF (bit 7);

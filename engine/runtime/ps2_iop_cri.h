@@ -78,12 +78,23 @@ typedef struct Ps2CriSjx {
     int32_t line;               /* line whose chunks are handed to the EE */
 } Ps2CriSjx;
 
+/* RCV object of one PSMSLT slot (rate conversion to 48 kHz), the fields the
+ * conversions use: +0x14 pending, +0x18 previous sample, +0x2c / +0x30 totals,
+ * +0x3c ratio. Zero at PSM_Create (RCV_Destroy clears the object). */
+typedef struct Ps2CriRcv {
+    int32_t ratio;              /* output samples per input sample (copy 1, twofold 2) */
+    int32_t pending;            /* twofold: an interpolated sample is owed to the output */
+    int32_t prev;               /* last input sample (sign-extended) */
+    uint32_t total_in, total_out;
+} Ps2CriRcv;
+
 typedef struct Ps2CriRna {
     uint8_t used, discard;
     int32_t nch, core;
     uint32_t sj[2];
     uint32_t slot_sj[2];        /* per channel: SJRBF (0x400 bytes) written by the slot, read by the mixer */
     uint8_t slot_on[2];         /* PSMSLT started (RCV running) */
+    Ps2CriRcv rcv[2];
     int32_t tap[2];             /* mixer input of each channel, -1 none */
     int32_t started, sfreq, numchan;
     int32_t vol[2];             /* as given to PSM_SetVol (+0x38) */
@@ -139,4 +150,10 @@ void ps2_iop_cri_audio(struct Ps2Iop* p);
 #ifdef __cplusplus
 }
 #endif
+/* rcv_twofold of CRI_ADXI (24 -> 48 kHz) on little-endian 16-bit samples:
+ * takes at most *nin samples from src, writes at most *nout to dst, and sets
+ * both to what it took and wrote. Returns 0 where the module would run past
+ * its buffers (no input). Used by the PSM slots; exposed for the tests. */
+int ps2_iop_cri_rcv_twofold(Ps2CriRcv* v, const uint8_t* src, int32_t* nin, uint8_t* dst, int32_t* nout);
+
 #endif

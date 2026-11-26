@@ -302,6 +302,7 @@ static int hw_store(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t v, uint32_
     }
     case PS2_HW_D8_MADR: hw->d8.madr = v32 & ~15u; return 1;
     case PS2_HW_D8_QWC: hw->d8.qwc = v32 & 0xffffu; return 1;
+    case PS2_HW_D8_TADR: hw->d8.tadr = v32 & ~15u; return 1; /* the game's generic DMA routine writes it */
     case PS2_HW_D8_SADR: hw->d8.sadr = v32 & (PS2_SPR_SIZE - 16u); return 1;
     case PS2_HW_D9_MADR: hw->d9.madr = v32 & ~15u; return 1;
     case PS2_HW_D9_QWC: hw->d9.qwc = v32 & 0xffffu; return 1;
@@ -364,6 +365,7 @@ static int hw_load_own(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t* v, uin
     case PS2_HW_D8_CHCR: *v = hw->d8.chcr; return 1;
     case PS2_HW_D8_MADR: *v = hw->d8.madr; return 1;
     case PS2_HW_D8_QWC: *v = hw->d8.qwc; return 1;
+    case PS2_HW_D8_TADR: *v = hw->d8.tadr; return 1;
     case PS2_HW_D8_SADR: *v = hw->d8.sadr; return 1;
     case PS2_HW_D9_CHCR: *v = hw->d9.chcr; return 1;
     case PS2_HW_D9_MADR: *v = hw->d9.madr; return 1;

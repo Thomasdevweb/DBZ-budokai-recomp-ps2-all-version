@@ -232,7 +232,7 @@ static void vif_worker(void* arg) {
         const uint8_t* d = (const uint8_t*)(r + 1);
         switch (r->op) {
         case OP_VIF_QW:
-            for (size_t i = 0; i < r->size / 16u; ++i) ps2_vif1_words(p->vif1, d + 16u * i, 4);
+            ps2_vif1_qwords(p->vif1, d, r->size / 16u);
             break;
         case OP_VIF_TAG:
             p->vif1->words_in += 2; /* lower half of the tag, ignored by the VIF */

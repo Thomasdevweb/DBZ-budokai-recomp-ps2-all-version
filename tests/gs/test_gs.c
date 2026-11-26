@@ -1046,12 +1046,12 @@ static void spr_dma(void) {
     CHECK_EQ(ps2_ld(&ctx, 0x1000d080u, 4, 0, 0), 0x3ff0);
     CHECK_EQ(ps2_ld(&ctx, 0x1000d430u, 4, 0, 0), 0x8000);
     CHECK_EQ(ps2_ld(&ctx, 0x1000d480u, 4, 0, 0), 0x3ff0);
+    /* channel 8 uses no TADR, but the game's generic DMA routine writes it
+     * (DEC-060): kept as written (quadword-aligned) and read back */
     fault_kind = 0;
-    if (setjmp(jb) == 0) ps2_st(&ctx, 0x1000d030u, 4, 1, 0); /* channel 8 has no TADR */
-    CHECK_EQ(fault_kind, PS2_FAULT_ADDRESS);
-    fault_kind = 0;
-    if (setjmp(jb) == 0) (void)ps2_ld(&ctx, 0x1000d030u, 4, 0, 0);
-    CHECK_EQ(fault_kind, PS2_FAULT_ADDRESS);
+    if (setjmp(jb) == 0) ps2_st(&ctx, 0x1000d030u, 4, 0x1239, 0);
+    CHECK_EQ(fault_kind, 0);
+    CHECK_EQ(ps2_ld(&ctx, 0x1000d030u, 4, 0, 0), 0x1230);
 
     /* DMAE off: nothing starts */
     hw_reset();

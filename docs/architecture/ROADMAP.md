@@ -24,3 +24,4 @@ Estimations d'effort : `docs/technical/ETUDE_TECHNIQUE.md` §14.
 Ne pas passer à la phase suivante simplement parce que le code compile. Documenter les critères, les tests exécutés, les résultats et les limitations.
 
 - 2026-11-26 : jouabilité de SLPS-25174 — image stable en mode trame (DEC-057), flottants VU rapides (DEC-058), son sans coupure dans l'introduction sur la machine de test (DEC-059).
+- 2026-11-26 : première partie complète de SLPS-25174 (menu, mode Histoire, combat contre Raditz) sans faute ; voix à 24 kHz, canal DMA 8, décodage VIF par blocs (DEC-060). Sauvegarde sur la carte : écriture pas encore réécrite.

@@ -689,11 +689,105 @@ static void float_fast_path(void) {
     }
     CHECK_EQ(bad, 0);
     { /* r may be an operand */
-        uint32_t a[4] = {0x3f800000u, 0x40000000u, 0u, 0x80000000u}, b[4] = {0x3f800000u, 0x3f800000u, 0x3f800000u, 0x80000000u}, fl = 0;
-        ps2fi_op4(a, a, b, 0, &fl);
+        uint32_t a[4] = {0x3f800000u, 0x40000000u, 0u, 0x80000000u}, b[4] = {0x3f800000u, 0x3f800000u, 0x3f800000u, 0x80000000u}, fl2 = 0;
+        ps2fi_op4(a, a, b, 0, &fl2);
         CHECK_EQ(a[0], 0x40000000u); CHECK_EQ(a[1], 0x40400000u); CHECK_EQ(a[2], 0x3f800000u); CHECK_EQ(a[3], 0x80000000u); /* -0 + -0 = -0 */
         CHECK_EQ(fl, 0u);
     }
+}
+
+/* ps2_vif1_qwords (blocks) against ps2_vif1_words on each quadword: random
+ * command streams, same VU memory, code, registers, counters and DIRECT output */
+static Ps2Vu vu_a, vu_b;
+static Ps2Vif1 vif_a, vif_b;
+static uint8_t gif_a[1 << 20], gif_b[1 << 20];
+static size_t ngif_a, ngif_b;
+static size_t cap_a(void* u, const uint8_t* q, size_t n, int* ended) {
+    (void)u; *ended = 0;
+    if (ngif_a + 16u * n <= sizeof gif_a) memcpy(gif_a + ngif_a, q, 16u * n);
+    ngif_a += 16u * n;
+    return n;
+}
+static size_t cap_b(void* u, const uint8_t* q, size_t n, int* ended) { /* takes at most 3 at a time, like a scan stopping early */
+    (void)u; *ended = 0;
+    if (n > 3) n = 3;
+    if (ngif_b + 16u * n <= sizeof gif_b) memcpy(gif_b + ngif_b, q, 16u * n);
+    ngif_b += 16u * n;
+    return n;
+}
+static uint64_t rng = 0x9e3779b97f4a7c15u;
+static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return (uint32_t)(rng >> 16); }
+static void vif_blocks(void) {
+    static const uint8_t ups[] = {0x60, 0x61, 0x62, 0x64, 0x65, 0x66, 0x68, 0x69, 0x6a, 0x6c, 0x6d, 0x6e, 0x6f, 0x7c, 0x7d};
+    static uint32_t s[1 << 16];
+    static uint8_t b[4u << 16];
+    int same = 1;
+    for (int round = 0; round < 40; ++round) {
+        ps2_vu1_init(&vu_a, NULL, ps2_vu1_images, ps2_vu1_image_count);
+        ps2_vu1_init(&vu_b, NULL, ps2_vu1_images, ps2_vu1_image_count);
+        ps2_vif1_init(&vif_a, &vu_a, NULL);
+        ps2_vif1_init(&vif_b, &vu_b, NULL);
+        vif_a.gif_out = cap_a;
+        vif_b.gif_out = cap_b;
+        ngif_a = ngif_b = 0;
+        size_t n = 0;
+        while (n < (1u << 16) - 4096) {
+            uint32_t k = rnd() % 12, num = rnd() % 8, imm = rnd() & 0xffffu;
+            switch (k) {
+            case 0: s[n++] = vc(0x01, 0, 0x0404); break;                         /* STCYCL, CL = WL */
+            case 1: s[n++] = vc(0x02 + rnd() % 6, 0, imm & 0x3ff); break;        /* OFFSET BASE ITOP STMOD MSKPATH3 MARK */
+            case 2: s[n++] = vc(0x20, 0, 0); s[n++] = rnd(); break;              /* STMASK */
+            case 3: s[n++] = vc(0x30 + rnd() % 2, 0, 0); for (int i = 0; i < 4; ++i) s[n++] = rnd(); break;
+            case 4: s[n++] = vc(0x4a, num + 1, imm & 0x7ff); for (uint32_t i = 0; i < 2 * (num + 1); ++i) s[n++] = rnd(); break;
+            case 5: case 6: {                                                    /* DIRECT, padded to a quadword boundary first */
+                while (n % 4 != 3) s[n++] = 0;                                   /* NOPs */
+                uint32_t q = 1 + rnd() % 40;
+                s[n++] = vc(0x50 + rnd() % 2, 0, q);
+                for (uint32_t i = 0; i < 4 * q; ++i) s[n++] = rnd();
+                break;
+            }
+            case 7: case 8: case 9: {                                            /* UNPACK */
+                uint32_t cmd = rnd() % 3 ? 0x6c : ups[rnd() % sizeof ups];
+                uint32_t cnt = 1 + rnd() % 64, vn = ((cmd >> 2) & 3u) + 1u, vl = cmd & 3u;
+                uint32_t nw = vl == 3 ? (cnt * 16 + 31) / 32 : (cnt * vn * (32u >> vl) + 31) / 32;
+                s[n++] = vc(cmd, cnt & 0xff, imm);
+                for (uint32_t i = 0; i < nw; ++i) s[n++] = rnd();
+                break;
+            }
+            case 10: {                                                           /* undefined: rest of its quadword dropped */
+                uint32_t at = rnd() % 4;
+                while (n % 4 != at) s[n++] = 0;
+                s[n++] = vc(0x08 + rnd() % 4, 0, 0);
+                while (n % 4) s[n++] = vc(0x4a, 7, 0);                           /* would start an MPG if decoded */
+                break;
+            }
+            default: s[n++] = vc(0x10 + rnd() % 2, 0, 0); break;                 /* FLUSHE / FLUSH */
+            }
+        }
+        while (n % 4) s[n++] = 0;
+        for (size_t i = 0; i < n; ++i) ps2_vu_wr32(b + 4 * i, s[i]);
+        for (size_t q = 0; q < n / 4; ++q) ps2_vif1_words(&vif_a, b + 16 * q, 4);
+        for (size_t q = 0; q < n / 4;) {
+            size_t c = 1 + rnd() % 300;
+            if (c > n / 4 - q) c = n / 4 - q;
+            ps2_vif1_qwords(&vif_b, b + 16 * q, c);
+            q += c;
+        }
+        same &= !memcmp(vu_a.mem, vu_b.mem, sizeof vu_a.mem) && !memcmp(vu_a.code, vu_b.code, sizeof vu_a.code);
+        same &= ngif_a == ngif_b && ngif_a <= sizeof gif_a && !memcmp(gif_a, gif_b, ngif_a);
+        same &= vif_a.left == vif_b.left && vif_a.pos == vif_b.pos && vif_a.words_in == vif_b.words_in && vif_a.code == vif_b.code;
+        same &= vif_a.up_addr == vif_b.up_addr && vif_a.up_count == vif_b.up_count && vif_a.up_lane == vif_b.up_lane;
+        same &= vif_a.commands == vif_b.commands && vif_a.unpacked == vif_b.unpacked && vif_a.mpg_insns == vif_b.mpg_insns;
+        same &= vif_a.direct_qwords == vif_b.direct_qwords && vif_a.tops == vif_b.tops && vif_a.mask == vif_b.mask;
+        same &= !memcmp(vif_a.row, vif_b.row, sizeof vif_a.row) && !memcmp(vif_a.unsupported, vif_b.unsupported, sizeof vif_a.unsupported);
+        if (round == 0) {
+            CHECK(vif_a.direct_qwords > 1000);
+            CHECK(vif_a.unpacked > 1000);
+            CHECK(vif_a.mpg_insns > 300);
+            CHECK(vif_a.unsupported[PS2_VIFU_CMD] > 10);
+        }
+    }
+    CHECK(same);
 }
 
 int main(void) {
@@ -712,6 +806,7 @@ int main(void) {
     vif_unsupported();
     dma1();
     vif_regs();
+    vif_blocks();
     printf("vu: %d checks, %d failures\n", checks, failures);
     free(vram);
     return failures ? 1 : 0;

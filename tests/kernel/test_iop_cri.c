@@ -625,6 +625,97 @@ static void psm(void) {
     iop.audio_out = NULL;
 }
 
+/* ---- RCV twofold: 24 kHz input, 48 kHz output (rcv_twofold) ---- */
+static int16_t tf_in(int i) { return (int16_t)((i * 7919) % 30000 - 15000); }
+static int16_t tf_out(int j) { /* 0, then (prev + s) >> 1 and s for each input s (prev 0 at first) */
+    if (j == 0) return 0;
+    int i = (j - 1) / 2;
+    int32_t s = tf_in(i), prev = i ? tf_in(i - 1) : 0;
+    return (int16_t)((j - 1) % 2 ? s : (prev + s) >> 1);
+}
+static void twofold(void) {
+    /* direct: odd rooms owe the input sample to the next call */
+    Ps2CriRcv v = {2, 1, 0, 0, 0};
+    uint8_t in[2 * 64], out[2 * 256];
+    for (int i = 0; i < 64; ++i) { in[2 * i] = (uint8_t)tf_in(i); in[2 * i + 1] = (uint8_t)((uint16_t)tf_in(i) >> 8); }
+    int32_t done_in = 0, done_out = 0, ok = 1;
+    static const int32_t rooms[] = {5, 1, 2, 7, 4, 3, 10};
+    for (size_t q = 0; q < sizeof rooms / sizeof rooms[0]; ++q) {
+        int32_t nin = 64 - done_in, nout = rooms[q];
+        ok &= ps2_iop_cri_rcv_twofold(&v, in + 2 * done_in, &nin, out + 2 * done_out, &nout);
+        CHECK_EQ(nout, rooms[q]);                      /* every room filled */
+        done_in += nin;
+        done_out += nout;
+    }
+    CHECK(ok);
+    CHECK_EQ(done_out, 32);
+    CHECK_EQ(done_in, 16);                             /* 0 owed + 15 x 2 + an interpolated one: 16 taken */
+    CHECK_EQ(v.pending, 1);
+    CHECK_EQ(v.total_in, 16u);
+    CHECK_EQ(v.total_out, 32u);
+    int same = 1;
+    for (int j = 0; j < done_out; ++j) same &= (int16_t)(out[2 * j] | out[2 * j + 1] << 8) == tf_out(j);
+    CHECK(same);
+    /* one input sample: the owed sample, then the room left is odd: interpolated from it */
+    int32_t nin = 1, nout = 2;
+    CHECK(ps2_iop_cri_rcv_twofold(&v, in + 2 * done_in, &nin, out, &nout));
+    CHECK_EQ(nin, 1);
+    CHECK_EQ(nout, 2);
+    CHECK_EQ((int16_t)(out[0] | out[1] << 8), tf_out(32));
+    CHECK_EQ((int16_t)(out[2] | out[3] << 8), tf_out(33));
+    /* one input sample, even room after the owed sample: kept back, only the owed sample is written */
+    nin = 1;
+    nout = 3;
+    CHECK(ps2_iop_cri_rcv_twofold(&v, in + 2 * (done_in + 1), &nin, out, &nout));
+    CHECK_EQ(nin, 0);
+    CHECK_EQ(nout, 1);
+    CHECK_EQ((int16_t)(out[0] | out[1] << 8), tf_out(34));
+    CHECK_EQ(v.pending, 0);
+    nin = 0;
+    nout = 4;
+    CHECK(!ps2_iop_cri_rcv_twofold(&v, in, &nin, out, &nout)); /* no input: the module would run away */
+    /* extremes: the sum is taken on 32 bits before the shift */
+    Ps2CriRcv w = {2, 0, 0x7fff, 1, 0};
+    uint8_t one[4] = {0xff, 0x7f, 0, 0};
+    nin = 2;
+    nout = 2;
+    CHECK(ps2_iop_cri_rcv_twofold(&w, one, &nin, out, &nout));
+    CHECK_EQ(nin, 1);
+    CHECK_EQ((int16_t)(out[0] | out[1] << 8), 0x7fff);
+
+    /* through PSM: a mono 24 kHz SJ comes out as the 48 kHz stream above */
+    setup("", 0);
+    Ps2IopCri* x = iop.cri;
+    ncap = 0;
+    rna_seq = -1;
+    iop.audio_out = capture;
+    CHECK(dtx(1, EEWK + 0x1000, WORK + 0x1000, 0x400) != 0);
+    uint32_t s0 = pcm_sj(DATA, 0x1000, 2048, tf_in), s1 = pcm_sj(DATA + 0x1000, 0x1000, 0, tf_in);
+    uint32_t r = RPC(0x408, 2, 0, s0, s1);
+    rna_cmd(r, 3, 1, 0);
+    rna_cmd(r, 4, 24000, 0);
+    rna_cmd(r, 0, 0, 0);
+    CHECK_EQ(x->rna[0].rcv[0].ratio, 2);
+    CHECK_EQ(x->rna[0].rcv[0].pending, 1);
+    for (int i = 0; i < 12; ++i) half();
+    CHECK_EQ(x->rna[0].in_bytes, 2u * 2048u);
+    uint32_t f = 0;
+    while (f < ncap && !cap[2 * f]) ++f;
+    CHECK(f >= 512 && f + 4095 < ncap);
+    int match = 1;
+    for (uint32_t j = 0; j + 1 < 4096 && f + j < ncap; ++j)
+        match &= cap[2 * (f + j)] == tf_out((int)j + 1) && cap[2 * (f + j) + 1] == tf_out((int)j + 1);
+    CHECK(match);
+    /* a rate without a conversion yet: explicit fault, rate in the text */
+    rna_cmd(r, 1, 0, 0);
+    rna_cmd(r, 4, 44100, 0);
+    fault_kind = 0;
+    if (setjmp(jb) == 0) rna_cmd(r, 0, 0, 0);
+    CHECK_EQ(fault_kind, PS2_FAULT_IOP);
+    CHECK(strstr(iop.fault_what, "44100") != NULL);
+    iop.audio_out = NULL;
+}
+
 /* ---- function numbers the module ignores ---- */
 static void ignored(void) {
     setup("", 0);
@@ -647,6 +738,7 @@ int main(void) {
     dtx_sjx();
     rna();
     psm();
+    twofold();
     ignored();
     ps2_kernel_free(&k);
     ps2_iop_free(&iop);

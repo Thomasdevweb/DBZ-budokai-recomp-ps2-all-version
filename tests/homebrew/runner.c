@@ -30,6 +30,9 @@
  * (ps2_pipe.h; the window then shows each picture one VBLANK later).
  * PS2_RUNNER_FRAME_SUMS=file: one line per VBLANK with a checksum of the
  * displayed picture (comparison of the two modes, frame by frame).
+ * PS2_RUNNER_SNAP_DIR=dir: the displayed picture is also written as
+ * dir/fNNNNNN.ppm every PS2_RUNNER_SNAP_EVERY VBLANKs (default 60), to look
+ * at a long scripted run (menus, fights) afterwards.
  * Exit status: the program's Exit() status, or 100 + fault kind. */
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_pipe.h"
@@ -144,6 +147,8 @@ typedef struct RunnerFrames {
     size_t shown_cap;
     uint32_t sw, sh;
     uint64_t captured;        /* marks done */
+    const char* snap_dir;     /* PS2_RUNNER_SNAP_DIR */
+    uint64_t snap_every;
 #ifdef PS2_RUNNER_WINDOW
     Ps2Live* live;
     int closed;
@@ -169,7 +174,19 @@ static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t
 #endif
 }
 
+static void frame_snap(const RunnerFrames* f, uint64_t n) {
+    if (!f->snap_dir || !f->w || !f->h || n % f->snap_every) return;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/f%06llu.ppm", f->snap_dir, (unsigned long long)n);
+    FILE* o = fopen(path, "wb");
+    if (!o) return;
+    fprintf(o, "P6\n%u %u\n255\n", f->w, f->h);
+    for (size_t i = 0; i < (size_t)f->w * f->h; ++i) fwrite(f->buf + i * 4, 1, 3, o);
+    fclose(o);
+}
+
 static void frame_sum(RunnerFrames* f, uint64_t n) {
+    frame_snap(f, n);
     if (!f->sums) return;
     uint64_t x = UINT64_C(14695981039346656037); /* FNV-1a */
     for (size_t i = 0; i < (size_t)f->w * f->h * 4; ++i) x = (x ^ f->buf[i]) * UINT64_C(1099511628211);
@@ -241,7 +258,7 @@ static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) { return p
  * triangle circle cross square. Only the digital bits are set (pressures
  * stay as they are ⚠). Lets a run that needs the player be repeated exactly. */
 typedef struct RunnerPress { uint16_t button; uint64_t from, until; } RunnerPress;
-static RunnerPress presses[32];
+static RunnerPress presses[1024];
 static int npresses;
 static uint64_t presses_applied;
 static const Ps2Kernel* press_k;
@@ -249,7 +266,10 @@ static void (*press_inner)(void* user, int port, struct Ps2Ds2* d);
 static void* press_inner_user;
 static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
     (void)user;
+    /* the host input rewrites the whole state each VBLANK; without it the
+     * script owns the buttons, so a press must be released after n VBLANKs */
     if (press_inner) press_inner(press_inner_user, port, d);
+    else if (port == 0) d->in.buttons = 0;
     if (port != 0) return;
     uint64_t v = press_k->vblank_count;
     for (int i = 0; i < npresses; ++i)
@@ -261,7 +281,7 @@ static int parse_presses(const char* spec) {
         {"down", PS2_DS2_DOWN}, {"left", PS2_DS2_LEFT}, {"l2", PS2_DS2_L2}, {"r2", PS2_DS2_R2}, {"l1", PS2_DS2_L1},
         {"r1", PS2_DS2_R1}, {"triangle", PS2_DS2_TRIANGLE}, {"circle", PS2_DS2_CIRCLE}, {"cross", PS2_DS2_CROSS},
         {"square", PS2_DS2_SQUARE}};
-    char buf[512];
+    static char buf[32768];
     snprintf(buf, sizeof buf, "%s", spec);
     for (char* tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
         char* at = strchr(tok, '@');
@@ -467,6 +487,14 @@ int main(int argc, char** argv) {
         const char* sums = getenv("PS2_RUNNER_FRAME_SUMS");
         if (sums && !(frames.sums = fopen(sums, "w"))) { fprintf(stderr, "runner: cannot write %s\n", sums); return 2; }
         if (frames.sums) frames.want = 1;
+        const char* snap = getenv("PS2_RUNNER_SNAP_DIR");
+        if (snap && *snap) {
+            const char* ev = getenv("PS2_RUNNER_SNAP_EVERY");
+            unsigned long long e = ev ? strtoull(ev, NULL, 10) : 60;
+            frames.snap_dir = snap;
+            frames.snap_every = e ? e : 60;
+            frames.want = 1;
+        }
         const char* th = getenv("PS2_RUNNER_THREADS");
         if (th && th[0] == '1') {
             if (!ps2_hw_pipe_start(&hw)) { fprintf(stderr, "runner: worker threads not started\n"); return 2; }

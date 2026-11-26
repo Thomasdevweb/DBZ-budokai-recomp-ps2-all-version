@@ -8,6 +8,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 
 /* handle area (IOP addresses; their contents are not used) */
 #define H_DTX 0x0000u  /* 8 x 0x44 */
@@ -417,45 +418,120 @@ static void psm_stop(Ps2CriRna* r) { /* PSM_Stop: PSMSLT_Stop of the first numch
     for (int32_t c = 0; c < r->numchan && c < 2; ++c) r->slot_on[c] = 0;
     r->started = 0;
 }
+/* RCV_Start -> rcv_check_param, rcv_conv_init: the conversion is chosen from
+ * the input rate (PSM_SetSfreq) and the output rate (48 kHz). Equal rates:
+ * rcv_copy, nothing kept. Output twice the input (24 kHz): rcv_twofold, one
+ * interpolated sample owed (+0x14 = 1), previous sample cleared only if the
+ * object has never taken input (+0x2c == 0). An input rate <= 0 becomes the
+ * output rate (check_param). */
+static void rcv_start(Ps2Iop* p, Ps2CriRcv* v, int32_t sfreq, uint32_t fno) {
+    int32_t in = sfreq > 0 ? sfreq : PS2_CRI_RATE;
+    if (in == PS2_CRI_RATE) {
+        v->ratio = 1;
+        v->pending = 0;
+        v->prev = 0;
+    } else if (2 * in == PS2_CRI_RATE) {
+        v->ratio = 2;
+        if (v->total_in == 0) v->prev = 0;
+        v->pending = 1;
+    } else {
+        static char msg[160]; /* kept: the fault keeps a pointer to its text */
+        snprintf(msg, sizeof msg, "PSM_Start: sampling rate %d Hz (RCV x3, x4, up/down sampling or decimation not implemented yet)", (int)in);
+        fault(p, fno, msg);
+    }
+}
 static void psm_start(Ps2Iop* p, Ps2CriRna* r, uint32_t fno) { /* PSM_Start: PSMSLT_Start of the first numchan slots */
     psm_stop(r);
-    if (r->numchan > 0 && r->sfreq != PS2_CRI_RATE)
-        fault(p, fno, "PSM_Start: sampling rate other than 48000 Hz (RCV conversion not implemented yet)");
-    for (int32_t c = 0; c < r->numchan && c < 2; ++c) r->slot_on[c] = 1;
+    for (int32_t c = 0; c < r->numchan && c < 2; ++c) {
+        rcv_start(p, &r->rcv[c], r->sfreq, fno);
+        r->slot_on[c] = 1;
+    }
     r->started = 1;
 }
 
-/* PSMSLT_ExecHndl -> RCV_ExecHndl -> rcv_convert_proc2 with rcv_copy (48 kHz
- * in and out): copies min(room of the ring, data of the game's SJ) samples,
- * nothing below 0x20, at most 0x200, chunk by chunk; the data taken goes back
- * to the game's SJ as room, the copy becomes data of the ring. */
+static void wr16(uint8_t* b, int32_t v) { b[0] = (uint8_t)v; b[1] = (uint8_t)((uint32_t)v >> 8); }
+
+/* rcv_copy: min(in, out) samples copied. */
+static void rcv_copy(Ps2CriRcv* v, const uint8_t* src, int32_t* nin, uint8_t* dst, int32_t* nout) {
+    int32_t n = imin(*nin, *nout);
+    memcpy(dst, src, (size_t)n * 2u);
+    v->total_in += (uint32_t)n;
+    v->total_out += (uint32_t)n;
+    *nin = *nout = n;
+}
+/* rcv_twofold (24 -> 48 kHz): the owed sample first (the previous input), then
+ * for each input s: (prev + s) >> 1 and s. If the room left is odd, one more
+ * input is taken and only its interpolated sample is written: s itself is
+ * owed to the next call. One input is always kept back for that case
+ * (n <= nin - 1). Returns 0 where the module would run past its buffers. */
+int ps2_iop_cri_rcv_twofold(Ps2CriRcv* v, const uint8_t* src, int32_t* nin, uint8_t* dst, int32_t* nout) {
+    int32_t t = *nout - v->pending;
+    int32_t n = t >> 1;
+    if (*nin - 1 < n) n = *nin - 1;
+    if (n < 0 || t < 0) return 0;
+    int32_t no = n * 2, prev = v->prev, pending = v->pending, o = 0;
+    if (pending) { wr16(dst, prev); o = 1; ++no; pending = 0; }
+    for (int32_t i = 0; i < n; ++i) {
+        int32_t sm = rd16s(src + 2 * i);
+        wr16(dst + 2 * o++, (prev + sm) >> 1);
+        wr16(dst + 2 * o++, sm);
+        prev = sm;
+    }
+    if (t & 1) {
+        int32_t sm = rd16s(src + 2 * n);
+        wr16(dst + 2 * o, (prev + sm) >> 1);
+        ++no;
+        prev = sm;
+        pending = 1;
+        ++n;
+    }
+    v->total_in += (uint32_t)n;
+    v->total_out += (uint32_t)no;
+    v->pending = pending;
+    v->prev = prev;
+    *nin = n;
+    *nout = no;
+    return 1;
+}
+
+/* PSMSLT_ExecHndl -> RCV_ExecHndl -> rcv_convert_proc2: output samples
+ * want = min(room of the ring, data of the game's SJ x ratio), nothing below
+ * 0x20, at most 0x200; input samples want / ratio. Chunk by chunk, the
+ * conversion says how much it took and wrote; the data taken goes back to
+ * the game's SJ as room, the samples written become data of the ring. */
 static void slot_exec(Ps2Iop* p, Ps2CriRna* r, int32_t c) {
     Ps2CriSj* in = sj_of(p, r->sj[c]);
     Ps2CriSj* out = sj_of(p, r->slot_sj[c]);
+    Ps2CriRcv* v = &r->rcv[c];
     int32_t have = (int32_t)((uint32_t)sj_num(p, in, 1) >> 1);
     if (have <= 0) return;
     int32_t room = (int32_t)((uint32_t)sj_num(p, out, 0) >> 1);
     if (room <= 0) return;
-    int32_t want = imin(room, have);                /* x 1: same rate */
+    int32_t want = imin(room, have * v->ratio);
     if (want < 0x20) return;                        /* RCV_SetCnvMinSmpl(0x20) */
     if (want > 0x200) want = 0x200;                 /* RCV_SetCnvMaxSmpl(0x200) */
+    int32_t want_in = want / v->ratio;
     int32_t done_in = 0, done_out = 0;
     while (done_out < want) {
-        Chunk ci = sj_get(p, in, 1, (want - done_in) * 2);
+        Chunk ci = sj_get(p, in, 1, (want_in - done_in) * 2);
         Chunk co = sj_get(p, out, 0, (want - done_out) * 2);
-        int32_t n = imin((int32_t)((uint32_t)ci.len >> 1), (int32_t)((uint32_t)co.len >> 1)); /* rcv_copy */
-        if (n <= 0) fault(p, 0x400, "PSM: slot conversion without progress (the module would loop)");
-        memcpy(ps2_iop_mem(p, co.ptr, (uint32_t)n * 2u), ps2_iop_mem(p, ci.ptr, (uint32_t)n * 2u), (size_t)n * 2u);
-        Chunk ri = {ci.ptr + (uint32_t)n * 2u, ci.len - n * 2}, ro = {co.ptr + (uint32_t)n * 2u, co.len - n * 2}; /* SJ_SplitChunk */
-        ci.len = n * 2;
-        co.len = n * 2;
+        int32_t nin = (int32_t)((uint32_t)ci.len >> 1), nout = (int32_t)((uint32_t)co.len >> 1);
+        const uint8_t* src = ps2_iop_mem(p, ci.ptr, (uint32_t)nin * 2u);
+        uint8_t* dst = ps2_iop_mem(p, co.ptr, (uint32_t)nout * 2u);
+        int ok = 1;
+        if (v->ratio == 1) rcv_copy(v, src, &nin, dst, &nout);
+        else ok = ps2_iop_cri_rcv_twofold(v, src, &nin, dst, &nout);
+        if (!ok || (nin <= 0 && nout <= 0)) fault(p, 0x400, "PSM: slot conversion without progress (the module would loop)");
+        Chunk ri = {ci.ptr + (uint32_t)nin * 2u, ci.len - nin * 2}, ro = {co.ptr + (uint32_t)nout * 2u, co.len - nout * 2}; /* SJ_SplitChunk */
+        ci.len = nin * 2;
+        co.len = nout * 2;
         sj_put(p, in, 0, ci);
         sj_unget(p, in, 1, ri);
         sj_put(p, out, 1, co);
         sj_unget(p, out, 0, ro);
-        done_in += n;
-        done_out += n;
-        r->in_bytes += (uint64_t)n * 2u;
+        done_in += nin;
+        done_out += nout;
+        r->in_bytes += (uint64_t)nin * 2u;
     }
 }
 

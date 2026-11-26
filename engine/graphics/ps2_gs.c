@@ -233,6 +233,37 @@ static size_t trx_fast(Ps2Gs* gs, const TrxTable* t, uint32_t bpp, const uint8_t
     uint32_t xm = (1u << t->xsh) - 1u, ym = (1u << t->ysh) - 1u;
     uint32_t* vram = gs->vram;
     size_t used = 0;
+    if (bpp != 4) { /* 32 and 8 bits: one pixel per 4 or 1 bytes, by runs inside one page of one row */
+        const uint32_t step = bpp == 32 ? 4u : 1u, wrap = PS2_GS_VRAM_BYTES * 2u - 1u, mask = t->mask;
+        while (gs->trx_active && used + step <= n) {
+            uint32_t y = (dy + gs->trx_y) & 2047u, row = (y >> t->ysh) * bwp, yo = (y & ym) << t->xsh;
+            uint32_t x = (dx + gs->trx_x) & 2047u;
+            uint32_t run = (xm + 1u) - (x & xm);                     /* to the end of the page */
+            if (run > rrw - gs->trx_x) run = rrw - gs->trx_x;        /* to the end of the row */
+            if (run > (n - used) / step) run = (uint32_t)((n - used) / step);
+            const uint32_t base = (bp + (row + (x >> t->xsh)) * 32u) * 512u;
+            const uint16_t* off = t->off + yo;
+            uint32_t xi = x & xm;
+            if (bpp == 32) {
+                for (uint32_t k = 0; k < run; ++k, used += 4) {
+                    uint32_t v = (uint32_t)d[used] | (uint32_t)d[used + 1] << 8 | (uint32_t)d[used + 2] << 16 | (uint32_t)d[used + 3] << 24;
+                    uint32_t nib = (base + off[xi + k]) & wrap;
+                    vram[nib >> 3] = v; /* CT32: whole word, nibble offset a multiple of 8 */
+                }
+            } else {
+                for (uint32_t k = 0; k < run; ++k, ++used) {
+                    uint32_t nib = (base + off[xi + k]) & wrap, w = nib >> 3, sh = (nib & 7u) * 4u;
+                    vram[w] = (vram[w] & ~(mask << sh)) | ((uint32_t)d[used] << sh);
+                }
+            }
+            gs->trx_x += run;
+            if (gs->trx_x >= rrw) {
+                gs->trx_x = 0;
+                if (++gs->trx_y >= rrh) gs->trx_active = 0;
+            }
+        }
+        return used;
+    }
     uint32_t per_byte = bpp == 4 ? 2u : 1u, step = bpp == 32 ? 4u : 1u;
     while (used + step <= n && gs->trx_active) {
         uint32_t v = bpp == 32 ? (uint32_t)d[used] | (uint32_t)d[used + 1] << 8 | (uint32_t)d[used + 2] << 16 | (uint32_t)d[used + 3] << 24
