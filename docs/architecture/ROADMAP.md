@@ -45,5 +45,6 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-11-27 : compilation Windows x86-64 depuis Linux avec llvm-mingw (DEC-081, `scripts/llvm-mingw-x86_64.cmake`) — jeu, lanceur et `ps2-d3d11-tests` se lient : Testé (compilation seulement, rien exécuté).
 - 2026-11-27 : paquet Linux construit sur la machine avec Podman (DEC-082, `scripts/package_linux_local.sh`), mêmes contrôles que la CI : Testé.
   Publié en pré-version GitHub v0.0.47 (commit 8d40c41).
+- 2026-11-27 : paquet Windows construit sur la machine (DEC-083, `scripts/package_local.sh`, llvm-mingw + Vulkan-Loader compilé) : Implémenté, jamais lancé sous Windows. Release v0.0.51 (Linux et Windows). Workflow GitHub coupé (`gh workflow disable build`).
 - 2026-11-27 : gel du chapitre bonus Piccolo contre Nappa corrigé (ISSUE-101) — registre +0x80 du canal DMA GIF accepté comme celui du canal 1 ; jeu fini puis chapitre bonus joué en partie scriptée sur une copie de la carte de l'utilisateur : Testé. Chapitres bonus 4 à 6 joués jusqu'au bout, 7章 sans gel mais fin non vérifiée (mission « achever avec ギャリック砲 »).
 - 2026-11-27 : export et packs de textures nommés par zone lue pour les sprites (DEC-078) — les images des menus sortent une par une (138 fichiers, 24 Mo au lieu de 299 et 226 Mo jusqu'à 画面設定) et un pack les remplace : Testé (unitaire, partie scriptée).
