@@ -525,4 +525,4 @@ Mutations : **31/32**. La restante est équivalente : le filtre est symétrique,
 - échantillons de sortie saturés : 0,0640 % → 0,0644 % ;
 - temps : 143 s → 149 s pour 22 000 VBLANK sans pacing.
 
-Extraits envoyés à l'utilisateur (secondes 300 à 330, avec / sans, et réverbération seule × 8).
+Extraits envoyés à l'utilisateur (secondes 300 à 330, avec / sans, et réverbération seule × 8). Écoute par l'utilisateur le 2026-11-27 : « Oui, c'est bon ». Ce n'est pas une comparaison avec la console.

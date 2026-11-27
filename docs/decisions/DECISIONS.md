@@ -970,4 +970,5 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - zone de travail privée, pas écrite dans la mémoire SPU2 native ⚠ ; flux PSM (AutoDMA) hors réverbération ⚠ (MMIX non vérifié).
 - **Ce n'est pas de l'émulation :** aucun code IOP n'est exécuté, aucun registre SPU2 n'est simulé. L'effet est un traitement PCM de l'hôte qui suit les paramètres du jeu.
 - **Tests :** `hsyn` (884 vérifications), mutations 31/32 (1 équivalente) ; partie scriptée jusqu'au combat : déroulement inchangé, réverbération à environ −27 dB du mélange pendant le combat, ce qu'implique EVOL = 0x50a (`AMSOUND_PHASE5.md`, jalon 5.41).
-- **Limites (ISSUE-093) :** fréquence de 24 kHz et gain de sortie supposés ; modes 7-8 sans délai ni retour ; MMIX non appliqué ; défaut de vIIR = −0x8000 et ATTR bit 7 non reproduits. Pas d'écoute comparée à la console.
+- **Limites (ISSUE-093) :** fréquence de 24 kHz et gain de sortie supposés ; modes 7-8 sans délai ni retour ; MMIX non appliqué ; défaut de vIIR = −0x8000 et ATTR bit 7 non reproduits.
+- **Écoute :** écoute par l'utilisateur le 2026-11-27 (extraits du combat, avec et sans) : « Oui, c'est bon ». Ce n'est pas une comparaison avec la console.
