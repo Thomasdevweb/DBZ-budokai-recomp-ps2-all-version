@@ -831,11 +831,18 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
     int is16 = psm == PS2_PSMCT16 || psm == PS2_PSMCT16S;
     if (psm != PS2_PSMCT32 && psm != PS2_PSMCT24 && !is16) { ++gs->unsupported[PS2_GSU_PSM]; return 0; }
     uint32_t w = (bits(dp, 32, 12) + 1) / (bits(dp, 23, 4) + 1), h = (bits(dp, 44, 11) + 1) / (bits(dp, 27, 2) + 1);
+    uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
+    uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
+    int halve = (smode2 & 3u) == 3u;
+    uint32_t low = halve ? (~field & 1u) : 0; /* even field: one line lower */
+    if (gs->picture && !is16) {
+        Ps2GsPicture pic = {psm, bp / 32u, bw, dbx, dby, w, h, halve, low};
+        if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) return 1;
+    }
     *width = w;
     *height = h;
     if (!rgba) return 1;
     if ((size_t)w * h > max_pixels) return 0;
-    uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
     /* Interlaced with FFMD = 1 (SMODE2 = 3): DH counts the lines of both
      * fields, but each field reads the same framebuffer lines, so the buffer
      * holds half of them and each line is shown twice (once per field). The
@@ -846,9 +853,6 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
      * repeating field line 0; the odd field shows line y / 2.
      * With FFMD = 0 the fields read alternate lines of a full-height buffer:
      * read as is. */
-    uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
-    int halve = (smode2 & 3u) == 3u;
-    uint32_t low = halve ? (~field & 1u) : 0; /* even field: one line lower */
     for (uint32_t y = 0; y < h; ++y) {
         uint32_t row = halve ? (y < low ? 0 : (y - low) / 2) : y;
         for (uint32_t x = 0; x < w; ++x) {

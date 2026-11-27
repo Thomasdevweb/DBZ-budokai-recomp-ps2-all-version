@@ -55,6 +55,26 @@ const char* ps2_vk_device_name(const Ps2Vk* vk);
 int ps2_vk_interlock(const Ps2Vk* vk);
 Ps2RenderStats ps2_vk_stats(const Ps2Vk* vk);
 
+/* Internal resolution (DEC-064). scale 1: GS resolution only (default).
+ * scale 2..4: the frame buffers the PCRTC shows, and their Z buffers, are
+ * drawn a second time scale times larger in each direction (twice that
+ * vertically for interlaced field buffers), and the picture is read from
+ * them (Ps2Gs.picture): more detail, not an enlarged picture. Local memory
+ * stays the reference and keeps the GS-resolution result; textures are
+ * read from it (render-to-texture effects keep the GS resolution). May be
+ * called from any thread: applied at the next flush or picture. Returns the
+ * scale that will be used (lowered to what the device supports). */
+int ps2_vk_set_scale(Ps2Vk* vk, int scale);
+typedef struct Ps2VkHdStats {
+    int scale;                 /* scale in use */
+    uint32_t targets;          /* larger images held */
+    uint64_t hd_flushes;       /* flushes drawn twice */
+    uint64_t hd_skipped;       /* flushes on a larger image drawn at GS resolution only (area outside it) */
+    uint64_t pages_refreshed;  /* 8 KiB pages enlarged again from local memory */
+    uint64_t pictures;         /* pictures read from a larger image */
+} Ps2VkHdStats;
+Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk);
+
 #ifdef __cplusplus
 }
 #endif

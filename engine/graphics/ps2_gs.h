@@ -110,6 +110,16 @@ typedef struct Ps2GsPrim {
     uint64_t texa, fogcol, dthe, colclamp, pabe, fba, texclut, dimx;
 } Ps2GsPrim;
 
+/* Picture the PCRTC shows (ps2_gs_display_field), handed to Ps2Gs.picture. */
+typedef struct Ps2GsPicture {
+    uint32_t psm;
+    uint32_t fbp, fbw;   /* DISPFB FBP (2048-word pages) and FBW */
+    uint32_t dbx, dby;   /* first pixel read */
+    uint32_t w, h;       /* picture size in PCRTC pixels and lines */
+    int halve;           /* interlaced field mode: each buffer line fills two picture lines */
+    uint32_t low;        /* halve: 1 if the field sits one picture line lower (even field) */
+} Ps2GsPicture;
+
 typedef struct Ps2Gs {
     uint32_t* vram; /* PS2_GS_VRAM_WORDS words, owned by the caller */
 
@@ -171,6 +181,14 @@ typedef struct Ps2Gs {
      * transfers to flush only when they overwrite something pending
      * primitives use (DEC-059; NULL: always flush). */
     int (*touches)(void* user, uint32_t block_lo, uint32_t block_hi);
+    /* optional (DEC-064): the PCRTC picture read by the renderer instead of
+     * local memory, e.g. from a buffer it draws at a higher resolution.
+     * Called by ps2_gs_display_field after the flush, for PSMCT32/24
+     * buffers only. Same contract as ps2_gs_display_field (rgba NULL: only
+     * the size), the size may be larger than the PCRTC's. Returns 0 to let
+     * the picture be read from local memory. */
+    int (*picture)(void* user, const struct Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* width,
+                   uint32_t* height);
     void* user;
 
     /* counters */

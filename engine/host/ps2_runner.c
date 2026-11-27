@@ -198,6 +198,10 @@ typedef struct RunnerFrames {
 #endif
 } RunnerFrames;
 static RunnerFrames frames;
+static int runner_display_scale = 1; /* internal_scale of PS2_RUNNER_DISPLAY */
+#ifdef PS2_RUNNER_VK
+static int runner_set_scale(void* user, int scale) { return ps2_vk_set_scale((Ps2Vk*)user, scale); }
+#endif
 
 /* field: CSR FIELD of the VBLANK shown (it toggles at each VBLANK start from 0) */
 static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field) {
@@ -569,12 +573,32 @@ int main(int argc, char** argv) {
             else if (!ps2_display_parse(&o, text, perr, sizeof perr)) fprintf(stderr, "runner: display settings %s: ignored from %s\n", dcfg, perr);
             if (f) {
                 ps2_live_display(frames.live, &o);
+                runner_display_scale = o.internal_scale;
                 fprintf(stderr, "runner: display: %s, window %dx%d, filter %s%s\n", o.fullscreen ? "fullscreen" : "windowed", o.width, o.height,
                         o.filter == PS2_FILTER_SHARP ? "sharp" : o.filter == PS2_FILTER_LINEAR ? "linear" : "nearest", o.integer_scale ? ", integer scaling" : "");
             }
         }
     }
 #endif
+    {
+        /* internal resolution (DEC-064): PS2_RUNNER_SCALE=N, else the
+         * display settings; changed in the game's settings menu */
+        const char* sc = getenv("PS2_RUNNER_SCALE");
+        int want = sc && *sc ? atoi(sc) : runner_display_scale;
+        (void)want;
+#ifdef PS2_RUNNER_VK
+        if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_vk_set_scale(vk, want));
+#endif
+#ifdef PS2_RUNNER_WINDOW
+        if (frames.live) {
+            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY")};
+#ifdef PS2_RUNNER_VK
+            if (vk) { m.user = vk; m.set_scale = runner_set_scale; }
+#endif
+            ps2_live_menu(frames.live, &m);
+        }
+#endif
+    }
     {
         const char* sums = getenv("PS2_RUNNER_FRAME_SUMS");
         if (sums && !(frames.sums = fopen(sums, "w"))) { fprintf(stderr, "runner: cannot write %s\n", sums); return 2; }
@@ -869,9 +893,9 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "\n");
                 fprintf(stderr, "runner: hsyn reverb sets=%llu bad=%llu steps=%llu clips=%llu", (unsigned long long)h->rev_sets,
                         (unsigned long long)h->rev_bad_mode, (unsigned long long)h->rev_steps, (unsigned long long)h->rev_clips);
-                for (int c = 0; c < 2; ++c)
-                    fprintf(stderr, " core%d mode=%u evol=%x/%x size=%u", c, h->rev[c].mode, (unsigned)(uint16_t)h->rev[c].evol[0],
-                            (unsigned)(uint16_t)h->rev[c].evol[1], h->rev[c].size);
+                for (int rc = 0; rc < 2; ++rc)
+                    fprintf(stderr, " core%d mode=%u evol=%x/%x size=%u", rc, h->rev[rc].mode, (unsigned)(uint16_t)h->rev[rc].evol[0],
+                            (unsigned)(uint16_t)h->rev[rc].evol[1], h->rev[rc].size);
                 fprintf(stderr, "\n");
                 if (getenv("PS2_RUNNER_HSYN_VOICES"))
                     for (int i = 0; i < PS2_HSYN_VOICES; ++i) {

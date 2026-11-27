@@ -21,9 +21,11 @@ extern "C" {
 typedef struct Ps2Window Ps2Window;
 
 /* Display settings (CLAUDE.md section 11: each one separate, the picture
- * always 4:3). They change how the console's picture is scaled to the
- * window, not the picture itself: the game still renders at its own
- * resolution (GS local memory). */
+ * always 4:3). All but internal_scale change how the console's picture is
+ * scaled to the window, not the picture itself. internal_scale is the
+ * resolution the game is drawn at (DEC-064, Vulkan renderer only): N times
+ * the console's in each direction, the picture then has N times more
+ * pixels (not enlarged). */
 enum { PS2_FILTER_NEAREST = 0, PS2_FILTER_LINEAR = 1, PS2_FILTER_SHARP = 2 };
 typedef struct Ps2DisplayOptions {
     int width, height;   /* window size in pixels (windowed mode) */
@@ -34,14 +36,18 @@ typedef struct Ps2DisplayOptions {
                           * without uneven pixel sizes) */
     int integer_scale;   /* picture height a whole multiple of the source's
                           * (black border around it) */
+    int internal_scale;  /* 1 (console resolution) .. 4 */
 } Ps2DisplayOptions;
-/* 960x720 windowed, nearest, no integer scaling */
+/* 960x720 windowed, nearest, no integer scaling, internal scale 1 */
 void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
- * integer_scale = 0|1. Keys left out keep their value. Returns 1, or 0 with
- * the first bad line in err (the lines before it are applied). */
+ * integer_scale = 0|1, internal_scale = 1..4. Keys left out keep their
+ * value. Returns 1, or 0 with the first bad line in err (the lines before it
+ * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);
+/* Writes o in the format ps2_display_parse reads (every key). */
+void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size);
 
 /* Returns NULL (message in err) if no video device is available. */
 Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size);
@@ -52,6 +58,22 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
 void ps2_window_set_vsync(Ps2Window* w, int on);
 /* Processes window events; returns 0 once the user asked to close. */
 int ps2_window_poll(Ps2Window* w);
+/* Settings menu (DEC-064). Asked for with Escape, F1, or on a gamepad
+ * Select + Start together or a back paddle: returns 1 once per request.
+ * While a menu is shown (ps2_window_set_menu), those inputs and the menu's
+ * own ones become navigation events instead, taken with ps2_window_nav. */
+int ps2_window_menu_requested(Ps2Window* w);
+enum { PS2_NAV_UP = 1, PS2_NAV_DOWN = 2, PS2_NAV_LEFT = 4, PS2_NAV_RIGHT = 8, PS2_NAV_OK = 16, PS2_NAV_BACK = 32 };
+/* Navigation events since the last call (PS2_NAV_* bits): arrows / D-pad,
+ * Enter or Space / A (south button), Escape or Backspace / B (east button). */
+unsigned ps2_window_nav(Ps2Window* w);
+/* Gamepad buttons held now (any gamepad; 0 if none), to wait for their release. */
+unsigned ps2_window_pad_held(Ps2Window* w);
+/* Shows a menu over the picture at the next presents: text of lines
+ * separated by '\n' (ASCII), line `selected` highlighted. NULL hides it. */
+void ps2_window_set_menu(Ps2Window* w, const char* text, int selected);
+/* Current settings (F11 changes fullscreen). */
+Ps2DisplayOptions ps2_window_options(const Ps2Window* w);
 /* Applies display settings (window size, fullscreen, filter, scaling). */
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o);
 /* Destination rectangle of a picture in a window of size (ww, wh): the

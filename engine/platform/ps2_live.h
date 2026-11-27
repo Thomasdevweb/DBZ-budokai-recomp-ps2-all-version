@@ -59,6 +59,21 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
 /* Display settings of the window (ps2_window.h): size, fullscreen, filter. */
 struct Ps2DisplayOptions;
 void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
+/* Settings menu (DEC-064): opened by the inputs of
+ * ps2_window_menu_requested, it pauses the program (the frame being
+ * presented waits) and offers internal resolution, filter, fullscreen,
+ * resume and quit. set_scale applies an internal resolution and returns the
+ * one used (NULL: not available, e.g. CPU renderer). Settings that changed
+ * are written to save_path (display.ini, ps2_display_format) when the menu
+ * closes. The pacing schedule restarts after the pause (no catching up). */
+typedef struct Ps2LiveMenu {
+    void* user;
+    int (*set_scale)(void* user, int scale);
+    int scale;              /* internal scale to apply now (1..4) */
+    const char* save_path;
+} Ps2LiveMenu;
+void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
+
 /* Keeps showing the last picture until the window is closed. */
 void ps2_live_hold(Ps2Live* l);
 Ps2LiveStats ps2_live_stats(const Ps2Live* l);

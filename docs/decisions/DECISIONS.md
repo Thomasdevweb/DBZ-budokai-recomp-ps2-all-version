@@ -926,10 +926,38 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - vitesse du jeu sur le Deck inconnue (ISSUE-068) ;
   - Linux seulement (`dlopen`) : Windows garde `play_game.py`.
 
+## DEC-064 — Résolution interne : double rendu des images affichées et menu en jeu
+
+- **Date :** 2026-11-27. **Statut :** acceptée (demandes de l'utilisateur : « faire une upscale de toutes les images pour que ce soit en full HD », « dans les paramètres dans le jeu, il faut pouvoir changer la résolution. Et ne pas que ça soit étiré »). Commencée avant DEC-065, mise de côté pendant le travail sur le son, reprise le 2026-11-27.
+- **Contexte :** ISSUE-091. Le jeu dessine dans la mémoire locale du GS (environ 640 × 448) et la relit (copies, effets). L'agrandir directement changerait ce que le jeu relit.
+- **Options :**
+  - double rendu : la mémoire locale reste la référence à la résolution du GS ; les tampons affichés par le PCRTC sont dessinés une seconde fois N fois plus grands, et l'image montrée est lue dans cette copie : **choisi** ;
+  - agrandir la mémoire locale entière : écarté (le jeu relit ses tampons, adresses et formats du GS changeraient) ;
+  - filtre d'agrandissement de l'image finale : déjà fait (DEC-062), sans détail supplémentaire.
+- **Décision :**
+  - `ps2_vk_set_scale(vk, N)`, N de 1 à 4 (borné par le périphérique). À l'échelle 1, rien ne change : même chemin, même résultat au bit près ;
+  - les tampons couleur et Z affichés deviennent des images N fois plus grandes (2N en hauteur pour les tampons de trame entrelacés). Chaque page de 8 Kio garde un miroir. Une page modifiée hors du dessin (transfert, rendu à la résolution du GS) est ré-agrandie depuis la mémoire locale ;
+  - mêmes groupes de primitives dans une seconde passe ; le pixel i de l'image N fois plus grande échantillonne le point i / N du GS, comme le GS échantillonne le coin de ses pixels ;
+  - textures lues dans la mémoire locale (les effets de rendu vers texture restent à la résolution du GS ⚠) ;
+  - `Ps2Gs.picture` : l'image affichée est lue dans la copie agrandie ;
+  - menu en jeu (Échap, F1, ou Select + Start / palette arrière à la manette) : résolution interne, filtre, plein écran, reprendre, quitter. Le jeu est en pause pendant le menu et ne rattrape pas ce temps ensuite. Les réglages sont écrits dans `display.ini` (`internal_scale = 1..4`). `PS2_RUNNER_SCALE=N` force l'échelle ;
+  - rendu CPU : échelle 1 seulement (le menu l'indique).
+- **Ce n'est pas de l'émulation :** le moteur graphique natif dessine les mêmes primitives à une autre taille. Le jeu ne voit aucune différence (la mémoire locale garde le résultat du GS).
+- **Tests :**
+  - `gs-vulkan` : nouvelle vérification de l'échelle 2, sur llvmpipe et sur la RTX 5060 :
+    - taille de l'image, blocs 2 × 2 d'une même couleur sur les aplats, contours plus fins ;
+    - mémoire locale inchangée ;
+    - transfert repris dans l'image agrandie ;
+    - retour à l'échelle 1 identique à la mémoire locale ;
+  - `window` : lecture et écriture de `internal_scale` ;
+  - partie scriptée de 10 000 VBLANK : à l'échelle 1, les images et le son sont identiques au bit près à ceux d'avant ; à l'échelle 2, l'image fait 1 280 × 896, le son ne change pas, et le temps passe de 52 s à 71 s (toujours plus rapide que le temps réel, 167 s).
+- **Erreur trouvée par le nouveau test :** la première version décalait la passe agrandie d'un pixel agrandi (un demi-pixel du GS) vers le bas et la droite, par rapport aux pages ré-agrandies. Corrigé dans le vertex shader et le placage des sprites.
+- **Limites :** textures et rendu vers texture à la résolution du GS ; menu sans test automatique d'interaction (fenêtre réelle) ; non testé sur un vrai Steam Deck.
+
 ## DEC-065 — Bruitages : MODHSYN (ports d'effets) et voix SPU2 réécrits en C
 
 - **Date :** 2026-11-27. **Statut :** acceptée (demande de l'utilisateur : « Yes, the sound effects »).
-- **Note :** DEC-064 est réservée à la résolution interne, mise de côté dans `docs/wip/`.
+- **Note :** DEC-064 (résolution interne) a été écrite après celle-ci.
 - **Contexte :** la musique (CRI ADX) jouait, mais aucun bruitage. MODSESQ et MODSEIN produisaient leurs enregistrements, que personne ne lisait. MODHSYN (synthétiseur de Sony, sans symboles) et le SPU2 n'avaient pas de version native.
 - **Options :**
   - réécrire en C le chemin des effets de MODHSYN et les voix SPU2 dont il se sert : **choisi** ;

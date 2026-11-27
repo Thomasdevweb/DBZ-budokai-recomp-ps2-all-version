@@ -978,6 +978,115 @@ static void run_all(int only_textures) {
     textures();
 }
 
+#ifndef PS2_TEST_SW
+/* ---- internal resolution (DEC-064, Vulkan only) ---------------------------
+ * The displayed 64x32 frame drawn again 2x larger: the picture is 128x64,
+ * flat areas give 2x2 blocks of the GS colour, edges get finer steps, local
+ * memory keeps the GS-resolution result, transfers reach the larger image,
+ * and scale 1 gives the GS picture back. */
+static uint8_t hd_img[128 * 64 * 4], hd_ref[64 * 32 * 4];
+static const uint8_t* hd_px(const uint8_t* img, uint32_t w, uint32_t x, uint32_t y) { return &img[4 * (y * w + x)]; }
+static int is_rgb(const uint8_t* p, uint8_t r, uint8_t g, uint8_t b) { return p[0] == r && p[1] == g && p[2] == b; }
+static void hd_scale(void) {
+    clear();
+    env();
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+    uint32_t w = 0, h = 0;
+    CHECK_EQ(ps2_vk_set_scale(vk, 2), 2);
+    CHECK_EQ(ps2_vk_set_scale(vk, 9), 4);   /* above 4: 4 at most */
+    CHECK_EQ(ps2_vk_set_scale(vk, 0), 1);
+    CHECK_EQ(ps2_vk_set_scale(vk, 2), 2);
+    CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1); /* the PCRTC buffer becomes a larger image */
+    Ps2VkHdStats h0 = ps2_vk_hd_stats(vk);
+    sprite(0, 0, 0, 32, 16, 0x000000ffu, 0);                    /* red */
+    ps2_gs_write(&gs, PS2_GS_PRIM, 3);                         /* flat triangle, a diagonal edge */
+    rgba(0x0000ff00u);
+    xyz(32 << 4, 0, 0, 1);
+    xyz(64 << 4, 0, 0, 1);
+    xyz(64 << 4, 32 << 4, 0, 1);
+    flush();
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    CHECK_EQ(w, 128);
+    CHECK_EQ(h, 64);
+    Ps2VkHdStats h1 = ps2_vk_hd_stats(vk);
+    CHECK_EQ(h1.scale, 2);
+    CHECK(h1.targets >= 1);
+    CHECK(h1.hd_flushes > h0.hd_flushes);
+    CHECK(h1.pictures > h0.pictures);
+    /* local memory: the GS-resolution result */
+    CHECK_EQ(*pix(10, 5) & 0xffffffu, 0x0000ffu);
+    CHECK_EQ(*pix(40, 30) & 0xffffffu, 0);
+    /* flat areas: 2x2 blocks of the same colour */
+    int blocks = 1;
+    for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 32; ++x)
+            for (uint32_t k = 0; k < 4; ++k) blocks &= is_rgb(hd_px(hd_img, 128, 2 * x + (k & 1), 2 * y + (k >> 1)), 255, 0, 0);
+    CHECK(blocks);
+    CHECK(is_rgb(hd_px(hd_img, 128, 70, 60), 0, 0, 0));        /* below the edge, left of it: background */
+    CHECK(is_rgb(hd_px(hd_img, 128, 126, 2), 0, 255, 0));      /* inside the triangle */
+    /* the edge: some 2x2 blocks are split (finer than the GS pixel) */
+    int split = 0;
+    for (uint32_t y = 0; y < 32; ++y)
+        for (uint32_t x = 32; x < 64; ++x) {
+            int g = 0;
+            for (uint32_t k = 0; k < 4; ++k) g += is_rgb(hd_px(hd_img, 128, 2 * x + (k & 1), 2 * y + (k >> 1)), 0, 255, 0);
+            split += g > 0 && g < 4;
+        }
+    CHECK(split > 10);
+    /* a textured sprite (UV, 1:1) and a scissor: every 2x2 block is the GS
+     * pixel under it (texel of i / 2, not of i), nothing past the scissor */
+    tex_env();
+    fill_texture(PS2_PSMCT32, 1, 64, 64);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 1, 1, 0, 0, 0)); /* 64x64, RGBA, DECAL */
+    ps2_gs_write(&gs, PS2_GS_SCISSOR_1, 47u << 16 | (uint64_t)31 << 48);
+    tsprite(8, 18, 56, 30, 0, 0, 48 << 4, 12 << 4, 0x80808080u);
+    flush();
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    int match = 1, clipped = 1;
+    for (uint32_t y = 18; y < 30; ++y)
+        for (uint32_t x = 8; x < 56; ++x)
+            for (uint32_t k = 0; k < 4; ++k) {
+                const uint8_t* q = hd_px(hd_img, 128, 2 * x + (k & 1), 2 * y + (k >> 1));
+                uint32_t v = *pix(x, y);
+                int eq = is_rgb(q, (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16));
+                if (x < 48) match &= eq;
+                else if (x > y + 33 || x + 1 < y + 32) clipped &= eq; /* the triangle drawn before stays (away from its edge) */
+            }
+    CHECK(match);
+    CHECK(clipped);
+    ps2_gs_write(&gs, PS2_GS_SCISSOR_1, 255u << 16 | (uint64_t)255 << 48);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, 0);
+    /* a transfer into the displayed buffer reaches the larger image */
+    ps2_gs_write(&gs, PS2_GS_BITBLTBUF, (uint64_t)FBW << 48);
+    ps2_gs_write(&gs, PS2_GS_TRXPOS, 0);
+    ps2_gs_write(&gs, PS2_GS_TRXREG, 2 | (uint64_t)1 << 32);
+    ps2_gs_write(&gs, PS2_GS_TRXDIR, 0);
+    ps2_gs_write(&gs, PS2_GS_HWREG, 0x00ff000000ff0000ull);       /* two blue pixels at (0,0), (1,0) */
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    CHECK(ps2_vk_hd_stats(vk).pages_refreshed > h1.pages_refreshed);
+    int blue = 1;
+    for (uint32_t x = 0; x < 4; ++x)
+        for (uint32_t y = 0; y < 2; ++y) blue &= is_rgb(hd_px(hd_img, 128, x, y), 0, 0, 255);
+    CHECK(blue);
+    CHECK(is_rgb(hd_px(hd_img, 128, 4, 0), 255, 0, 0));        /* the rest of the larger drawing stays */
+    /* scale 1: the GS picture again, as read from local memory */
+    CHECK_EQ(ps2_vk_set_scale(vk, 1), 1);
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_ref, 64 * 32, &w, &h, 0), 1);
+    CHECK_EQ(w, 64);
+    CHECK_EQ(h, 32);
+    int same = 1;
+    for (uint32_t y = 0; y < 32; ++y)
+        for (uint32_t x = 0; x < 64; ++x) {
+            uint32_t v = *pix(x, y);
+            same &= is_rgb(hd_px(hd_ref, 64, x, y), (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16));
+        }
+    CHECK(same);
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
+}
+#endif
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0); /* the CI shows how far it went when the driver crashes */
     int only_textures = argc > 1 && strcmp(argv[1], "textures") == 0; /* quicker runs while developing */
@@ -1015,6 +1124,7 @@ int main(int argc, char** argv) {
         ps2_gs_init(&gs, vram);
         ps2_vk_attach(vk, &gs);
         run_all(only_textures);
+        hd_scale();
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);

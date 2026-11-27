@@ -53,6 +53,23 @@ static void parse(void) {
     CHECK_EQ(ps2_display_parse(&o, "fullscreen = 2", err, sizeof err), 0);
     CHECK_EQ(ps2_display_parse(&o, "", err, sizeof err), 1);
     CHECK_EQ(ps2_display_parse(&o, NULL, err, sizeof err), 1);
+    /* internal resolution (DEC-064): 1..4, written back by the menu */
+    ps2_display_defaults(&o);
+    CHECK_EQ(o.internal_scale, 1);
+    CHECK_EQ(ps2_display_parse(&o, "internal_scale = 3", err, sizeof err), 1);
+    CHECK_EQ(o.internal_scale, 3);
+    CHECK_EQ(ps2_display_parse(&o, "internal_scale = 0", err, sizeof err), 0);
+    CHECK_EQ(ps2_display_parse(&o, "internal_scale = 5", err, sizeof err), 0);
+    CHECK_EQ(ps2_display_parse(&o, "internal_scale = 22", err, sizeof err), 0);
+    CHECK_EQ(o.internal_scale, 3);
+    o.width = 1280; o.height = 960; o.fullscreen = 1; o.filter = PS2_FILTER_LINEAR; o.integer_scale = 1; o.internal_scale = 4;
+    char text[512];
+    ps2_display_format(&o, text, sizeof text);
+    Ps2DisplayOptions back;
+    ps2_display_defaults(&back);
+    CHECK_EQ(ps2_display_parse(&back, text, err, sizeof err), 1);
+    CHECK_EQ(back.width, 1280); CHECK_EQ(back.height, 960); CHECK_EQ(back.fullscreen, 1);
+    CHECK_EQ(back.filter, PS2_FILTER_LINEAR); CHECK_EQ(back.integer_scale, 1); CHECK_EQ(back.internal_scale, 4);
 }
 
 int main(void) {

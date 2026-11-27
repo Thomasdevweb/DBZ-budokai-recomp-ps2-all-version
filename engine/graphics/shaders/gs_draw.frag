@@ -9,12 +9,17 @@
 // draw never overlap), or, built with PS2_INTERLOCK, it runs inside an
 // ordered pixel interlock (VK_EXT_fragment_shader_interlock, DEC-042).
 // Points to confirm are marked "to confirm" (docs/technical/GS_PHASE5.md).
+// Internal resolution (DEC-064): the same rules drawn into an image pc.scale
+// times larger than the GS buffer; scissor and sprite texture mapping are
+// taken at the position of the fragment in GS pixels. pc.scale = (1, 1) is
+// the exact GS-resolution pass.
 #version 450
 #ifdef PS2_INTERLOCK
 #extension GL_ARB_fragment_shader_interlock : require
 layout(pixel_interlock_ordered) in;
 #endif
 
+layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; } pc;
 layout(set = 0, binding = 0, r32ui) uniform coherent uimage2D fb;
 layout(set = 0, binding = 1, r32ui) uniform coherent uimage2D zb;
 
@@ -177,14 +182,18 @@ int wrap(int c, uint mode, uint size_log2, uint mn, uint mx) {
 
 int floordiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
 
-// Texture colour at this fragment, in 1/16 texel coordinates.
-uvec4 sample_texture(Prim p, uint x, uint y) {
+// Texture colour at this fragment (image pixel xy), in 1/16 texel coordinates.
+uvec4 sample_texture(Prim p, ivec2 xy) {
     uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
     int u16, v16;
     if ((p.flags & F_SPRITE_UV) != 0u) {
-        // sprite in UV mode: exact linear mapping from the integer sample position
-        u16 = p.spx1 == p.spx0 ? p.spu0 : p.spu0 + floordiv((int(x) * 16 - p.spx0) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
-        v16 = p.spy1 == p.spy0 ? p.spv0 : p.spv0 + floordiv((int(y) * 16 - p.spy0) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
+        // sprite in UV mode: exact linear mapping from the sample position, in
+        // 1/16 GS pixel: image pixel / scale (the vertex stage's rule), i.e.
+        // x * 16 at scale 1
+        int sx = int(pc.scale.x), sy = int(pc.scale.y);
+        int x16 = floordiv(xy.x * 16, sx), y16 = floordiv(xy.y * 16, sy);
+        u16 = p.spx1 == p.spx0 ? p.spu0 : p.spu0 + floordiv((x16 - p.spx0) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
+        v16 = p.spy1 == p.spy0 ? p.spv0 : p.spv0 + floordiv((y16 - p.spy0) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
     } else if ((p.flags & F_FST) != 0u) {
         u16 = int(floor(v_stq.x * 16.0));
         v16 = int(floor(v_stq.y * 16.0));
@@ -234,12 +243,12 @@ uvec4 texture_function(Prim p, uvec4 cf, uvec4 ct) {
 void draw() {
     Prim p = prims[v_pid];
     ivec2 xy = ivec2(gl_FragCoord.xy);
-    uint x = uint(xy.x), y = uint(xy.y);
+    uint x = uint(xy.x) / pc.scale.x, y = uint(xy.y) / pc.scale.y; // GS pixel (scissor)
     if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) return;
 
     uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
                                           : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
-    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, x, y));
+    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, xy));
     uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
     if ((p.flags & F_Z24) != 0u) z &= 0xffffffu; // to confirm: low 24 bits used
 

@@ -15,6 +15,13 @@ struct Ps2Window {
     SDL_Texture* mid;      /* SHARP: the picture enlarged by whole multiples */
     int mw, mh;
     Ps2DisplayOptions opt;
+    /* settings menu (DEC-064) */
+    int menu_req;          /* asked for, not yet taken */
+    unsigned nav;          /* PS2_NAV_* events not yet taken */
+    unsigned pad_prev;     /* gamepad buttons held at the previous poll */
+    char* menu;            /* text shown over the picture, NULL: none */
+    int menu_sel;
+    SDL_Gamepad* pads[4];
 };
 
 void ps2_display_defaults(Ps2DisplayOptions* o) {
@@ -23,6 +30,14 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->fullscreen = 0;
     o->filter = PS2_FILTER_NEAREST;
     o->integer_scale = 0;
+    o->internal_scale = 1;
+}
+
+void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) {
+    static const char* const filters[] = {"nearest", "linear", "sharp"};
+    snprintf(out, out_size, "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %d\n", o->width,
+             o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0,
+             o->internal_scale);
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -61,6 +76,9 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
             if (!parse_bool(val, &o->fullscreen)) goto bad;
         } else if (!strcmp(key, "integer_scale")) {
             if (!parse_bool(val, &o->integer_scale)) goto bad;
+        } else if (!strcmp(key, "internal_scale")) {
+            if (strlen(val) != 1 || val[0] < '1' || val[0] > '4') goto bad;
+            o->internal_scale = val[0] - '0';
         } else if (!strcmp(key, "filter")) {
             if (!strcmp(val, "nearest")) o->filter = PS2_FILTER_NEAREST;
             else if (!strcmp(val, "linear")) o->filter = PS2_FILTER_LINEAR;
@@ -130,10 +148,55 @@ void ps2_window_destroy(Ps2Window* w) {
     if (!w) return;
     if (w->tex) SDL_DestroyTexture(w->tex);
     if (w->mid) SDL_DestroyTexture(w->mid);
+    for (int i = 0; i < 4; ++i)
+        if (w->pads[i]) SDL_CloseGamepad(w->pads[i]);
+    free(w->menu);
     if (w->ren) SDL_DestroyRenderer(w->ren);
     if (w->win) SDL_DestroyWindow(w->win);
     free(w);
     SDL_Quit();
+}
+
+/* the menu: SDL's 8x8 debug font, enlarged by a whole factor, on a dark box */
+static void draw_menu(Ps2Window* w, int ww, int wh) {
+    int lines = 1, cols = 0, c = 0;
+    for (const char* p = w->menu; *p; ++p) {
+        if (*p == '\n') { ++lines; c = 0; }
+        else if (++c > cols) cols = c;
+    }
+    int s = wh / (lines * 12 + 24);
+    if (s > ww / (cols * 8 + 32)) s = ww / (cols * 8 + 32);
+    if (s < 1) s = 1;
+    if (s > 4) s = 4;
+    int bw = (cols * 8 + 32) * s, bh = (lines * 12 + 20) * s;
+    float x0 = (float)((ww - bw) / 2), y0 = (float)((wh - bh) / 2);
+    SDL_SetRenderDrawBlendMode(w->ren, SDL_BLENDMODE_BLEND);
+    SDL_FRect box = {x0, y0, (float)bw, (float)bh};
+    SDL_SetRenderDrawColor(w->ren, 0, 0, 24, 215);
+    SDL_RenderFillRect(w->ren, &box);
+    SDL_SetRenderScale(w->ren, (float)s, (float)s);
+    const char* p = w->menu;
+    for (int i = 0; i < lines; ++i) {
+        const char* e = strchr(p, '\n');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        char line[256];
+        if (n >= sizeof line) n = sizeof line - 1;
+        memcpy(line, p, n);
+        line[n] = 0;
+        float lx = x0 / (float)s + 16, ly = y0 / (float)s + 10 + (float)(i * 12);
+        if (i == w->menu_sel) {
+            SDL_FRect hl = {lx - 6, ly - 2, (float)(cols * 8 + 12), 12};
+            SDL_SetRenderDrawColor(w->ren, 230, 160, 20, 255);
+            SDL_RenderFillRect(w->ren, &hl);
+            SDL_SetRenderDrawColor(w->ren, 0, 0, 0, 255);
+        } else {
+            SDL_SetRenderDrawColor(w->ren, 235, 235, 235, 255);
+        }
+        SDL_RenderDebugText(w->ren, lx, ly, line);
+        p = e ? e + 1 : p + n;
+    }
+    SDL_SetRenderScale(w->ren, 1, 1);
+    SDL_SetRenderDrawBlendMode(w->ren, SDL_BLENDMODE_NONE);
 }
 
 int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height) {
@@ -176,21 +239,100 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     SDL_SetRenderDrawColor(w->ren, 0, 0, 0, 255);
     SDL_RenderClear(w->ren);
     SDL_RenderTexture(w->ren, src, NULL, &dst);
+    if (w->menu) draw_menu(w, ww, wh);
     return SDL_RenderPresent(w->ren) ? 1 : 0;
 }
 
 void ps2_window_set_vsync(Ps2Window* w, int on) { SDL_SetRenderVSync(w->ren, on ? 1 : 0); }
 
+/* gamepad buttons as PS2_NAV_* bits plus 64: Select, 128: Start, 256: a back paddle */
+static unsigned pad_buttons(Ps2Window* w) {
+    if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return 0;
+    int n = 0;
+    SDL_JoystickID* ids = SDL_GetGamepads(&n);
+    for (int i = 0; ids && i < n && i < 4; ++i)
+        if (!w->pads[i] || SDL_GetGamepadID(w->pads[i]) != ids[i]) {
+            if (w->pads[i]) SDL_CloseGamepad(w->pads[i]);
+            w->pads[i] = SDL_OpenGamepad(ids[i]);
+        }
+    SDL_free(ids);
+    static const struct { SDL_GamepadButton b; unsigned bit; } map[] = {
+        {SDL_GAMEPAD_BUTTON_DPAD_UP, PS2_NAV_UP},       {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PS2_NAV_DOWN},
+        {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PS2_NAV_LEFT},   {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PS2_NAV_RIGHT},
+        {SDL_GAMEPAD_BUTTON_SOUTH, PS2_NAV_OK},         {SDL_GAMEPAD_BUTTON_EAST, PS2_NAV_BACK},
+        {SDL_GAMEPAD_BUTTON_BACK, 64},                  {SDL_GAMEPAD_BUTTON_START, 128},
+        {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, 256},         {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, 256},
+        {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, 256},         {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, 256},
+    };
+    unsigned held = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (!w->pads[i]) continue;
+        if (i >= n) { SDL_CloseGamepad(w->pads[i]); w->pads[i] = NULL; continue; }
+        for (size_t k = 0; k < sizeof map / sizeof map[0]; ++k)
+            if (SDL_GetGamepadButton(w->pads[i], map[k].b)) held |= map[k].bit;
+    }
+    return held;
+}
+
 int ps2_window_poll(Ps2Window* w) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return 0;
-        if (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE) return 0;
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
             (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
             w->opt.fullscreen = !w->opt.fullscreen;              /* F11 or Alt+Enter */
             SDL_SetWindowFullscreen(w->win, w->opt.fullscreen ? true : false);
+            continue;
         }
+        if (e.type != SDL_EVENT_KEY_DOWN) continue;
+        SDL_Keycode k = e.key.key;
+        if (!w->menu) {
+            if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_F1)) w->menu_req = 1;
+            continue;
+        }
+        if (k == SDLK_UP) w->nav |= PS2_NAV_UP;
+        else if (k == SDLK_DOWN) w->nav |= PS2_NAV_DOWN;
+        else if (k == SDLK_LEFT) w->nav |= PS2_NAV_LEFT;
+        else if (k == SDLK_RIGHT) w->nav |= PS2_NAV_RIGHT;
+        else if (!e.key.repeat && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) w->nav |= PS2_NAV_OK;
+        else if (!e.key.repeat && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE || k == SDLK_F1)) w->nav |= PS2_NAV_BACK;
+    }
+    unsigned held = pad_buttons(w), down = held & ~w->pad_prev;
+    w->pad_prev = held;
+    int combo = ((down & (64 | 128)) && (held & 64) && (held & 128)) || (down & 256);
+    if (!w->menu) {
+        if (combo) w->menu_req = 1;
+    } else {
+        w->nav |= down & 63u;
+        if (combo) w->nav |= PS2_NAV_BACK;
     }
     return 1;
 }
+
+int ps2_window_menu_requested(Ps2Window* w) {
+    int r = w->menu_req;
+    w->menu_req = 0;
+    return r;
+}
+
+unsigned ps2_window_nav(Ps2Window* w) {
+    unsigned n = w->nav;
+    w->nav = 0;
+    return n;
+}
+
+unsigned ps2_window_pad_held(Ps2Window* w) { return w->pad_prev; }
+
+void ps2_window_set_menu(Ps2Window* w, const char* text, int selected) {
+    free(w->menu);
+    w->menu = NULL;
+    if (text) {
+        size_t n = strlen(text) + 1;
+        w->menu = malloc(n);
+        if (w->menu) memcpy(w->menu, text, n);
+    }
+    w->menu_sel = selected;
+    w->nav = 0;
+}
+
+Ps2DisplayOptions ps2_window_options(const Ps2Window* w) { return w->opt; }
