@@ -297,6 +297,8 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
             e->depth_l = dl; e->depth_r = dr;
             e->delay = delay; e->feedback = feedback;
             e->clear_mode = mode;
+            /* LIBSD SetEffectAttr + ClearEffectWorkArea on the native SPU2 (DEC-066) */
+            ps2_hsyn_set_reverb(&a->hsyn, core, mode | 0x100u, dl, dr, out_frame(p->c->clock));
         }
         a->sd_param_800[0] = 0xff0;
         a->sd_param_800[1] = 0xfcc;

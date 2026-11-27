@@ -483,3 +483,46 @@ Mutations : **44/46**. Les 2 restantes sont équivalentes : la borne du pan de l
 - 17,6 millions de trames mixées, aucune en retard.
 
 Pendant le combat, 0,27 % des échantillons de sortie saturent, quand musique et coups s'additionnent. La console sature aussi ses sommes, mais le niveau relatif musique / effets n'est pas comparé à la console ⚠. Écoute : écoute par l'utilisateur le 2026-11-27 (extrait du combat) : « Yes, it's good ».
+
+## Jalon 5.41 — réverbération des cœurs SPU2 (DEC-066)
+
+Demande de l'utilisateur : « Add the reverb ». La fonction 0x22 d'AMSOUND (`amHsynSetEffectAttr`) était seulement enregistrée ; les voix sonnaient sans effet.
+
+**Ce que le jeu demande** (mesuré en combat) : mode 0x103 (mode 3 et bit 0x100 = effacement de la zone de travail), profondeur 0x50a / 0x50a, délai et retour 0, sur les deux cœurs ; puis `sceSdSetParam(0x800, 0xff0)` et `(0x801, 0xfcc)`. Au démarrage, `amInitSPU2` met chaque cœur en mode 0 effacé, profondeur 0, EEA = 0x1fffff − cœur × 0x20000, active l'effet (`sceSdSetCoreAttr(cœur | SD_CORE_EFFECT_ENABLE, 1)`) et ouvre VMIXL, VMIXR, VMIXEL et VMIXER aux 24 voix (`sceSdSetSwitch`, 0xffffff).
+
+**Analyse statique de LIBSD.IRX** (lu comme données, sans symboles ; adresses du module) :
+- `sceSdSetEffectAttr` (0x91c) : le bit 0x100 du mode demande l'effacement, puis il est retiré ; un mode ≥ 10 est refusé (−100). ESA = EEA − (taille[mode] × 8 − 1), avec EEA = (registre << 17) | 0x1ffff ;
+- table des tailles (données 0x4158, en unités de 8 octets) : 2, 0x4d8, 0x3e8, 0x908, 0xdfc, 0x15bc, 0x1ed8, 0x3008, 0x3008, 0x780. Ce sont, × 8, les tailles des presets de psx-spx (mode 3 = « Studio Medium », 0x4840 octets) ;
+- presets (données 0x4180, 0x44 octets par mode) : un mot de masque (0 = tous les registres), puis les 32 registres dans l'ordre de psx-spx (dAPF1 … vRIN). Le mode 3 commence par 0x00b1, 0x007f, 0x70f0, 0x4fa8 ;
+- 0x12c écrit ces registres ; les adresses (champs 0-1 et 10-29) passent par 0x100, qui les décale de 2 et les écrit en adresse SPU2 32 bits (unités de 16 bits). La distance en octets est donc celle de psx-spx (registre × 8) ;
+- profondeur → EVOLL / EVOLR (0x764 / 0x766 + cœur × 0x28) ; modes 7 et 8 : délai et retour modifient le preset (non reproduit, le jeu utilise le mode 3).
+
+**MODHSYN** (0x5650 à 0x58b4) : les bits 0 à 3 de l'entrée +0xd vont dans VMIXL, VMIXR, VMIXEL, VMIXER de la voix. Les entrées « mix 0x0f » du disque passent donc à la fois sec et dans la réverbération ; les entrées 0x03 restent sèches.
+
+**Réécrit en C** (`engine/runtime/ps2_hsyn.c`, formule « SPU Reverb Formula » de psx-spx) :
+- une réverbération par cœur, alimentée par les voix de ce cœur qui ont VMIXEL / VMIXER, avec leur volume de voix ;
+- 24 kHz : un pas toutes les deux trames de 48 kHz ⚠ (psx-spx décrit un pas à la moitié de la fréquence de mélange ; supposé identique sur le SPU2, ce que confirment les mêmes presets) ;
+- entrée et sortie rééchantillonnées par le filtre à 39 coefficients de psx-spx ; la sortie, complétée de zéros, reçoit un gain de 2 ⚠ ;
+- réflexions même côté et côté opposé (croisées), 4 peignes, 2 passe-tout, écritures saturées sur 16 bits, adresse du tampon avancée d'un échantillon par pas et repliée dans la zone ESA..EEA ;
+- sortie × EVOL, ajoutée au mélange sec du même cœur, avant son volume général.
+
+**Choix ⚠ :**
+- la zone de travail est une copie privée (`Ps2HsynReverb.buf`) : elle n'est pas écrite dans la mémoire SPU2 native. Rien ne la relit dans le jeu, et cela évite d'écraser des échantillons si la zone était mal placée ;
+- l'entrée AutoDMA (flux PSM de CRI ADX) n'entre pas dans la réverbération : le sens exact des bits 4-7 de MMIX (0xff0 sur le cœur 0) n'est pas vérifié ;
+- ni l'alternance gauche / droite des pas, ni le défaut de vIIR = −0x8000, ni le comportement sans le bit 7 d'ATTR (effet coupé) ne sont reproduits.
+
+**Tests :** `hsyn` (884 vérifications) :
+- tables comparées aux tailles de psx-spx ; refus des modes ≥ 10 et de 0x203 ;
+- ligne à retard construite avec des registres choisis : unités (8 octets = 4 échantillons), pas à 24 kHz, réflexion croisée, vLIN / vRIN, VMIXEL / VMIXER, IIR à 0,5, chaque peigne, passe-tout à 0,5 (chemin direct à demi-niveau, puis niveau d'entrée), saturation de l'entrée ;
+- preset 3 : silence avant la plus courte distance écriture → lecture, puis réverbération des deux côtés ; EVOL ; voix sèches inchangées ; queue après l'arrêt des voix, effacée par le bit 0x100 ; mode 0 sans pas ; changement appliqué à partir de sa trame ; anneau replié.
+
+Mutations : **31/32**. La restante est équivalente : le filtre est symétrique, son sens de lecture ne change rien.
+
+**Le jeu** (même partie scriptée que le jalon 5.40, 22 000 VBLANK) :
+- même déroulement qu'avant (journal identique hors son, 529 notes, aucun échec) ;
+- 2 réglages reçus (mode 3, EVOL 0x50a, zone de 9 248 échantillons par cœur), 17,6 millions de pas, 108 100 écritures saturées (moins de 0,1 %) ;
+- la réverbération ajoute en moyenne −31,6 dB d'énergie au mélange complet, et environ −27 dB dans les secondes de combat les plus chargées. C'est attendu avec EVOL = 0x50a (≈ −28 dB) : l'effet est discret ⚠ (non comparé à la console) ;
+- échantillons de sortie saturés : 0,0640 % → 0,0644 % ;
+- temps : 143 s → 149 s pour 22 000 VBLANK sans pacing.
+
+Extraits envoyés à l'utilisateur (secondes 300 à 330, avec / sans, et réverbération seule × 8).

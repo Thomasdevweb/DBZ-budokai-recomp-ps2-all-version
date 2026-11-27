@@ -6,7 +6,9 @@
  * samples, ADSR envelope, pitch, volumes) is reimplemented from the public
  * descriptions (psx-spx, used as documentation) and mixed on the host at
  * 48 kHz. docs/technical/AMSOUND_PHASE5.md (jalon 5.40) lists the rules and what
- * is not reproduced (reverb, LFOs, MIDI port 15, Prog banks).
+ * is not reproduced (LFOs, MIDI port 15, Prog banks). The reverb of each core
+ * (jalon 5.41, DEC-066) follows LIBSD's sceSdSetEffectAttr (presets and work
+ * sizes read from LIBSD.IRX) and the SPU reverb formula of psx-spx.
  *
  * The module does not know Ps2Iop: it reads the banks' HD from a view of IOP
  * memory and the samples from the native SPU2 memory, both bound-checked
@@ -27,6 +29,26 @@ extern "C" {
 #define PS2_HSYN_RING 16384u    /* frames kept between rendering and output */
 #define PS2_HSYN_STREAM 0x408u  /* size word of an input stream (amSesqInitModuleContext, MODSEIN) */
 #define PS2_HSYN_QUEUE 128      /* records kept per port between two ticks (a record is >= 8 bytes) */
+#define PS2_HSYN_REV_MODES 10   /* sceSdSetEffectAttr: mode < 10 (off, room, studio 1-3, hall, space, echo, delay, pipe) */
+#define PS2_HSYN_REV_MAX 0xc020u /* largest work area in samples (modes 7-8: 0x3008 x 8 bytes) */
+#define PS2_HSYN_REV_TAPS 39    /* reverb input / output resampling filter (psx-spx) */
+
+/* Reverb of one SPU2 core: the 32 registers of the psx-spx order (dAPF1,
+ * dAPF2, vIIR, vCOMB1-4, vWALL, vAPF1-2, mLSAME, mRSAME, mLCOMB1, mRCOMB1,
+ * mLCOMB2, mRCOMB2, dLSAME, dRSAME, mLDIFF, mRDIFF, mLCOMB3, mRCOMB3, mLCOMB4,
+ * mRCOMB4, dLDIFF, dRDIFF, mLAPF1, mRAPF1, mLAPF2, mRAPF2, vLIN, vRIN), with
+ * the address ones in units of 8 bytes, as in LIBSD's presets. */
+typedef struct Ps2HsynReverb {
+    uint32_t mode;              /* 0 = off (preset 0: no output) */
+    uint16_t reg[32];
+    int16_t evol[2];            /* EVOLL / EVOLR = the attribute's depth */
+    uint32_t size;              /* work area in 16-bit samples (EEA - ESA + 1 bytes / 2) */
+    uint32_t pos;               /* current buffer address, sample index from ESA */
+    int16_t buf[PS2_HSYN_REV_MAX]; /* private copy of the work area ⚠ not written to SPU2 memory */
+    int32_t in_hist[2][PS2_HSYN_REV_TAPS];  /* 48 kHz reverb input (wet voices) */
+    int32_t out_hist[2][PS2_HSYN_REV_TAPS]; /* 24 kHz output, zero-stuffed to 48 kHz */
+    uint32_t hist_at;           /* next slot of both histories */
+} Ps2HsynReverb;
 
 typedef struct Ps2HsynRec {
     uint32_t id;
@@ -39,7 +61,7 @@ typedef struct Ps2HsynVoice {
     uint8_t released;           /* key-off given (envelope in release) */
     uint8_t port, ch, d0, d1, core;
     uint8_t group;              /* entry +7: exclusive group (0 none) */
-    uint8_t mix;                /* entry +0xd bits 0-1: dry left / right (bits 2-3 reverb: not reproduced) */
+    uint8_t mix;                /* entry +0xd: bits 0-1 dry left / right (VMIXL/R), bits 2-3 reverb left / right (VMIXEL/ER) */
     uint16_t prio;              /* entry +9 + port priority (env +0) */
     uint32_t id;
     uint64_t age;               /* note-on order, for stealing */
@@ -80,6 +102,8 @@ typedef struct Ps2Hsyn {
     uint64_t next_age;
     /* rendering: frame f of the output at ring[f % PS2_HSYN_RING], per core */
     int32_t ring[PS2_HSYN_RING][2][2];
+    int32_t wet[PS2_HSYN_RING][2][2]; /* reverb input of the same frames */
+    Ps2HsynReverb rev[2];
     uint64_t rendered;          /* frames rendered so far */
     uint8_t started;
     /* diagnostics */
@@ -88,6 +112,7 @@ typedef struct Ps2Hsyn {
     uint64_t ctrl[0x23];        /* Bx sub-commands received (not reproduced) */
     uint64_t ctrl_other, cx_other, other_status, ends, late_frames, mixed_frames;
     uint32_t peak_voices;
+    uint64_t rev_sets, rev_bad_mode, rev_steps, rev_clips;
 } Ps2Hsyn;
 
 /* sceHSyn_Init: no bank, port volumes 0x100, no voice. */
@@ -118,6 +143,16 @@ void ps2_hsyn_adpcm(const uint8_t* blk, int16_t* out, int32_t* old, int32_t* old
  * rate (mod = the note's 14-bit value: used as the pitch when not 0) */
 uint16_t ps2_hsyn_pitch(uint32_t rate, uint32_t mod);
 uint32_t ps2_hsyn_voices(const Ps2Hsyn* h);
+/* sceSdSetEffectAttr(core, {mode, depth_L, depth_R}) at output frame `frame`
+ * (rendering first goes up to it). mode bit 0x100 clears the work area
+ * (sceSdClearEffectWorkArea); a mode >= 10 is refused as by LIBSD (-100,
+ * nothing changes). Returns 0 or -100. Delay / feedback of modes 7-8 are not
+ * reproduced (the game uses mode 3). */
+int ps2_hsyn_set_reverb(Ps2Hsyn* h, uint32_t core, uint32_t mode, uint16_t depth_l, uint16_t depth_r, uint64_t frame);
+/* LIBSD's tables (data 0x4158, 0x4180): work size in units of 8 bytes and the
+ * 32 registers of mode m; NULL / 0 for m >= 10. */
+uint32_t ps2_hsyn_rev_size(uint32_t mode);
+const uint16_t* ps2_hsyn_rev_preset(uint32_t mode);
 
 #ifdef __cplusplus
 }

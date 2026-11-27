@@ -955,3 +955,19 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - niveau relatif musique / effets non comparé à la console.
 - **Écoute :** écoute par l'utilisateur le 2026-11-27 (extrait du combat) : « Yes, it's good ». Ce n'est pas une comparaison avec la console.
 
+
+## DEC-066 — Réverbération des cœurs SPU2 réécrite en C
+
+- **Date :** 2026-11-27. **Statut :** acceptée (demande de l'utilisateur : « Add the reverb »).
+- **Contexte :** depuis DEC-065, les bruitages sonnent, mais sans effet. Le jeu demande pourtant la réverbération « Studio Medium » (mode 3, profondeur 0x50a) sur les deux cœurs, et la plupart de ses entrées envoient leurs voix dans l'effet (mix 0x0f).
+- **Options :**
+  - réécrire en C ce que font `sceSdSetEffectAttr` de LIBSD (analyse statique) et l'unité de réverbération (formule de psx-spx) : **choisi** ;
+  - exécuter LIBSD ou reproduire les registres du SPU2 : écarté (émulation, CLAUDE.md §2) ;
+  - une réverbération générique de l'hôte : écartée (son différent de l'original, §9).
+- **Décision :**
+  - `ps2_hsyn_set_reverb` (appelée par la fonction 0x22 d'AMSOUND) choisit le preset et la taille de zone des tables de LIBSD, efface la zone sur le bit 0x100 et prend la profondeur comme EVOL ;
+  - chaque cœur a sa réverbération, à 24 kHz ⚠, nourrie par les voix VMIXEL / VMIXER (bits 2-3 de l'entrée, comme MODHSYN), rééchantillonnée par le filtre de psx-spx ; la sortie s'ajoute au mélange du cœur ;
+  - zone de travail privée, pas écrite dans la mémoire SPU2 native ⚠ ; flux PSM (AutoDMA) hors réverbération ⚠ (MMIX non vérifié).
+- **Ce n'est pas de l'émulation :** aucun code IOP n'est exécuté, aucun registre SPU2 n'est simulé. L'effet est un traitement PCM de l'hôte qui suit les paramètres du jeu.
+- **Tests :** `hsyn` (884 vérifications), mutations 31/32 (1 équivalente) ; partie scriptée jusqu'au combat : déroulement inchangé, réverbération à environ −27 dB du mélange pendant le combat, ce qu'implique EVOL = 0x50a (`AMSOUND_PHASE5.md`, jalon 5.41).
+- **Limites (ISSUE-093) :** fréquence de 24 kHz et gain de sortie supposés ; modes 7-8 sans délai ni retour ; MMIX non appliqué ; défaut de vIIR = −0x8000 et ATTR bit 7 non reproduits. Pas d'écoute comparée à la console.

@@ -867,6 +867,12 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < 0x23; ++i)
                     if (h->ctrl[i]) fprintf(stderr, " %02x=%llu", i, (unsigned long long)h->ctrl[i]);
                 fprintf(stderr, "\n");
+                fprintf(stderr, "runner: hsyn reverb sets=%llu bad=%llu steps=%llu clips=%llu", (unsigned long long)h->rev_sets,
+                        (unsigned long long)h->rev_bad_mode, (unsigned long long)h->rev_steps, (unsigned long long)h->rev_clips);
+                for (int c = 0; c < 2; ++c)
+                    fprintf(stderr, " core%d mode=%u evol=%x/%x size=%u", c, h->rev[c].mode, (unsigned)(uint16_t)h->rev[c].evol[0],
+                            (unsigned)(uint16_t)h->rev[c].evol[1], h->rev[c].size);
+                fprintf(stderr, "\n");
                 if (getenv("PS2_RUNNER_HSYN_VOICES"))
                     for (int i = 0; i < PS2_HSYN_VOICES; ++i) {
                         const Ps2HsynVoice* v = &h->v[i];

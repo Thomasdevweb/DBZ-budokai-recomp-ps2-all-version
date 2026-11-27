@@ -42,8 +42,8 @@ typedef struct Ps2IopAm {
     uint32_t hd_adrs[PS2_AM_BANKS];
     uint64_t spu_maps;        /* function 3 calls (amHsynSetSpuMap) */
     /* function 0x22 (amHsynSetEffectAttr): what the module asks of MODHSYN /
-     * LIBSD for each SPU2 core. Recorded only: the native voices (ps2_hsyn.c)
-     * have no reverb (ISSUE-093). */
+     * LIBSD for each SPU2 core. Recorded, and given to the native reverb of
+     * the core (ps2_hsyn_set_reverb, DEC-066). */
     struct Ps2AmEffect {
         uint8_t set;          /* sceHSyn_SetEffectAttr called for this core */
         uint8_t cleared;      /* sceSdClearEffectWorkArea(core, 1, mode) called */

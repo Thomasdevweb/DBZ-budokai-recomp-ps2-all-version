@@ -22,6 +22,7 @@ static int checks, failures;
 #define SETB (HD + 0x300u)
 #define TIMBRE (SETB + 0x40u)
 #define ENTRY(d1) (TIMBRE + 8u + ((d1) - 4u) * 0x32u)
+enum { vIIR_ = 2, vWALL_ = 7, vLIN_ = 30, vRIN_ = 31 }; /* psx-spx register order */
 
 static uint8_t iop[IOP_SIZE], spu[SPU_SIZE];
 static Ps2Hsyn h;
@@ -620,6 +621,295 @@ static void ring(void) {
     CHECK_EQ(h.rendered, r);
 }
 
+/* ---- reverb (jalon 5.41, DEC-066) ---------------------------------------- */
+#define CAP 6000u
+static int16_t cap[2 * CAP];
+/* output frames [from, from + n) into cap */
+static void capture(uint64_t from, uint32_t n, const int32_t* g) {
+    for (uint32_t i = 0; i < n; i += 1000) {
+        uint32_t k = n - i < 1000 ? n - i : 1000;
+        mix(from + i + k, k, g);
+        memcpy(cap + 2 * i, out, 4u * k);
+    }
+}
+static int first_loud(uint32_t side, uint32_t n, int level) {
+    for (uint32_t i = 0; i < n; ++i)
+        if (cap[2 * i + side] > level || cap[2 * i + side] < -level) return (int)i;
+    return -1;
+}
+static int loud_count(uint32_t side, uint32_t from, uint32_t n, int level) {
+    int c = 0;
+    for (uint32_t i = from; i < n; ++i) c += cap[2 * i + side] > level || cap[2 * i + side] < -level;
+    return c;
+}
+static int near_dry(int x, int pct);
+static const int32_t core0[4] = {0x8000, 0x8000, 0, 0}, core1[4] = {0, 0, 0x8000, 0x8000};
+
+/* a note of entry 5 (loop, steady level) with the given mix bits, reverb of core 0 in mode `mode` */
+static void wet_note(uint8_t mixbits, uint32_t mode, uint16_t dl, uint16_t dr) {
+    reset();
+    w8(ENTRY(5) + 0xd, mixbits);
+    if (mode != 0xffffffffu) CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, mode, dl, dr, 1000), 0);
+    note(3, 0x90, 5, 100, 0x40, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(last()->core, 0);
+}
+
+static void reverb_tables(void) {
+    /* work sizes x 8 bytes: psx-spx's preset sizes (room, studio small /
+     * medium / large, hall, space echo, chaos echo, delay, half echo; off 10h) */
+    static const uint32_t bytes[PS2_HSYN_REV_MODES] = {0x10, 0x26c0, 0x1f40, 0x4840, 0x6fe0, 0xade0, 0xf6c0, 0x18040, 0x18040, 0x3c00};
+    for (uint32_t m = 0; m < PS2_HSYN_REV_MODES; ++m) {
+        CHECK_EQ(ps2_hsyn_rev_size(m) * 8u, bytes[m]);
+        const uint16_t* r = ps2_hsyn_rev_preset(m);
+        CHECK(r != NULL);
+        for (int i = 10; i < 30; ++i) CHECK(r[i] < ps2_hsyn_rev_size(m)); /* every address inside the area */
+        CHECK(4u * ps2_hsyn_rev_size(m) <= PS2_HSYN_REV_MAX);
+    }
+    CHECK_EQ(ps2_hsyn_rev_size(10), 0);
+    CHECK(ps2_hsyn_rev_preset(10) == NULL);
+    /* mode 3 (the game's): LIBSD data 0x4180 + 3 * 0x44 */
+    const uint16_t* r3 = ps2_hsyn_rev_preset(3);
+    CHECK_EQ(r3[0], 0x00b1); CHECK_EQ(r3[2], 0x70f0); CHECK_EQ(r3[10], 0x0904); CHECK_EQ(r3[25], 0x0265);
+    CHECK_EQ(r3[29], 0x0080); CHECK_EQ(r3[30], 0x8000); CHECK_EQ(r3[31], 0x8000);
+    /* refusals: LIBSD's -100, nothing changes */
+    reset();
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 3, 0x50a, 0x50a, 1000), 0);
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 10, 1, 1, 1000), -100);
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 0x10a, 1, 1, 1000), -100);
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 2, 3, 1, 1, 1000), -100);
+    CHECK_EQ(h.rev_bad_mode, 3);
+    CHECK_EQ(h.rev_sets, 1);
+    CHECK_EQ(h.rev[0].mode, 3);
+    CHECK_EQ(h.rev[0].evol[0], 0x50a);
+    CHECK_EQ(h.rev[0].size, 0x908 * 4);
+    CHECK_EQ(h.rev[0].reg[10], 0x0904);
+    CHECK_EQ(h.rev[1].mode, 0);
+    CHECK_EQ(h.rev[1].size, 8);
+}
+
+/* custom registers: a pure delay line, to check the units (8 bytes = 4
+ * samples), the 24 kHz step and the crossing of the different-side reflection */
+static void delay_regs(Ps2HsynReverb* r, uint16_t wall) {
+    memset(r->reg, 0, sizeof r->reg);
+    r->reg[vIIR_] = 0x4000; r->reg[vWALL_] = wall; /* IIR 0.5: a step reaches its level through [m - 1] */ r->reg[vLIN_] = 0x7fff; r->reg[vRIN_] = 0;
+    r->reg[16] = r->reg[17] = r->reg[25] = 1900;  /* dLSAME, dRSAME, dRDIFF: never written nearby */
+    r->reg[10] = 200;                             /* mLSAME */
+    r->reg[11] = 1100;                            /* mRSAME */
+    r->reg[18] = 1800;                            /* mLDIFF */
+    r->reg[19] = 1000;                            /* mRDIFF */
+    r->reg[24] = 150;                             /* dLDIFF: the left SAME data of 50 units ago */
+    r->reg[0] = 250;                              /* dAPF1 */
+    r->reg[26] = 400;                             /* mLAPF1: reads 150, the left SAME of 50 units ago */
+    r->reg[27] = 1250;                            /* mRAPF1: reads 1000, the right DIFF just written */
+    r->reg[1] = 30;                               /* dAPF2: 30 units more */
+    r->reg[28] = 600; r->reg[29] = 1400;          /* mLAPF2, mRAPF2 */
+}
+
+static void reverb_delay(void) {
+    /* the dry note's onset */
+    wet_note(0x01, 0xffffffffu, 0, 0);
+    capture(1000, 2000, core0);
+    int dry = first_loud(0, 2000, 300);
+    CHECK(dry >= 0 && dry < 100);
+    /* the same note on the reverb only, through 80 units = 320 steps = 640 frames
+     * at 24 kHz, plus the two resampling filters (19 frames each) */
+    wet_note(0x04, 3, 0x7fff, 0x7fff);
+    delay_regs(&h.rev[0], 0);
+    capture(1000, 2000, core0);
+    int wet = first_loud(0, 2000, 300);
+    CHECK(wet - dry >= 640 + 38 - 6 && wet - dry <= 640 + 38 + 6);
+    CHECK_EQ(loud_count(0, 0, (uint32_t)(dry + 600), 2), 0);   /* nothing before the delay */
+    CHECK(loud_count(0, (uint32_t)wet, 2000, 300) > 1000);      /* then the delayed note */
+    CHECK_EQ(loud_count(1, 0, 2000, 0), 0);                    /* no wall: nothing on the right */
+    CHECK(near_dry(cap[2 * 1500], 10));                        /* the left SAME's IIR keeps the level */
+    CHECK_EQ(h.rev_steps, 1000);                               /* one step every two frames */
+    CHECK(h.rev[0].pos < h.rev[0].size);
+    /* same level as the dry note (gains of 0x7fff) */
+    capture(3000, 100, core0);
+    int16_t wl = cap[100];
+    wet_note(0x01, 0xffffffffu, 0, 0);
+    capture(1000, 2000, core0);
+    capture(3000 - 678, 100, core0);
+    CHECK(wl > 0 && cap[100] > 0 && wl * 10 > cap[100] * 9 && wl * 10 < cap[100] * 11);
+    /* the wall: the right DIFF takes the LEFT delayed data (dLDIFF), 50 + 0 + 30 units */
+    wet_note(0x04, 3, 0x7fff, 0x7fff);
+    delay_regs(&h.rev[0], 0x7fff);
+    capture(1000, 2000, core0);
+    int wr = first_loud(1, 2000, 300);
+    CHECK(wr - dry >= 640 + 38 - 6 && wr - dry <= 640 + 38 + 6);
+    /* only the core that has the reverb and the voice */
+    wet_note(0x04, 3, 0x7fff, 0x7fff);
+    delay_regs(&h.rev[0], 0);
+    capture(1000, 2000, core1);
+    CHECK_EQ(loud_count(0, 0, 2000, 0), 0);
+    /* the right input volume (vRIN) and the right wet bit (VMIXER) */
+    wet_note(0x08, 3, 0x7fff, 0x7fff);
+    delay_regs(&h.rev[0], 0);
+    h.rev[0].reg[vRIN_] = 0x7fff; h.rev[0].reg[vLIN_] = 0;
+    capture(1000, 2000, core0);
+    CHECK_EQ(loud_count(0, 0, 2000, 0), 0);
+    int rr = first_loud(1, 2000, 300);
+    CHECK(near_dry(cap[2 * 1500 + 1], 10)); /* through the right DIFF's IIR */
+    /* the right APF1 reads the right DIFF of the same step (1250 - 250 = 1000):
+     * only dAPF2's 30 units = 240 frames */
+    CHECK(rr - dry >= 240 + 38 - 6 && rr - dry <= 240 + 38 + 6);
+}
+
+/* steady level of the dry note (left, core 0) */
+static int dry_lvl = -1;
+static int dry_level(void) {
+    if (dry_lvl < 0) {
+        static int16_t save[2 * CAP];
+        memcpy(save, cap, sizeof save);
+        Ps2Hsyn* keep = malloc(sizeof h);
+        if (keep) memcpy(keep, &h, sizeof h);
+        wet_note(0x01, 0xffffffffu, 0, 0);
+        capture(1000, 2000, core0);
+        dry_lvl = cap[2 * 1500];
+        if (keep) { memcpy(&h, keep, sizeof h); free(keep); }
+        memcpy(cap, save, sizeof save);
+    }
+    return dry_lvl;
+}
+static int near_dry(int x, int pct) { return x * 100 >= dry_level() * (100 - pct) && x * 100 <= dry_level() * (100 + pct); }
+
+/* a comb (register vCOMB1-4 = vol, its left address 50 units behind mLSAME),
+ * APF1 on its own data (dAPF1 20, coefficient apf1), APF2 a 30-unit delay */
+static void comb_regs(Ps2HsynReverb* r, int vol, int addr, uint16_t apf1) {
+    delay_regs(r, 0);
+    r->reg[vIIR_] = 0x7fff;
+    r->reg[12] = r->reg[14] = r->reg[20] = r->reg[22] = 1900;
+    r->reg[addr] = 150;
+    r->reg[vol] = 0x7fff;
+    r->reg[0] = 20;      /* mLAPF1 400 - 20 */
+    r->reg[8] = apf1;    /* vAPF1 */
+}
+
+static void reverb_stages(void) {
+    int dry = 0;
+    { wet_note(0x01, 0xffffffffu, 0, 0); capture(1000, 2000, core0); dry = first_loud(0, 2000, 300); }
+    static const int vols[4] = {3, 4, 5, 6}, addrs[4] = {12, 14, 20, 22};
+    for (int k = 0; k < 4; ++k) { /* each comb: 50 + 20 + 30 units = 800 frames */
+        wet_note(0x04, 3, 0x7fff, 0x7fff);
+        comb_regs(&h.rev[0], vols[k], addrs[k], 0);
+        capture(1000, 3000, core0);
+        int f = first_loud(0, 3000, 300);
+        CHECK(f - dry >= 800 + 38 - 6 && f - dry <= 800 + 38 + 6);
+        CHECK(near_dry(cap[2 * 2500], 10));
+    }
+    /* APF1 at 0.5: its direct path comes 20 units early at half level; then
+     * the all-pass gives the input level back (in / (1 + v) x (1 + v)) */
+    wet_note(0x04, 3, 0x7fff, 0x7fff);
+    comb_regs(&h.rev[0], 3, 12, 0x4000);
+    capture(1000, 3000, core0);
+    int f = first_loud(0, 3000, 300);
+    CHECK(f - dry >= 640 + 38 - 6 && f - dry <= 640 + 38 + 6);
+    CHECK(cap[2 * (dry + 640 + 38 + 100)] * 100 >= dry_level() * 45 && cap[2 * (dry + 640 + 38 + 100)] * 100 <= dry_level() * 55);
+    CHECK(near_dry(cap[2 * 2800], 10));
+    /* the input is saturated to 16 bits: 20 loud voices on core 0 */
+    wet_note(0x04, 3, 0x7fff, 0x7fff);
+    delay_regs(&h.rev[0], 0);
+    h.rev[0].reg[vIIR_] = 0x7fff;
+    for (uint32_t i = 0; i < 40; ++i) note(3, 0x90, 5, 127, 0x40, 0, 2 + i);
+    ps2_hsyn_tick(&h, 1000);
+    capture(1000, 3000, core0);
+    CHECK(h.rev_clips > 0);
+    int neg = 0;
+    for (uint32_t i = 1200; i < 3000; ++i) neg += cap[2 * i] < 0;
+    CHECK_EQ(neg, 0);
+    CHECK(cap[2 * 2500] > 20000);
+    /* LIBSD masks only bit 0x100: other high bits make the mode >= 10 */
+    reset();
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 0x203, 1, 1, 1000), -100);
+    /* a new work area (new size, so new ESA): the buffer address restarts there */
+    wet_note(0x0c, 3, 0x7fff, 0x7fff);
+    capture(1000, 1000, core0);
+    CHECK(h.rev[0].pos > 0);
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 1, 0x7fff, 0x7fff, 2000), 0);
+    CHECK_EQ(h.rev[0].pos, 0);
+    CHECK_EQ(h.rev[0].size, 0x4d8 * 4);
+    /* a change applies from its frame: what came before keeps the old setting */
+    wet_note(0x04, 3, 0x7fff, 0x7fff);
+    delay_regs(&h.rev[0], 0);
+    capture(1000, 1000, core0);                         /* rendered up to 2000 */
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 3, 0, 0, 3000), 0); /* depth 0 from 3000 */
+    capture(2000, 1000, core0);
+    CHECK(loud_count(0, 0, 1000, 300) > 900);
+    capture(3100, 500, core0);
+    CHECK_EQ(loud_count(0, 0, 500, 0), 0);
+    /* the wet input of a frame is used once, also after the ring wraps */
+    wet_note(0x04, 3, 0x7fff, 0x7fff);
+    delay_regs(&h.rev[0], 0);
+    capture(1000, 2000, core0);
+    int lvl = cap[2 * 1500];
+    for (uint64_t t = 3000; t < 3000 + 2 * PS2_HSYN_RING; t += 1000) capture(t, 1000, core0);
+    capture(3000 + 2 * PS2_HSYN_RING, 1000, core0);
+    CHECK(cap[2 * 500] * 10 > lvl * 9 && cap[2 * 500] * 10 < lvl * 11);
+}
+
+static void reverb_preset(void) {
+    /* dry-only voices are not changed by the reverb */
+    wet_note(0x03, 0xffffffffu, 0, 0);
+    capture(1000, 4000, core0);
+    static int16_t ref[2 * 4000];
+    memcpy(ref, cap, sizeof ref);
+    wet_note(0x03, 3, 0x7fff, 0x7fff);
+    capture(1000, 4000, core0);
+    CHECK(memcmp(ref, cap, sizeof ref) == 0);
+    /* mode 3 on a wet-only voice: silent before the shortest write-to-read
+     * distance of the preset, then the reverb */
+    const uint16_t* r = ps2_hsyn_rev_preset(3);
+    int mind = 0x7fffffff;
+    const int writes[4] = {10, 11, 18, 19}, combs[8] = {12, 13, 14, 15, 20, 21, 22, 23};
+    for (int i = 0; i < 4; ++i)
+        for (int k = 0; k < 8; ++k) {
+            int d = (int)r[writes[i]] - (int)r[combs[k]];
+            if (d > 0 && d < mind) mind = d;
+        }
+    CHECK_EQ(mind, 0x5ec - 0x50f);
+    wet_note(0x0c, 3, 0x7fff, 0x4000);
+    capture(1000, 4000, core0);
+    int dry = 30; /* about the onset of this note (reverb_delay: below 100) */
+    int f = first_loud(0, 4000, 4);
+    CHECK(f >= dry + 8 * mind - 40);
+    CHECK(f >= 0 && f <= dry + 8 * mind + 200);
+    CHECK(loud_count(0, 2500, 4000, 20) > 500);
+    CHECK(loud_count(1, 2500, 4000, 20) > 500);
+    /* EVOL: the run with depth_r 0x4000 against the same run with 0x7fff */
+    static int16_t half[2 * 4000];
+    memcpy(half, cap, sizeof half);
+    wet_note(0x0c, 3, 0x7fff, 0x7fff);
+    capture(1000, 4000, core0);
+    int ok = 1;
+    for (uint32_t i = 0; i < 4000; ++i) {
+        int d = cap[2 * i + 1] - 2 * half[2 * i + 1];
+        if (d > 3 || d < -3) ok = 0;
+        if (cap[2 * i] != half[2 * i]) ok = 0;
+    }
+    CHECK(ok);
+    /* depth 0: nothing */
+    wet_note(0x0c, 3, 0, 0);
+    capture(1000, 4000, core0);
+    CHECK_EQ(loud_count(0, 0, 4000, 0) + loud_count(1, 0, 4000, 0), 0);
+    /* the tail: voices stopped, the reverb keeps sounding... */
+    wet_note(0x0c, 3, 0x7fff, 0x7fff);
+    capture(1000, 4000, core0);
+    ps2_hsyn_sound_off(&h, 3, 5000);
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 3, 0x7fff, 0x7fff, 5000), 0); /* no clear bit: the area stays */
+    capture(5000, 1000, core0);
+    CHECK(loud_count(0, 0, 1000, 20) > 300);
+    /* ...until the work area is cleared (bit 0x100) */
+    CHECK_EQ(ps2_hsyn_set_reverb(&h, 0, 0x103, 0x7fff, 0x7fff, 6000), 0);
+    capture(6000, 1000, core0);
+    CHECK_EQ(loud_count(0, 0, 1000, 0) + loud_count(1, 0, 1000, 0), 0);
+    /* mode 0: off, no step */
+    wet_note(0x0c, 0x100, 0x7fff, 0x7fff);
+    capture(1000, 2000, core0);
+    CHECK_EQ(loud_count(0, 0, 2000, 0), 0);
+    CHECK_EQ(h.rev_steps, 0);
+}
+
 int main(void) {
     adpcm();
     pitch();
@@ -632,6 +922,10 @@ int main(void) {
     loops_interp();
     envelope2();
     ring();
+    reverb_tables();
+    reverb_delay();
+    reverb_preset();
+    reverb_stages();
     printf("hsyn: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

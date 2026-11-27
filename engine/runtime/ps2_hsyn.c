@@ -7,6 +7,8 @@
 
 #define VOICES_PER_CORE (PS2_HSYN_VOICES / 2)
 
+static const uint32_t rev_size[PS2_HSYN_REV_MODES];
+
 /* ---- bound-checked reads of the HD (IOP memory) --------------------------- */
 static int in_iop(const Ps2Hsyn* h, uint32_t a, uint32_t n) {
     a &= 0x1fffffffu; /* kseg addresses as the IOP sees them */
@@ -29,6 +31,7 @@ void ps2_hsyn_init(Ps2Hsyn* h, const uint8_t* iop, uint32_t iop_size, const uint
     h->spu = spu;
     h->spu_size = spu_size;
     for (int i = 0; i < PS2_HSYN_PORTS; ++i) h->port_vol[i] = 0x100; /* 0x50: env +0x14 */
+    for (int c = 0; c < 2; ++c) h->rev[c].size = rev_size[0] * 4u; /* amInitSPU2: mode 0 (off), depth 0 */
 }
 
 void ps2_hsyn_load(Ps2Hsyn* h, uint32_t port, uint32_t bd, uint32_t hd) {
@@ -123,17 +126,160 @@ static void env_step(Ps2HsynVoice* v) {
 
 static int32_t amp(uint16_t reg) { return (int16_t)(uint16_t)(reg << 1); } /* fixed volume: bits 0-14 = volume / 2 */
 
+/* ---- reverb (jalon 5.41, DEC-066) -------------------------------------------
+ * LIBSD.IRX data 0x4158: work size of each mode in units of 8 bytes
+ * (SetEffectAttr 0x91c: ESA = EEA - (size x 8 - 1)); data 0x4180: 0x44-byte
+ * presets, a mask word (0: every register) then the 32 registers in the psx-spx
+ * order. 0x12c writes the address ones (fields 0-1, 10-29) shifted left by 2
+ * as 32-bit SPU2 addresses in 16-bit units (0x100): the same byte distances
+ * as psx-spx's "address / 8" registers, kept here in that unit. */
+static const uint32_t rev_size[PS2_HSYN_REV_MODES] = {0x2, 0x4d8, 0x3e8, 0x908, 0xdfc, 0x15bc, 0x1ed8, 0x3008, 0x3008, 0x780};
+static const uint16_t rev_preset[PS2_HSYN_REV_MODES][32] = {
+    {0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0001, 0x0001, 0x0000, 0x0000, 0x0000, 0x0000,
+     0x0000, 0x0000, 0x0001, 0x0001, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000},
+    {0x007d, 0x005b, 0x6d80, 0x54b8, 0xbed0, 0x0000, 0x0000, 0xba80, 0x5800, 0x5300, 0x04d6, 0x0333, 0x03f0, 0x0227, 0x0374, 0x01ef,
+     0x0336, 0x01b7, 0x0335, 0x01b6, 0x0334, 0x01b5, 0x0334, 0x01b5, 0x0334, 0x01b5, 0x01b4, 0x0136, 0x00b8, 0x005c, 0x8000, 0x8000},
+    {0x0033, 0x0025, 0x70f0, 0x4fa8, 0xbce0, 0x4410, 0xc0f0, 0x9c00, 0x5280, 0x4ec0, 0x03e4, 0x031b, 0x03a4, 0x02af, 0x0372, 0x0266,
+     0x031c, 0x025d, 0x025c, 0x018e, 0x022f, 0x0135, 0x01d2, 0x00b7, 0x018f, 0x00b5, 0x00b4, 0x0080, 0x004c, 0x0026, 0x8000, 0x8000},
+    {0x00b1, 0x007f, 0x70f0, 0x4fa8, 0xbce0, 0x4510, 0xbef0, 0xb4c0, 0x5280, 0x4ec0, 0x0904, 0x076b, 0x0824, 0x065f, 0x07a2, 0x0616,
+     0x076c, 0x05ed, 0x05ec, 0x042e, 0x050f, 0x0305, 0x0462, 0x02b7, 0x042f, 0x0265, 0x0264, 0x01b2, 0x0100, 0x0080, 0x8000, 0x8000},
+    {0x00e3, 0x00a9, 0x6f60, 0x4fa8, 0xbce0, 0x4510, 0xbef0, 0xa680, 0x5680, 0x52c0, 0x0dfb, 0x0b58, 0x0d09, 0x0a3c, 0x0bd9, 0x0973,
+     0x0b59, 0x08da, 0x08d9, 0x05e9, 0x07ec, 0x04b0, 0x06ef, 0x03d2, 0x05ea, 0x031d, 0x031c, 0x0238, 0x0154, 0x00aa, 0x8000, 0x8000},
+    {0x01a5, 0x0139, 0x6000, 0x5000, 0x4c00, 0xb800, 0xbc00, 0xc000, 0x6000, 0x5c00, 0x15ba, 0x11bb, 0x14c2, 0x10bd, 0x11bc, 0x0dc1,
+     0x11c0, 0x0dc3, 0x0dc0, 0x09c1, 0x0bc4, 0x07c1, 0x0a00, 0x06cd, 0x09c2, 0x05c1, 0x05c0, 0x041a, 0x0274, 0x013a, 0x8000, 0x8000},
+    {0x033d, 0x0231, 0x7e00, 0x5000, 0xb400, 0xb000, 0x4c00, 0xb000, 0x6000, 0x5400, 0x1ed6, 0x1a31, 0x1d14, 0x183b, 0x1bc2, 0x16b2,
+     0x1a32, 0x15ef, 0x15ee, 0x1055, 0x1334, 0x0f2d, 0x11f6, 0x0c5d, 0x1056, 0x0ae1, 0x0ae0, 0x07a2, 0x0464, 0x0232, 0x8000, 0x8000},
+    {0x0003, 0x0003, 0x7fff, 0x7fff, 0x0000, 0x0000, 0x0000, 0x8100, 0x0000, 0x0000, 0x1ffd, 0x0ffd, 0x1009, 0x0009, 0x0000, 0x0000,
+     0x1009, 0x0009, 0x1fff, 0x1fff, 0x1ffe, 0x1ffe, 0x1ffe, 0x1ffe, 0x1ffe, 0x1ffe, 0x1008, 0x1004, 0x0008, 0x0004, 0x8000, 0x8000},
+    {0x0003, 0x0003, 0x7fff, 0x7fff, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x1ffd, 0x0ffd, 0x1009, 0x0009, 0x0000, 0x0000,
+     0x1009, 0x0009, 0x1fff, 0x1fff, 0x1ffe, 0x1ffe, 0x1ffe, 0x1ffe, 0x1ffe, 0x1ffe, 0x1008, 0x1004, 0x0008, 0x0004, 0x8000, 0x8000},
+    {0x0017, 0x0013, 0x70f0, 0x4fa8, 0xbce0, 0x4510, 0xbef0, 0x8500, 0x5f80, 0x54c0, 0x0371, 0x02af, 0x02e5, 0x01df, 0x02b0, 0x01d7,
+     0x0358, 0x026a, 0x01d6, 0x011e, 0x012d, 0x00b1, 0x011f, 0x0059, 0x01a0, 0x00e3, 0x0058, 0x0040, 0x0028, 0x0014, 0x8000, 0x8000},
+};
+/* psx-spx, "Reverb Buffer Resampling": 39-tap FIR on the input (48 -> 24 kHz)
+ * and on the output (24 -> 48 kHz, zero-stuffed, so twice the gain ⚠). */
+static const int16_t rev_fir[PS2_HSYN_REV_TAPS] = {
+    -0x0001, 0, 0x0002, 0, -0x000a, 0, 0x0023, 0, -0x0067, 0, 0x010a, 0, -0x0268, 0, 0x0534, 0, -0x0b90, 0, 0x2806,
+    0x4000, 0x2806, 0, -0x0b90, 0, 0x0534, 0, -0x0268, 0, 0x010a, 0, -0x0067, 0, 0x0023, 0, -0x000a, 0, 0x0002, 0, -0x0001};
+
+enum { dAPF1, dAPF2, vIIR, vCOMB1, vCOMB2, vCOMB3, vCOMB4, vWALL, vAPF1, vAPF2, mLSAME, mRSAME, mLCOMB1, mRCOMB1,
+       mLCOMB2, mRCOMB2, dLSAME, dRSAME, mLDIFF, mRDIFF, mLCOMB3, mRCOMB3, mLCOMB4, mRCOMB4, dLDIFF, dRDIFF,
+       mLAPF1, mRAPF1, mLAPF2, mRAPF2, vLIN, vRIN };
+
+uint32_t ps2_hsyn_rev_size(uint32_t mode) { return mode < PS2_HSYN_REV_MODES ? rev_size[mode] : 0; }
+const uint16_t* ps2_hsyn_rev_preset(uint32_t mode) { return mode < PS2_HSYN_REV_MODES ? rev_preset[mode] : 0; }
+
+static int32_t sat16(Ps2Hsyn* h, int32_t x) {
+    if (x > 0x7fff) { ++h->rev_clips; return 0x7fff; }
+    if (x < -0x8000) { ++h->rev_clips; return -0x8000; }
+    return x;
+}
+static int32_t rvol(const Ps2HsynReverb* r, int i) { return (int16_t)r->reg[i]; }
+/* sample at buffer address + a (16-bit units), wrapped within ESA..EEA */
+static int16_t* rat(Ps2HsynReverb* r, int64_t a) {
+    int64_t i = ((int64_t)r->pos + a) % (int64_t)r->size;
+    return &r->buf[i < 0 ? i + r->size : i];
+}
+static int64_t raddr(const Ps2HsynReverb* r, int i) { return (int64_t)r->reg[i] * 4; } /* 8 bytes = 4 samples */
+static int32_t rmul(int32_t a, int32_t v) { return (a * v) >> 15; }
+
+/* One step of the psx-spx "SPU Reverb Formula" (24 kHz), in / out 16-bit. */
+static void reverb_step(Ps2Hsyn* h, Ps2HsynReverb* r, const int32_t in[2], int32_t out[2]) {
+    static const int ms[2] = {mLSAME, mRSAME}, ds[2] = {dLSAME, dRSAME};
+    static const int md[2] = {mLDIFF, mRDIFF}, dd[2] = {dRDIFF, dLDIFF}; /* different side: crossed */
+    static const int c1[2] = {mLCOMB1, mRCOMB1}, c2[2] = {mLCOMB2, mRCOMB2}, c3[2] = {mLCOMB3, mRCOMB3}, c4[2] = {mLCOMB4, mRCOMB4};
+    static const int a1[2] = {mLAPF1, mRAPF1}, a2[2] = {mLAPF2, mRAPF2};
+    int32_t vin[2] = {rmul(in[0], rvol(r, vLIN)), rmul(in[1], rvol(r, vRIN))};
+    int32_t wall = rvol(r, vWALL), iir = rvol(r, vIIR);
+    for (int s = 0; s < 2; ++s) {
+        int32_t prev = *rat(r, raddr(r, ms[s]) - 1);
+        *rat(r, raddr(r, ms[s])) = (int16_t)sat16(h, rmul(vin[s] + rmul(*rat(r, raddr(r, ds[s])), wall) - prev, iir) + prev);
+    }
+    for (int s = 0; s < 2; ++s) {
+        int32_t prev = *rat(r, raddr(r, md[s]) - 1);
+        *rat(r, raddr(r, md[s])) = (int16_t)sat16(h, rmul(vin[s] + rmul(*rat(r, raddr(r, dd[s])), wall) - prev, iir) + prev);
+    }
+    for (int s = 0; s < 2; ++s) {
+        int32_t o = rmul(*rat(r, raddr(r, c1[s])), rvol(r, vCOMB1)) + rmul(*rat(r, raddr(r, c2[s])), rvol(r, vCOMB2)) +
+                    rmul(*rat(r, raddr(r, c3[s])), rvol(r, vCOMB3)) + rmul(*rat(r, raddr(r, c4[s])), rvol(r, vCOMB4));
+        int32_t t = *rat(r, raddr(r, a1[s]) - raddr(r, dAPF1));
+        o -= rmul(t, rvol(r, vAPF1));
+        *rat(r, raddr(r, a1[s])) = (int16_t)sat16(h, o);
+        o = rmul(o, rvol(r, vAPF1)) + t;
+        t = *rat(r, raddr(r, a2[s]) - raddr(r, dAPF2));
+        o -= rmul(t, rvol(r, vAPF2));
+        *rat(r, raddr(r, a2[s])) = (int16_t)sat16(h, o);
+        out[s] = rmul(o, rvol(r, vAPF2)) + t;
+    }
+    r->pos = (r->pos + 1) % r->size;
+    ++h->rev_steps;
+}
+
+static int32_t fir(const int32_t* hist, uint32_t at) { /* hist[at - 1] is the newest sample */
+    int64_t acc = 0;
+    for (uint32_t k = 0; k < PS2_HSYN_REV_TAPS; ++k) acc += (int64_t)rev_fir[k] * hist[(at + PS2_HSYN_REV_TAPS - 1 - k) % PS2_HSYN_REV_TAPS];
+    return (int32_t)(acc >> 15);
+}
+
+/* Frame f of core c: its wet input enters the resampler; on even frames the
+ * reverb steps; the upsampled output, scaled by EVOL, joins the core's dry mix. */
+static void reverb_frame(Ps2Hsyn* h, uint32_t c, uint64_t f) {
+    Ps2HsynReverb* r = &h->rev[c];
+    const int32_t* w = h->wet[f % PS2_HSYN_RING][c];
+    uint32_t at = r->hist_at;
+    r->in_hist[0][at] = w[0];
+    r->in_hist[1][at] = w[1];
+    at = (at + 1) % PS2_HSYN_REV_TAPS;
+    int32_t y[2] = {0, 0};
+    if (!(f & 1)) {
+        int32_t in[2];
+        for (int s = 0; s < 2; ++s) in[s] = sat16(h, fir(r->in_hist[s], at));
+        reverb_step(h, r, in, y);
+    }
+    r->out_hist[0][r->hist_at] = y[0];
+    r->out_hist[1][r->hist_at] = y[1];
+    r->hist_at = at;
+    int32_t* o = h->ring[f % PS2_HSYN_RING][c];
+    for (int s = 0; s < 2; ++s) o[s] += rmul(2 * fir(r->out_hist[s], at), r->evol[s]);
+}
+
+int ps2_hsyn_set_reverb(Ps2Hsyn* h, uint32_t core, uint32_t mode, uint16_t depth_l, uint16_t depth_r, uint64_t frame) {
+    uint32_t m = mode & ~0x100u;
+    if (core > 1 || m >= PS2_HSYN_REV_MODES) { ++h->rev_bad_mode; return -100; }
+    ps2_hsyn_render_to(h, frame);
+    Ps2HsynReverb* r = &h->rev[core];
+    uint32_t size = rev_size[m] * 4u;
+    if (mode & 0x100u) { /* sceSdClearEffectWorkArea (0x650) */
+        memset(r->buf, 0, sizeof r->buf);
+        memset(r->in_hist, 0, sizeof r->in_hist);
+        memset(r->out_hist, 0, sizeof r->out_hist);
+    }
+    if (r->size != size) r->pos = 0; /* new ESA: the buffer address starts there (psx-spx) */
+    r->mode = m;
+    r->size = size;
+    memcpy(r->reg, rev_preset[m], sizeof r->reg);
+    r->evol[0] = (int16_t)depth_l;
+    r->evol[1] = (int16_t)depth_r;
+    ++h->rev_sets;
+    return 0;
+}
+
 void ps2_hsyn_render_to(Ps2Hsyn* h, uint64_t frame) {
     if (!h->started) { h->started = 1; h->rendered = frame; return; }
     if (frame <= h->rendered) return;
     uint64_t from = h->rendered, keep = frame > PS2_HSYN_RING ? frame - PS2_HSYN_RING : 0;
-    for (uint64_t f = from > keep ? from : keep; f < frame; ++f) memset(h->ring[f % PS2_HSYN_RING], 0, sizeof h->ring[0]);
+    for (uint64_t f = from > keep ? from : keep; f < frame; ++f) {
+        memset(h->ring[f % PS2_HSYN_RING], 0, sizeof h->ring[0]);
+        memset(h->wet[f % PS2_HSYN_RING], 0, sizeof h->wet[0]);
+    }
     uint32_t sounding = 0;
     for (int i = 0; i < PS2_HSYN_VOICES; ++i) {
         Ps2HsynVoice* v = &h->v[i];
         if (!v->on) continue;
         ++sounding;
-        int32_t al = (v->mix & 1) ? amp(v->vol_reg[0]) : 0, ar = (v->mix & 2) ? amp(v->vol_reg[1]) : 0;
+        int32_t vl = amp(v->vol_reg[0]), vr = amp(v->vol_reg[1]);
+        int32_t al = (v->mix & 1) ? vl : 0, ar = (v->mix & 2) ? vr : 0;
+        int32_t el = (v->mix & 4) ? vl : 0, er = (v->mix & 8) ? vr : 0; /* VMIXEL / VMIXER */
         for (uint64_t f = from; f < frame && v->on; ++f) {
             int32_t s = v->prev + (((v->cur - v->prev) * (int32_t)(v->counter & 0xfffu)) >> 12); /* ⚠ linear, not the SPU2's 4-point gaussian */
             s = (s * v->env) >> 15;
@@ -141,6 +287,9 @@ void ps2_hsyn_render_to(Ps2Hsyn* h, uint64_t frame) {
                 int32_t* o = h->ring[f % PS2_HSYN_RING][v->core];
                 o[0] += (s * al) >> 15;
                 o[1] += (s * ar) >> 15;
+                int32_t* w = h->wet[f % PS2_HSYN_RING][v->core];
+                w[0] += (s * el) >> 15;
+                w[1] += (s * er) >> 15;
             }
             env_step(v);
             v->counter += v->pitch;
@@ -152,6 +301,10 @@ void ps2_hsyn_render_to(Ps2Hsyn* h, uint64_t frame) {
         }
     }
     if (sounding > h->peak_voices) h->peak_voices = sounding;
+    for (uint32_t c = 0; c < 2; ++c) {
+        if (!h->rev[c].mode) continue;
+        for (uint64_t f = from > keep ? from : keep; f < frame; ++f) reverb_frame(h, c, f);
+    }
     h->rendered = frame;
 }
 
@@ -282,7 +435,7 @@ static void note_on(Ps2Hsyn* h, uint32_t port, uint32_t ch, uint32_t d0, uint32_
     v->id = id;
     v->prio = prio;
     v->age = ++h->next_age;
-    v->mix = (uint8_t)(u8at(h, e + 0xd) & 3u);
+    v->mix = (uint8_t)(u8at(h, e + 0xd) & 0xfu); /* 0x5650-0x5820: bits 0-3 -> VMIXL, VMIXR, VMIXEL, VMIXER */
     v->adsr1 = (uint16_t)u16at(h, e + 0xe);
     v->adsr2 = (uint16_t)u16at(h, e + 0x10);
     v->pitch = ps2_hsyn_pitch(rate, mod);
