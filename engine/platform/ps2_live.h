@@ -75,22 +75,17 @@ void ps2_live_wait_due(Ps2Live* l, int pal);
 /* Display settings of the window (ps2_window.h): size, fullscreen, filter. */
 struct Ps2DisplayOptions;
 void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
-/* Settings menu (DEC-064): opened by the inputs of
- * ps2_window_menu_requested, it pauses the program (the frame being
- * presented waits) and offers internal resolution, filter, fullscreen,
- * resume and quit. set_scale applies an internal resolution and returns the
- * one used (NULL: not available, e.g. CPU renderer). Settings that changed
- * are written to save_path (display.ini, ps2_display_format) when the menu
- * closes. The pacing schedule restarts after the pause (no catching up). */
+/* Settings of the live window (DEC-075: no menu over the picture).
+ * set_scale applies an internal resolution and returns the one used (NULL:
+ * none, the players' case since DEC-074; tests use it). Fullscreen (F11,
+ * Alt+Enter) and the window size changed by the player are written to
+ * save_path (display.ini, ps2_display_format). */
 typedef struct Ps2LiveMenu {
     void* user;
     int (*set_scale)(void* user, int scale);
     int scale;              /* internal scale to apply now (1..4), or PS2_SCALE_AUTO
                              * (0): follows the window's size (DEC-069) */
     const char* save_path;
-    /* tests only (NULL otherwise): called at each turn of the menu loop,
-     * before its events are read, to push scripted key events */
-    void (*script)(void* user, int turn);
 } Ps2LiveMenu;
 void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
 

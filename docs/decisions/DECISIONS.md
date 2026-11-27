@@ -1200,3 +1200,16 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - les défauts propres au rendu agrandi disparaissent (ISSUE-097 pour sa part haute résolution) ;
   - les arêtes 3D ont la finesse de la console ;
   - ISSUE-098 (son qui saute en 4x) devient sans objet.
+
+## DEC-075 — Plus de menu par-dessus l'image : plein écran avec F11
+
+- **Date :** 2026-11-27. **Statut :** Implémenté et testé (test `live` : Échap ne met plus le jeu en pause, F11 passe en plein écran et l'écrit dans `display.ini` ; suite complète).
+- **Contexte :** depuis DEC-074, le menu du moteur ne servait plus qu'à la taille de la fenêtre, au plein écran, au filtre et à quitter. L'utilisateur demande de le retirer et de garder le plein écran sur une touche.
+- **Décision :**
+  - le menu (DEC-064, DEC-070) est retiré, avec ses entrées : Échap, F1 et le bouton central de la manette ne font plus rien ;
+  - F11 ou Alt+Entrée basculent le plein écran ;
+  - la fenêtre se redimensionne à la souris ;
+  - on quitte en fermant la fenêtre ;
+  - plein écran et taille de fenêtre sont écrits dans `display.ini` quand ils changent (vérifié toutes les 30 images) ;
+  - le filtre se règle dans `display.ini` (par défaut « sharp » depuis le lanceur).
+- **Suite prévue :** les réglages graphiques demandés par l'utilisateur (résolution d'affichage, 16:9, FPS) iront dans un sous-menu « Graphismes » du menu Options du jeu, à greffer par analyse de son code (non commencé).

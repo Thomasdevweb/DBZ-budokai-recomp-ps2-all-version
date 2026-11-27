@@ -797,7 +797,7 @@ int main(int argc, char** argv) {
 #endif
 #ifdef PS2_RUNNER_WINDOW
         if (frames.live) {
-            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY"), NULL};
+            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY")};
 #ifdef PS2_RUNNER_VK
             if (vk && want != 1) { m.user = vk; m.set_scale = runner_set_scale; }
 #endif
