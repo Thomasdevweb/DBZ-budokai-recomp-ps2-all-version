@@ -132,7 +132,8 @@ windows() {
     podman build -t "$image" -f - "$work/zig" <<EOF
 FROM docker.io/library/ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates curl xz-utils git cmake ninja-build python3 glslang-tools unzip build-essential
+      ca-certificates curl xz-utils git ninja-build python3 python3-pip glslang-tools unzip build-essential && \
+    python3 -m pip install --no-cache-dir --break-system-packages "cmake==3.31.6"
 RUN curl -fsSLo /tmp/lm.tar.xz "https://github.com/mstorsjo/llvm-mingw/releases/download/$LLVM_MINGW_VERSION/$lm.tar.xz" && \
     echo "$LLVM_MINGW_SHA256  /tmp/lm.tar.xz" | sha256sum -c - && \
     tar -xJf /tmp/lm.tar.xz -C /opt && mv "/opt/$lm" /opt/llvm-mingw && rm /tmp/lm.tar.xz
