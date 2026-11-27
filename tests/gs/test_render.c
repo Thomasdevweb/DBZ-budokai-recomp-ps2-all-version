@@ -1221,6 +1221,50 @@ static void texture_pack(void) {
     CHECK(st.loaded == 1 && st.replaced_prims == 2 && st.lookups == 3);
     CHECK_EQ(st.named, 2); /* the third picture was seen before: named from its pages, not decoded */
 }
+
+/* DEC-078: a sprite that reads part of its texture names that part (the
+ * texels it reads, cut out), and its replacement covers that part only. */
+static void texture_pack_zone(void) {
+    clear();
+    tex_env();
+    for (uint32_t y = 0; y < 4; ++y)
+        for (uint32_t x = 0; x < 4; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, 0x80000000u | (x * 4 + y + 1) * 0x030507u);
+    gs.changed(gs.user, TBP, TBP + 32); /* as a transfer from the host announces it */
+    const uint64_t t0 = tex0v(PS2_PSMCT32, 1, 2, 2, 1, 1, 0, 0, 0); /* 4 x 4, TCC, DECAL */
+    uint8_t px[4 * 4 * 4], part[2 * 2 * 4];
+    CHECK(ps2_texpack_decode(&gs, t0, TEXA, NULL, px));
+    for (int y = 0; y < 2; ++y) memcpy(part + y * 2 * 4, px + ((y + 2) * 4 + 2) * 4, 2 * 4); /* texels 2..3 x 2..3 */
+    uint64_t name = ps2_texpack_hash(part, 2, 2);
+    uint8_t big[4 * 4 * 4];
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            uint8_t* q = big + (y * 4 + x) * 4;
+            q[0] = (uint8_t)(x * 60); q[1] = (uint8_t)(y * 60); q[2] = 7; q[3] = 255;
+        }
+    size_t sz = 0;
+    uint8_t* png = ps2_png_write(big, 4, 4, &sz);
+    char entry[64];
+    snprintf(entry, sizeof entry, "%016llx.png", (unsigned long long)name);
+    zip1("vk_texpack_zone.zip", entry, png, sz);
+    free(png);
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open("vk_texpack_zone.zip", err, sizeof err);
+    remove("vk_texpack_zone.zip");
+    CHECK(pack != NULL);
+    if (!pack) return;
+    ps2_vk_set_texpack(vk, pack, NULL);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(60, 0, 68, 8, 2 * 16, 2 * 16, 4 * 16, 4 * 16, 0); /* texels 2..4 drawn 4 times larger */
+    /* the whole texture is another name: the original */
+    tsprite(70, 0, 74, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(60, 0), 0x80070000u);
+    CHECK_EQ(*pix(63, 1), 0x8007003cu); /* replacement texel (1, 0) */
+    CHECK_EQ(*pix(67, 7), 0x8007b4b4u);
+    CHECK_EQ(*pix(71, 2), 0x80000000u | (1u * 4 + 2 + 1) * 0x030507u);
+    ps2_vk_set_texpack(vk, NULL, NULL);
+    ps2_texpack_close(pack);
+}
 #endif
 
 int main(int argc, char** argv) {
@@ -1262,6 +1306,7 @@ int main(int argc, char** argv) {
         run_all(only_textures);
         hd_scale();
         texture_pack();
+        texture_pack_zone();
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);

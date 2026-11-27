@@ -1179,7 +1179,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - un PNG chargé la première fois peut provoquer un à-coup (lecture et décodage sur le fil du rendu) ;
   - l'export écrit des PNG non compressés (blocs « stored »), donc gros ;
   - les textures en mipmap ne sont remplacées qu'au niveau 0 (comme le rendu actuel).
-  - le nom couvre toute la texture 2^TW × 2^TH. Quand le jeu déclare une texture plus grande que la zone qu'il lit (vu : fond de menu 1 024 × 512 dont le bas est une autre partie de la mémoire), le nom dépend aussi de ce qui se trouve à côté. Il peut alors changer d'une scène à l'autre, et la texture ne peut pas être remplacée de façon fiable ⚠. Piste : nommer la zone réellement lue (UV et CLAMP) ;
+  - le nom couvre toute la texture 2^TW × 2^TH. Quand le jeu déclare une texture plus grande que la zone qu'il lit (vu : fond de menu 1 024 × 512 dont le bas est une autre partie de la mémoire), le nom dépend aussi de ce qui se trouve à côté. Il peut alors changer d'une scène à l'autre, et la texture ne peut pas être remplacée de façon fiable ⚠. Piste : nommer la zone réellement lue (UV et CLAMP) — fait pour les sprites par DEC-078 ;
   - les textures exportées sont celles du jeu de l'utilisateur : elles restent sur sa machine et ne vont jamais dans le dépôt.
 - **Mesure (partie scriptée jusqu'au combat contre Raditz, 18 500 VBLANK, RTX 5060) :**
   - export : 214 textures écrites (visages, tenues, décors, nuages) ;
@@ -1275,4 +1275,22 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - la baisse automatique quand la machine ne suit pas (DEC-072) reste active ; elle repart du choix à chaque changement ;
   - `PS2_RUNNER_SCALE` garde la priorité pour les tests.
 - **Limites connues :** les défauts vus avec le rendu agrandi (ISSUE-097 : effets dessinés à la résolution de la console puis agrandis à côté d'une 3D plus fine) peuvent revenir en ×2 à ×4 ⚠ ; ×1 reste le réglage par défaut.
+
+## DEC-078 — Export et packs : les sprites nomment la zone qu'ils lisent
+
+- **Date :** 2026-11-27. **Statut :** Testé (suite `gs-vulkan` : sprite qui lit 2 × 2 texels d'une texture 4 × 4 remplacé par une image 4 × 4, texture entière gardée ; partie scriptée jusqu'au menu 画面設定 avec export puis avec un pack fabriqué à partir de l'export).
+- **Contexte :** l'utilisateur veut que l'export sorte aussi les images des menus. Avec le nom de DEC-073 (toute la texture 2^TW × 2^TH), un menu qui déclare une grande texture et n'en lit qu'un coin donnait un nom différent à chaque changement du reste de la mémoire : 299 fichiers et 226 Mo pour le seul trajet titre → 画面設定, surtout des quasi-doublons, et des noms qu'un pack ne pouvait pas viser de façon fiable. Choix de l'utilisateur : « Nommer par zone ».
+- **Décision :**
+  - un **sprite** (primitive 6) est nommé d'après les texels qu'il lit : rectangle entre ses deux coordonnées de texture (UV, ou S/Q et T/Q × taille), arrondi vers l'extérieur, borné par CLAMP / REGION_CLAMP. Le nom est le même FNV-1a que DEC-073, calculé sur la zone découpée (largeur et hauteur de la zone, puis ses texels) ;
+  - quand la zone est toute la texture, le nom est exactement celui de DEC-073 ;
+  - les **triangles** gardent le nom de la texture entière : un modèle 3D lit sa texture partout, un fichier par triangle n'aurait pas de sens ; un sprite qui déborde de la texture en mode REPEAT aussi ;
+  - le shader reçoit la zone (`rep_zo`, `rep_zs`, struct `Prim` portée à 116 octets) et place le remplacement sur elle seule, bloqué à ses bords ;
+  - le seuil d'export « vue dans 3 images » compte désormais par nom : un menu renvoie la même image à chaque image, avec une nouvelle entrée à chaque fois ;
+  - la texture entière décodée est gardée tant que ses pages ne changent pas : les sprites d'un même atlas ne la décodent qu'une fois.
+- **Mesure (titre → menu principal → Options → 画面設定, 4 800 VBLANK) :** 138 fichiers, 24 Mo (contre 299 et 226 Mo). Titres, logos, boutons, personnages et fonds de menu sortent un par un. Pack de test (chaque export inversé et doublé) : 138 remplacements chargés, écran titre, menus et logos remplacés à leur place sur les captures.
+- **Conséquence :** les noms changent pour les sprites qui lisent une partie de leur texture. Aucun pack réel n'existait encore.
+- **Limites :**
+  - une même image dessinée avec des bornes UV qui diffèrent d'un texel (animation d'Oolong : 152 × 176, 152 × 175, 151 × 176) donne plusieurs noms (ISSUE-102) ⚠ ;
+  - les menus dessinés avec des triangles restent nommés par texture entière ;
+  - en bilinéaire, l'original mélange le bord de la zone avec le texel voisin ; le remplacement s'arrête au bord de la zone.
 

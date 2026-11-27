@@ -47,6 +47,8 @@ struct Prim {
     uint hd;     // DEC-069: texture read from hdtex at GS pixel (bits 0-11, 12-23) when bit 31 is set (larger pass only)
     uint rep_off; // DEC-073: texture pack replacement at word rep_off of Rep,
     uint rep_wh;  // rep_wh = width | height << 16 (0: none)
+    uint rep_zo;  // DEC-078: texel area of the original it covers: u0 | v0 << 16,
+    uint rep_zs;  // width | height << 16
 };
 layout(std430, set = 0, binding = 2) readonly buffer Prims { Prim prims[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
@@ -226,14 +228,21 @@ int rep_wrap(int c, uint mode, int size, float s, uint mn, uint mx) {
     return clamp(c, int(floor(float(mn) * s)), min(int(ceil(float(mx + 1u) * s)) - 1, size - 1));
 }
 // t: position in original texels (fractional). The replacement covers the
-// same 2^TW x 2^TH texture with its own number of texels.
+// area rep_zo / rep_zs of the original (the whole 2^TW x 2^TH texture, or
+// the part a sprite reads: DEC-078) with its own number of texels.
 uvec4 rep_sample(Prim p, vec2 t, bool linear) {
     uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
     int rw = int(p.rep_wh & 0xffffu), rh = int(p.rep_wh >> 16);
-    vec2 s = vec2(float(rw) / float(1 << tw), float(rh) / float(1 << th));
+    uint zw = p.rep_zs & 0xffffu, zh = p.rep_zs >> 16;
+    vec2 s = vec2(float(rw) / float(zw), float(rh) / float(zh));
     uint wms = p.c0 & 3u, wmt = (p.c0 >> 2) & 3u;
     uint minu = (p.c0 >> 4) & 1023u, maxu = (p.c0 >> 14) & 1023u, minv = p.c1 & 1023u, maxv = (p.c1 >> 10) & 1023u;
-    vec2 r = t * s;
+    if (zw != (1u << tw) || zh != (1u << th)) {
+        // a part: clamped to it (the host only names parts read inside it)
+        wms = 1u;
+        wmt = 1u;
+    }
+    vec2 r = (t - vec2(float(p.rep_zo & 0xffffu), float(p.rep_zo >> 16))) * s;
     if (!linear && s.x <= 1.0 && s.y <= 1.0) {
         ivec2 i = ivec2(floor(r));
         return rep_texel(p, rep_wrap(i.x, wms, rw, s.x, minu, maxu), rep_wrap(i.y, wmt, rh, s.y, minv, maxv));

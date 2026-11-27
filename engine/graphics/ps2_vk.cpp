@@ -43,8 +43,11 @@ struct PrimRec {
     // texture pack (DEC-073): replacement of rep_w x rep_h texels at word
     // rep_off of the replacement buffer (binding 6); rep_wh = 0: none
     uint32_t rep_off, rep_wh;
+    // DEC-078: texel area of the original texture the replacement covers,
+    // u0 | v0 << 16 and width | height << 16
+    uint32_t rep_zo, rep_zs;
 };
-static_assert(sizeof(PrimRec) == 108, "std430 layout of struct Prim");
+static_assert(sizeof(PrimRec) == 116, "std430 layout of struct Prim");
 constexpr uint32_t kHdTex = 0x80000000u;
 struct Vertex {
     float x, y, r, g, b, a, z;
@@ -192,11 +195,12 @@ struct Ps2Vk {
     struct TexKey {
         uint64_t tex0, clut;
         uint32_t texa;
-        bool operator==(const TexKey& o) const { return tex0 == o.tex0 && clut == o.clut && texa == o.texa; }
+        uint64_t zone; // DEC-078: u0 | v0 << 16 | width << 32 | height << 48
+        bool operator==(const TexKey& o) const { return tex0 == o.tex0 && clut == o.clut && texa == o.texa && zone == o.zone; }
     };
     struct TexKeyHash {
         size_t operator()(const TexKey& k) const {
-            uint64_t h = k.tex0 * 0x9e3779b97f4a7c15ull ^ k.clut ^ (uint64_t{k.texa} << 17);
+            uint64_t h = k.tex0 * 0x9e3779b97f4a7c15ull ^ k.clut ^ (uint64_t{k.texa} << 17) ^ k.zone * 0xd6e8feb86659fd93ull;
             return static_cast<size_t>(h ^ (h >> 31));
         }
     };
@@ -211,10 +215,18 @@ struct Ps2Vk {
     std::vector<Rep> reps;
     std::unordered_map<uint64_t, int32_t> rep_of;  // name -> index in reps (-1: unreadable)
     std::unordered_set<uint64_t> exported;
+    // pictures each texture (by name) was used in, for the export: counted
+    // by content, as menus send the same picture again every frame
+    struct Seen { uint64_t last_picture = UINT64_MAX; uint32_t pictures = 0; };
+    std::unordered_map<uint64_t, Seen> seen;
     std::vector<uint32_t> rep_data;                // RGBA8 texels of all replacements
     size_t rep_uploaded = 0;                       // words of rep_data already in rep_buf
     bool rep_full_reported = false;
-    std::vector<uint8_t> decode_buf;
+    std::vector<uint8_t> decode_buf, zone_buf;
+    // the texture in decode_buf: key (zone 0) and gen when decoded (valid
+    // while none of its pages changed since)
+    TexKey decoded{};
+    uint64_t decoded_gen = 0;
     Buffer rep_buf;
     Ps2VkPackStats pack_stats{};
 };
@@ -605,9 +617,92 @@ int32_t load_rep(Ps2Vk* vk, uint64_t name) {
     return idx;
 }
 
+// DEC-078: texel area a sprite reads, u0 | v0 << 16 | w << 32 | h << 48;
+// 0 for the whole texture (triangles: a model reads its texture all over,
+// one file per triangle would make no sense; areas past the texture with
+// REPEAT; areas that are the whole texture).
+uint64_t prim_zone(const Ps2GsPrim* p) {
+    if (p->type != 6) return 0;
+    uint32_t tw = field(p->tex0, 26, 4), th = field(p->tex0, 30, 4);
+    int size[2] = {1 << tw, 1 << th};
+    double lo[2], hi[2];
+    for (int i = 0; i < 2; ++i) {
+        double c[2];
+        if ((p->attr >> 8) & 1u) {
+            c[0] = static_cast<double>(p->v[i].uv & 0x3fffu) / 16.0;
+            c[1] = static_cast<double>(p->v[i].uv >> 16 & 0x3fffu) / 16.0;
+        } else {
+            float s, t, q;
+            std::memcpy(&s, &p->v[i].s, 4);
+            std::memcpy(&t, &p->v[i].t, 4);
+            std::memcpy(&q, &p->v[i].q, 4);
+            if (!(q != 0.0f) || !std::isfinite(s / q) || !std::isfinite(t / q)) return 0;
+            c[0] = static_cast<double>(s / q) * size[0];
+            c[1] = static_cast<double>(t / q) * size[1];
+        }
+        for (int a = 0; a < 2; ++a) {
+            lo[a] = i ? std::min(lo[a], c[a]) : c[a];
+            hi[a] = i ? std::max(hi[a], c[a]) : c[a];
+        }
+    }
+    int z0[2], z1[2];
+    for (int a = 0; a < 2; ++a) {
+        if (hi[a] - lo[a] > 4096.0) return 0;
+        int mode = static_cast<int>(field(p->clamp, a * 2, 2));
+        int mn = a ? static_cast<int>(field(p->clamp, 24, 10)) : static_cast<int>(field(p->clamp, 4, 10));
+        int mx = a ? static_cast<int>(field(p->clamp, 34, 10)) : static_cast<int>(field(p->clamp, 14, 10));
+        z0[a] = static_cast<int>(std::floor(lo[a]));
+        z1[a] = static_cast<int>(std::ceil(hi[a]));
+        if (z1[a] <= z0[a]) z1[a] = z0[a] + 1;
+        int l = 0, h = size[a];
+        if (mode == 2) { l = std::max(l, mn); h = std::min(h, mx + 1); }
+        if (mode == 0 && (z0[a] < 0 || z1[a] > size[a])) return 0;
+        z0[a] = std::clamp(z0[a], l, h - 1);
+        z1[a] = std::clamp(z1[a], z0[a] + 1, h);
+    }
+    if (z0[0] == 0 && z0[1] == 0 && z1[0] == size[0] && z1[1] == size[1]) return 0;
+    return static_cast<uint64_t>(z0[0]) | static_cast<uint64_t>(z0[1]) << 16 | static_cast<uint64_t>(z1[0] - z0[0]) << 32 |
+           static_cast<uint64_t>(z1[1] - z0[1]) << 48;
+}
+
+// The primitive's texture decoded (whole, 2^TW x 2^TH) into decode_buf;
+// kept while none of its pages changes (sprites of one atlas decode it once)
+const uint8_t* decode_texture(Ps2Vk* vk, const Ps2GsPrim* p, Ps2Vk::TexKey key, uint32_t first, uint32_t last) {
+    key.zone = 0;
+    bool valid = vk->decoded_gen != 0 && vk->decoded == key;
+    for (uint32_t pg = first; valid && pg <= last; ++pg) valid = vk->page_gen[pg % kPages] <= vk->decoded_gen;
+    if (valid) return vk->decode_buf.data();
+    uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
+    vk->decode_buf.resize(size_t{w} * h * 4);
+    vk->decoded_gen = 0;
+    if (!ps2_texpack_decode(vk->gs, p->tex0, p->texa, nullptr, vk->decode_buf.data())) return nullptr;
+    vk->decoded = key;
+    vk->decoded_gen = vk->gen;
+    return vk->decode_buf.data();
+}
+
+// The texels a primitive reads (its zone, or the whole texture), and
+// their size; nullptr if it cannot be decoded
+const uint8_t* texture_texels(Ps2Vk* vk, const Ps2GsPrim* p, const Ps2Vk::TexKey& key, uint32_t first, uint32_t last,
+                              uint32_t* w, uint32_t* h) {
+    const uint8_t* px = decode_texture(vk, p, key, first, last);
+    uint32_t tw = 1u << field(p->tex0, 26, 4);
+    *w = tw;
+    *h = 1u << field(p->tex0, 30, 4);
+    if (!px || !key.zone) return px;
+    uint32_t u0 = key.zone & 0xffffu, v0 = key.zone >> 16 & 0xffffu;
+    *w = key.zone >> 32 & 0xffffu;
+    *h = static_cast<uint32_t>(key.zone >> 48);
+    vk->zone_buf.resize(size_t{*w} * *h * 4);
+    for (uint32_t y = 0; y < *h; ++y)
+        std::memcpy(vk->zone_buf.data() + size_t{y} * *w * 4, px + (size_t{v0 + y} * tw + u0) * 4, size_t{*w} * 4);
+    return vk->zone_buf.data();
+}
+
 // Name of the texture of a primitive (pack and export), replacement index
 // into reps or -1. first..last: the 8 KiB pages it reads (wrapped).
-int32_t texture_rep(Ps2Vk* vk, const Ps2GsPrim* p, uint32_t first, uint32_t last) {
+// zone: the area named (prim_zone), 0 for the whole texture.
+int32_t texture_rep(Ps2Vk* vk, const Ps2GsPrim* p, uint32_t first, uint32_t last, uint64_t zone) {
     for (uint32_t pg = first; pg <= last; ++pg)
         if (vk->page_rt[pg % kPages]) { ++vk->pack_stats.render_targets; return -1; }
     uint32_t psm = field(p->tex0, 20, 6);
@@ -618,7 +713,8 @@ int32_t texture_rep(Ps2Vk* vk, const Ps2GsPrim* p, uint32_t first, uint32_t last
     }
     constexpr uint64_t kTex0 = ((uint64_t{1} << 34) - 1u) | uint64_t{15} << 51 | uint64_t{31} << 56;
     Ps2Vk::TexKey key{p->tex0 & kTex0, pal ? vk->clut_hash : 0,
-                      static_cast<uint32_t>(field(p->texa, 0, 8) | field(p->texa, 15, 1) << 15 | field(p->texa, 32, 8) << 16)};
+                      static_cast<uint32_t>(field(p->texa, 0, 8) | field(p->texa, 15, 1) << 15 | field(p->texa, 32, 8) << 16),
+                      zone};
     if (vk->tex_names.size() > 65536) vk->tex_names.clear();
     Ps2Vk::TexEntry& e = vk->tex_names[key];
     bool stale = e.stamp == 0;
@@ -646,10 +742,9 @@ int32_t texture_rep(Ps2Vk* vk, const Ps2GsPrim* p, uint32_t first, uint32_t last
         if (rn != vk->raw_names.end()) {
             e.name = rn->second;
         } else {
-            uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
-            vk->decode_buf.resize(size_t{w} * h * 4);
-            uint8_t* px = vk->decode_buf.data();
-            if (!ps2_texpack_decode(vk->gs, p->tex0, p->texa, nullptr, px)) return -1;
+            uint32_t w, h;
+            const uint8_t* px = texture_texels(vk, p, key, first, last, &w, &h);
+            if (!px) return -1;
             e.name = ps2_texpack_hash(px, w, h);
             if (vk->raw_names.size() > 262144) vk->raw_names.clear();
             vk->raw_names[raw] = e.name;
@@ -661,15 +756,20 @@ int32_t texture_rep(Ps2Vk* vk, const Ps2GsPrim* p, uint32_t first, uint32_t last
     }
     if (e.last_picture != vk->pictures) { e.last_picture = vk->pictures; ++e.pictures; }
     // export: a texture used in 3 pictures or more (a picture streamed into
-    // a texture every frame, a film, is not written: heuristic, DEC-073)
-    if (!e.exported && e.pictures >= 3) {
+    // a texture every frame, a film, is not written: heuristic, DEC-073).
+    // Counted by name: a menu sends the same picture again every frame, so
+    // its entry is made anew each time (DEC-078)
+    if (!e.exported) {
+        if (vk->seen.size() > 262144) vk->seen.clear();
+        Ps2Vk::Seen& sn = vk->seen[e.name];
+        if (sn.last_picture != vk->pictures) { sn.last_picture = vk->pictures; ++sn.pictures; }
+    }
+    if (!e.exported && vk->seen[e.name].pictures >= 3) {
         e.exported = true;
         vk->exported.insert(e.name);
-        uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
-        vk->decode_buf.resize(size_t{w} * h * 4);
-        if (ps2_texpack_decode(vk->gs, p->tex0, p->texa, nullptr, vk->decode_buf.data()) &&
-            ps2_texpack_export(vk->export_dir.c_str(), e.name, vk->decode_buf.data(), w, h))
-            ++vk->pack_stats.exported;
+        uint32_t w, h;
+        const uint8_t* px = texture_texels(vk, p, key, first, last, &w, &h);
+        if (px && ps2_texpack_export(vk->export_dir.c_str(), e.name, px, w, h)) ++vk->pack_stats.exported;
     }
     if (e.rep >= 0) ++vk->pack_stats.replaced_prims;
     return e.rep;
@@ -764,10 +864,17 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         }
         // texture pack (DEC-073); REGION_REPEAT keeps the original
         if (!vk->page_gen.empty() && field(p->clamp, 0, 2) != 3 && field(p->clamp, 2, 2) != 3) {
-            int32_t ri = texture_rep(vk, p, first, last);
+            uint64_t zone = prim_zone(p);
+            int32_t ri = texture_rep(vk, p, first, last, zone);
             if (ri >= 0) {
                 r.rep_off = vk->reps[static_cast<size_t>(ri)].off;
                 r.rep_wh = vk->reps[static_cast<size_t>(ri)].w | vk->reps[static_cast<size_t>(ri)].h << 16;
+                if (zone) {
+                    r.rep_zo = static_cast<uint32_t>(zone);
+                    r.rep_zs = static_cast<uint32_t>(zone >> 32);
+                } else {
+                    r.rep_zs = 1u << tw | 1u << th << 16;
+                }
             }
         }
         if (vk->cluts.empty() || vk->gs->clut_loads != vk->clut_seen) {
@@ -1571,6 +1678,7 @@ void ps2_vk_set_texpack(Ps2Vk* vk, Ps2TexPack* pack, const char* export_dir) {
     vk->tex_names.clear();
     vk->rep_of.clear();
     vk->reps.clear();
+    vk->decoded_gen = 0; // pages were not followed until now
     vk->rep_data.clear();
     vk->rep_uploaded = 0;
     if (pack || !vk->export_dir.empty()) {
