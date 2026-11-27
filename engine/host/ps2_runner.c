@@ -90,7 +90,13 @@ static void* lib_open(const char* path, char* err, size_t err_size) {
     if (!h) snprintf(err, err_size, "LoadLibrary error %lu", (unsigned long)GetLastError());
     return (void*)h;
 }
-static void* lib_sym(void* h, const char* name) { return (void*)GetProcAddress((HMODULE)h, name); }
+static void* lib_sym(void* h, const char* name) {
+    /* the tables are data: the FARPROC is the address of the object */
+    FARPROC f = GetProcAddress((HMODULE)h, name);
+    void* p;
+    memcpy(&p, &f, sizeof p);
+    return p;
+}
 #else
 #include <dlfcn.h>
 static void* lib_open(const char* path, char* err, size_t err_size) {

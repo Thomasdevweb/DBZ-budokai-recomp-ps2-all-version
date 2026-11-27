@@ -320,12 +320,12 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2vk)
                              PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK)
   target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2vk ps2live
                         ps2hostinput ps2audio ${CMAKE_DL_LIBS})
+  set_target_properties(ps2-game PROPERTIES ENABLE_EXPORTS ON LINKER_LANGUAGE CXX)
   if(WIN32)
-    set_target_properties(ps2-game PROPERTIES LINKER_LANGUAGE CXX)
-    target_link_options(ps2-game PRIVATE -Wl,--export-all-symbols
-                        -Wl,--out-implib,${CMAKE_CURRENT_BINARY_DIR}/ps2-game.dll.a)
-  else()
-    set_target_properties(ps2-game PROPERTIES ENABLE_EXPORTS ON LINKER_LANGUAGE CXX)
+    # import library written by CMake next to the program: ps2-game.dll.a
+    set_target_properties(ps2-game PROPERTIES IMPORT_PREFIX "" IMPORT_SUFFIX ".dll.a"
+                          ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    target_link_options(ps2-game PRIVATE -Wl,--export-all-symbols)
   endif()
   ps2_win_app(ps2-game)
 

@@ -276,7 +276,8 @@ jobs:
         run: |
           cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_STATIC_CXX_RUNTIME=ON
           cmake --build build/win --parallel --target ps2-launcher ps2-game ps2-recomp ps2-vurecomp ps2-launcher-tests
-          ls -l build/win/ps2-game.dll.a
+          ls -l build/win/*.a build/win/*.exe
+          test -f build/win/ps2-game.dll.a
       - name: Launcher unit tests
         run: build/win/ps2-launcher-tests.exe
       - uses: actions/download-artifact@v4
