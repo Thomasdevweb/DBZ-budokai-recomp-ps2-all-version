@@ -1312,3 +1312,13 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - Choix : `renderer = auto|vulkan|opengl|direct3d11|cpu` dans `display.ini`, ligne « Rendu » du lanceur, ou `PS2_RUNNER_RENDERER` (strict : code 77 si l'API manque). Ordre auto : Vulkan → OpenGL → Direct3D 11 → CPU. La présentation SDL reçoit la même API (`SDL_HINT_RENDER_DRIVER`, repli sans indice).
   - Vérifié : `gs-vulkan` et `gs-opengl` passent sur lavapipe / llvmpipe et sur RTX 5060 ; 6 000 VBLANK scriptés de SLPS-25174 donnent des images identiques au bit près entre l'ancien rendu Vulkan, le nouveau et OpenGL.
   - Non fait : pas de ligne dans l'écran グラフィクス du jeu, la police des valeurs du jeu n'ayant ni lettres latines ni nom d'API ; dessiner « Vulkan » serait inventer des glyphes (ISSUE-103).
+
+## DEC-080 — CI allégée : quota de minutes GitHub
+
+- **Date :** 2026-11-27. **Statut :** Implémentée, non encore exécutée par GitHub (quota du mois épuisé).
+- **Contexte :** le dépôt est privé ; le plan gratuit donne un quota mensuel de minutes, et les minutes Windows comptent double. Un push coûtait environ 66 minutes facturées (10 jobs, run 46069400368), et 33 des 45 commits de novembre ne touchaient que la documentation. Le run 46073775560 (DEC-079) n'a pas démarré : « spending limit » atteinte.
+- **Décision :**
+  - push et pull request : rien si seuls `docs/**` ou des `*.md` changent ; sinon Debian x86-64 (rendus Vulkan, OpenGL, CPU) et Windows x86-64 MinGW (Direct3D 11 avec WARP), soit environ 11 minutes facturées ;
+  - exécution complète (les 7 cibles, le compilateur Zig et les deux paquets) : chaque lundi à 03 h UTC, à la main (`workflow_dispatch`), sur un tag, ou avec `[ci full]` dans le message du commit ;
+  - étape de diagnostic gdb du test Vulkan retirée (ISSUE-085 résolu) ; `timeout-minutes: 40` par job contre les blocages.
+- **Conséquence :** une régression propre à Arch, au 32 bits, à ARM64 ou aux paquets peut n'être vue qu'au lundi suivant. Matrice construite par `fromJSON(format(...))`, vérifiée en local (analyse YAML, deux listes de jobs) ; évaluation réelle par GitHub ⚠ non vue.

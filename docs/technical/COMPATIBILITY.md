@@ -37,6 +37,8 @@ Utiliser les états : Non testé, En cours, Réussi, Échec, Partiel.
 
 ## Compilation par la CI GitHub (DEC-055, 2026-11-26)
 
+Depuis DEC-080 (2026-11-27), chaque push ne compile que Debian x86-64 et Windows x86-64 ; le tableau ci-dessous vient d'une exécution complète (le lundi, à la main ou avec `[ci full]`).
+
 | Cible | Compilation | Tests (`ctest`, sans ISO) |
 |---|---|---|
 | Arch Linux x86-64 | Réussie | 22/22 (lavapipe, Mesa 26.3, interlock de pixels) |

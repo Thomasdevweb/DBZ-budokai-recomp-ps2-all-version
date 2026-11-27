@@ -1,4 +1,9 @@
-# Build of the engine with CMake at every push (DEC-055):
+# Build of the engine with CMake (DEC-055). The repository is private and
+# GitHub's monthly minutes are limited (DEC-080), so:
+#   every push / pull request that changes more than the documentation:
+#     Debian x86-64 and Windows x86-64 (MinGW GCC) only
+#   full run (all targets and both packages): every Monday, by hand
+#   (workflow_dispatch), on a tag, or with "[ci full]" in the commit message
 #   Linux:   Arch Linux x86-64, Debian x86-64, Debian x86 (32-bit), Debian ARM64
 #   Windows: x86-64 (MinGW GCC), x86 (MinGW GCC, 32-bit), ARM64 (Clang)
 #   Linux package: x86-64 launcher with the Zig compiler, built on Ubuntu
@@ -14,8 +19,12 @@ name: build
 
 on:
   push:
+    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
+    paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
 
 concurrency:
   group: build-${{ github.ref }}
@@ -24,16 +33,16 @@ concurrency:
 jobs:
   linux:
     name: ${{ matrix.name }}
+    timeout-minutes: 40
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: "Arch Linux x86-64", runner: ubuntu-24.04, image: "archlinux:latest", distro: arch, arch: x86_64, flags: "" }
-          - { name: "Debian x86-64", runner: ubuntu-24.04, image: "debian:trixie", distro: debian, arch: x86_64, flags: "" }
-          - { name: "Debian x86 (32-bit)", runner: ubuntu-24.04, image: "debian:trixie", distro: debian32, arch: x86, flags: "-m32" }
-          - { name: "Debian ARM64", runner: ubuntu-24.04-arm, image: "debian:trixie", distro: debian, arch: arm64, flags: "" }
+        # Debian x86-64 always; the other targets on a full run only
+        include: ${{ fromJSON(format('[{0}{1}]',
+          '{"name":"Debian x86-64","runner":"ubuntu-24.04","image":"debian:trixie","distro":"debian","arch":"x86_64","flags":""}',
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Arch Linux x86-64","runner":"ubuntu-24.04","image":"archlinux:latest","distro":"arch","arch":"x86_64","flags":""},{"name":"Debian x86 (32-bit)","runner":"ubuntu-24.04","image":"debian:trixie","distro":"debian32","arch":"x86","flags":"-m32"},{"name":"Debian ARM64","runner":"ubuntu-24.04-arm","image":"debian:trixie","distro":"debian","arch":"arm64","flags":""}' || '')) }}
     steps:
       - name: Install dependencies (Debian)
         if: matrix.distro == 'debian'
@@ -41,7 +50,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates git build-essential cmake ninja-build python3 \
-            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld gdb \
+            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld \
             libegl1 libegl-mesa0 libgl1-mesa-dri
       - name: Install dependencies (Debian, 32-bit multilib)
         if: matrix.distro == 'debian32'
@@ -53,7 +62,7 @@ jobs:
         if: matrix.distro == 'arch'
         run: |
           pacman -Syu --noconfirm --needed git base-devel cmake ninja python \
-            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast mesa clang lld gdb
+            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast mesa clang lld
       - uses: actions/checkout@v4
       - name: Configure
         run: >-
@@ -67,37 +76,19 @@ jobs:
           SDL_VIDEO_DRIVER: offscreen
           SDL_AUDIO_DRIVER: dummy
         run: ctest --test-dir build/ci --output-on-failure --timeout 1200 -j2
-      - name: Backtrace of the Vulkan renderer test (diagnostic)
-        if: matrix.distro != 'debian32'
-        continue-on-error: true
-        run: |
-          if [ -x build/ci/ps2-vk-tests ]; then
-            gdb -batch -ex run -ex bt -ex "thread apply all bt 12" --args build/ci/ps2-vk-tests 2>&1 | tail -150
-          fi
 
   windows:
     name: ${{ matrix.name }}
+    timeout-minutes: 40
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: "Windows x86-64 (MinGW GCC)"
-            runner: windows-latest
-            msys: UCRT64
-            arch: x86_64
-            # spirv-cross: the Direct3D 11 renderer and its gs-d3d11 test (DEC-079)
-            extra: "sdl3:p vulkan-headers:p vulkan-loader:p glslang:p spirv-cross:p"
-          - name: "Windows x86 (MinGW GCC, 32-bit)"
-            runner: windows-latest
-            msys: MINGW32
-            arch: x86
-            extra: ""
-          - name: "Windows ARM64 (Clang)"
-            runner: windows-11-arm
-            msys: CLANGARM64
-            arch: arm64
-            extra: "sdl3:p vulkan-headers:p vulkan-loader:p glslang:p"
+        # x86-64 always (spirv-cross: Direct3D 11 renderer and gs-d3d11,
+        # DEC-079); 32-bit and ARM64 on a full run only
+        include: ${{ fromJSON(format('[{0}{1}]',
+          '{"name":"Windows x86-64 (MinGW GCC)","runner":"windows-latest","msys":"UCRT64","arch":"x86_64","extra":"sdl3:p vulkan-headers:p vulkan-loader:p glslang:p spirv-cross:p"}',
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Windows x86 (MinGW GCC, 32-bit)","runner":"windows-latest","msys":"MINGW32","arch":"x86","extra":""},{"name":"Windows ARM64 (Clang)","runner":"windows-11-arm","msys":"CLANGARM64","arch":"arm64","extra":"sdl3:p vulkan-headers:p vulkan-loader:p glslang:p"}' || '')) }}
     defaults:
       run:
         shell: msys2 {0}
@@ -125,6 +116,7 @@ jobs:
   # has no minisign).
   zig:
     name: Zig compiler for the package
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[ci full]')
     runs-on: ubuntu-24.04
     env:
       ZIG_VERSION: "0.14.1"
@@ -172,6 +164,7 @@ jobs:
   # with the bundled Zig.
   steamdeck:
     name: Linux package (.tar.gz, .deb, .rpm; x86-64, glibc 2.31)
+    timeout-minutes: 40
     runs-on: ubuntu-24.04
     needs: zig
     container: "ubuntu:20.04"
@@ -276,6 +269,7 @@ jobs:
   # system PATH only (no MSYS2), so a missing DLL or a non-UTF-8 path fails.
   windows-package:
     name: Windows package (.zip; x86-64)
+    timeout-minutes: 40
     runs-on: windows-latest
     needs: zig
     defaults:
