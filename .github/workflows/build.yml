@@ -3,7 +3,7 @@
 #   every push / pull request that changes more than the documentation:
 #     Debian x86-64 and Windows x86-64 (MinGW GCC) only
 #   full run (all targets and both packages): every Monday, by hand
-#   (workflow_dispatch), on a tag, or with "[ci full]" in the commit message
+#   (workflow_dispatch), or with "[ci full]" in the commit message
 #   Linux:   Arch Linux x86-64, Debian x86-64, Debian x86 (32-bit), Debian ARM64
 #   Windows: x86-64 (MinGW GCC), x86 (MinGW GCC, 32-bit), ARM64 (Clang)
 #   Linux package: x86-64 launcher with the Zig compiler, built on Ubuntu
@@ -19,6 +19,8 @@ name: build
 
 on:
   push:
+    # branches only: a tag (local release, DEC-082) starts nothing
+    branches: ["**"]
     paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
     paths-ignore: ["docs/**", "**/*.md"]
@@ -42,7 +44,7 @@ jobs:
         # Debian x86-64 always; the other targets on a full run only
         include: ${{ fromJSON(format('[{0}{1}]',
           '{"name":"Debian x86-64","runner":"ubuntu-24.04","image":"debian:trixie","distro":"debian","arch":"x86_64","flags":""}',
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Arch Linux x86-64","runner":"ubuntu-24.04","image":"archlinux:latest","distro":"arch","arch":"x86_64","flags":""},{"name":"Debian x86 (32-bit)","runner":"ubuntu-24.04","image":"debian:trixie","distro":"debian32","arch":"x86","flags":"-m32"},{"name":"Debian ARM64","runner":"ubuntu-24.04-arm","image":"debian:trixie","distro":"debian","arch":"arm64","flags":""}' || '')) }}
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Arch Linux x86-64","runner":"ubuntu-24.04","image":"archlinux:latest","distro":"arch","arch":"x86_64","flags":""},{"name":"Debian x86 (32-bit)","runner":"ubuntu-24.04","image":"debian:trixie","distro":"debian32","arch":"x86","flags":"-m32"},{"name":"Debian ARM64","runner":"ubuntu-24.04-arm","image":"debian:trixie","distro":"debian","arch":"arm64","flags":""}' || '')) }}
     steps:
       - name: Install dependencies (Debian)
         if: matrix.distro == 'debian'
@@ -88,7 +90,7 @@ jobs:
         # DEC-079); 32-bit and ARM64 on a full run only
         include: ${{ fromJSON(format('[{0}{1}]',
           '{"name":"Windows x86-64 (MinGW GCC)","runner":"windows-latest","msys":"UCRT64","arch":"x86_64","extra":"sdl3:p vulkan-headers:p vulkan-loader:p glslang:p spirv-cross:p"}',
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Windows x86 (MinGW GCC, 32-bit)","runner":"windows-latest","msys":"MINGW32","arch":"x86","extra":""},{"name":"Windows ARM64 (Clang)","runner":"windows-11-arm","msys":"CLANGARM64","arch":"arm64","extra":"sdl3:p vulkan-headers:p vulkan-loader:p glslang:p"}' || '')) }}
+          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Windows x86 (MinGW GCC, 32-bit)","runner":"windows-latest","msys":"MINGW32","arch":"x86","extra":""},{"name":"Windows ARM64 (Clang)","runner":"windows-11-arm","msys":"CLANGARM64","arch":"arm64","extra":"sdl3:p vulkan-headers:p vulkan-loader:p glslang:p"}' || '')) }}
     defaults:
       run:
         shell: msys2 {0}
@@ -116,7 +118,7 @@ jobs:
   # has no minisign).
   zig:
     name: Zig compiler for the package
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') || contains(github.event.head_commit.message, '[ci full]')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci full]')
     runs-on: ubuntu-24.04
     env:
       ZIG_VERSION: "0.14.1"
