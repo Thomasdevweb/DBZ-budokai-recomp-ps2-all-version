@@ -1322,3 +1322,11 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - exécution complète (les 7 cibles, le compilateur Zig et les deux paquets) : chaque lundi à 03 h UTC, à la main (`workflow_dispatch`), sur un tag, ou avec `[ci full]` dans le message du commit ;
   - étape de diagnostic gdb du test Vulkan retirée (ISSUE-085 résolu) ; `timeout-minutes: 40` par job contre les blocages.
 - **Conséquence :** une régression propre à Arch, au 32 bits, à ARM64 ou aux paquets peut n'être vue qu'au lundi suivant. Matrice construite par `fromJSON(format(...))`, vérifiée en local (analyse YAML, deux listes de jobs) ; évaluation réelle par GitHub ⚠ non vue.
+
+## DEC-081 — Compilation Windows x86-64 depuis Linux (llvm-mingw)
+
+- **Date :** 2026-11-27. **Statut :** Implémentée, Testé pour la compilation seulement (aucune exécution).
+- **Contexte :** quota de la CI épuisé (DEC-080) ; le rendu Direct3D 11 (DEC-079) n'avait été vérifié que par une analyse de syntaxe.
+- **Décision :** fichier de chaîne `scripts/llvm-mingw-x86_64.cmake`, qui lit `LLVM_MINGW` (llvm-mingw UCRT, https://github.com/mstorsjo/llvm-mingw) et `SDL3_MINGW` (paquet SDL3-devel MinGW). Les programmes de l'hôte (glslangValidator, spirv-cross) viennent de Linux. Vulkan n'est pas cherché (pas de chargeur Windows) : OpenGL et Direct3D 11 sont compilés. Rien n'est téléchargé par le build ni ajouté au dépôt ; l'outil reste hors du dépôt.
+- **Vérifié (llvm-mingw 20261117, clang 23.1.6, SDL 3.2.26) :** `ps2-d3d11-tests.exe`, `ps2-gl-tests.exe`, `ps2-game.exe`, `ps2-launcher.exe` et les autres tests se compilent et se lient ; les deux exécutables du rendu importent `d3d11.dll` (d3dcompiler_47 chargée à l'exécution) ; HLSL produit par SPIRV-Cross. Trois avertissements de signe de clang corrigés dans `ps2_gpu.cpp` et `ps2_gpu_d3d11.cpp`.
+- **Limites :** rien n'est exécuté (ni Windows ni Wine ici, et Wine aurait testé sa propre traduction de Direct3D) ; le shader HLSL n'est compilé qu'à l'exécution, donc non vérifié ; les cibles `ps2-vu-tests` et `ps2-recomp-exec` échouent en compilation croisée (elles lancent un programme Windows pendant le build) ; avertissements `-Wsign-conversion` anciens de clang dans `idle.cpp`, `iso9660.cpp`, `json_writer.cpp`, `dbz_graft.c`, `ps2_runner.c` (absents avec GCC).

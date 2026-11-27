@@ -355,7 +355,7 @@ uint64_t prim_zone(const Ps2GsPrim* p) {
     int z0[2], z1[2];
     for (int a = 0; a < 2; ++a) {
         if (hi[a] - lo[a] > 4096.0) return 0;
-        int mode = static_cast<int>(field(p->clamp, a * 2, 2));
+        int mode = static_cast<int>(field(p->clamp, static_cast<unsigned>(a) * 2u, 2));
         int mn = a ? static_cast<int>(field(p->clamp, 24, 10)) : static_cast<int>(field(p->clamp, 4, 10));
         int mx = a ? static_cast<int>(field(p->clamp, 34, 10)) : static_cast<int>(field(p->clamp, 14, 10));
         z0[a] = static_cast<int>(std::floor(lo[a]));
@@ -1158,7 +1158,7 @@ int ps2_gpu_set_scale(Ps2Gpu* gp, int scale) {
     if (scale < 1) scale = 1;
     if (scale > 4) scale = 4;
     // a 640-wide, 512-line buffer at this scale (twice vertically for field buffers)
-    while (scale > 1 && (640u * scale > gp->max_dim || kHdLines * 2u * scale > gp->max_dim ||
+    while (scale > 1 && (640u * static_cast<uint32_t>(scale) > gp->max_dim || kHdLines * 2u * static_cast<uint32_t>(scale) > gp->max_dim ||
                          pow2_at_least(kHdLines * 2u * static_cast<uint32_t>(scale)) > gp->max_viewport))
         --scale;
     gp->want_scale.store(scale, std::memory_order_relaxed);

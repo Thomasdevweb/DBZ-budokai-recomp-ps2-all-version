@@ -329,7 +329,7 @@ bool DxDev::init(const DevOptions& opt, char* err, size_t err_size) {
         // the debug layer is an optional Windows component: without it, none
         const UINT flags = debug ? D3D11_CREATE_DEVICE_DEBUG : 0;
         for (int l = 0; l < 2 && FAILED(hr); ++l) // Windows 7 runtimes refuse 11_1 in the list
-            hr = D3D11CreateDevice(nullptr, type, nullptr, flags, levels + l, 2 - l, D3D11_SDK_VERSION, &dev_, nullptr, &ctx_);
+            hr = D3D11CreateDevice(nullptr, type, nullptr, flags, levels + l, static_cast<UINT>(2 - l), D3D11_SDK_VERSION, &dev_, nullptr, &ctx_);
     }
     if (FAILED(hr)) return set_err("no Direct3D 11 device (feature level 11_0)");
     if (opt.validation) {
