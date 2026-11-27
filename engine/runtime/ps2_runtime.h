@@ -113,6 +113,24 @@ typedef struct Ps2Ctx {
 
 PS2_NORETURN void ps2_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr);
 void ps2_call(Ps2Ctx* c, uint32_t addr, uint32_t pc);
+/* Native replacement of recompiled functions (DEC-076). Copies the sorted
+ * table `f` (n entries) and points each listed address at its native
+ * function; orig[i] receives the replaced recompiled function (NULL when
+ * ov[i].addr is not in the table: that entry is ignored). Only calls that go
+ * through the table (ps2_call: indirect calls, function pointers, calls
+ * between separately compiled parts) reach the replacement; a direct call
+ * inside the recompiled module does not. Returns NULL if out of memory; the
+ * copy is the caller's (free). */
+typedef struct Ps2Override {
+    uint32_t addr;
+    Ps2Fn fn;
+} Ps2Override;
+Ps2FuncEntry* ps2_override_table(const Ps2FuncEntry* f, size_t n, const Ps2Override* ov, size_t nov, Ps2Fn* orig);
+/* Calls the guest function at `addr` from native code with up to 8 integer
+ * arguments in a0..a3, t0..t3 (EE calling convention; values sign-extended
+ * like the program's 32-bit registers) and returns v0. Callee-saved
+ * registers are the callee's business, the others may change. */
+uint32_t ps2_guest_call(Ps2Ctx* c, uint32_t addr, uint32_t pc, unsigned nargs, const int32_t* args);
 void ps2_syscall(Ps2Ctx* c, uint32_t pc, uint32_t code);
 const char* ps2_fault_name(int kind);
 /* Event point reached (clock >= deadline): calls c->tick, or, without a

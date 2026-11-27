@@ -328,9 +328,10 @@ endif()
 # ps2-game.exe exports its symbols and ships the import library
 # ps2-game.dll.a that game.dll is linked against.
 if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2vk)
-  add_executable(ps2-game engine/host/ps2_runner.c)
+  add_executable(ps2-game engine/host/ps2_runner.c games/dbz_budokai/dbz_graft.c)
+  target_include_directories(ps2-game PRIVATE games)
   target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
-                             PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK)
+                             PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS)
   target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2vk ps2live
                         ps2hostinput ps2audio ${CMAKE_DL_LIBS})
   set_target_properties(ps2-game PROPERTIES ENABLE_EXPORTS ON LINKER_LANGUAGE CXX)

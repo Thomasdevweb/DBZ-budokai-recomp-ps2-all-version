@@ -1212,4 +1212,45 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - on quitte en fermant la fenêtre ;
   - plein écran et taille de fenêtre sont écrits dans `display.ini` quand ils changent (vérifié toutes les 30 images) ;
   - le filtre se règle dans `display.ini` (par défaut « sharp » depuis le lanceur).
-- **Suite prévue :** les réglages graphiques demandés par l'utilisateur (résolution d'affichage, 16:9, FPS) iront dans un sous-menu « Graphismes » du menu Options du jeu, à greffer par analyse de son code (non commencé).
+- **Suite prévue :** les réglages graphiques demandés par l'utilisateur (résolution d'affichage, 16:9, FPS) iront dans un sous-menu « Graphismes » du menu Options du jeu, à greffer par analyse de son code (DEC-076).
+
+## DEC-076 — Greffes natives : entrée « グラフィクス » dans le menu 画面設定 du jeu
+
+- **Date :** 2026-11-27. **Statut :** En développement. Le menu à quatre lignes est implémenté et testé en partie scriptée. L'écran des réglages n'est pas encore fait.
+- **Contexte :** l'utilisateur veut ses réglages graphiques (résolution d'affichage, 16:9, FPS) dans le menu Options japonais du jeu. Il a choisi des libellés recomposés avec les glyphes du jeu, complétés par des chiffres dessinés par nous.
+- **Constats (analyse statique de SLPS_251.74) :**
+  - les libellés et les textes d'aide sont des images : aucune chaîne en mémoire ;
+  - les libellés du menu Options sont dans une archive `#AMT` de 70 textures (entrée 1697 de `DATA_JP.AFS`), gardée telle quelle en RAM (pointeur en 0x5e3834) ;
+  - chaque texture est son propre transfert GS : 2 quadwords d'en-tête, puis des pixels 4 bits qui sont une couverture de 0 à 15, avec une palette grise ;
+  - le sous-menu 画面設定 est la tâche « OPTION MAIN » :
+    - préparation en 0x201e90, gestionnaire par image en 0x201fd0 ;
+    - curseur en 0x5e3860, trois lignes codées en dur (`slti 3`) ;
+    - Rond 0x2000 valide, Croix 0x4000 revient, haut 0x10, bas 0x40 ;
+  - chaque ligne utilise :
+    - deux sprites (2i+5, 2i+6) du moteur 2D du jeu (0x2077f0) ;
+    - l'entrée 0x71+i de la mise en page 0x4d ;
+    - la texture 0x11+i de l'archive (EXIT : 0xb).
+  - Les textures ne sont envoyées au GS qu'à la création d'un sprite qui les utilise ; changer la RAM ensuite ne change pas l'image.
+- **Décision :**
+  - **mécanisme générique** `ps2_override_table` (runtime) : copie de la table adresse → fonction, où certaines adresses pointent vers du code C du moteur, plus `ps2_guest_call` pour appeler une fonction du jeu depuis ce code. Ne passe que par les appels via la table (pointeurs de fonctions, ici les fonctions de tâche du jeu) ; un appel direct à l'intérieur du module recompilé n'est pas détourné. C'est de la réimplémentation native, pas de l'émulation : rien n'est interprété ;
+  - **code propre au jeu** dans `games/dbz_budokai/dbz_graft.c`, installé par `ps2-game` seulement si dix plages de code du jeu ont exactement l'empreinte FNV-1a mesurée (sinon le jeu tourne sans greffe ; `PS2_RUNNER_NO_GRAFTS=1` la désactive) ;
+  - **gestionnaire natif** du sous-menu : quatre lignes, 明度調整, レイアウト変更, グラフィクス et EXIT. Les sons, animations, textes d'aide et changements d'écran sont ceux du jeu, appelés avec les mêmes arguments que son code ;
+  - **quatrième ligne** : la mise en page n'en prévoit pas, sa position est fixée par l'appel de position du jeu (0x1f8ed0) à une valeur mesurée sur l'image ⚠ ;
+  - **libellé « グラフィクス »** : composé à l'exécution à partir des pixels de l'archive déjà en RAM, sans rien stocker du jeu dans le dépôt :
+    - グ = ク (簡易セレクト) + le dakuten de ゲ ;
+    - ラ vient de コントローラ設定 ;
+    - フ = プ (ゲームオプション) sans son rond ;
+    - ィ = イ (レイアウト変更) réduit à 70 % ;
+    - ク et ス (スピーカー) sont repris tels quels ;
+    - « グラフィック » est impossible : ッ n'existe dans aucune police du jeu ;
+  - **texture prêtée** : le libellé est écrit dans les pixels de la texture 15 (ゲームデータセーブ, affichée seulement par l'écran セーブ・ロード) avant la création du sprite, puis les pixels d'origine sont remis à la sortie du sous-menu (vérifié : l'écran セーブ・ロード affiche son libellé d'origine) ;
+  - **pas de texte d'aide** pour la ligne グラフィクス : le cadre du bas reste vide.
+- **Tests :** test unitaire de `ps2_override_table` / `ps2_guest_call` (suite `kernel`). Partie scriptée :
+  - les quatre lignes avec surbrillance, défilement circulaire dans les deux sens et textes d'aide ;
+  - 明度調整 ouvert puis refermé (les quatre lignes reviennent) ;
+  - EXIT vers la liste Options ;
+  - écran セーブ・ロード intact.
+- **Reste à faire :**
+  - l'écran グラフィクス lui-même (Rond sur la ligne ne fait encore rien) : 画面タイプ 4:3 / 16:9 (ISSUE-099), フレームレート 60 / 30, 画面サイズ (tailles de fenêtre), avec les valeurs en police verte du jeu (chiffres 0, 3, 4, 5, 6, 9 présents ; 1, 2, 7, 8, « × » et « : » à dessiner) ;
+  - un texte d'aide.
+

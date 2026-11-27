@@ -40,9 +40,10 @@ microcode VU ─► vu (vu_recomp, émission C directe) ─► *.c
 | debugger / profiler | correspondances d'adresses, traces, mesures | runtime |
 | tools | CLI `ps2-analyze`, `ps2-disasm`, `ps2-recomp` | modules ci-dessus |
 | host | hôte du jeu `engine/host/ps2_runner.c` (ancien runner des tests) : installe le runtime, les services IOP, le rendu, la fenêtre, l'entrée et le son, puis appelle le code recompilé. Exécutable `ps2-game` (Linux, DEC-063) : le code du jeu est chargé depuis une bibliothèque partagée compilée sur la machine (`PS2_RUNNER_GAMELIB`), le runtime lui est exporté | runtime, graphics, platform, iso |
+| games | code natif propre à un jeu (`games/dbz_budokai/dbz_graft.c`, DEC-076) : fonctions du jeu remplacées par `ps2_override_table` du runtime, installées seulement si l'empreinte du code correspond ; lié à `ps2-game` | runtime |
 | launcher | `ps2-launcher` (DEC-063, C11 + SDL3) : choix de l'ISO à la manette, vérification de SYSTEM.CNF, recompilation par les outils en processus séparés, compilation parallèle avec le Zig embarqué ou `cc`, lancement de `ps2-game`, onglets Manette (DEC-072) et Mods (packs de textures, DEC-073). Linux (`game.so`) et Windows (`game.dll` liée à `ps2-game.dll.a`, DEC-068). Aucune logique de compilation ni d'exécution du jeu : il pilote les outils par leur ligne de commande. Logique sans fenêtre dans `launcher_core.c` (testée) | tools (CLI), host (processus), iso (`ps2_disc`) |
 
 Les dépendances sont acycliques. Les modules ne sont créés qu'au moment où une phase en a besoin.
 
 ## Données par jeu
-`games/<SERIAL>/profile.toml` : fonctions supplémentaires, tables de saut, remplacements de fonctions, options. Les sorties (extraction, code généré, binaires) ne sont pas versionnées : elles contiennent du contenu sous droits.
+`games/<SERIAL>/profile.toml` : fonctions supplémentaires, tables de saut, options (non créé). Les remplacements de fonctions sont du code C dans `games/<jeu>/` (DEC-076). Les sorties (extraction, code généré, binaires) ne sont pas versionnées : elles contiennent du contenu sous droits.

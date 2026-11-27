@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 const char* ps2_fault_name(int kind) {
     switch (kind) {
@@ -45,6 +46,32 @@ void ps2_call(Ps2Ctx* c, uint32_t addr, uint32_t pc) {
         return;
     }
     ps2_fault(c, PS2_FAULT_CALL, pc, addr);
+}
+
+Ps2FuncEntry* ps2_override_table(const Ps2FuncEntry* f, size_t n, const Ps2Override* ov, size_t nov, Ps2Fn* orig) {
+    Ps2FuncEntry* t = malloc((n ? n : 1) * sizeof *t);
+    if (!t) return NULL;
+    if (n) memcpy(t, f, n * sizeof *t);
+    for (size_t i = 0; i < nov; ++i) {
+        size_t lo = 0, hi = n;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (t[mid].addr < ov[i].addr) lo = mid + 1;
+            else hi = mid;
+        }
+        orig[i] = NULL;
+        if (lo < n && t[lo].addr == ov[i].addr) {
+            orig[i] = t[lo].fn;
+            t[lo].fn = ov[i].fn;
+        }
+    }
+    return t;
+}
+
+uint32_t ps2_guest_call(Ps2Ctx* c, uint32_t addr, uint32_t pc, unsigned nargs, const int32_t* args) {
+    for (unsigned i = 0; i < nargs && i < 8; ++i) c->gpr[4 + i][0] = (uint64_t)(int64_t)args[i];
+    ps2_call(c, addr, pc);
+    return (uint32_t)c->gpr[2][0];
 }
 
 void ps2_tick(Ps2Ctx* c, uint32_t pc) {

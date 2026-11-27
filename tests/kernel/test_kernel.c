@@ -586,6 +586,34 @@ static int run(uint32_t entry, uint32_t main_prio) {
     return fault_kind;
 }
 
+/* ---- native replacement of recompiled functions (DEC-076) */
+static Ps2Fn ov_orig[2];
+static void ov_a(Ps2Ctx* x) { x->gpr[2][0] = x->gpr[4][0] + x->gpr[11][0]; }  /* v0 = a0 + t3 */
+static void ov_b(Ps2Ctx* x) { x->gpr[2][0] = 0xb; }
+static void ov_native(Ps2Ctx* x) {                                              /* wraps ov_a */
+    ov_orig[0](x);
+    x->gpr[2][0] += 1000;
+}
+static void test_override(void) {
+    static const Ps2FuncEntry t[2] = {{0x1000, ov_a}, {0x2000, ov_b}};
+    static const Ps2Override ov[2] = {{0x1000, ov_native}, {0x3000, ov_b}};
+    Ps2FuncEntry* nt = ps2_override_table(t, 2, ov, 2, ov_orig);
+    CHECK(nt != NULL);
+    if (!nt) return;
+    CHECK(ov_orig[0] == ov_a && ov_orig[1] == NULL); /* 0x3000 is not a function: ignored */
+    CHECK(nt[0].fn == ov_native && nt[1].fn == ov_b && t[0].fn == ov_a);
+    Ps2Ctx x;
+    memset(&x, 0, sizeof x);
+    x.funcs = nt;
+    x.func_count = 2;
+    const int32_t args[8] = {5, 0, 0, 0, 0, 0, 0, -3};
+    CHECK_EQ(ps2_guest_call(&x, 0x1000, 0x1234, 8, args), 1002u);
+    CHECK(x.gpr[11][0] == (uint64_t)-3); /* sign-extended like a 32-bit register */
+    CHECK_EQ(ps2_guest_call(&x, 0x2000, 0x1234, 0, NULL), 0xbu);
+    CHECK_EQ(x.depth, 0u);
+    free(nt);
+}
+
 int main(void) {
     ram = calloc(PS2_RAM_SIZE, 1);
     vram = calloc(PS2_GS_VRAM_WORDS, 4);
@@ -688,6 +716,7 @@ int main(void) {
         idle_markers = 0;
     }
 
+    test_override();
     printf("kernel: %d checks, %d failures\n", checks, failures);
     free(vram);
     free(ram);

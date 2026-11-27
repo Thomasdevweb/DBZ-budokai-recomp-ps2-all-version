@@ -66,6 +66,9 @@
 #include "graphics/ps2_vk.h" /* primitives drawn by the Vulkan renderer (phase 5.2) */
 #endif
 #ifdef PS2_RUNNER_WINDOW
+#ifdef PS2_RUNNER_GRAFTS
+#include "dbz_budokai/dbz_graft.h" /* native grafts of SLPS-25174 (DEC-076) */
+#endif
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
 #include "platform/ps2_window.h" /* display settings (DEC-062) */
 #endif
@@ -595,6 +598,10 @@ int main(int argc, char** argv) {
 #endif
     c.funcs = RUNNER_FUNCS;
     c.func_count = RUNNER_FUNC_COUNT;
+#ifdef PS2_RUNNER_GRAFTS
+    /* DEC-076: native grafts of a known game (checked against its code) */
+    if (!getenv("PS2_RUNNER_NO_GRAFTS")) (void)dbz_graft_install(&c);
+#endif
     c.fault = on_fault;
     c.budget = INT64_C(1) << 40;
     k.tty = tty;
