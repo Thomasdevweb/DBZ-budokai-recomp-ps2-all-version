@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Assembles the Steam Deck / Linux x86-64 package (DEC-063).
+"""Assembles the Steam Deck / Linux x86-64 package (DEC-063, DEC-067).
 
-    python3 -I scripts/package_steamdeck.py --build build/ci --out dist [--zig DIR]
+    python3 -I scripts/package_steamdeck.py --build build/ci --out dist [--zig DIR] [--deb] [--rpm]
 
 Package (one folder, also written as <name>.tar.gz):
   Lancer.sh            starts the launcher (bundled libraries first)
@@ -15,8 +15,16 @@ Package (one folder, also written as <name>.tar.gz):
   LISEZMOI.txt
 No game data is ever put in the package: the user's ISO is read on the
 Deck and everything derived from it stays in the user's data folder.
-The highest glibc symbol version the binaries need is printed and written
-to LISEZMOI.txt (the Deck's glibc must be at least that one).
+The highest glibc symbol version the binaries and the bundled libraries
+need is printed and written to LISEZMOI.txt (the system's glibc must be at
+least that one); a dependency on libstdc++ (GLIBCXX) is printed too (none
+when built with PS2_STATIC_CXX_RUNTIME, DEC-067).
+
+--deb / --rpm also write <name>.deb / .rpm (dpkg-deb, rpmbuild): the same
+folder installed in /opt/dbz-budokai-native, a command
+/usr/bin/dbz-budokai-native and a menu entry. They install nothing else:
+the libraries are in the folder, nothing is downloaded or installed at
+run time.
 """
 import argparse
 import os
@@ -26,9 +34,11 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = "DBZ-Budokai-Native-Linux-x86_64"
+PKG = "dbz-budokai-native"          # .deb / .rpm name, command, /opt folder
 
 README = """Dragon Ball Z Budokai - moteur natif PS2 (Steam Deck / Linux x86-64)
 ====================================================================
@@ -65,7 +75,28 @@ Limites connues (honnetete technique)
 - Teste sur PC Linux. Pas encore teste sur un vrai Steam Deck.
 - Il faut un GPU Vulkan (le Deck en a un).
 - glibc minimale requise : {glibc}
+
+Paquets .deb / .rpm
+-------------------
+Installe le meme dossier dans /opt/dbz-budokai-native ; commande
+"dbz-budokai-native" et entree "Dragon Ball Z Budokai (natif)" dans le menu.
+Toutes les bibliotheques necessaires (SDL3, libstdc++) sont dans le dossier :
+rien d'autre a installer, sauf un pilote Vulkan (sans Vulkan, le jeu passe
+au rendu CPU, plus lent).
 """
+
+DESKTOP = """[Desktop Entry]
+Type=Application
+Name=Dragon Ball Z Budokai (natif)
+Comment=Moteur natif PS2 : recompile ton ISO pour cette machine
+Exec=dbz-budokai-native
+Icon=applications-games
+Terminal=false
+Categories=Game;
+"""
+
+WRAPPER = "#!/bin/sh\nexec /opt/dbz-budokai-native/Lancer.sh \"$@\"\n"
+
 
 
 def run(cmd, **kw):
@@ -83,13 +114,93 @@ def needed_libs(binary):
     return libs
 
 
-def max_glibc(paths):
-    best = (0, 0)
+def max_version(paths, tag):
+    """highest TAG_x.y[.z] symbol version needed by the ELF files (\"\" if none)"""
+    best = ()
     for p in paths:
         out = subprocess.run(["objdump", "-T", p], capture_output=True, text=True).stdout
-        for v in re.findall(r"GLIBC_(\d+)\.(\d+)", out):
-            best = max(best, (int(v[0]), int(v[1])))
-    return f"{best[0]}.{best[1]}"
+        for v in re.findall(tag + r"_(\d+(?:\.\d+)+)", out):
+            best = max(best, tuple(int(x) for x in v.split(".")))
+    return ".".join(str(x) for x in best)
+
+
+def max_glibc(paths):
+    return max_version(paths, "GLIBC") or "0.0"
+
+
+def tree_files(root):
+    for d, _, fs in os.walk(root):
+        for f in fs:
+            yield os.path.join(d, f)
+
+
+def write_deb(pkg, out, version, glibc):
+    """<out>/PKG.deb: the folder in /opt/PKG, /usr/bin/PKG, a menu entry"""
+    with tempfile.TemporaryDirectory(dir=out) as root:
+        shutil.copytree(pkg, os.path.join(root, "opt", PKG), symlinks=True)
+        os.makedirs(os.path.join(root, "usr", "bin"))
+        w = os.path.join(root, "usr", "bin", PKG)
+        with open(w, "w", encoding="utf-8") as f:
+            f.write(WRAPPER)
+        os.chmod(w, 0o755)
+        os.makedirs(os.path.join(root, "usr", "share", "applications"))
+        with open(os.path.join(root, "usr", "share", "applications", PKG + ".desktop"), "w", encoding="utf-8") as f:
+            f.write(DESKTOP)
+        os.makedirs(os.path.join(root, "DEBIAN"))
+        for d, _, _ in os.walk(root):
+            os.chmod(d, 0o755)
+        size = sum(os.path.getsize(f) for f in tree_files(root)) // 1024
+        with open(os.path.join(root, "DEBIAN", "control"), "w", encoding="utf-8") as f:
+            f.write(f"Package: {PKG}\nVersion: {version}\nArchitecture: amd64\nMaintainer: DBZ native engine <noreply@invalid>\n"
+                    f"Installed-Size: {size}\nDepends: libc6 (>= {glibc})\nRecommends: libvulkan1\nSection: games\nPriority: optional\n"
+                    "Description: native PS2 reconstruction engine for Dragon Ball Z Budokai\n"
+                    " Recompiles the user's own ISO into native code on this machine.\n"
+                    " No game data is included.\n")
+        deb = os.path.join(out, PKG + ".deb")
+        run(["dpkg-deb", "--root-owner-group", "--build", root, deb])
+    return deb
+
+
+def write_rpm(pkg, out, version, glibc):
+    """<out>/PKG.rpm with the same layout as the .deb (rpmbuild)"""
+    with tempfile.TemporaryDirectory(dir=out) as top:
+        for d in ("BUILD", "RPMS", "SOURCES", "SPECS", "SRPMS", "BUILDROOT"):
+            os.makedirs(os.path.join(top, d))
+        spec = os.path.join(top, "SPECS", PKG + ".spec")
+        rpmver = re.sub(r"[^A-Za-z0-9._+~]", ".", version)
+        with open(spec, "w", encoding="utf-8") as f:
+            f.write(f"""Name: {PKG}
+Version: {rpmver}
+Release: 1
+Summary: Native PS2 reconstruction engine for Dragon Ball Z Budokai
+License: see the project
+BuildArch: x86_64
+AutoReqProv: no
+Requires: glibc >= {glibc}
+%description
+Recompiles the user's own ISO into native code on this machine. No game data is included.
+%define __strip /bin/true
+%define debug_package %{{nil}}
+%define _build_id_links none
+%install
+mkdir -p %{{buildroot}}/opt %{{buildroot}}/usr/bin %{{buildroot}}/usr/share/applications
+cp -a "{pkg}" %{{buildroot}}/opt/{PKG}
+printf '{WRAPPER.replace(chr(10), chr(92) + "n")}' > %{{buildroot}}/usr/bin/{PKG}
+chmod 755 %{{buildroot}}/usr/bin/{PKG}
+cat > %{{buildroot}}/usr/share/applications/{PKG}.desktop <<'DESKTOP_EOF'
+{DESKTOP}DESKTOP_EOF
+%files
+/opt/{PKG}
+/usr/bin/{PKG}
+/usr/share/applications/{PKG}.desktop
+""")
+        run(["rpmbuild", "--define", f"_topdir {top}", "-bb", spec])
+        built = [p for p in tree_files(os.path.join(top, "RPMS")) if p.endswith(".rpm")]
+        if len(built) != 1:
+            raise SystemExit(f"rpmbuild produced {built}")
+        rpm = os.path.join(out, PKG + ".rpm")
+        shutil.move(built[0], rpm)
+    return rpm
 
 
 def main():
@@ -97,6 +208,9 @@ def main():
     ap.add_argument("--build", required=True, help="CMake build directory (Release)")
     ap.add_argument("--out", required=True, help="output folder")
     ap.add_argument("--zig", help="unpacked Zig folder (holds the zig executable and lib/)")
+    ap.add_argument("--deb", action="store_true", help="also write a .deb")
+    ap.add_argument("--rpm", action="store_true", help="also write a .rpm")
+    ap.add_argument("--version", default="0.0.0", help="package version (.deb / .rpm)")
     a = ap.parse_args()
     b = os.path.abspath(a.build)
     out = os.path.abspath(a.out)
@@ -138,14 +252,21 @@ def main():
                 'export LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
                 'exec "$here/ps2-launcher" "$@"\n')
     os.chmod(launch, os.stat(launch).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    glibc = max_glibc([os.path.join(d, e) for e, d in exes.items()])
+    elfs = [os.path.join(d, e) for e, d in exes.items()] + [os.path.join(pkg, "lib", k) for k in sdl]
+    glibc = max_glibc(elfs)
+    glibcxx = max_version(elfs, "GLIBCXX")
     with open(os.path.join(pkg, "LISEZMOI.txt"), "w", encoding="utf-8") as f:
         f.write(README.format(glibc=glibc))
     tgz = os.path.join(out, NAME + ".tar.gz")
     with tarfile.open(tgz, "w:gz") as t:
         t.add(pkg, arcname=NAME)
     print(f"package: {pkg}\narchive: {tgz} ({os.path.getsize(tgz) / 1e6:.1f} MB)\nbundled: {', '.join(sdl) or 'none'}"
-          f"{', zig' if a.zig else ''}\nhighest glibc symbol needed: {glibc}")
+          f"{', zig' if a.zig else ''}\nhighest glibc symbol needed: {glibc}\n"
+          f"libstdc++ needed: {'GLIBCXX ' + glibcxx if glibcxx else 'no (linked in)'}")
+    if a.deb:
+        print("deb:", write_deb(pkg, out, a.version, glibc))
+    if a.rpm:
+        print("rpm:", write_rpm(pkg, out, a.version, glibc))
     return 0
 
 

@@ -10,6 +10,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PS2_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
+# Linux package for older distributions (DEC-067): libstdc++ and libgcc are
+# linked into the programs, so they need only the system's glibc.
+option(PS2_STATIC_CXX_RUNTIME "Link libstdc++ and libgcc statically (portable Linux package)" OFF)
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8)
@@ -18,6 +21,9 @@ else()
   if(PS2_SANITIZE)
     add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
     add_link_options(-fsanitize=address,undefined)
+  endif()
+  if(PS2_STATIC_CXX_RUNTIME)
+    add_link_options(-static-libstdc++ -static-libgcc)
   endif()
 endif()
 

@@ -101,6 +101,11 @@ struct Ps2Vk {
     VkPhysicalDevice phys = VK_NULL_HANDLE;
     VkDevice dev = VK_NULL_HANDLE;
     VkQueue queue = VK_NULL_HANDLE;
+    // Vulkan 1.3 commands taken from the device, not linked: the program then
+    // loads with an older Vulkan loader (libvulkan.so.1 < 1.3, older Linux
+    // distributions); the device itself must still offer Vulkan 1.3.
+    PFN_vkCmdBeginRendering begin_rendering = nullptr;
+    PFN_vkCmdEndRendering end_rendering = nullptr;
     uint32_t family = 0;
     VkPhysicalDeviceMemoryProperties memprops{};
     std::string name;
@@ -1017,6 +1022,9 @@ Ps2Vk* ps2_vk_create(const Ps2VkOptions* opt, char* err, size_t err_size) {
     }
     if (vkCreateDevice(vk->phys, &dci, nullptr, &vk->dev) != VK_SUCCESS) { set_err("vkCreateDevice failed"); ps2_vk_destroy(vk); return nullptr; }
     vkGetDeviceQueue(vk->dev, vk->family, 0, &vk->queue);
+    vk->begin_rendering = reinterpret_cast<PFN_vkCmdBeginRendering>(vkGetDeviceProcAddr(vk->dev, "vkCmdBeginRendering"));
+    vk->end_rendering = reinterpret_cast<PFN_vkCmdEndRendering>(vkGetDeviceProcAddr(vk->dev, "vkCmdEndRendering"));
+    if (!vk->begin_rendering || !vk->end_rendering) { set_err("vkCmdBeginRendering not available"); ps2_vk_destroy(vk); return nullptr; }
 
     VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -1177,11 +1185,11 @@ void ps2_vk_flush(Ps2Vk* vk) {
             VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
             ri.renderArea = sc;
             ri.layerCount = 1;
-            vkCmdBeginRendering(cmd, &ri);
+            vk->begin_rendering(cmd, &ri);
             vkCmdSetViewport(cmd, 0, 1, &vp);
             vkCmdSetScissor(cmd, 0, 1, &sc);
             vkCmdDraw(cmd, vk->groups[g].count, 1, vk->groups[g].first, 0);
-            vkCmdEndRendering(cmd);
+            vk->end_rendering(cmd);
         }
     };
     draw_pass(vk->dset, 1, 1, kDim, kDim);

@@ -1,7 +1,8 @@
 # Build of the engine with CMake at every push (DEC-055):
 #   Linux:   Arch Linux x86-64, Debian x86-64, Debian x86 (32-bit), Debian ARM64
 #   Windows: x86-64 (MinGW GCC), x86 (MinGW GCC, 32-bit), ARM64 (Clang)
-#   Steam Deck package: Linux x86-64 launcher with the Zig compiler (DEC-063)
+#   Linux package: x86-64 launcher with the Zig compiler, built on Ubuntu
+#   20.04 for older distributions, as .tar.gz, .deb and .rpm (DEC-063, DEC-067)
 # A job fails when the build fails. The tests run after the build for
 # information only (continue-on-error): their result is shown on the step.
 # No ISO is available here: the tests that need the game report "skipped".
@@ -133,50 +134,116 @@ jobs:
             build/ci/*.a
           if-no-files-found: error
 
-  # DEC-063: Steam Deck / Linux x86-64 package (launcher + game host +
-  # recompilers + SDL3 + the official Zig compiler, signature checked with
-  # the Zig Software Foundation's minisign key). The package's own
-  # --check-toolchain then compiles and loads a library with that Zig.
-  steamdeck:
-    name: Steam Deck package (Linux x86-64)
+  # Official Zig compiler for the package, checked with the Zig Software
+  # Foundation's minisign key (on the runner: the package job's old base
+  # has no minisign).
+  zig:
+    name: Zig compiler for the package
     runs-on: ubuntu-24.04
-    container: "debian:trixie"
     env:
       ZIG_VERSION: "0.14.1"
       ZIG_PUBKEY: "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
     steps:
-      - name: Install dependencies
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates git build-essential cmake ninja-build python3 curl xz-utils minisign \
-            libsdl3-dev libvulkan-dev glslang-tools binutils
-      - uses: actions/checkout@v4
-      - name: Build
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          cmake -S . -B build/deck -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build/deck --parallel
       - name: Download and verify Zig
         run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends minisign
           f="zig-x86_64-linux-${ZIG_VERSION}.tar.xz"
           curl -fsSLo "$f" "https://ziglang.org/download/${ZIG_VERSION}/$f"
           curl -fsSLo "$f.minisig" "https://ziglang.org/download/${ZIG_VERSION}/$f.minisig"
           minisign -Vm "$f" -P "$ZIG_PUBKEY"
           sha256sum "$f"
-          mkdir zig-unpacked
-          tar -xJf "$f" -C zig-unpacked --strip-components=1
+          mkdir zig && mv "$f" zig/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zig-verified
+          path: zig/
+          retention-days: 1
+
+  # DEC-063, DEC-067: Linux x86-64 package (launcher + game host +
+  # recompilers + SDL3 + Zig) as .tar.gz (Steam Deck), .deb and .rpm. Built
+  # on Ubuntu 20.04 (glibc 2.31) so that it starts on older distributions:
+  # SDL3 is built from its release source (sha256 pinned, X11 / Wayland /
+  # audio libraries opened at run time), libstdc++ is linked in, and the
+  # Vulkan 1.3 commands are taken from the device (older Vulkan loaders).
+  # The package's own --check-toolchain then compiles and loads a library
+  # with the bundled Zig.
+  steamdeck:
+    name: Linux package (.tar.gz, .deb, .rpm; x86-64, glibc 2.31)
+    runs-on: ubuntu-24.04
+    needs: zig
+    container: "ubuntu:20.04"
+    env:
+      SDL_VERSION: "3.2.26"
+      SDL_SHA256: "dad488474a51a0b01d547cd2834893d6299328d2e30f479a3564088b5476bae2"
+      VULKAN_HEADERS: "v1.3.296"
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates git build-essential gcc-10 g++-10 ninja-build python3 python3-pip curl xz-utils \
+            libvulkan-dev glslang-tools binutils dpkg-dev rpm file pkg-config \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
+            libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+          python3 -m pip install --no-cache-dir "cmake==3.28.4"
+          cmake --version
+          glslangValidator --version | head -1
+      - uses: actions/checkout@v4
+      - name: Vulkan 1.3 headers (the loader stays the system's)
+        run: |
+          git clone --depth 1 --branch "$VULKAN_HEADERS" https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vkh-src
+          cmake -S /tmp/vkh-src -B /tmp/vkh-build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/vkh
+          cmake --install /tmp/vkh-build
+      - name: SDL3 from its release source
+        run: |
+          f="SDL3-${SDL_VERSION}.tar.gz"
+          curl -fsSLo "/tmp/$f" "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VERSION}/$f"
+          echo "${SDL_SHA256}  /tmp/$f" | sha256sum -c -
+          tar -xzf "/tmp/$f" -C /tmp
+          CC=gcc-10 CXX=g++-10 cmake -S "/tmp/SDL3-${SDL_VERSION}" -B /tmp/sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/opt/sdl3 -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_TEST_LIBRARY=OFF \
+            -DSDL_EXAMPLES=OFF -DSDL_DEPS_SHARED=ON
+          cmake --build /tmp/sdl-build --parallel
+          cmake --install /tmp/sdl-build
+          objdump -p /opt/sdl3/lib/libSDL3.so.0 | grep NEEDED
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          CC=gcc-10 CXX=g++-10 cmake -S . -B build/deck -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_STATIC_CXX_RUNTIME=ON \
+            -DCMAKE_PREFIX_PATH=/opt/sdl3 -DVulkan_INCLUDE_DIR=/opt/vkh/include
+          cmake --build build/deck --parallel
+      - uses: actions/download-artifact@v4
+        with:
+          name: zig-verified
+          path: zig-dl
       - name: Package
-        run: python3 -I scripts/package_steamdeck.py --build build/deck --out dist --zig zig-unpacked
+        run: |
+          mkdir zig-unpacked
+          tar -xJf zig-dl/zig-x86_64-linux-*.tar.xz -C zig-unpacked --strip-components=1
+          v="0.0.$(git rev-list --count HEAD)+git$(git rev-parse --short HEAD)"
+          python3 -I scripts/package_steamdeck.py --build build/deck --out dist --zig zig-unpacked --deb --rpm --version "$v" | tee package.txt
+          grep -q "highest glibc symbol needed: 2\.\(2[0-9]\|3[01]\)$" package.txt
+          grep -q "libstdc++ needed: no" package.txt
       - name: Self-test of the package with Zig
         run: |
           XDG_DATA_HOME="$PWD/deck-data" dist/DBZ-Budokai-Native-Linux-x86_64/Lancer.sh --check-toolchain | tee check.txt
           grep -q "compilateur: .*toolchain/zig/zig cc" check.txt
+      - name: Install the .deb and run the installed command
+        run: |
+          apt-get install -y ./dist/dbz-budokai-native.deb
+          XDG_DATA_HOME="$PWD/deb-data" dbz-budokai-native --check-toolchain | tee deb-check.txt
+          grep -q "compilateur: .*toolchain/zig/zig cc" deb-check.txt
+          rpm -qip dist/dbz-budokai-native.rpm
       - name: Launcher unit tests
         run: ctest --test-dir build/deck -R "^launcher$|^unit$" --output-on-failure
       - name: Upload package
         uses: actions/upload-artifact@v4
         with:
           name: DBZ-Budokai-Native-Linux-x86_64
-          path: dist/DBZ-Budokai-Native-Linux-x86_64.tar.gz
+          path: |
+            dist/DBZ-Budokai-Native-Linux-x86_64.tar.gz
+            dist/dbz-budokai-native.deb
+            dist/dbz-budokai-native.rpm
           if-no-files-found: error
