@@ -542,8 +542,10 @@ static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) { return p
  * n VBLANKs (default 6, about 0.1 s) from that kernel VBLANK on, ORed with the
  * host input if any. Buttons: select start up right down left l1 r1 l2 r2
  * triangle circle cross square. Only the digital bits are set (pressures
- * stay as they are ⚠). Lets a run that needs the player be repeated exactly. */
-typedef struct RunnerPress { uint16_t button; uint64_t from, until; } RunnerPress;
+ * stay as they are ⚠). Lets a run that needs the player be repeated exactly.
+ * button@vblank[+n]%period[~end]: the same press again every period VBLANKs
+ * (until VBLANK end if given), for long scripted runs. */
+typedef struct RunnerPress { uint16_t button; uint64_t from, until, period, end; } RunnerPress;
 static RunnerPress presses[1024];
 static int npresses;
 static uint64_t presses_applied;
@@ -559,7 +561,12 @@ static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
     if (port != 0) return;
     uint64_t v = press_k->vblank_count;
     for (int i = 0; i < npresses; ++i)
-        if (v >= presses[i].from && v < presses[i].until) { d->in.buttons |= presses[i].button; ++presses_applied; }
+        if (presses[i].period ? v >= presses[i].from && (!presses[i].end || v < presses[i].end) &&
+                                    (v - presses[i].from) % presses[i].period < presses[i].until - presses[i].from
+                              : v >= presses[i].from && v < presses[i].until) {
+            d->in.buttons |= presses[i].button;
+            ++presses_applied;
+        }
 }
 static int parse_presses(const char* spec) {
     static const struct { const char* name; uint16_t bit; } names[] = {
@@ -580,8 +587,11 @@ static int parse_presses(const char* spec) {
         char* end;
         uint64_t from = strtoull(at + 1, &end, 10), n = 6;
         if (*end == '+') n = strtoull(end + 1, &end, 10);
-        if (*end || !n) return 0;
-        presses[npresses++] = (RunnerPress){bit, from, from + n};
+        uint64_t period = 0, last = 0;
+        if (*end == '%') period = strtoull(end + 1, &end, 10);
+        if (*end == '~') last = strtoull(end + 1, &end, 10);
+        if (*end || !n || (period && period < n)) return 0;
+        presses[npresses++] = (RunnerPress){bit, from, from + n, period, last};
     }
     return npresses > 0;
 }
@@ -595,6 +605,19 @@ static void limit_vblank(Ps2Ctx* c, void* user) {
     if (kk->vblank_count >= vblank_limit) { vblank_limit_hit = 1; ps2_fault(c, PS2_FAULT_STOP, 0, 0); }
 }
 static void tty(void* user, const char* s, size_t n) { (void)user; fwrite(s, 1, n, stdout); }
+
+/* where each thread is: status, wait, priority, entry, saved ra (diagnostic only) */
+static void dump_threads(Ps2Ctx* c, const Ps2Kernel* k) {
+    for (int i = 0; i < PS2_K_THREADS; ++i) {
+        const Ps2KThread* t = &k->threads[i];
+        if (!t->used) continue;
+        uint64_t ra;
+        if (t == k->cur) ra = c->gpr[31][0];
+        else memcpy(&ra, t->regs + offsetof(Ps2Ctx, gpr) + 31 * sizeof c->gpr[0], sizeof ra);
+        fprintf(stderr, "runner: thread %d status=%x wait=%x/%x prio=%u func=%08x ra=%08x%s\n", i, t->status, t->wait_type,
+                t->wait_id, t->prio, t->func, (unsigned)ra, t == k->cur ? " (running)" : "");
+    }
+}
 
 static int write_display(Ps2Gs* gs, const char* path) {
     uint32_t w, h;
@@ -930,19 +953,13 @@ int main(int argc, char** argv) {
             if (e == peek) break;
             if (ph < PS2_RAM_SIZE - 4) fprintf(stderr, "runner: peek %08x = %08x\n", a, (unsigned)(c.ram[ph] | c.ram[ph + 1] << 8 | c.ram[ph + 2] << 16 | (uint32_t)c.ram[ph + 3] << 24));
         }
-        /* where each thread is: status, wait, priority, entry, saved ra (diagnostic only) */
-        for (int i = 0; i < PS2_K_THREADS; ++i) {
-            const Ps2KThread* t = &k.threads[i];
-            if (!t->used) continue;
-            uint64_t ra;
-            if (t == k.cur) ra = c.gpr[31][0];
-            else memcpy(&ra, t->regs + offsetof(Ps2Ctx, gpr) + 31 * sizeof c.gpr[0], sizeof ra);
-            fprintf(stderr, "runner: thread %d status=%x wait=%x/%x prio=%u func=%08x ra=%08x%s\n", i, t->status, t->wait_type,
-                    t->wait_id, t->prio, t->func, (unsigned)ra, t == k.cur ? " (running)" : "");
-        }
+        dump_threads(&c, &k);
         status = 6;
     } else if (fault_kind == PS2_FAULT_STOP) {
-        fprintf(stderr, "runner: stopped by the user\n");
+        /* ISSUE-101: a game that hangs is closed by the player; game.log then
+         * says where each thread waits */
+        fprintf(stderr, "runner: stopped by the user at VBLANK %llu\n", (unsigned long long)k.vblank_count);
+        dump_threads(&c, &k);
         status = 5;
     } else {
         fflush(stdout);

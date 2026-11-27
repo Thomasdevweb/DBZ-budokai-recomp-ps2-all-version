@@ -5,6 +5,7 @@
 #include "runtime/ps2_iop.h"
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 PS2_NORETURN static void fault(Ps2Iop* p, uint32_t fno, const char* what) { ps2_iop_fault(p, PS2_MC_SID, fno, what); }
@@ -332,6 +333,8 @@ static uint32_t mc_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) {
     case 6: { /* 0x9b0 sceMcWrite(buf = {fd, .., .., size, .., head size, ee buffer, .., head[] at +0x20}) */
         uint32_t fd = LW(p, buf), ea = LW(p, buf + 0x18);
         int32_t hsize = (int32_t)LW(p, buf + 0x14), size = (int32_t)LW(p, buf + 0xc), total = 0, r = 0;
+        if (getenv("PS2_MC_TRACE")) /* diagnostics: where the game's data comes from */
+            fprintf(stderr, "mc: write fd=%u ee=%08x size=%d head=%d\n", (unsigned)fd, (unsigned)ea, (int)size, (int)hsize);
         if (hsize) {
             if (hsize > 0x40) fault(p, fno, "MCSERV: write head longer than a line");
             r = mc_write(p, fd, ps2_iop_mem(p, buf + 0x20, (uint32_t)hsize), hsize);

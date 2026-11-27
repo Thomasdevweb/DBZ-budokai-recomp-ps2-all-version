@@ -674,8 +674,40 @@ static void screen_menu(Ps2Ctx* c) {
     list_help(c, cur);
 }
 
+/* DBZ_TEST_FIGHT_AID=1 (tests only, never set for players): in a fight,
+ * the first fighter keeps full health and the second is set to 0, so a
+ * scripted run reaches the scenes after the fights (ISSUE-101). Fighter
+ * blocks found by comparing memory during a fight: health, maximum health,
+ * ki, maximum ki (floats), 0x6600 apart ⚠ (seen in the first fight only). */
+#define FIGHTER_1 0x00578210u
+#define FIGHTER_2 0x0057e810u
+
+static int fighter_ok(Ps2Ctx* c, uint32_t a, float* hp, float* max) {
+    float kimax;
+    uint32_t w = rd32(c, a), m = rd32(c, a + 4), k = rd32(c, a + 12);
+    memcpy(hp, &w, 4);
+    memcpy(max, &m, 4);
+    memcpy(&kimax, &k, 4);
+    return *max >= 100.0f && *max <= 100000.0f && *hp >= 0.0f && *hp <= *max && kimax >= 100.0f && kimax <= 10000.0f;
+}
+
+static void fight_aid(Ps2Ctx* c) {
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("DBZ_TEST_FIGHT_AID");
+        on = e && e[0] == '1';
+        if (on) fprintf(stderr, "dbz graft: DBZ_TEST_FIGHT_AID: tests only, fights are not played fairly\n");
+    }
+    if (!on) return;
+    float hp1, max1, hp2, max2;
+    if (!fighter_ok(c, FIGHTER_1, &hp1, &max1) || !fighter_ok(c, FIGHTER_2, &hp2, &max2)) return;
+    if (hp1 > 0.0f && hp1 < max1) wr32(c, FIGHTER_1, u32f(max1));
+    if (hp2 > 0.0f) wr32(c, FIGHTER_2, 0); /* 0 at once: a knock-out without a hit */
+}
+
 void dbz_graft_vblank(Ps2Ctx* c) {
     if (!table) return;
+    fight_aid(c);
     if (have_host) { /* display.ini is read after the install */
         DbzSettings now;
         host.get(host.user, &now);
