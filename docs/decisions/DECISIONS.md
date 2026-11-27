@@ -1294,3 +1294,15 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - les menus dessinés avec des triangles restent nommés par texture entière ;
   - en bilinéaire, l'original mélange le bord de la zone avec le texel voisin ; le remplacement s'arrête au bord de la zone.
 
+
+## DEC-079 — Choix de l'API de rendu : Vulkan, OpenGL, Direct3D 11
+
+- **Date :** 2026-11-27. **Statut :** Proposée, en attente de validation par l'utilisateur. Rien d'implémenté.
+- **Contexte :** l'utilisateur veut choisir Vulkan ou OpenGL sur toutes les versions, et DirectX en plus sous Windows. DEC-056 prévoyait déjà une troisième API.
+- **Proposition :** étude complète dans `docs/technical/RENDU_API.md`. En résumé :
+  - une interface commune `Ps2Renderer` ;
+  - une partie commune sans API, sortie de `ps2_vk.cpp` ;
+  - un rendu OpenGL 4.3 qui reprend les shaders GLSL, puis un rendu Direct3D 11.3 (ROV) dont le shader est traduit par SPIRV-Cross ;
+  - la présentation suit la même API ;
+  - le choix est fait dans `display.ini`, avec un repli automatique.
+  - Direct3D 12 n'est pas proposé : pas de gain pour ce rendu, beaucoup plus de code.
