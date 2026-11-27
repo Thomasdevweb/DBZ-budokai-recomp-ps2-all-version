@@ -29,6 +29,7 @@
 
 #include "graphics/ps2_gs.h"
 #include "graphics/ps2_render.h"
+#include "graphics/ps2_texpack.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -80,6 +81,25 @@ typedef struct Ps2VkHdStats {
     uint64_t hd_tex_flushes;   /* flushes whose larger pass read a shown buffer's larger image as texture (DEC-069) */
 } Ps2VkHdStats;
 Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk);
+
+/* Texture packs (DEC-073). pack (NULL: none, kept by the caller until
+ * ps2_vk_destroy or the next call): a texture whose name the pack holds is
+ * drawn from the replacement (sampled with its own size, bilinear when it
+ * is larger than the original or the game filters). export_dir (NULL or
+ * "": none): every texture used in 3 pictures or more is written once as
+ * <export_dir>/<name>.png. Textures read from pages drawn by the renderer
+ * (render targets) are neither named nor replaced. Also drawn at GS
+ * resolution, so local memory holds the replaced picture. The CPU renderer
+ * (ps2_gs_sw) keeps the originals. */
+void ps2_vk_set_texpack(Ps2Vk* vk, Ps2TexPack* pack, const char* export_dir);
+typedef struct Ps2VkPackStats {
+    uint64_t named;           /* textures decoded and named */
+    uint64_t loaded;          /* replacements loaded from the pack */
+    uint64_t replaced_prims;  /* primitives drawn with a replacement */
+    uint64_t exported;        /* textures written */
+    uint64_t render_targets;  /* textured primitives reading drawn pages (not named) */
+} Ps2VkPackStats;
+Ps2VkPackStats ps2_vk_pack_stats(const Ps2Vk* vk);
 
 #ifdef __cplusplus
 }

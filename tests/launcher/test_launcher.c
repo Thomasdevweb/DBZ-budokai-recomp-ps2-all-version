@@ -77,14 +77,78 @@ static void settings(void) {
     memset(&s, 0, sizeof s);
     snprintf(s.iso, sizeof s.iso, "/run/media/mmcblk0p1/jeux/DBZ.iso");
     snprintf(s.folder, sizeof s.folder, "/run/media/mmcblk0p1/jeux");
+    snprintf(s.pad, sizeof s.pad, "030000004c050000cc09000011810000");
+    snprintf(s.pad_name, sizeof s.pad_name, "PS4 Controller");
     char t[3000];
     lc_settings_write(&s, t, sizeof t);
     lc_settings_read(&r, t);
     CHECK_STR(r.iso, s.iso);
     CHECK_STR(r.folder, s.folder);
+    CHECK_STR(r.pad, s.pad);
+    CHECK_STR(r.pad_name, s.pad_name);
     lc_settings_read(&r, "folder=/a\r\n");
     CHECK_STR(r.iso, "");
     CHECK_STR(r.folder, "/a");
+    CHECK_STR(r.pad, ""); /* older launcher.ini: the last gamepad used */
+    lc_settings_read(&r, "pad_name=X\npad=0300\n");
+    CHECK_STR(r.pad, "0300");
+    CHECK_STR(r.pad_name, "X");
+}
+
+static void packs(void) {
+    LcSettings s, r;
+    memset(&s, 0, sizeof s);
+    snprintf(s.pack, sizeof s.pack, "HD Goku.zip");
+    s.export_textures = 1;
+    char t[3000];
+    lc_settings_write(&s, t, sizeof t);
+    lc_settings_read(&r, t);
+    CHECK_STR(r.pack, "HD Goku.zip");
+    CHECK(r.export_textures == 1);
+    lc_settings_read(&r, "iso=/a.iso\n");
+    CHECK(r.export_textures == 0 && r.pack[0] == 0); /* older launcher.ini: original textures */
+    CHECK(lc_entry_wanted_ext("Pack.ZIP", 0, "zip"));
+    CHECK(!lc_entry_wanted_ext("Pack.iso", 0, "zip"));
+    CHECK(!lc_entry_wanted_ext(".zip", 0, "zip"));
+    CHECK(lc_entry_wanted("jeu.iso", 0) && !lc_entry_wanted("jeu.zip", 0));
+    char n[256];
+    CHECK(lc_pack_file_name("/home/x/Mods/HD Goku.zip", n, sizeof n));
+    CHECK_STR(n, "HD Goku.zip");
+    CHECK(!lc_pack_file_name("/home/x/pack.rar", n, sizeof n));
+    CHECK(!lc_pack_file_name("/home/x/a:b.zip", n, sizeof n));
+    CHECK(!lc_pack_file_name("/home/x/.zip", n, sizeof n));
+    /* an archive with one texture name and other files (stored entries) */
+    static const char* const names[] = {"textures/0123456789abcdef.png", "readme.txt", "x/0123456789abcdeg.png"};
+    static uint8_t z[1024];
+    size_t o = 0, off[3], cd;
+    for (int i = 0; i < 3; ++i) {
+        size_t nl = strlen(names[i]);
+        off[i] = o;
+        static const uint8_t lh[30] = {0x50, 0x4b, 3, 4, 20};
+        memcpy(z + o, lh, 30);
+        z[o + 26] = (uint8_t)nl;
+        o += 30;
+        memcpy(z + o, names[i], nl);
+        o += nl;
+    }
+    cd = o;
+    for (int i = 0; i < 3; ++i) {
+        size_t nl = strlen(names[i]);
+        static const uint8_t ch[46] = {0x50, 0x4b, 1, 2, 20, 0, 20};
+        memcpy(z + o, ch, 46);
+        z[o + 28] = (uint8_t)nl;
+        z[o + 42] = (uint8_t)off[i];
+        o += 46;
+        memcpy(z + o, names[i], nl);
+        o += nl;
+    }
+    static const uint8_t eo[22] = {0x50, 0x4b, 5, 6, 0, 0, 0, 0, 3, 0, 3, 0};
+    memcpy(z + o, eo, 22);
+    z[o + 12] = (uint8_t)(o - cd);
+    z[o + 16] = (uint8_t)cd;
+    o += 22;
+    CHECK(lc_pack_textures(z, o) == 1);
+    CHECK(lc_pack_textures(z, 10) == -1);
 }
 
 static void report(void) {
@@ -204,6 +268,7 @@ int main(void) {
     boot_names();
     stamps();
     settings();
+    packs();
     report();
     commands();
     picker();

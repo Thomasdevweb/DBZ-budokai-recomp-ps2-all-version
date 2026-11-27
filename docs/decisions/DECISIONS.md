@@ -1142,3 +1142,47 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - les cinématiques ont leurs bruitages (16 notes jusqu'au combat contre Raditz) ;
   - le niveau relatif à la musique n'est pas comparé à la console ⚠ ;
   - quelques saturations quand bruitages, musique et voix s'additionnent (0,03 % des échantillons du passage).
+
+## DEC-072 — Onglet Manette du lanceur, ordre des primitives en haute résolution, baisse d'échelle manuelle
+
+- **Date :** 2026-11-27. **Statut :** Implémenté et testé (tests `host-input`, `launcher`, suite complète) ; non vérifié sur le PC de l'utilisateur ⚠.
+- **Contexte :** l'utilisateur signale des défauts de textures en 1x, 2x et 3x, du son qui saute en 4x, et demande de choisir la manette dans le lanceur plutôt que dans le jeu, pour que le jeu la reconnaisse dès le départ.
+- **Décisions :**
+  - **Onglet Manette** du lanceur : liste des manettes branchées (et des joysticks de type inconnu), `[x]` sur celle choisie, « <- bouton » pendant une seconde quand on appuie sur une touche de cette manette (pour reconnaître la sienne). La manette choisie est enregistrée par son GUID SDL (`pad=`, `pad_name=` dans `launcher.ini`) et passée au jeu par `PS2_RUNNER_PAD`. Le jeu l'active dès le départ et ne passe plus à une autre manette quand on en touche une autre. Choisie mais absente : comportement d'avant (la dernière manette utilisée).
+  - **Ordre des primitives en haute résolution sans interlock de pixels** (GPU AMD, entre autres) : la passe agrandie échantillonne en x / N. Une primitive couvre donc aussi des échantillons entre `floor(min)` et son premier pixel GS `ceil(min)`. La boîte qui sert à séparer les primitives qui se chevauchent commence désormais à `floor(min)` quand l'échelle dépasse 1. Avant, deux primitives partageant un bord pouvaient être dessinées sans ordre à cet endroit. `PS2_VK_NO_INTERLOCK=1` force ce chemin sur un GPU qui a l'interlock, pour les tests.
+  - **Échelle manuelle qui baisse aussi :** si deux fenêtres de 120 images ont plus de 10 % d'images en retard (2 à 50 ms), une échelle choisie à la main (pas seulement « auto ») baisse d'un cran. Le menu affiche « Nx, ramené à Mx pour garder 60 images/s ». C'est la cause probable du son qui saute en 4x : le GPU ne suit pas, le jeu prend du retard, la sortie audio manque d'échantillons.
+- **Constat (pas une erreur du moteur) :** le décor des combats est dessiné avec des textures 8 bits de 128 × 512, filtrées en bilinéaire par le jeu, avec des découpes par l'alpha. En haute résolution, leurs bords en escalier et leur flou viennent de ces textures d'origine, pas du rendu. Le remède est un pack de textures (DEC-073).
+- **Non résolu ⚠ :** les traînées en bas de l'image pendant un flou et sur l'image de Krillin, vues par l'utilisateur, ne se reproduisent pas dans la partie scriptée (1x : chemins avec et sans interlock identiques). Il faut savoir où elles apparaissent.
+- **Limites :** pas de mesure du son en 4x sur une vraie carte son ; la baisse automatique n'a pas été vérifiée en direct sur un GPU qui ne suit pas ⚠.
+
+## DEC-073 — Packs de textures de la communauté (onglet Mods du lanceur)
+
+- **Date :** 2026-11-27. **Statut :** Implémenté et testé (tests `pack-formats`, `texpack`, `launcher`, homebrew Vulkan, partie scriptée avec export puis avec un pack) ; aucun pack réel de la communauté essayé ⚠.
+- **Contexte :** l'utilisateur veut garder les images d'origine par défaut et pouvoir charger des textures faites par la communauté, choisies dans un onglet Mods du lanceur (un .zip).
+- **Format :**
+  - **Nom d'une texture :** 16 chiffres hexadécimaux en minuscules, FNV-1a 64 bits de la texture telle que le GS la lit, décodée en RGBA (CLUT et TEXA appliqués). On hache d'abord la largeur et la hauteur (2^TW, 2^TH, deux entiers 16 bits petit-boutistes), puis les texels ligne par ligne (R G B A, alpha à l'échelle du GS, 0x80 = opaque). La même image a le même nom où que le jeu la place en mémoire ; une autre palette donne une autre texture.
+  - **Pack :** un .zip dont chaque entrée `<nom>.png` (dans n'importe quel dossier) remplace la texture de ce nom. Le PNG peut être plus grand que l'original. Son alpha suit l'échelle habituelle 0..255 : l'import fait `(a + 1) / 2`, l'export double l'alpha (0x80 et plus → 255).
+  - **Export :** chaque texture utilisée dans au moins 3 images est écrite une fois dans `<données>/textures/<nom>.png`, pour fabriquer des packs. Le seuil de 3 images évite d'écrire une image recopiée dans une texture à chaque image (film) : c'est une heuristique ⚠.
+- **Lecture sans bibliothèque externe :** DEFLATE (`formats/ps2_inflate`), PNG (`formats/ps2_png` : profondeur 8, ou 1/2/4 en gris et palette ; tous les types de couleur ; tRNS ; pas d'Adam7 ; 8192 × 8192 au plus ; CRC vérifiés) et ZIP (`formats/ps2_zip` : méthodes 0 et 8, CRC vérifié ; ZIP64, multi-disques et chiffrement refusés). Un pack est un fichier venu d'ailleurs : tout est borné et testé sur des fichiers tronqués et abîmés sous AddressSanitizer. Une entrée illisible garde la texture d'origine (signalée 8 fois au plus). Ajouter zlib et libpng aurait ajouté deux dépendances à construire sous Windows et Linux pour 1 000 lignes.
+- **Rendu (Vulkan) :**
+  - chaque primitive texturée reçoit le nom de sa texture. Le nom est gardé, par contenu de TEX0 / TEXA / CLUT, tant qu'aucune page de mémoire locale qu'elle lit ne change : transfert depuis l'hôte ou copie locale (nouveau crochet `Ps2Gs.changed`), ou dessin (flush) ;
+  - les textures lues dans des pages dessinées par le rendu (cibles de rendu : effets, copies de l'image) changent à chaque image : elles ne sont ni nommées ni remplacées ;
+  - un remplacement est chargé une fois, dans un tampon de stockage (liaison 6, 256 Mio au plus). Le shader l'échantillonne avec sa propre taille, en bilinéaire quand il est plus grand que l'original ou que le jeu filtre. Les modes CLAMP sont respectés ; REGION_REPEAT garde l'original ;
+  - le remplacement est dessiné aussi à la résolution du GS : la mémoire locale contient l'image remplacée, et les effets qui la relisent la voient ;
+  - le rendu CPU garde les originaux.
+- **Lanceur :** onglet Mods. On y trouve les textures originales (par défaut), les packs copiés dans `<données>/mods/`, et « Ajouter un pack (.zip)… » (navigateur de fichiers, boîte de dialogue du bureau, ou .zip glissé sur la fenêtre). Le .zip est vérifié avant d'être copié. X retire la copie du lanceur. Une option active l'export. « Jouer » passe `PS2_RUNNER_TEXTURE_PACK` et `PS2_RUNNER_TEXTURE_EXPORT` au jeu.
+- **Alternatives écartées :**
+  - nom par adresse en mémoire (TBP) : le jeu réutilise les mêmes adresses pour d'autres images ;
+  - hachage du contenu brut sans la CLUT : deux palettes donneraient le même nom ;
+  - noms compatibles avec ceux d'autres outils : leur calcul n'est pas documenté publiquement, et le lire dans leur code demanderait une autorisation (DEC-006).
+- **Limites :**
+  - un PNG chargé la première fois peut provoquer un à-coup (lecture et décodage sur le fil du rendu) ;
+  - l'export écrit des PNG non compressés (blocs « stored »), donc gros ;
+  - les textures en mipmap ne sont remplacées qu'au niveau 0 (comme le rendu actuel).
+  - le nom couvre toute la texture 2^TW × 2^TH. Quand le jeu déclare une texture plus grande que la zone qu'il lit (vu : fond de menu 1 024 × 512 dont le bas est une autre partie de la mémoire), le nom dépend aussi de ce qui se trouve à côté. Il peut alors changer d'une scène à l'autre, et la texture ne peut pas être remplacée de façon fiable ⚠. Piste : nommer la zone réellement lue (UV et CLAMP) ;
+  - les textures exportées sont celles du jeu de l'utilisateur : elles restent sur sa machine et ne vont jamais dans le dépôt.
+- **Mesure (partie scriptée jusqu'au combat contre Raditz, 18 500 VBLANK, RTX 5060) :**
+  - export : 214 textures écrites (visages, tenues, décors, nuages) ;
+  - pack fabriqué à partir de cet export (chaque texture doublée et teintée en bleu) : 214 remplacements chargés, 70 millions de primitives dessinées avec eux, décor et personnages remplacés à l'écran ;
+  - le HUD et les portraits sont restés d'origine : leurs textures n'ont pas été exportées ou ont changé de nom (voir la limite ci-dessus) ⚠ ;
+  - durée : 223 s avec l'export, 230 s avec le pack.

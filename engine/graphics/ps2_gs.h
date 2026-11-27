@@ -185,6 +185,10 @@ typedef struct Ps2Gs {
      * transfers to flush only when they overwrite something pending
      * primitives use (DEC-059; NULL: always flush). */
     int (*touches)(void* user, uint32_t block_lo, uint32_t block_hi);
+    /* optional (DEC-073): local memory blocks [lo, hi) are about to be
+     * written by a transfer (host -> local, or local -> local: all of local
+     * memory), after the flush. Lets a renderer know when a texture changed. */
+    void (*changed)(void* user, uint32_t block_lo, uint32_t block_hi);
     /* optional (DEC-064): the PCRTC picture read by the renderer instead of
      * local memory, e.g. from a buffer it draws at a higher resolution.
      * Called by ps2_gs_display_field after the flush, for PSMCT32/24

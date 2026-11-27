@@ -12,11 +12,14 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "gs_draw_frag.h"
 #include "gs_draw_frag_il.h"
 #include "gs_draw_vert.h"
+#include "graphics/ps2_texpack.h"
 
 namespace {
 
@@ -36,8 +39,11 @@ struct PrimRec {
     // shown buffer, at GS pixel (bits 0-11, 12-23) of it; bit 31 = used.
     // Read by the larger pass only.
     uint32_t hd;
+    // texture pack (DEC-073): replacement of rep_w x rep_h texels at word
+    // rep_off of the replacement buffer (binding 6); rep_wh = 0: none
+    uint32_t rep_off, rep_wh;
 };
-static_assert(sizeof(PrimRec) == 100, "std430 layout of struct Prim");
+static_assert(sizeof(PrimRec) == 108, "std430 layout of struct Prim");
 constexpr uint32_t kHdTex = 0x80000000u;
 struct Vertex {
     float x, y, r, g, b, a, z;
@@ -170,6 +176,43 @@ struct Ps2Vk {
     Buffer refresh_stage, hd_read;
     uint32_t max_dim = 4096, max_viewport = 4096;
     Ps2VkHdStats hd_stats{};
+
+    // texture packs (DEC-073), see ps2_vk_set_texpack
+    Ps2TexPack* pack = nullptr;
+    std::string export_dir;
+    uint64_t gen = 0;                  // change counter of local memory pages
+    std::vector<uint64_t> page_gen;    // last change of each 8 KiB page
+    std::vector<uint8_t> page_rt;      // page last written by drawing (render target): not named
+    uint64_t pictures = 0;
+    uint64_t clut_hash = 0, clut_hash_seen = UINT64_MAX;
+    struct TexKey {
+        uint64_t tex0, clut;
+        uint32_t texa;
+        bool operator==(const TexKey& o) const { return tex0 == o.tex0 && clut == o.clut && texa == o.texa; }
+    };
+    struct TexKeyHash {
+        size_t operator()(const TexKey& k) const {
+            uint64_t h = k.tex0 * 0x9e3779b97f4a7c15ull ^ k.clut ^ (uint64_t{k.texa} << 17);
+            return static_cast<size_t>(h ^ (h >> 31));
+        }
+    };
+    struct TexEntry {
+        uint64_t stamp = 0, name = 0, last_picture = UINT64_MAX;
+        uint32_t pictures = 0;
+        int32_t rep = -1;      // index in reps, -1: original
+        bool exported = false;
+    };
+    std::unordered_map<TexKey, TexEntry, TexKeyHash> tex_names;
+    struct Rep { uint32_t off, w, h; };
+    std::vector<Rep> reps;
+    std::unordered_map<uint64_t, int32_t> rep_of;  // name -> index in reps (-1: unreadable)
+    std::unordered_set<uint64_t> exported;
+    std::vector<uint32_t> rep_data;                // RGBA8 texels of all replacements
+    size_t rep_uploaded = 0;                       // words of rep_data already in rep_buf
+    bool rep_full_reported = false;
+    std::vector<uint8_t> decode_buf;
+    Buffer rep_buf;
+    Ps2VkPackStats pack_stats{};
 };
 
 namespace {
@@ -267,19 +310,19 @@ VkShaderModule shader(Ps2Vk* vk, const uint32_t* code, size_t bytes) {
 }
 
 bool make_pipeline(Ps2Vk* vk) {
-    VkDescriptorSetLayoutBinding b[6]{};
-    for (uint32_t i = 0; i < 6; ++i) {
+    VkDescriptorSetLayoutBinding b[7]{};
+    for (uint32_t i = 0; i < 7; ++i) {
         b[i].binding = i;
         b[i].descriptorType = i < 2 || i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl.bindingCount = 6;
+    dl.bindingCount = 7;
     dl.pBindings = b;
     if (!VKCHECK(vk, vkCreateDescriptorSetLayout(vk->dev, &dl, nullptr, &vk->dsl))) return false;
     // two sets: GS-resolution images, and the internal-resolution ones (DEC-064)
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = 2;
     dp.poolSizeCount = 2;
@@ -358,15 +401,16 @@ bool make_pipeline(Ps2Vk* vk) {
 }
 
 // binding 5: the larger texture source (DEC-069); any storage image where
-// it is not read (GS-resolution pass)
+// it is not read (GS-resolution pass). Binding 6: texture pack replacements
+// (DEC-073).
 void write_set(Ps2Vk* vk, VkDescriptorSet set, VkImageView fbv, VkImageView zbv, VkImageView srcv = VK_NULL_HANDLE) {
     VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, fbv, VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, zbv, VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, srcv ? srcv : zbv, VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo bi[3] = {{vk->pbuf.buf, 0, VK_WHOLE_SIZE}, {vk->vram_buf.buf, 0, VK_WHOLE_SIZE},
-                                    {vk->clut_buf.buf, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet w[6]{};
-    for (uint32_t i = 0; i < 6; ++i) {
+    VkDescriptorBufferInfo bi[4] = {{vk->pbuf.buf, 0, VK_WHOLE_SIZE}, {vk->vram_buf.buf, 0, VK_WHOLE_SIZE},
+                                    {vk->clut_buf.buf, 0, VK_WHOLE_SIZE}, {vk->rep_buf.buf, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet w[7]{};
+    for (uint32_t i = 0; i < 7; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set;
         w[i].dstBinding = i;
@@ -374,9 +418,9 @@ void write_set(Ps2Vk* vk, VkDescriptorSet set, VkImageView fbv, VkImageView zbv,
         bool img = i < 2 || i == 5;
         w[i].descriptorType = img ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         if (img) w[i].pImageInfo = &ii[i == 5 ? 2 : i];
-        else w[i].pBufferInfo = &bi[i - 2];
+        else w[i].pBufferInfo = &bi[i == 6 ? 3 : i - 2];
     }
-    vkUpdateDescriptorSets(vk->dev, 6, w, 0, nullptr);
+    vkUpdateDescriptorSets(vk->dev, 7, w, 0, nullptr);
 }
 void update_descriptors(Ps2Vk* vk) { write_set(vk, vk->dset, vk->fb.view, vk->zb.view); }
 
@@ -403,6 +447,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
 void on_flush(void* user) { ps2_vk_flush(static_cast<Ps2Vk*>(user)); }
 int on_writes(void* user, uint32_t lo, uint32_t hi);
 int on_touches(void* user, uint32_t lo, uint32_t hi);
+void on_changed(void* user, uint32_t lo, uint32_t hi);
 
 void push_vertex(Ps2Vk* vk, float px, float py, const Ps2GsVertex& v, uint32_t pid, const float* stq) {
     Vertex o;
@@ -497,6 +542,111 @@ int on_touches(void* user, uint32_t lo, uint32_t hi) {
     return 0;
 }
 
+// ---- texture packs (DEC-073) ----------------------------------------------
+// A texture is named (decoded, hashed) once and its name kept for its
+// TEX0 / TEXA / CLUT contents while none of the local memory pages it reads
+// changes (transfer from the host or local copy: Ps2Gs.changed; drawing:
+// the flush). Textures read from pages the renderer drew (render targets:
+// effects, copies of the picture) change every frame and are never named.
+
+void mark_pages(Ps2Vk* vk, uint32_t lo, uint32_t hi, int rt) {
+    if (vk->page_gen.empty()) return;
+    ++vk->gen;
+    if (hi - lo >= kBlocks) { lo = 0; hi = kBlocks; }
+    for (uint32_t pg = lo / 32u; pg <= (hi - 1u) / 32u; ++pg) {
+        vk->page_gen[pg % kPages] = vk->gen;
+        if (rt >= 0) vk->page_rt[pg % kPages] = static_cast<uint8_t>(rt);
+    }
+}
+
+void on_changed(void* user, uint32_t lo, uint32_t hi) {
+    auto* vk = static_cast<Ps2Vk*>(user);
+    // from the host: a texture now (no longer a render target); local copy
+    // (all memory announced): what it copies is unknown, flags kept
+    mark_pages(vk, lo, hi, hi - lo >= kBlocks ? -1 : 0);
+}
+
+uint64_t fnv(const void* d, size_t n, uint64_t x = 14695981039346656037ull) {
+    const auto* b = static_cast<const uint8_t*>(d);
+    for (size_t i = 0; i < n; ++i) x = (x ^ b[i]) * 1099511628211ull;
+    return x;
+}
+
+// replacement texels loaded into rep_data (once per name); -1: none
+int32_t load_rep(Ps2Vk* vk, uint64_t name) {
+    auto it = vk->rep_of.find(name);
+    if (it != vk->rep_of.end()) return it->second;
+    int32_t idx = -1;
+    uint32_t w = 0, h = 0;
+    uint8_t* px = ps2_texpack_load(vk->pack, name, &w, &h);
+    constexpr size_t kMaxWords = size_t{64} << 20; // 256 MiB of replacements
+    if (px && w <= 0xffffu && h <= 0xffffu) {
+        size_t n = size_t{w} * h;
+        if (vk->rep_data.size() + n <= kMaxWords) {
+            uint32_t off = static_cast<uint32_t>(vk->rep_data.size());
+            vk->rep_data.resize(vk->rep_data.size() + n);
+            for (size_t i = 0; i < n; ++i)
+                vk->rep_data[off + i] = uint32_t{px[i * 4]} | uint32_t{px[i * 4 + 1]} << 8 | uint32_t{px[i * 4 + 2]} << 16 |
+                                        uint32_t{px[i * 4 + 3]} << 24;
+            idx = static_cast<int32_t>(vk->reps.size());
+            vk->reps.push_back({off, w, h});
+            ++vk->pack_stats.loaded;
+        } else if (!vk->rep_full_reported) {
+            vk->rep_full_reported = true;
+            std::fprintf(stderr, "texture pack: more than 256 MiB of replacements, the next textures stay the originals\n");
+        }
+    }
+    std::free(px);
+    vk->rep_of[name] = idx;
+    return idx;
+}
+
+// Name of the texture of a primitive (pack and export), replacement index
+// into reps or -1. first..last: the 8 KiB pages it reads (wrapped).
+int32_t texture_rep(Ps2Vk* vk, const Ps2GsPrim* p, uint32_t first, uint32_t last) {
+    for (uint32_t pg = first; pg <= last; ++pg)
+        if (vk->page_rt[pg % kPages]) { ++vk->pack_stats.render_targets; return -1; }
+    uint32_t psm = field(p->tex0, 20, 6);
+    bool pal = psm == PS2_PSMT8 || psm == PS2_PSMT4 || psm == PS2_PSMT8H || psm == PS2_PSMT4HL || psm == PS2_PSMT4HH;
+    if (pal && vk->gs->clut_loads != vk->clut_hash_seen) {
+        vk->clut_hash = fnv(vk->gs->clut, 512 * sizeof(uint16_t));
+        vk->clut_hash_seen = vk->gs->clut_loads;
+    }
+    constexpr uint64_t kTex0 = ((uint64_t{1} << 34) - 1u) | uint64_t{15} << 51 | uint64_t{31} << 56;
+    Ps2Vk::TexKey key{p->tex0 & kTex0, pal ? vk->clut_hash : 0,
+                      static_cast<uint32_t>(field(p->texa, 0, 8) | field(p->texa, 15, 1) << 15 | field(p->texa, 32, 8) << 16)};
+    if (vk->tex_names.size() > 65536) vk->tex_names.clear();
+    Ps2Vk::TexEntry& e = vk->tex_names[key];
+    bool stale = e.stamp == 0;
+    for (uint32_t pg = first; !stale && pg <= last; ++pg) stale = vk->page_gen[pg % kPages] > e.stamp;
+    if (stale) {
+        uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
+        vk->decode_buf.resize(size_t{w} * h * 4);
+        uint8_t* px = vk->decode_buf.data();
+        e = Ps2Vk::TexEntry{};
+        e.stamp = ++vk->gen;
+        if (!ps2_texpack_decode(vk->gs, p->tex0, p->texa, nullptr, px)) return -1;
+        e.name = ps2_texpack_hash(px, w, h);
+        ++vk->pack_stats.named;
+        if (vk->pack && ps2_texpack_has(vk->pack, e.name)) e.rep = load_rep(vk, e.name);
+        e.exported = vk->export_dir.empty() || vk->exported.count(e.name);
+    }
+    if (e.last_picture != vk->pictures) { e.last_picture = vk->pictures; ++e.pictures; }
+    // export: a texture used in 3 pictures or more (a picture streamed into
+    // a texture every frame, a film, is not written: heuristic, DEC-073)
+    if (!e.exported && e.pictures >= 3) {
+        e.exported = true;
+        vk->exported.insert(e.name);
+        uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
+        vk->decode_buf.resize(size_t{w} * h * 4);
+        if (ps2_texpack_decode(vk->gs, p->tex0, p->texa, nullptr, vk->decode_buf.data()) &&
+            ps2_texpack_export(vk->export_dir.c_str(), e.name, vk->decode_buf.data(), w, h))
+            ++vk->pack_stats.exported;
+    }
+    if (e.rep >= 0) ++vk->pack_stats.replaced_prims;
+    return e.rep;
+}
+
 void on_prim(void* user, const Ps2GsPrim* p) {
     auto* vk = static_cast<Ps2Vk*>(user);
     uint32_t attr = p->attr;
@@ -584,6 +734,14 @@ void on_prim(void* user, const Ps2GsPrim* p) {
             uint32_t q = pg % kPages;
             if (!vk->tex_page[q]) { vk->tex_page[q] = 1; vk->tex_pages.push_back(q); }
         }
+        // texture pack (DEC-073); REGION_REPEAT keeps the original
+        if (!vk->page_gen.empty() && field(p->clamp, 0, 2) != 3 && field(p->clamp, 2, 2) != 3) {
+            int32_t ri = texture_rep(vk, p, first, last);
+            if (ri >= 0) {
+                r.rep_off = vk->reps[static_cast<size_t>(ri)].off;
+                r.rep_wh = vk->reps[static_cast<size_t>(ri)].w | vk->reps[static_cast<size_t>(ri)].h << 16;
+            }
+        }
         if (vk->cluts.empty() || vk->gs->clut_loads != vk->clut_seen) {
             vk->cluts.insert(vk->cluts.end(), vk->gs->clut, vk->gs->clut + 512);
             vk->clut_seen = vk->gs->clut_loads;
@@ -615,12 +773,21 @@ void on_prim(void* user, const Ps2GsPrim* p) {
 
     // ordering: a primitive overlapping the current group starts a new one
     // (with the interlock the device orders overlapping fragments itself)
-    bool overlap = !vk->interlock && std::any_of(vk->group_boxes.begin(), vk->group_boxes.end(), [&](const Rect& b) { return b.overlaps(box); });
+    // The larger pass (DEC-064) samples at x / N: a primitive also covers
+    // samples between floor(min) and its first GS pixel ceil(min), so the
+    // ordering box starts at floor(min) when the scale is above 1 (DEC-072:
+    // two primitives sharing an edge were drawn unordered there).
+    Rect obox = box;
+    if (vk->scale > 1) {
+        obox.x0 = std::max({static_cast<int>(std::floor(minx)), sc.x0, 0});
+        obox.y0 = std::max({static_cast<int>(std::floor(miny)), sc.y0, 0});
+    }
+    bool overlap = !vk->interlock && std::any_of(vk->group_boxes.begin(), vk->group_boxes.end(), [&](const Rect& b) { return b.overlaps(obox); });
     if (vk->groups.empty() || overlap) {
         vk->groups.push_back({static_cast<uint32_t>(vk->verts.size()), 0});
         vk->group_boxes.clear();
     }
-    if (!vk->interlock) vk->group_boxes.push_back(box);
+    if (!vk->interlock) vk->group_boxes.push_back(obox);
     vk->area.add(box);
     uint32_t before = static_cast<uint32_t>(vk->verts.size());
     if (p->type == 6) {
@@ -900,6 +1067,7 @@ bool submit_wait(Ps2Vk* vk, VkCommandBuffer cmd) {
 
 int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
     auto* vk = static_cast<Ps2Vk*>(user);
+    if (rgba) ++vk->pictures;
     apply_scale(vk);
     if (vk->scale <= 1 || (pic->psm != PS2_PSMCT32 && pic->psm != PS2_PSMCT24) || !pic->w || !pic->h) return 0;
     const uint32_t n = static_cast<uint32_t>(vk->scale), sx = n, sy = pic->halve ? 2u * n : n;
@@ -1120,7 +1288,8 @@ Ps2Vk* ps2_vk_create(const Ps2VkOptions* opt, char* err, size_t err_size) {
          make_buffer(vk, vk->vbuf, 64 * 1024, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) &&
          make_buffer(vk, vk->pbuf, 64 * 1024, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) &&
          make_buffer(vk, vk->vram_buf, PS2_GS_VRAM_BYTES, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) &&
-         make_buffer(vk, vk->clut_buf, sizeof(uint16_t) * 512, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+         make_buffer(vk, vk->clut_buf, sizeof(uint16_t) * 512, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) &&
+         make_buffer(vk, vk->rep_buf, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     ok = ok && make_pipeline(vk);
     ok = ok && make_image(vk, vk->tmp, kDim, 2 * kHdLines) &&
          make_buffer(vk, vk->refresh_stage, VkDeviceSize{kPages} * 8192u, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
@@ -1143,6 +1312,7 @@ void ps2_vk_destroy(Ps2Vk* vk) {
         free_buffer(vk, vk->pbuf);
         free_buffer(vk, vk->vram_buf);
         free_buffer(vk, vk->clut_buf);
+        free_buffer(vk, vk->rep_buf);
         free_image(vk, vk->fb);
         free_image(vk, vk->zb);
         free_image(vk, vk->tmp);
@@ -1169,6 +1339,7 @@ void ps2_vk_attach(Ps2Vk* vk, Ps2Gs* gs) {
     gs->writes = on_writes;
     gs->touches = on_touches;
     gs->picture = on_picture;
+    gs->changed = on_changed;
     gs->user = vk;
 }
 
@@ -1186,6 +1357,17 @@ void ps2_vk_flush(Ps2Vk* vk) {
     if (!ok) { reset_pending(vk); return; }
     ok = ok && ensure_buffer(vk, vk->clut_buf, std::max<size_t>(vk->cluts.size(), 512) * sizeof(uint16_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &grown);
     if (!ok) { reset_pending(vk); return; }
+    if (vk->rep_uploaded < vk->rep_data.size()) { // replacements loaded since the last flush (DEC-073)
+        bool rep_grown = false;
+        if (!ensure_buffer(vk, vk->rep_buf, vk->rep_data.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &rep_grown)) {
+            reset_pending(vk);
+            return;
+        }
+        if (rep_grown) { grown = true; vk->rep_uploaded = 0; }
+        std::memcpy(static_cast<uint32_t*>(vk->rep_buf.map) + vk->rep_uploaded, vk->rep_data.data() + vk->rep_uploaded,
+                    (vk->rep_data.size() - vk->rep_uploaded) * 4);
+        vk->rep_uploaded = vk->rep_data.size();
+    }
     if (grown) update_descriptors(vk);
     // internal resolution: drawn a second time into the larger images of a
     // shown frame buffer and its Z buffer, when the area fits in them
@@ -1322,6 +1504,11 @@ void ps2_vk_flush(Ps2Vk* vk) {
     if (vk->uses_z) copy_rect(cmd, vk->zb_stage, vk->zb, r, false);
     barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
     vkEndCommandBuffer(cmd);
+    if (!vk->page_gen.empty()) { // drawn pages: render targets (DEC-073)
+        BlockRange fr = target_blocks(fbp, vk->fbw, r);
+        mark_pages(vk, fr.lo, fr.hi, 1);
+        if (vk->uses_z) { BlockRange zr = target_blocks(zbp, vk->fbw, r); mark_pages(vk, zr.lo, zr.hi, 1); }
+    }
     if (submit_wait(vk, cmd)) {
         scatter(vk->gs, PS2_PSMCT32, fbp, vk->fbw, r, static_cast<const uint32_t*>(vk->fb_stage.map));
         if (vk->uses_z) scatter(vk->gs, PS2_PSMZ32, zbp, vk->fbw, r, static_cast<const uint32_t*>(vk->zb_stage.map));
@@ -1348,6 +1535,26 @@ int ps2_vk_set_scale(Ps2Vk* vk, int scale) {
     vk->want_scale.store(scale, std::memory_order_relaxed);
     return scale;
 }
+
+void ps2_vk_set_texpack(Ps2Vk* vk, Ps2TexPack* pack, const char* export_dir) {
+    ps2_vk_flush(vk);
+    vk->pack = pack;
+    vk->export_dir = export_dir ? export_dir : "";
+    vk->tex_names.clear();
+    vk->rep_of.clear();
+    vk->reps.clear();
+    vk->rep_data.clear();
+    vk->rep_uploaded = 0;
+    if (pack || !vk->export_dir.empty()) {
+        vk->page_gen.assign(kPages, 0);
+        vk->page_rt.assign(kPages, 0);
+    } else {
+        vk->page_gen.clear();
+        vk->page_rt.clear();
+    }
+}
+
+Ps2VkPackStats ps2_vk_pack_stats(const Ps2Vk* vk) { return vk->pack_stats; }
 
 Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk) {
     Ps2VkHdStats s = vk->hd_stats;

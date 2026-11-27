@@ -482,7 +482,9 @@ static int check_iso(const char* iso, char* err, size_t err_size) {
 
 /* ----------------------------------------------------------------- game -- */
 
-static int game_launch(const Paths* p, const char* iso, Proc* game, char* err, size_t err_size) {
+static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* err, size_t err_size) {
+    const char* iso = set->iso;
+    const char* set_pad = set->pad;
     char f[LC_PATH];
     data_path(p, f, sizeof f, "game/recomp.json");
     char* rep = load_text(f);
@@ -519,6 +521,20 @@ static int game_launch(const Paths* p, const char* iso, Proc* game, char* err, s
     if (is_file(padb)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_PAD_DB", padb, false);
     data_path(p, padu, sizeof padu, "gamecontrollerdb.txt");
     if (is_file(padu)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_PAD_DB_USER", padu, false);
+    if (set_pad && *set_pad) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_PAD", set_pad, true); /* DEC-072 */
+    /* DEC-073: the chosen texture pack, and the export of the game's textures */
+    static char packf[LC_PATH], texdir[LC_PATH];
+    if (set->pack[0]) {
+        char mods[LC_PATH];
+        data_path(p, mods, sizeof mods, "mods");
+        lc_join(packf, sizeof packf, mods, set->pack);
+        if (is_file(packf)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_PACK", packf, true);
+    }
+    if (set->export_textures) {
+        data_path(p, texdir, sizeof texdir, "textures");
+        SDL_CreateDirectory(texdir);
+        SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_EXPORT", texdir, true);
+    }
     char lf[LC_PATH];
     data_path(p, lf, sizeof lf, "game.log");
     if (g_log) SDL_CloseIO(g_log);
@@ -607,7 +623,7 @@ static int check_toolchain(const Paths* p) {
 
 /* ------------------------------------------------------------------- UI -- */
 
-enum { S_HOME, S_PICK, S_BUILD, S_GAME, S_MESSAGE };
+enum { S_HOME, S_PICK, S_BUILD, S_GAME, S_MESSAGE, S_PADS, S_MODS };
 enum { A_NONE, A_UP, A_DOWN, A_LEFT, A_RIGHT, A_OK, A_BACK, A_PLACES, A_DESKTOP, A_QUIT };
 
 typedef struct Ui {
@@ -627,6 +643,15 @@ typedef struct Ui {
     Proc game;
     int play_after_build;
     Uint32 dialog_event;
+    /* gamepad screen (DEC-072): controllers connected, last button seen on each */
+    SDL_JoystickID pads[16];
+    int npads;
+    SDL_JoystickID pressed;
+    Uint64 pressed_at;
+    /* mods screen (DEC-073): texture packs copied into <data>/mods */
+    char mods[64][256];
+    int nmods;
+    int pick_zip;            /* the picker looks for a pack (.zip), not the ISO */
     void (*snap_next)(void* user, SDL_Renderer* r); /* scripted test drive only */
     void* snap_user;
 } Ui;
@@ -651,7 +676,7 @@ static SDL_EnumerationResult list_cb(void* user, const char* dirname, const char
     char full[LC_PATH];
     snprintf(full, sizeof full, "%s%s", dirname, fname);
     int d = is_dir(full);
-    if (!lc_entry_wanted(fname, d)) return SDL_ENUM_CONTINUE;
+    if (!lc_entry_wanted_ext(fname, d, u->pick_zip ? "zip" : "iso")) return SDL_ENUM_CONTINUE;
     if (u->nents == u->cap) {
         int nc = u->cap ? u->cap * 2 : 64;
         LcEntry* ne = (LcEntry*)SDL_realloc(u->ents, (size_t)nc * sizeof *ne);
@@ -729,15 +754,92 @@ static void play(Ui* u) {
     if (!u->set.iso[0] || !is_file(u->set.iso)) { u->screen = S_PICK; open_folder(u, u->set.folder[0] ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME)); return; }
     if (!build_is_current(&u->paths, u->set.iso)) { start_build(u, 1); return; }
     char err[512];
-    if (!game_launch(&u->paths, u->set.iso, &u->game, err, sizeof err)) { message(u, S_HOME, "Le jeu n'a pas pu demarrer.", err, NULL); return; }
+    if (!game_launch(&u->paths, &u->set, &u->game, err, sizeof err)) { message(u, S_HOME, "Le jeu n'a pas pu demarrer.", err, NULL); return; }
     SDL_HideWindow(u->win);
     u->screen = S_GAME;
+}
+
+/* texture packs in <data>/mods (DEC-073) */
+static SDL_EnumerationResult mods_cb(void* user, const char* dirname, const char* fname) {
+    (void)dirname;
+    Ui* u = (Ui*)user;
+    if (u->nmods < 64 && lc_entry_wanted_ext(fname, 0, "zip")) snprintf(u->mods[u->nmods++], sizeof u->mods[0], "%s", fname);
+    return SDL_ENUM_CONTINUE;
+}
+static int mods_cmp(const void* a, const void* b) { return SDL_strcasecmp((const char*)a, (const char*)b); }
+static void list_mods(Ui* u) {
+    char dir[LC_PATH];
+    data_path(&u->paths, dir, sizeof dir, "mods");
+    u->nmods = 0;
+    if (is_dir(dir)) SDL_EnumerateDirectory(dir, mods_cb, u);
+    qsort(u->mods, (size_t)u->nmods, sizeof u->mods[0], mods_cmp);
+}
+static void open_mods(Ui* u, int sel) {
+    list_mods(u);
+    u->screen = S_MODS;
+    u->sel = sel;
+    if (sel < 0) { /* on the pack in use */
+        u->sel = 0;
+        for (int i = 0; i < u->nmods; ++i)
+            if (strcmp(u->mods[i], u->set.pack) == 0) u->sel = i + 1;
+    }
+}
+/* a .zip chosen in the picker, the desktop dialog or dropped on the window:
+ * checked, copied into <data>/mods (the player's file is left as it is),
+ * then used */
+static void import_pack(Ui* u, const char* path) {
+    char name[256], dir[LC_PATH], dst[LC_PATH], m[160];
+    u->pick_zip = 0;
+    if (!lc_pack_file_name(path, name, sizeof name)) { open_mods(u, -1); message(u, S_MODS, "Ce fichier ne convient pas (un .zip est attendu).", path, NULL); return; }
+    size_t size = 0;
+    void* data = SDL_LoadFile(path, &size);
+    int n = data ? lc_pack_textures((const uint8_t*)data, size) : -1;
+    SDL_free(data);
+    open_mods(u, -1);
+    if (n < 0) { message(u, S_MODS, "Ce .zip est illisible.", path, NULL); return; }
+    if (n == 0) {
+        message(u, S_MODS, "Ce .zip ne contient aucune texture du jeu.",
+                "Noms attendus : 16 chiffres hexadecimaux + .png (ceux de l'export des textures).", path);
+        return;
+    }
+    data_path(&u->paths, dir, sizeof dir, "mods");
+    SDL_CreateDirectory(dir);
+    lc_join(dst, sizeof dst, dir, name);
+    if (strcmp(dst, path) != 0 && !SDL_CopyFile(path, dst)) { message(u, S_MODS, "Copie du pack impossible.", SDL_GetError(), dst); return; }
+    snprintf(u->set.pack, sizeof u->set.pack, "%s", name);
+    save_settings(u);
+    open_mods(u, -1);
+    snprintf(m, sizeof m, "Pack ajoute et choisi : %d textures.", n);
+    message(u, S_MODS, m, name, "Il s'applique au prochain lancement du jeu.");
+}
+
+/* controllers connected (gamepads SDL knows, and joysticks it does not: the
+ * game gives those a guessed PlayStation layout), each opened so that its
+ * buttons can be seen on the gamepad screen */
+static void list_pads(Ui* u) {
+    int n = 0;
+    SDL_JoystickID* ids = SDL_GetJoysticks(&n);
+    u->npads = 0;
+    for (int i = 0; ids && i < n && u->npads < 16; ++i) {
+        SDL_JoystickType ty = SDL_GetJoystickTypeForID(ids[i]);
+        if (!SDL_IsGamepad(ids[i]) && ty != SDL_JOYSTICK_TYPE_UNKNOWN && ty != SDL_JOYSTICK_TYPE_GAMEPAD) continue;
+        if (SDL_IsGamepad(ids[i])) { if (!SDL_GetGamepadFromID(ids[i])) SDL_OpenGamepad(ids[i]); }
+        else if (!SDL_GetJoystickFromID(ids[i])) SDL_OpenJoystick(ids[i]);
+        u->pads[u->npads++] = ids[i];
+    }
+    SDL_free(ids);
+}
+static int pad_guid_is(SDL_JoystickID id, const char* guid) {
+    if (!guid[0]) return 0;
+    char g[64];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), g, (int)sizeof g);
+    return strcmp(g, guid) == 0;
 }
 
 static void act(Ui* u, int a) {
     switch (u->screen) {
     case S_HOME: {
-        const int n = 4;
+        const int n = 6;
         if (a == A_UP) u->sel = (u->sel + n - 1) % n;
         else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
         else if (a == A_OK) {
@@ -746,6 +848,14 @@ static void act(Ui* u, int a) {
                 u->screen = S_PICK;
                 open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME));
             } else if (u->sel == 2) {
+                u->screen = S_PADS;
+                u->sel = 0;
+                list_pads(u);
+                for (int i = 0; i < u->npads; ++i)
+                    if (pad_guid_is(u->pads[i], u->set.pad)) u->sel = i + 1;
+            } else if (u->sel == 3) {
+                open_mods(u, -1);
+            } else if (u->sel == 4) {
                 if (u->set.iso[0]) start_build(u, 0);
                 else message(u, S_HOME, "Choisis d'abord l'ISO du jeu.", NULL, NULL);
             } else SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
@@ -760,10 +870,10 @@ static void act(Ui* u, int a) {
         else if (a == A_RIGHT) u->sel = u->sel + 10 < n ? u->sel + 10 : n - 1;
         else if (a == A_PLACES) next_place(u);
         else if (a == A_DESKTOP) {
-            static const SDL_DialogFileFilter f[] = {{"Image de disque PS2", "iso;ISO"}};
-            SDL_ShowOpenFileDialog(dialog_cb, u, u->win, f, 1, u->folder, false);
+            static const SDL_DialogFileFilter f[] = {{"Image de disque PS2", "iso;ISO"}}, fz[] = {{"Pack de textures", "zip;ZIP"}};
+            SDL_ShowOpenFileDialog(dialog_cb, u, u->win, u->pick_zip ? fz : f, 1, u->folder, false);
         } else if (a == A_BACK) {
-            if (lc_is_root(u->folder)) { u->screen = S_HOME; u->sel = 1; }
+            if (lc_is_root(u->folder)) { if (u->pick_zip) { u->pick_zip = 0; open_mods(u, -1); } else { u->screen = S_HOME; u->sel = 1; } }
             else { char pth[LC_PATH]; snprintf(pth, sizeof pth, "%s", u->folder); lc_parent(pth); open_folder(u, pth); }
         } else if (a == A_OK) {
             char pth[LC_PATH];
@@ -771,8 +881,12 @@ static void act(Ui* u, int a) {
             const LcEntry* e = &u->ents[u->sel - 1];
             if (!lc_join(pth, sizeof pth, u->folder, e->name)) break;
             if (e->is_dir) open_folder(u, pth);
+            else if (u->pick_zip) { snprintf(u->set.folder, sizeof u->set.folder, "%s", u->folder); import_pack(u, pth); }
             else choose_iso(u, pth);
-        } else if (a == A_QUIT) { u->screen = S_HOME; u->sel = 1; }
+        } else if (a == A_QUIT) {
+            if (u->pick_zip) { u->pick_zip = 0; open_mods(u, -1); }
+            else { u->screen = S_HOME; u->sel = 1; }
+        }
         break;
     }
     case S_BUILD:
@@ -780,6 +894,45 @@ static void act(Ui* u, int a) {
             if (u->b.state != B_DONE && u->b.state != B_FAILED) { build_end(&u->b); message(u, S_HOME, "Compilation annulee.", NULL, NULL); }
         }
         break;
+    case S_PADS: {
+        int n = u->npads + 1; /* row 0: automatic */
+        if (a == A_UP) u->sel = (u->sel + n - 1) % n;
+        else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
+        else if (a == A_OK) {
+            if (u->sel == 0) u->set.pad[0] = u->set.pad_name[0] = 0;
+            else {
+                SDL_JoystickID id = u->pads[u->sel - 1];
+                SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), u->set.pad, (int)sizeof u->set.pad);
+                const char* nm = SDL_GetJoystickNameForID(id);
+                snprintf(u->set.pad_name, sizeof u->set.pad_name, "%s", nm ? nm : "?");
+            }
+            save_settings(u);
+        } else if (a == A_BACK || a == A_QUIT) { u->screen = S_HOME; u->sel = 2; }
+        break;
+    }
+    case S_MODS: {
+        int n = u->nmods + 3; /* originals, packs, add, export */
+        if (a == A_UP) u->sel = (u->sel + n - 1) % n;
+        else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
+        else if (a == A_OK) {
+            if (u->sel == 0) { u->set.pack[0] = 0; save_settings(u); }
+            else if (u->sel <= u->nmods) { snprintf(u->set.pack, sizeof u->set.pack, "%s", u->mods[u->sel - 1]); save_settings(u); }
+            else if (u->sel == u->nmods + 1) {
+                u->pick_zip = 1;
+                u->screen = S_PICK;
+                open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME));
+            } else { u->set.export_textures = !u->set.export_textures; save_settings(u); }
+        } else if (a == A_DESKTOP && u->sel >= 1 && u->sel <= u->nmods) {
+            /* removes the launcher's copy (the player's own file is elsewhere) */
+            char dir[LC_PATH], f[LC_PATH];
+            data_path(&u->paths, dir, sizeof dir, "mods");
+            lc_join(f, sizeof f, dir, u->mods[u->sel - 1]);
+            if (strcmp(u->set.pack, u->mods[u->sel - 1]) == 0) { u->set.pack[0] = 0; save_settings(u); }
+            SDL_RemovePath(f);
+            open_mods(u, u->sel - 1);
+        } else if (a == A_BACK || a == A_QUIT) { u->screen = S_HOME; u->sel = 3; }
+        break;
+    }
     case S_MESSAGE:
         if (a == A_OK || a == A_BACK || a == A_QUIT) {
             u->screen = u->msg_return;
@@ -855,8 +1008,13 @@ static void draw(Ui* u) {
         int cur = u->set.iso[0] && build_is_current(&u->paths, u->set.iso);
         text(&p, 2, 5, cur ? "Jeu compile : pret" : "Jeu compile : a faire (1 a 5 minutes, une seule fois)");
         text(&p, 2, 6, u->paths.zig[0] ? "Compilateur : Zig embarque" : "Compilateur : celui du systeme (cc)");
-        static const char* const items[] = {"Jouer", "Choisir l'ISO", "Recompiler", "Quitter"};
-        for (int i = 0; i < 4; ++i) {
+        char padline[200];
+        snprintf(padline, sizeof padline, "Manette : %s", u->set.pad[0] ? u->set.pad_name : "automatique");
+        char modline[300];
+        snprintf(modline, sizeof modline, "Mods : %s%s", u->set.pack[0] ? u->set.pack : "textures originales",
+                 u->set.export_textures ? " (export des textures)" : "");
+        const char* const items[] = {"Jouer", "Choisir l'ISO", padline, modline, "Recompiler", "Quitter"};
+        for (int i = 0; i < 6; ++i) {
             if (i == u->sel) { color(&p, 255, 170, 40); text(&p, 3, 9.0f + 1.5f * (float)i, ">"); }
             else color(&p, 200, 205, 215);
             text(&p, 5, 9.0f + 1.5f * (float)i, items[i]);
@@ -885,7 +1043,7 @@ static void draw(Ui* u) {
             text_fit(&p, 4, 6.0f + (float)r, line, cols - 2);
             if (i == u->sel) text(&p, 2, 6.0f + (float)r, ">");
         }
-        if (u->nents == 0) { color(&p, 120, 130, 150); text(&p, 4, 7, "(aucun dossier ni fichier .iso ici)"); }
+        if (u->nents == 0) { color(&p, 120, 130, 150); text(&p, 4, 7, u->pick_zip ? "(aucun dossier ni fichier .zip ici)" : "(aucun dossier ni fichier .iso ici)"); }
         color(&p, 120, 130, 150);
         text(&p, 2, (float)rows - 2, "A: ouvrir/choisir  B: dossier parent  Y: emplacements  X: fenetre du bureau");
         break;
@@ -908,6 +1066,79 @@ static void draw(Ui* u) {
         for (int i = 0, r = 0; i < MAX_JOBS && r < 4; ++i)
             if (b->run[i].p && b->run[i].last[0]) text_fit(&p, 2, 13.0f + (float)r++, b->run[i].last, cols);
         text(&p, 2, (float)rows - 2, "B: annuler");
+        break;
+    }
+    case S_MODS: {
+        color(&p, 200, 205, 215);
+        text(&p, 2, 4, "Mods : packs de textures de la communaute");
+        color(&p, 120, 130, 150);
+        text_fit(&p, 2, 5, "Un pack remplace les textures qu'il contient ; les autres restent d'origine.", cols);
+        int vis = rows - 12, total = u->nmods + 3;
+        if (vis < 3) vis = 3;
+        int top = u->sel >= vis ? u->sel - vis + 1 : 0;
+        for (int r = 0; r < vis && top + r < total; ++r) {
+            int i = top + r;
+            char line[400];
+            int chosen = 0;
+            if (i == 0) { snprintf(line, sizeof line, "Textures originales (aucun pack)"); chosen = !u->set.pack[0]; }
+            else if (i <= u->nmods) { snprintf(line, sizeof line, "%s", u->mods[i - 1]); chosen = strcmp(u->set.pack, u->mods[i - 1]) == 0; }
+            else if (i == u->nmods + 1) snprintf(line, sizeof line, "Ajouter un pack (.zip)...");
+            else snprintf(line, sizeof line, "Exporter les textures du jeu pour creer un pack : %s", u->set.export_textures ? "oui" : "non");
+            if (i == u->sel) color(&p, 255, 170, 40);
+            else if (chosen) color(&p, 140, 220, 140);
+            else color(&p, 200, 205, 215);
+            if (i <= u->nmods) text(&p, 4, 7.0f + 1.5f * (float)r, chosen ? "[x]" : "[ ]");
+            text_fit(&p, 8, 7.0f + 1.5f * (float)r, line, cols - 6);
+            if (i == u->sel) text(&p, 2, 7.0f + 1.5f * (float)r, ">");
+        }
+        color(&p, 120, 130, 150);
+        if (u->set.export_textures) {
+            char dir[LC_PATH], l[LC_PATH + 32];
+            data_path(&u->paths, dir, sizeof dir, "textures");
+            snprintf(l, sizeof l, "Textures exportees dans : %s", dir);
+            text_fit(&p, 2, (float)rows - 4, l, cols);
+        }
+        text_fit(&p, 2, (float)rows - 3, "Un .zip peut aussi etre glisse sur cette fenetre.", cols);
+        text(&p, 2, (float)rows - 2, "A: choisir  X: retirer le pack  B: retour");
+        break;
+    }
+    case S_PADS: {
+        color(&p, 200, 205, 215);
+        text(&p, 2, 4, "Manette du joueur 1");
+        color(&p, 120, 130, 150);
+        text_fit(&p, 2, 5, "Le jeu l'utilise des le demarrage, et elle seule tant qu'elle est branchee.", cols);
+        int saved_here = 0;
+        for (int r = 0; r <= u->npads && r < rows - 12; ++r) {
+            char line[300];
+            int chosen;
+            if (r == 0) {
+                chosen = !u->set.pad[0];
+                snprintf(line, sizeof line, "Automatique (la derniere manette utilisee)");
+            } else {
+                SDL_JoystickID id = u->pads[r - 1];
+                chosen = pad_guid_is(id, u->set.pad) && !saved_here;
+                saved_here |= chosen;
+                const char* nm = SDL_GetJoystickNameForID(id);
+                snprintf(line, sizeof line, "%s%s", nm ? nm : "?", SDL_IsGamepad(id) ? "" : "  (inconnue : disposition PlayStation devinee)");
+                if (u->pressed == id && SDL_GetTicks() - u->pressed_at < 1000) snprintf(line + strlen(line), sizeof line - strlen(line), "  <- bouton");
+            }
+            if (r == u->sel) color(&p, 255, 170, 40);
+            else if (chosen) color(&p, 140, 220, 140);
+            else color(&p, 200, 205, 215);
+            text(&p, 4, 7.0f + 1.5f * (float)r, chosen ? "[x]" : "[ ]");
+            text_fit(&p, 8, 7.0f + 1.5f * (float)r, line, cols - 6);
+            if (r == u->sel) text(&p, 2, 7.0f + 1.5f * (float)r, ">");
+        }
+        if (u->set.pad[0] && !saved_here) {
+            char line[300];
+            snprintf(line, sizeof line, "Choisie mais pas branchee : %s (le jeu prendra la derniere utilisee)", u->set.pad_name);
+            color(&p, 255, 120, 100);
+            text_fit(&p, 2, 9.0f + 1.5f * (float)u->npads, line, cols);
+        }
+        if (u->npads == 0) { color(&p, 120, 130, 150); text(&p, 8, 9.0f, "(aucune manette branchee)"); }
+        color(&p, 120, 130, 150);
+        text_fit(&p, 2, (float)rows - 3, "Appuie sur un bouton d'une manette pour la reperer dans la liste.", cols);
+        text(&p, 2, (float)rows - 2, "A: choisir  B: retour");
         break;
     }
     case S_MESSAGE:
@@ -1012,6 +1243,13 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
         return 1;
     }
     SDL_SetRenderVSync(u.ren, 1);
+    { /* the same controller mappings as the game (DEC-069), for the gamepad screen */
+        char db[LC_PATH];
+        lc_join(db, sizeof db, paths->tools, "gamecontrollerdb.txt");
+        if (is_file(db)) SDL_AddGamepadMappingsFromFile(db);
+        data_path(paths, db, sizeof db, "gamecontrollerdb.txt");
+        if (is_file(db)) SDL_AddGamepadMappingsFromFile(db);
+    }
     u.dialog_event = SDL_RegisterEvents(1);
     if (iso_arg) {
         char err[512];
@@ -1027,15 +1265,30 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
         if (sa != A_NONE && u.screen != S_GAME) act(&u, sa);
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                /* gamepad screen (DEC-072): which controller a button came from */
+                u.pressed = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? e.gbutton.which : e.jbutton.which;
+                u.pressed_at = SDL_GetTicks();
+            }
+            if ((e.type == SDL_EVENT_JOYSTICK_ADDED || e.type == SDL_EVENT_JOYSTICK_REMOVED) && u.screen == S_PADS) {
+                list_pads(&u);
+                if (u.sel > u.npads) u.sel = u.npads;
+            }
             if (e.type == SDL_EVENT_QUIT) quit = 1;
             else if (e.type == SDL_EVENT_GAMEPAD_ADDED) SDL_OpenGamepad(e.gdevice.which);
-            else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && u.screen != S_BUILD && u.screen != S_GAME) {
+            else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && (u.screen == S_MODS || (u.screen == S_PICK && u.pick_zip))) {
+                import_pack(&u, e.drop.data); /* DEC-073 */
+            } else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data && u.screen != S_BUILD && u.screen != S_GAME) {
                 snprintf(u.folder, sizeof u.folder, "%s", e.drop.data);
                 lc_parent(u.folder);
                 choose_iso(&u, e.drop.data);
             } else if (e.type == u.dialog_event) {
                 char* path = (char*)e.user.data1;
-                if (path && u.screen == S_PICK) choose_iso(&u, path);
+                if (path && u.screen == S_PICK) {
+                    lc_slashes(path);
+                    if (u.pick_zip) import_pack(&u, path);
+                    else choose_iso(&u, path);
+                }
                 SDL_free(path);
             } else if (u.screen != S_GAME) {
                 int a = action_of(&e);

@@ -201,6 +201,51 @@ int main(void) {
     ps2_host_input_sample(in, &h);
     CHECK(ps2_host_input_gamepad(in) && strstr(ps2_host_input_gamepad(in), "USB adapter") != NULL);
     CHECK_EQ(h.buttons, 1u << PS2_HOST_SOUTH | 1u << PS2_HOST_RSHOULDER | 1u << PS2_HOST_DPAD_LEFT);
+    SDL_SetJoystickVirtualButton(vj3, 2, false);
+    SDL_SetJoystickVirtualButton(vj3, 7, false);
+    SDL_SetJoystickVirtualHat(vj3, 0, SDL_HAT_CENTERED);
+
+    /* DEC-072: the gamepad chosen in the launcher (PS2_RUNNER_PAD = its GUID)
+     * drives the game from the start, and only it while connected */
+    {
+        char guid[64];
+        SDL_GUIDToString(SDL_GetJoystickGUIDForID(id2), guid, (int)sizeof guid);
+        SDL_setenv_unsafe("PS2_RUNNER_PAD", guid, 1);
+        Ps2HostInput* in2 = ps2_host_input_create(err, sizeof err);
+        SDL_unsetenv_unsafe("PS2_RUNNER_PAD");
+        CHECK(in2 != NULL);
+        if (in2) {
+            ps2_host_input_sample(in2, &h);
+            CHECK(ps2_host_input_gamepad(in2) && strcmp(ps2_host_input_gamepad(in2), "second pad") == 0); /* nothing pressed */
+            SDL_SetJoystickVirtualButton(vj, SDL_GAMEPAD_BUTTON_SOUTH, true); /* another pad used: ignored */
+            ps2_host_input_sample(in2, &h);
+            CHECK(ps2_host_input_gamepad(in2) && strcmp(ps2_host_input_gamepad(in2), "second pad") == 0);
+            CHECK_EQ(h.buttons, 0u);
+            SDL_SetJoystickVirtualButton(vj, SDL_GAMEPAD_BUTTON_SOUTH, false);
+            SDL_SetJoystickVirtualButton(vj2, SDL_GAMEPAD_BUTTON_NORTH, true);
+            ps2_host_input_sample(in2, &h);
+            CHECK_EQ(h.buttons, 1u << PS2_HOST_NORTH);
+            SDL_SetJoystickVirtualButton(vj2, SDL_GAMEPAD_BUTTON_NORTH, false);
+            ps2_host_input_destroy(in2);
+        }
+        /* the chosen gamepad absent: the last one used, as before */
+        SDL_setenv_unsafe("PS2_RUNNER_PAD", "03000000000000000000000000000000", 1);
+        in2 = ps2_host_input_create(err, sizeof err);
+        SDL_unsetenv_unsafe("PS2_RUNNER_PAD");
+        CHECK(in2 != NULL);
+        if (in2) {
+            ps2_host_input_sample(in2, &h);
+            SDL_SetJoystickVirtualButton(vj2, SDL_GAMEPAD_BUTTON_WEST, true);
+            ps2_host_input_sample(in2, &h);
+            CHECK(ps2_host_input_gamepad(in2) && strcmp(ps2_host_input_gamepad(in2), "second pad") == 0);
+            SDL_SetJoystickVirtualButton(vj2, SDL_GAMEPAD_BUTTON_WEST, false);
+            SDL_SetJoystickVirtualButton(vj, SDL_GAMEPAD_BUTTON_WEST, true);
+            ps2_host_input_sample(in2, &h);
+            CHECK(ps2_host_input_gamepad(in2) && strcmp(ps2_host_input_gamepad(in2), "virtual test pad") == 0);
+            SDL_SetJoystickVirtualButton(vj, SDL_GAMEPAD_BUTTON_WEST, false);
+            ps2_host_input_destroy(in2);
+        }
+    }
 
     SDL_CloseJoystick(vj3);
     SDL_DetachVirtualJoystick(id3);

@@ -344,6 +344,11 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
         if (xdir == 0) trx_dest_blocks(gs, &lo, &hi);
         if (xdir != 0 || !gs->touches || gs->touches(gs->user, lo, hi)) gs->flush(gs->user);
     }
+    if (gs->changed && xdir != 1) {
+        uint32_t lo = 0, hi = PS2_GS_VRAM_WORDS / 64u;
+        if (xdir == 0) trx_dest_blocks(gs, &lo, &hi);
+        gs->changed(gs->user, lo, hi);
+    }
     uint32_t dpsm = bits(b, 56, 6), spsm = bits(b, 24, 6);
     if (xdir == 1) { /* local -> host: read by ps2_gs_trx_read (DEC-050) */
         if (!ps2_gs_psm_valid(spsm)) { ++gs->unsupported[PS2_GSU_PSM]; return; }

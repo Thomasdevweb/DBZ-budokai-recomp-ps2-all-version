@@ -40,7 +40,21 @@ struct Ps2HostInput {
     SDL_JoystickID guessed[GUESSED];
     int nguessed;
     int db_mappings;
+    char want[64];           /* PS2_RUNNER_PAD: GUID of the player's gamepad (launcher), "" = last used */
 };
+
+/* 1 if pad i is the gamepad the player chose in the launcher */
+static int chosen(const Ps2HostInput* in, int i) {
+    if (!in->want[0] || !in->pad[i]) return 0;
+    char g[64];
+    SDL_GUIDToString(SDL_GetJoystickGUIDForID(SDL_GetGamepadID(in->pad[i])), g, (int)sizeof g);
+    return strcmp(g, in->want) == 0;
+}
+static int chosen_slot(const Ps2HostInput* in) {
+    for (int i = 0; i < PADS; ++i)
+        if (chosen(in, i)) return i;
+    return -1;
+}
 
 /* SDL_GameControllerDB files (DEC-069): PS2_RUNNER_PAD_DB (the package's
  * copy) then PS2_RUNNER_PAD_DB_USER (the player's own, later lines win) */
@@ -62,6 +76,8 @@ Ps2HostInput* ps2_host_input_create(char* err, size_t err_size) {
     if (!in) { SDL_QuitSubSystem(SDL_INIT_GAMEPAD); return NULL; }
     in->active = -1;
     in->db_mappings = load_db("PS2_RUNNER_PAD_DB") + load_db("PS2_RUNNER_PAD_DB_USER");
+    const char* w = getenv("PS2_RUNNER_PAD");
+    if (w && *w) snprintf(in->want, sizeof in->want, "%s", w);
     return in;
 }
 
@@ -126,6 +142,13 @@ static void open_gamepads(Ps2HostInput* in) {
         if (in->active < 0) in->active = slot;
     }
     SDL_free(ids);
+    int c = chosen_slot(in); /* the chosen gamepad drives the game as soon as it is there */
+    if (c >= 0 && c != in->active) {
+        if (in->active >= 0 && (in->low || in->high)) SDL_RumbleGamepad(in->pad[in->active], 0, 0, 0);
+        in->active = c;
+        in->low = in->high = 0;
+        in->sent_at = 0;
+    }
     if (in->active < 0)
         for (int i = 0; i < PADS && in->active < 0; ++i)
             if (in->pad[i]) in->active = i;
@@ -140,7 +163,9 @@ void ps2_host_input_sample(Ps2HostInput* in, Ps2HostState* out) {
     const bool* keys = SDL_GetKeyboardState(&nkeys);
     for (int i = 0; keys && i < nkeys && i < PS2_HOST_KEYS; ++i) out->key[i] = keys[i] ? 1 : 0;
     /* the active gamepad is the last one used: a button newly pressed or a
-     * stick / trigger moved far enough */
+     * stick / trigger moved far enough; while the gamepad chosen in the
+     * launcher is connected, only that one */
+    const int locked = chosen_slot(in) >= 0;
     for (int i = 0; i < PADS; ++i) {
         if (!in->pad[i]) continue;
         uint32_t b = 0;
@@ -152,7 +177,7 @@ void ps2_host_input_sample(Ps2HostInput* in, Ps2HostState* out) {
             if (abs((int)v - (int)in->prev_axis[i][a]) >= MOVED) { used = 1; in->prev_axis[i][a] = v; }
         }
         in->prev_buttons[i] = b;
-        if (used && i != in->active) {
+        if (used && i != in->active && !locked) {
             if (in->active >= 0 && (in->low || in->high)) SDL_RumbleGamepad(in->pad[in->active], 0, 0, 0);
             in->active = i;
             in->low = in->high = 0;

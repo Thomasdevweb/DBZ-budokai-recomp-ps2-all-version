@@ -4,7 +4,9 @@
  * - Every gamepad SDL knows is opened (up to 8, hot-plug checked at each
  *   sample): Xbox, PlayStation 3 / 4 / 5, Switch, GameCube adapters... The
  *   game follows the last one used (a button pressed, a stick or trigger
- *   moved), which also gets the rumble (DEC-069).
+ *   moved), which also gets the rumble (DEC-069). PS2_RUNNER_PAD=GUID (the
+ *   gamepad chosen in the launcher, DEC-072): while a gamepad with that
+ *   SDL GUID is connected, it alone drives the game from the start.
  * - Mappings: SDL's own, then the SDL_GameControllerDB files named by
  *   PS2_RUNNER_PAD_DB and PS2_RUNNER_PAD_DB_USER; a joystick still unknown
  *   gets the guessed layout of ps2_input_guess_mapping (USB adapters).

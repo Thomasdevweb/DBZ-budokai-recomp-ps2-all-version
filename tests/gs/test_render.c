@@ -11,6 +11,8 @@
 #ifdef PS2_TEST_SW
 #include "graphics/ps2_gs_sw.h"
 #else
+#include "formats/ps2_inflate.h"
+#include "formats/ps2_png.h"
 #include "graphics/ps2_vk.h"
 #endif
 
@@ -1135,6 +1137,91 @@ static void hd_scale(void) {
 }
 #endif
 
+#ifndef PS2_TEST_SW
+/* Texture packs (DEC-073): a texture named in the pack is drawn from the
+ * replacement (here twice larger, one colour); another texture is not; a
+ * change of the texture's pages (Ps2Gs.changed, as a transfer from the host
+ * announces) makes it a new texture again; a texture read from drawn pages
+ * (render target) is never replaced. */
+static void put16(FILE* f, unsigned v) { fputc((int)(v & 255), f); fputc((int)(v >> 8 & 255), f); }
+static void put32(FILE* f, uint32_t v) { put16(f, v & 0xffffu); put16(f, v >> 16); }
+static void zip1(const char* path, const char* name, const uint8_t* d, size_t n) { /* one stored entry */
+    FILE* f = fopen(path, "wb");
+    uint32_t crc = ps2_crc32(0, d, n);
+    put32(f, 0x04034b50u); put16(f, 20); put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0);
+    put32(f, crc); put32(f, (uint32_t)n); put32(f, (uint32_t)n); put16(f, (unsigned)strlen(name)); put16(f, 0);
+    fwrite(name, 1, strlen(name), f); fwrite(d, 1, n, f);
+    long cd = ftell(f);
+    put32(f, 0x02014b50u); put16(f, 20); put16(f, 20); put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0);
+    put32(f, crc); put32(f, (uint32_t)n); put32(f, (uint32_t)n); put16(f, (unsigned)strlen(name));
+    put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0); put32(f, 0); put32(f, 0);
+    fwrite(name, 1, strlen(name), f);
+    long end = ftell(f);
+    put32(f, 0x06054b50u); put16(f, 0); put16(f, 0); put16(f, 1); put16(f, 1); put32(f, (uint32_t)(end - cd)); put32(f, (uint32_t)cd); put16(f, 0);
+    fclose(f);
+}
+static void texture_pack(void) {
+    clear();
+    tex_env();
+    for (uint32_t y = 0; y < 4; ++y)
+        for (uint32_t x = 0; x < 4; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, 0x80000000u | (x * 4 + y) * 0x0a0b0cu);
+    const uint64_t t0 = tex0v(PS2_PSMCT32, 1, 2, 2, 1, 1, 0, 0, 0); /* 4 x 4, TCC, DECAL */
+    uint8_t px[4 * 4 * 4];
+    CHECK(ps2_texpack_decode(&gs, t0, TEXA, NULL, px));
+    uint64_t name = ps2_texpack_hash(px, 4, 4);
+    uint8_t big[8 * 8 * 4];
+    for (int i = 0; i < 64; ++i) { big[i * 4] = 10; big[i * 4 + 1] = 200; big[i * 4 + 2] = 30; big[i * 4 + 3] = 255; }
+    size_t sz = 0;
+    uint8_t* png = ps2_png_write(big, 8, 8, &sz);
+    char entry[64];
+    snprintf(entry, sizeof entry, "hd/%016llx.png", (unsigned long long)name);
+    zip1("vk_texpack_test.zip", entry, png, sz);
+    free(png);
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open("vk_texpack_test.zip", err, sizeof err);
+    remove("vk_texpack_test.zip");
+    CHECK(pack != NULL);
+    if (!pack) return;
+    ps2_vk_set_texpack(vk, pack, NULL);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(0, 0, 16, 16, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    int ok = 1;
+    for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x) ok &= *pix(x, y) == 0x801ec80au; /* alpha 255 -> 0x80 */
+    CHECK(ok);
+    /* another texture: the original */
+    ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, 0, 0, 0x80123456u);
+    gs.changed(gs.user, TBP, TBP + 32);
+    tsprite(20, 0, 24, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(20, 0), 0x80123456u);
+    CHECK_EQ(*pix(21, 0), 0x80000000u | 4u * 0x0a0b0cu);
+    /* the picture of the pack again: replaced again */
+    ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, 0, 0, 0x80000000u);
+    gs.changed(gs.user, TBP, TBP + 32);
+    tsprite(30, 0, 34, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(31, 1), 0x801ec80au);
+    /* a texture read from pages drawn by the renderer: not named */
+    sprite(0, 40, 40, 44, 44, 0x80405060u, 0);
+    flush();
+    Ps2VkPackStats before = ps2_vk_pack_stats(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)FBW << 14 | (uint64_t)6 << 26 | (uint64_t)6 << 30 | (uint64_t)1 << 34 |
+                                         (uint64_t)1 << 35); /* TBP0 0 = frame, CT32, 64 x 64, DECAL */
+    tsprite(50, 50, 54, 54, 40 * 16, 40 * 16, 44 * 16, 44 * 16, 0);
+    flush();
+    Ps2VkPackStats after = ps2_vk_pack_stats(vk);
+    CHECK_EQ(after.render_targets - before.render_targets, 1);
+    CHECK_EQ(after.named, before.named);
+    CHECK_EQ(*pix(52, 52), 0x80405060u);
+    ps2_vk_set_texpack(vk, NULL, NULL);
+    ps2_texpack_close(pack);
+    Ps2VkPackStats st = ps2_vk_pack_stats(vk);
+    CHECK(st.loaded == 1 && st.replaced_prims == 2 && st.named == 3);
+}
+#endif
+
 int main(int argc, char** argv) {
     setvbuf(stdout, NULL, _IONBF, 0); /* the CI shows how far it went when the driver crashes */
     int only_textures = argc > 1 && strcmp(argv[1], "textures") == 0; /* quicker runs while developing */
@@ -1173,6 +1260,7 @@ int main(int argc, char** argv) {
         ps2_vk_attach(vk, &gs);
         run_all(only_textures);
         hd_scale();
+        texture_pack();
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);

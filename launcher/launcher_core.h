@@ -49,10 +49,15 @@ void lc_stamp_write(const LcStamp* s, char* out, size_t out_size);
 int lc_stamp_read(LcStamp* s, const char* text);
 int lc_stamp_equal(const LcStamp* a, const LcStamp* b);
 
-/* Launcher settings (launcher.ini): last ISO and last folder of the picker. */
+/* Launcher settings (launcher.ini): last ISO and last folder of the picker;
+ * gamepad of player 1 (DEC-072: SDL GUID and name, empty = the last one used). */
 typedef struct LcSettings {
     char iso[LC_PATH];
     char folder[LC_PATH];
+    char pad[64];
+    char pad_name[128];
+    char pack[256];          /* DEC-073: texture pack (file name in <data>/mods), empty = original textures */
+    int export_textures;     /* DEC-073: write the game's textures to <data>/textures (to make packs) */
 } LcSettings;
 void lc_settings_write(const LcSettings* s, char* out, size_t out_size);
 void lc_settings_read(LcSettings* s, const char* text);
@@ -83,6 +88,14 @@ typedef struct LcEntry {
     int is_dir;
 } LcEntry;
 int lc_entry_wanted(const char* name, int is_dir);
+/* the same for files ending in "." + ext (lower case, any case in name) */
+int lc_entry_wanted_ext(const char* name, int is_dir, const char* ext);
+/* DEC-073: textures ("<16 hex digits>.png", any folder) in a pack .zip held
+ * in memory; -1 if it is not a readable .zip. */
+int lc_pack_textures(const uint8_t* data, size_t size);
+/* File name a chosen pack is copied under in <data>/mods: the last part of
+ * path, ending in .zip, without characters Windows refuses. 0 if unusable. */
+int lc_pack_file_name(const char* path, char* out, size_t out_size);
 void lc_entries_sort(LcEntry* e, int n);
 /* Parent folder of path ("/a/b" -> "/a", "/a" -> "/", "C:/a" -> "C:/"); in
  * place. Paths use '/' (on Windows, lc_slashes first). */

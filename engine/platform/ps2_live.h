@@ -45,7 +45,7 @@ typedef struct Ps2LiveStats {
     uint64_t late_max_ns; /* worst lateness */
     uint64_t late_max_frame; /* frame of the worst lateness */
     uint64_t late_big; /* frames more than 50 ms late (stalls) */
-    uint64_t scale_downs; /* auto setting lowered because frames were late (DEC-070) */
+    uint64_t scale_downs; /* scale lowered because frames were late (DEC-070; also a chosen scale, DEC-072) */
     uint64_t scale_changes; /* internal scale changed by the auto setting (DEC-069) */
     int scale;         /* internal scale in use */
 } Ps2LiveStats;

@@ -45,6 +45,8 @@ struct Prim {
     int spy0, spy1, spv0, spv1;
     uint clut;   // CLUT version (index of a 512-halfword table in the Clut buffer)
     uint hd;     // DEC-069: texture read from hdtex at GS pixel (bits 0-11, 12-23) when bit 31 is set (larger pass only)
+    uint rep_off; // DEC-073: texture pack replacement at word rep_off of Rep,
+    uint rep_wh;  // rep_wh = width | height << 16 (0: none)
 };
 layout(std430, set = 0, binding = 2) readonly buffer Prims { Prim prims[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
@@ -52,6 +54,8 @@ layout(std430, set = 0, binding = 4) readonly buffer Clut { uint clut[]; }; // C
 // DEC-069: copy of the larger image of a shown frame buffer, read as a
 // texture by the larger pass (same scale as this pass)
 layout(set = 0, binding = 5, r32ui) uniform readonly uimage2D hdtex;
+// DEC-073: texels of the texture pack replacements, RGBA8 (A on the GS scale)
+layout(std430, set = 0, binding = 6) readonly buffer Rep { uint rep[]; };
 
 const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
            F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u;
@@ -209,6 +213,41 @@ int hd_wrap(int c, uint mode, uint size_log2, uint mn, uint mx, int s) {
     return clamp(c, int(mn) * s, int(mx) * s + s - 1);           // REGION_CLAMP (REGION_REPEAT not sent here)
 }
 
+// ---- texture pack replacement (DEC-073) ----
+uvec4 rep_texel(Prim p, int x, int y) {
+    uint c = rep[p.rep_off + uint(y) * (p.rep_wh & 0xffffu) + uint(x)];
+    return uvec4(c & 255u, (c >> 8) & 255u, (c >> 16) & 255u, c >> 24);
+}
+// CLAMP modes on a replacement texel index: REPEAT over the whole picture,
+// CLAMP to it, REGION_CLAMP to the region scaled (REGION_REPEAT is not sent)
+int rep_wrap(int c, uint mode, int size, float s, uint mn, uint mx) {
+    if (mode == 0u) return ((c % size) + size) % size;
+    if (mode == 1u) return clamp(c, 0, size - 1);
+    return clamp(c, int(floor(float(mn) * s)), min(int(ceil(float(mx + 1u) * s)) - 1, size - 1));
+}
+// t: position in original texels (fractional). The replacement covers the
+// same 2^TW x 2^TH texture with its own number of texels.
+uvec4 rep_sample(Prim p, vec2 t, bool linear) {
+    uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
+    int rw = int(p.rep_wh & 0xffffu), rh = int(p.rep_wh >> 16);
+    vec2 s = vec2(float(rw) / float(1 << tw), float(rh) / float(1 << th));
+    uint wms = p.c0 & 3u, wmt = (p.c0 >> 2) & 3u;
+    uint minu = (p.c0 >> 4) & 1023u, maxu = (p.c0 >> 14) & 1023u, minv = p.c1 & 1023u, maxv = (p.c1 >> 10) & 1023u;
+    vec2 r = t * s;
+    if (!linear && s.x <= 1.0 && s.y <= 1.0) {
+        ivec2 i = ivec2(floor(r));
+        return rep_texel(p, rep_wrap(i.x, wms, rw, s.x, minu, maxu), rep_wrap(i.y, wmt, rh, s.y, minv, maxv));
+    }
+    r -= 0.5;
+    ivec2 i = ivec2(floor(r));
+    vec2 f = r - vec2(i);
+    int x0 = rep_wrap(i.x, wms, rw, s.x, minu, maxu), x1 = rep_wrap(i.x + 1, wms, rw, s.x, minu, maxu);
+    int y0 = rep_wrap(i.y, wmt, rh, s.y, minv, maxv), y1 = rep_wrap(i.y + 1, wmt, rh, s.y, minv, maxv);
+    vec4 c = mix(mix(vec4(rep_texel(p, x0, y0)), vec4(rep_texel(p, x1, y0)), f.x),
+                 mix(vec4(rep_texel(p, x0, y1)), vec4(rep_texel(p, x1, y1)), f.x), f.y);
+    return uvec4(clamp(floor(c + 0.5), 0.0, 255.0));
+}
+
 // Texture colour at this fragment (image pixel xy), in 1/16 texel coordinates.
 uvec4 sample_texture(Prim p, ivec2 xy) {
     uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
@@ -237,6 +276,21 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
     bool linear = lod <= 0.0 ? ((p.t1 >> 16) & 1u) != 0u : (mmin == 1u || mmin == 4u || mmin == 5u);
     uint wms = p.c0 & 3u, wmt = (p.c0 >> 2) & 3u;
     uint minu = (p.c0 >> 4) & 1023u, maxu = (p.c0 >> 14) & 1023u, minv = p.c1 & 1023u, maxv = (p.c1 >> 10) & 1023u;
+    if (p.rep_wh != 0u) {
+        // position in texels at the precision of this pass (DEC-073)
+        vec2 t;
+        if ((p.flags & F_SPRITE_UV) != 0u) {
+            vec2 x16 = vec2(xy) * 16.0 / vec2(pc.scale);
+            t.x = p.spx1 == p.spx0 ? float(p.spu0) : float(p.spu0) + (x16.x - float(p.spx0)) * float(p.spu1 - p.spu0) / float(p.spx1 - p.spx0);
+            t.y = p.spy1 == p.spy0 ? float(p.spv0) : float(p.spv0) + (x16.y - float(p.spy0)) * float(p.spv1 - p.spv0) / float(p.spy1 - p.spy0);
+            t /= 16.0;
+        } else if ((p.flags & F_FST) != 0u) {
+            t = v_stq.xy;
+        } else {
+            t = v_stq.xy / v_stq.z * vec2(float(1 << tw), float(1 << th));
+        }
+        return rep_sample(p, t, linear);
+    }
     if ((p.hd & 0x80000000u) != 0u && (pc.scale.x != 1u || pc.scale.y != 1u)) {
         // the same position in 1/16 larger texels: more precise than u16 * s
         int sx = int(pc.scale.x), sy = int(pc.scale.y);

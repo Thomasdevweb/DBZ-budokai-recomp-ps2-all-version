@@ -178,7 +178,9 @@ def main():
                     vurep = json.load(open(p("vu1.json")))
                     sources.append(p("vu1.c"))
                     cflags.append("-DPS2_RUNNER_VU1")
-                if use_vk:
+                if use_vk:  # texture packs of the Vulkan renderer (DEC-073)
+                    sources += [os.path.join(src, "engine", "graphics", "ps2_texpack.c")] + \
+                               [os.path.join(src, "engine", "formats", f) for f in ("ps2_inflate.c", "ps2_png.c", "ps2_zip.c")]
                     objs = []
                     for i, c_src in enumerate(sources):
                         objs.append(p(f"o{i}.o"))

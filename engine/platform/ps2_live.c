@@ -149,6 +149,8 @@ static int menu_loop(Ps2Live* l, int pal) {
             snprintf(res, sizeof res, "auto : %dx (%dx%d)%s", l->scale, 640 * l->scale, 448 * l->scale,
                      l->auto_cap < 4 && l->scale >= l->auto_cap ? ", limite pour garder 60 images/s" : "");
         else if (o.internal_scale == 1) snprintf(res, sizeof res, "1x (console)");
+        else if (l->scale < o.internal_scale)
+            snprintf(res, sizeof res, "%dx, ramene a %dx pour garder 60 images/s", o.internal_scale, l->scale);
         else snprintf(res, sizeof res, "%dx (%dx%d)", o.internal_scale, 640 * o.internal_scale, 448 * o.internal_scale);
         snprintf(text, sizeof text,
                  "Resolution du jeu : < %s >\nTaille de la fenetre : < %s >\nPlein ecran : < %s >\nFiltre : < %s >\n"
@@ -201,8 +203,12 @@ static void pace(Ps2Live* l, int pal) {
         l->win_late += now > due + 2000000u && now < due + 50000000u;
         if (++l->win_frames >= 120) {
             int bad = l->win_late * 10u > l->win_frames;
-            if (bad && l->bad_windows >= 1 && l->setting == PS2_SCALE_AUTO && l->scale > 1) {
-                l->auto_cap = l->scale - 1;
+            if (bad && l->bad_windows >= 1 && l->scale > 1 && l->menu.set_scale) {
+                /* DEC-072: a scale chosen by hand steps down the same way
+                 * (4x made the sound skip); the choice itself is kept, so
+                 * the menu shows both and the next start tries it again */
+                if (l->setting == PS2_SCALE_AUTO) l->auto_cap = l->scale - 1;
+                else l->scale = l->menu.set_scale(l->menu.user, l->scale - 1);
                 ++l->st.scale_downs;
                 bad = 0;
             }

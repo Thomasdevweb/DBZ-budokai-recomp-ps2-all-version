@@ -31,8 +31,14 @@
  * PS2_RUNNER_FRAME_SUMS=file: one line per VBLANK with a checksum of the
  * displayed picture (comparison of the two modes, frame by frame).
  * PS2_RUNNER_SNAP_DIR=dir: the displayed picture is also written as
- * dir/fNNNNNN.ppm every PS2_RUNNER_SNAP_EVERY VBLANKs (default 60), to look
+ * dir/fNNNNNN.ppm every PS2_RUNNER_SNAP_EVERY VBLANKs (default 60), from
+ * VBLANK PS2_RUNNER_SNAP_FROM (default 0), to look
  * at a long scripted run (menus, fights) afterwards.
+ * PS2_VK_NO_INTERLOCK=1: the Vulkan renderer orders overlapping primitives
+ * with barriers, as on GPUs without the pixel interlock (AMD), for tests.
+ * PS2_RUNNER_TEXTURE_PACK=file.zip: textures replaced by a community pack,
+ * PS2_RUNNER_TEXTURE_EXPORT=dir: textures written to dir as <name>.png to
+ * make packs (DEC-073, Vulkan renderer only; set by the launcher).
  * Built with -DPS2_RUNNER_GAMELIB (Linux), the module and the VU1 images are
  * not linked in: they are loaded at start from the shared library named by
  * PS2_RUNNER_GAMELIB (the game recompiled on the user's machine, DEC-063);
@@ -228,6 +234,7 @@ typedef struct RunnerFrames {
     size_t pres_cap;
     const char* snap_dir;     /* PS2_RUNNER_SNAP_DIR */
     uint64_t snap_every;
+    uint64_t snap_from;       /* PS2_RUNNER_SNAP_FROM: first VBLANK written */
 #ifdef PS2_RUNNER_WINDOW
     Ps2Live* live;
     int closed;
@@ -352,7 +359,7 @@ static void card_poll(RunnerCard* r, uint64_t vblank) {
 #endif
 
 static void frame_snap(const RunnerFrames* f, uint64_t n) {
-    if (!f->snap_dir || !f->w || !f->h || n % f->snap_every) return;
+    if (!f->snap_dir || !f->w || !f->h || n % f->snap_every || n < f->snap_from) return;
     char path[1024];
     snprintf(path, sizeof path, "%s/f%06llu.ppm", f->snap_dir, (unsigned long long)n);
     FILE* o = fopen(path, "wb");
@@ -671,6 +678,7 @@ int main(int argc, char** argv) {
 #endif
 #ifdef PS2_RUNNER_VK
     Ps2Vk* vk = NULL;
+    Ps2TexPack* texpack = NULL;
 #endif
     Ps2Sw* sw = NULL;
     {
@@ -681,12 +689,24 @@ int main(int argc, char** argv) {
         if (strcmp(rn, "vulkan") == 0) {
             char vkerr[256];
             const char* vkhw = getenv("PS2_VK_HARDWARE");
-            Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, 0};
+            const char* noil = getenv("PS2_VK_NO_INTERLOCK"); /* 1: the path of GPUs without the pixel interlock */
+            Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, noil && noil[0] == '1'};
             vk = ps2_vk_create(&vkopt, vkerr, sizeof vkerr);
             if (!vk && chosen) { fprintf(stderr, "runner: %s\n", vkerr); return 77; }
             if (vk) {
                 ps2_vk_attach(vk, &gs);
-                fprintf(stderr, "runner: renderer %s\n", ps2_vk_device_name(vk));
+                fprintf(stderr, "runner: renderer %s%s\n", ps2_vk_device_name(vk), ps2_vk_interlock(vk) ? "" : " (no pixel interlock)");
+                /* texture packs (DEC-073): a pack that cannot be read leaves the originals */
+                const char* pk = getenv("PS2_RUNNER_TEXTURE_PACK");
+                const char* ex = getenv("PS2_RUNNER_TEXTURE_EXPORT");
+                if (pk && *pk) {
+                    char perr[512];
+                    texpack = ps2_texpack_open(pk, perr, sizeof perr);
+                    if (texpack) fprintf(stderr, "runner: texture pack %s (%u textures)\n", pk, ps2_texpack_count(texpack));
+                    else fprintf(stderr, "runner: texture pack ignored: %s\n", perr);
+                }
+                if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
+                if (texpack || (ex && *ex)) ps2_vk_set_texpack(vk, texpack, ex);
             } else {
                 fprintf(stderr, "runner: Vulkan unavailable (%s): CPU renderer\n", vkerr);
                 rn = "cpu";
@@ -770,6 +790,8 @@ int main(int argc, char** argv) {
             unsigned long long e = ev ? strtoull(ev, NULL, 10) : 60;
             frames.snap_dir = snap;
             frames.snap_every = e ? e : 60;
+            const char* from = getenv("PS2_RUNNER_SNAP_FROM");
+            frames.snap_from = from ? strtoull(from, NULL, 10) : 0;
             frames.want = 1;
         }
         const char* th = getenv("PS2_RUNNER_THREADS");
@@ -1213,6 +1235,11 @@ int main(int argc, char** argv) {
                         (unsigned long long)hs.pages_at_picture, (unsigned long long)hs.pictures, (unsigned long long)hs.lo_flushes,
                         (unsigned long long)hs.lo_prims, (unsigned long long)hs.hd_tex_shown,
                         (unsigned long long)hs.hd_tex_flushes);
+            Ps2VkPackStats ps = ps2_vk_pack_stats(vk);
+            if (ps.named)
+                fprintf(stderr, "runner: textures named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu\n",
+                        (unsigned long long)ps.named, (unsigned long long)ps.loaded, (unsigned long long)ps.replaced_prims,
+                        (unsigned long long)ps.exported, (unsigned long long)ps.render_targets);
         }
 #endif
         if (sw) {
@@ -1235,6 +1262,7 @@ int main(int argc, char** argv) {
     }
 #ifdef PS2_RUNNER_VK
     ps2_vk_destroy(vk);
+    ps2_texpack_close(texpack);
 #endif
     ps2_sw_destroy(sw);
     free(vram);

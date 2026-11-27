@@ -168,6 +168,9 @@ def main():
         objs.append(p("ps2_vk.o"))
         run([cxx, "-std=c++20", "-O2", "-I" + eng, "-I" + os.path.join(a.tools, "shaders"), "-c",
              os.path.join(eng, "graphics", "ps2_vk.cpp"), "-o", objs[-1]])
+        for f in ("graphics/ps2_texpack.c", "formats/ps2_inflate.c", "formats/ps2_png.c", "formats/ps2_zip.c"):  # texture packs (DEC-073)
+            objs.append(p(os.path.basename(f) + ".o"))
+            run([cc, "-std=c11", "-O2", "-I" + eng, "-c", os.path.join(eng, f), "-o", objs[-1]])
         libs.append("-lvulkan")
     run([cxx, *objs, *libs, "-o", p("runner-live")])
     # 4. run

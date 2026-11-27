@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "formats/ps2_zip.h"
+
 static void copy(char* out, size_t out_size, const char* s, size_t n) {
     if (!out_size) return;
     if (n >= out_size) n = out_size - 1;
@@ -90,13 +92,19 @@ int lc_stamp_equal(const LcStamp* a, const LcStamp* b) {
 }
 
 void lc_settings_write(const LcSettings* s, char* out, size_t out_size) {
-    snprintf(out, out_size, "iso=%s\nfolder=%s\n", s->iso, s->folder);
+    snprintf(out, out_size, "iso=%s\nfolder=%s\npad=%s\npad_name=%s\npack=%s\nexport_textures=%d\n", s->iso, s->folder, s->pad,
+             s->pad_name, s->pack, s->export_textures ? 1 : 0);
 }
 
 void lc_settings_read(LcSettings* s, const char* text) {
     memset(s, 0, sizeof *s);
     value_of(text, "iso", s->iso, sizeof s->iso);
     value_of(text, "folder", s->folder, sizeof s->folder);
+    value_of(text, "pad", s->pad, sizeof s->pad);
+    value_of(text, "pad_name", s->pad_name, sizeof s->pad_name);
+    value_of(text, "pack", s->pack, sizeof s->pack);
+    char b[8];
+    s->export_textures = value_of(text, "export_textures", b, sizeof b) && b[0] == '1';
 }
 
 int lc_report_entry(const char* json, char* out9) {
@@ -156,15 +164,48 @@ int lc_link_args(const char* const prefix[], int nprefix, const char* const objs
     return n;
 }
 
-static int ends_iso(const char* name) {
-    size_t n = strlen(name);
-    return n > 4 && name[n - 4] == '.' && tolower((unsigned char)name[n - 3]) == 'i' &&
-           tolower((unsigned char)name[n - 2]) == 's' && tolower((unsigned char)name[n - 1]) == 'o';
+static int ends_with(const char* name, const char* ext) {
+    size_t n = strlen(name), e = strlen(ext);
+    if (n <= e + 1 || name[n - e - 1] != '.') return 0;
+    for (size_t i = 0; i < e; ++i)
+        if (tolower((unsigned char)name[n - e + i]) != ext[i]) return 0;
+    return 1;
 }
 
-int lc_entry_wanted(const char* name, int is_dir) {
+int lc_entry_wanted(const char* name, int is_dir) { return lc_entry_wanted_ext(name, is_dir, "iso"); }
+int lc_entry_wanted_ext(const char* name, int is_dir, const char* ext) {
     if (!name[0] || name[0] == '.') return 0;
-    return is_dir || ends_iso(name);
+    return is_dir || ends_with(name, ext);
+}
+
+int lc_pack_textures(const uint8_t* data, size_t size) {
+    Ps2Zip z;
+    if (!ps2_zip_open(&z, data, size)) return -1;
+    int n = 0;
+    for (uint32_t i = 0; i < z.count; ++i) {
+        const char* b = strrchr(z.entries[i].name, '/');
+        b = b ? b + 1 : z.entries[i].name;
+        if (z.entries[i].is_dir || strlen(b) != 20 || !ends_with(b, "png")) continue;
+        int hex = 1;
+        for (int k = 0; k < 16; ++k) hex &= isxdigit((unsigned char)b[k]) != 0;
+        n += hex;
+    }
+    ps2_zip_close(&z);
+    return n;
+}
+
+int lc_pack_file_name(const char* path, char* out, size_t out_size) {
+    const char* b = strrchr(path, '/');
+    b = b ? b + 1 : path;
+    size_t n = strlen(b);
+    if (!ends_with(b, "zip") || n >= out_size || n > 200) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)b[i];
+        if (c < 0x20 || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') return 0;
+    }
+    if (b[0] == '.') return 0;
+    memcpy(out, b, n + 1);
+    return 1;
 }
 
 static int casecmp(const char* a, const char* b) {
