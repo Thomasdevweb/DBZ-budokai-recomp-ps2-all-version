@@ -1000,3 +1000,66 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Tests :** `hsyn` (884 vérifications), mutations 31/32 (1 équivalente) ; partie scriptée jusqu'au combat : déroulement inchangé, réverbération à environ −27 dB du mélange pendant le combat, ce qu'implique EVOL = 0x50a (`AMSOUND_PHASE5.md`, jalon 5.41).
 - **Limites (ISSUE-093) :** fréquence de 24 kHz et gain de sortie supposés ; modes 7-8 sans délai ni retour ; MMIX non appliqué ; défaut de vIIR = −0x8000 et ATTR bit 7 non reproduits.
 - **Écoute :** écoute par l'utilisateur le 2026-11-27 (extraits du combat, avec et sans) : « Oui, c'est bon ». Ce n'est pas une comparaison avec la console.
+
+## DEC-067 — Paquet Linux pour les distributions plus anciennes, en .tar.gz, .deb et .rpm
+
+- **Date :** 2026-11-27. **Statut :** acceptée (demandes de l'utilisateur : SDL3 doit-il être installé ? Des joueurs ont des systèmes plus anciens, par exemple Ubuntu 21 ; « un build du launcher en .deb, en tout format »).
+- **Constat** (paquet DEC-063 de la CI, construit sur Debian 13) :
+  - il exigeait glibc 2.38 et libstdc++ GLIBCXX 3.4.31 (GCC 13) : il ne démarrait pas sur Ubuntu 21.04 (glibc 2.33) ni 22.04 (2.35) ;
+  - le SDL3 de Debian était lié en dur à pipewire, sndio, libdecor et XScrnSaver : absents de beaucoup de systèmes ;
+  - `vkCmdBeginRendering` était lié directement : il fallait un chargeur Vulkan 1.3.
+- **SDL3 :** nécessaire (fenêtre, son, manettes, lanceur), mais déjà fourni dans le dossier `lib/` du paquet. Rien n'est à installer par le joueur.
+- **Options :**
+  - construire sur une base ancienne et tout fournir dans le paquet : **choisi** ;
+  - installer SDL3 ou d'autres paquets au lancement : écarté (droits administrateur, SDL3 absent des dépôts des anciennes versions, et la règle du projet : ne rien télécharger ni installer au lancement) ;
+  - Flatpak : écarté pour l'instant (dépôt et runtime à maintenir).
+- **Décision :**
+  - CI : construction dans `ubuntu:20.04` (glibc 2.31) avec GCC 13 (PPA `ubuntu-toolchain-r/test` ; le code demande GCC 11 au moins) ; CMake par pip (version épinglée) ; en-têtes Vulkan 1.3 (`Vulkan-Headers` à une étiquette fixe) ; le chargeur Vulkan reste celui du système ;
+  - SDL3 compilé depuis sa source officielle (version et sha256 épinglés), ses bibliothèques X11, Wayland et son ouvertes à l'exécution seulement ;
+  - option CMake `PS2_STATIC_CXX_RUNTIME` : libstdc++ et libgcc liées dans les programmes ;
+  - commandes Vulkan 1.3 prises sur le périphérique (`vkGetDeviceProcAddr`). Le GPU doit toujours offrir Vulkan 1.3 ; sinon le jeu passe au rendu CPU (plus lent, ISSUE-086) ;
+  - `package_steamdeck.py --deb --rpm` : même dossier installé dans `/opt/dbz-budokai-native`, commande `dbz-budokai-native`, entrée de menu. Le .deb dépend de `libc6 (>= 2.31)` et recommande `libvulkan1` ;
+  - Zig téléchargé et vérifié (minisign) dans un travail séparé de la CI ;
+  - glslang 15.0.0 compilé dans la CI (celui d'Ubuntu 20.04, de 2019, n'a pas `--quiet`).
+- **Non couvert :**
+  - Windows : traité par DEC-068 ;
+  - AppImage et Flatpak : pas faits ; le .tar.gz couvre les autres distributions ;
+  - aucun essai sur une vraie Ubuntu 21.04 : seule la version glibc mesurée (≤ 2.31) et l'installation du .deb dans `ubuntu:20.04` sont vérifiées ⚠.
+
+## DEC-068 — Paquet Windows : un seul programme à lancer, avec ses bibliothèques
+
+- **Date :** 2026-11-27. **Statut :** acceptée (demande de l'utilisateur : sous Windows, la CI publiait tous les .exe de test ; il veut un seul lanceur à double-cliquer, qui apporte les bibliothèques nécessaires, recompile le jeu puis le lance, comme sous Linux ; les programmes de test sont réservés aux développeurs).
+- **Constat :**
+  - le lanceur (DEC-063) et `ps2-game` n'étaient construits que sous Linux ;
+  - `ps2-game` charge le jeu par `dlopen`, et `game.so` laisse les fonctions du moteur (56 fonctions, aucune donnée) non résolues jusqu'au chargement ;
+  - une DLL Windows ne peut pas laisser de symbole non résolu.
+- **Options pour la DLL du jeu :**
+  - lier `game.dll` à une bibliothèque d'import de `ps2-game.exe` : **choisi** (le code généré ne change pas) ;
+  - passer au jeu une table de pointeurs vers le moteur : écarté (change tout le code généré et chaque appel au moteur).
+- **Décision :**
+  - `ps2-game.exe` exporte ses symboles (`--export-all-symbols`) et écrit `ps2-game.dll.a`. Le lanceur lie `game.dll` (Zig fourni, `zig cc -shared … ps2-game.dll.a`). `ps2-game` la charge avec `LoadLibraryExW`, chemin UTF-8 converti ;
+  - code généré : `PS2_EXPORT` = `__declspec(dllexport)` sous Windows (sans effet sous Linux) ;
+  - lanceur :
+    - noms `.exe` et `game.dll` ;
+    - chemins écrits avec `/` (Win32 les accepte), racines `C:/` ;
+    - sélecteur : lecteurs C: à Z: (touche Y / Tab) ;
+    - pas de fenêtre console ;
+  - manifeste UTF-8 (`activeCodePage`, Windows 10 1903 et plus récent) dans les programmes Windows : argv, `fopen` et `getenv` reçoivent les chemins UTF-8, par exemple un nom d'utilisateur avec accent ;
+  - `scripts/package_windows.py` construit le paquet :
+    - `Lancer.exe`, avec ses DLL ;
+    - `bin/` : `ps2-game.exe`, `ps2-recomp.exe`, `ps2-vurecomp.exe`, `ps2-game.dll.a` et leurs DLL ;
+    - les en-têtes ;
+    - Zig officiel pour Windows, vérifié par minisign ;
+    - le tout en .zip ;
+  - DLL fournies :
+    - trouvées par `objdump` (récursif) et copiées du préfixe MSYS2 : SDL3, le chargeur Vulkan, l'exécution MinGW ;
+    - les DLL du système restent hors du paquet. Le pilote GPU vient du système ; sans Vulkan, le jeu passe au rendu CPU ;
+  - CI :
+    - travail `windows-package` : il construit seulement les programmes du joueur, puis lance `Lancer.exe --check-toolchain`. L'essai se fait depuis un dossier « Jeux é », avec le seul PATH du système : il échoue s'il manque une DLL ou si la page de code n'est pas 65001 ;
+    - les travaux de construction ne publient plus les programmes de test : seuls les deux paquets sont des artefacts.
+- **Vérification (CI, 2026-11-27) :** paquet de 92 Mo ; DLL fournies : SDL3, libiconv, libwinpthread, et le chargeur Vulkan dans `bin/` ; `--check-toolchain` réussi depuis « Jeux é » : Zig fourni, page de code 65001, `game.dll` chargée. Paquet Linux : glibc ≤ 2.31, .deb installé dans `ubuntu:20.04`.
+- **Non couvert :**
+  - pas d'essai du jeu complet sur un vrai PC Windows ⚠ ; (ISSUE-094)
+  - x86 32 bits et ARM64 : construits, pas empaquetés ;
+  - pas d'installateur (.msi / .exe) : le .zip s'extrait et se lance ;
+  - macOS : pas de paquet (pas de Vulkan natif ; il faudrait MoltenVK, non étudié).

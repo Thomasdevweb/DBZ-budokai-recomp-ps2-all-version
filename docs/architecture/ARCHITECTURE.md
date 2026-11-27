@@ -40,7 +40,7 @@ microcode VU ─► vu (vu_recomp, émission C directe) ─► *.c
 | debugger / profiler | correspondances d'adresses, traces, mesures | runtime |
 | tools | CLI `ps2-analyze`, `ps2-disasm`, `ps2-recomp` | modules ci-dessus |
 | host | hôte du jeu `engine/host/ps2_runner.c` (ancien runner des tests) : installe le runtime, les services IOP, le rendu, la fenêtre, l'entrée et le son, puis appelle le code recompilé. Exécutable `ps2-game` (Linux, DEC-063) : le code du jeu est chargé depuis une bibliothèque partagée compilée sur la machine (`PS2_RUNNER_GAMELIB`), le runtime lui est exporté | runtime, graphics, platform, iso |
-| launcher | `ps2-launcher` (DEC-063, C11 + SDL3) : choix de l'ISO à la manette, vérification de SYSTEM.CNF, recompilation par les outils en processus séparés, compilation parallèle avec le Zig embarqué ou `cc`, lancement de `ps2-game`. Aucune logique de compilation ni d'exécution du jeu : il pilote les outils par leur ligne de commande. Logique sans fenêtre dans `launcher_core.c` (testée) | tools (CLI), host (processus), iso (`ps2_disc`) |
+| launcher | `ps2-launcher` (DEC-063, C11 + SDL3) : choix de l'ISO à la manette, vérification de SYSTEM.CNF, recompilation par les outils en processus séparés, compilation parallèle avec le Zig embarqué ou `cc`, lancement de `ps2-game`. Linux (`game.so`) et Windows (`game.dll` liée à `ps2-game.dll.a`, DEC-068). Aucune logique de compilation ni d'exécution du jeu : il pilote les outils par leur ligne de commande. Logique sans fenêtre dans `launcher_core.c` (testée) | tools (CLI), host (processus), iso (`ps2_disc`) |
 
 Les dépendances sont acycliques. Les modules ne sont créés qu'au moment où une phase en a besoin.
 
