@@ -59,6 +59,11 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
     return l;
 }
 
+void ps2_live_options(const Ps2Live* l, Ps2DisplayOptions* out) {
+    *out = ps2_window_options(l->win);
+    out->internal_scale = l->setting;
+}
+
 void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) {
     ps2_window_apply(l->win, o);
     l->setting = o->internal_scale;
@@ -162,7 +167,9 @@ static int pace_and_show(Ps2Live* l, int pal) {
     save_settings(l);
     if (!l->waited) pace(l, pal);
     l->waited = 0;
-    show(l);
+    /* 30 pictures per second (DEC-076): every other VBLANK is shown, the
+     * pace stays the game's 60 */
+    if (ps2_window_options(l->win).fps != 30 || !(l->n & 1u)) show(l);
     ++l->n;
     ++l->st.frames;
     if (!l->w) ++l->st.black;

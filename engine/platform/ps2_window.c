@@ -24,6 +24,8 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->filter = PS2_FILTER_NEAREST;
     o->integer_scale = 0;
     o->internal_scale = PS2_SCALE_AUTO;
+    o->widescreen = 0;
+    o->fps = 60;
 }
 
 void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) {
@@ -31,8 +33,9 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) 
     char sc[8];
     if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
     else snprintf(sc, sizeof sc, "auto");
-    snprintf(out, out_size, "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\n", o->width,
-             o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc);
+    snprintf(out, out_size, "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\n",
+             o->width, o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc,
+             o->widescreen ? "16:9" : "4:3", o->fps == 30 ? 30 : 60);
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -60,6 +63,18 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
         for (char* p = line; *p; ++p) if (!isspace((unsigned char)*p)) ++n;
         if (!n) continue;
         if (!eq || sscanf(line, " %63[A-Za-z_] ", key) != 1 || sscanf(eq + 1, " %127s", val) != 1) goto bad;
+        if (!strcmp(key, "aspect")) {
+            if (!strcmp(val, "4:3")) o->widescreen = 0;
+            else if (!strcmp(val, "16:9")) o->widescreen = 1;
+            else goto bad;
+            continue;
+        }
+        if (!strcmp(key, "fps")) {
+            if (!strcmp(val, "60")) o->fps = 60;
+            else if (!strcmp(val, "30")) o->fps = 30;
+            else goto bad;
+            continue;
+        }
         for (char* p = val; *p; ++p) *p = (char)tolower((unsigned char)*p);
         if (!strcmp(key, "window")) {
             int w, h;
@@ -91,26 +106,32 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
     return 1;
 }
 
-void ps2_window_fit(int ww, int wh, int* x, int* y, int* w, int* h) {
-    /* largest 4:3 rectangle: compare ww * 3 with wh * 4 in integers */
-    if ((long long)ww * 3 > (long long)wh * 4) {
+void ps2_window_fit_ratio(int ww, int wh, int rw, int rh, int* x, int* y, int* w, int* h) {
+    /* largest rw:rh rectangle: compare ww * rh with wh * rw in integers */
+    if ((long long)ww * rh > (long long)wh * rw) {
         *h = wh;
-        *w = (int)((long long)wh * 4 / 3);
+        *w = (int)((long long)wh * rw / rh);
     } else {
         *w = ww;
-        *h = (int)((long long)ww * 3 / 4);
+        *h = (int)((long long)ww * rh / rw);
     }
     *x = (ww - *w) / 2;
     *y = (wh - *h) / 2;
 }
 
-void ps2_window_fit_integer(int ww, int wh, uint32_t src_h, int* x, int* y, int* w, int* h) {
-    ps2_window_fit(ww, wh, x, y, w, h);
+void ps2_window_fit(int ww, int wh, int* x, int* y, int* w, int* h) { ps2_window_fit_ratio(ww, wh, 4, 3, x, y, w, h); }
+
+static void fit_integer(int ww, int wh, uint32_t src_h, int rw, int rh, int* x, int* y, int* w, int* h) {
+    ps2_window_fit_ratio(ww, wh, rw, rh, x, y, w, h);
     if (!src_h || (uint32_t)*h < src_h) return;
     *h = (int)((uint32_t)*h / src_h * src_h);
-    *w = (int)((long long)*h * 4 / 3);
+    *w = (int)((long long)*h * rw / rh);
     *x = (ww - *w) / 2;
     *y = (wh - *h) / 2;
+}
+
+void ps2_window_fit_integer(int ww, int wh, uint32_t src_h, int* x, int* y, int* w, int* h) {
+    fit_integer(ww, wh, src_h, 4, 3, x, y, w, h);
 }
 
 int ps2_window_auto_scale(int ww, int wh, uint32_t src_h) {
@@ -216,8 +237,9 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     if (!SDL_UpdateTexture(w->tex, NULL, rgba, (int)(width * 4))) return 0;
     int ww, wh, x, y, dw, dh;
     SDL_GetRenderOutputSize(w->ren, &ww, &wh);
-    if (w->opt.integer_scale) ps2_window_fit_integer(ww, wh, height, &x, &y, &dw, &dh);
-    else ps2_window_fit(ww, wh, &x, &y, &dw, &dh);
+    int rw = w->opt.widescreen ? 16 : 4, rh = w->opt.widescreen ? 9 : 3;
+    if (w->opt.integer_scale) fit_integer(ww, wh, height, rw, rh, &x, &y, &dw, &dh);
+    else ps2_window_fit_ratio(ww, wh, rw, rh, &x, &y, &dw, &dh);
     /* a picture larger than its rectangle (internal resolution, DEC-069) is
      * reduced bilinearly whatever the filter: nearest would drop whole lines
      * and columns (shimmering edges) */

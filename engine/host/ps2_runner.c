@@ -425,10 +425,55 @@ static void poke_vblank(Ps2Ctx* c) {
     for (uint32_t i = 0; i < n; ++i) memcpy(c->ram + addr[i], &val[i], 4);
 }
 
+#ifdef PS2_RUNNER_GRAFTS
+/* DEC-076: the game's グラフィクス screen reads and changes the window's
+ * settings (written to display.ini by ps2_live like F11). Called from the
+ * guest's code, on the thread that presents the pictures. */
+static int grafts;
+
+static void graft_get(void* user, DbzSettings* s) {
+    (void)user;
+    Ps2DisplayOptions o;
+    ps2_display_defaults(&o);
+#ifdef PS2_RUNNER_WINDOW
+    if (frames.live) ps2_live_options(frames.live, &o);
+#endif
+    s->widescreen = o.widescreen;
+    s->fps30 = o.fps == 30;
+    /* the closest offered size (by area) when the window was resized */
+    long best = -1;
+    for (int i = 0; i < DBZ_SIZE_COUNT; ++i) {
+        long d = labs((long)dbz_window_sizes[i][0] * dbz_window_sizes[i][1] - (long)o.width * o.height);
+        if (best < 0 || d < best) { best = d; s->size = i; }
+    }
+}
+
+static void graft_set(void* user, const DbzSettings* s) {
+    (void)user;
+#ifdef PS2_RUNNER_WINDOW
+    if (!frames.live) return;
+    Ps2DisplayOptions o;
+    ps2_live_options(frames.live, &o);
+    o.widescreen = s->widescreen;
+    o.fps = s->fps30 ? 30 : 60;
+    if (s->size >= 0 && s->size < DBZ_SIZE_COUNT) {
+        o.width = dbz_window_sizes[s->size][0];
+        o.height = dbz_window_sizes[s->size][1];
+    }
+    ps2_live_display(frames.live, &o);
+#else
+    (void)s;
+#endif
+}
+#endif
+
 static void runner_vblank(Ps2Ctx* c, void* user) {
     RunnerFrames* f = (RunnerFrames*)user;
     uint64_t n = f->k->vblank_count;
     poke_vblank(c);
+#ifdef PS2_RUNNER_GRAFTS
+    if (grafts) dbz_graft_vblank(c);
+#endif
 #ifdef PS2_RUNNER_DISC
     card_poll(&rcard, n);
 #endif
@@ -600,7 +645,10 @@ int main(int argc, char** argv) {
     c.func_count = RUNNER_FUNC_COUNT;
 #ifdef PS2_RUNNER_GRAFTS
     /* DEC-076: native grafts of a known game (checked against its code) */
-    if (!getenv("PS2_RUNNER_NO_GRAFTS")) (void)dbz_graft_install(&c);
+    if (!getenv("PS2_RUNNER_NO_GRAFTS")) {
+        static const DbzHost host = {NULL, graft_get, graft_set};
+        grafts = dbz_graft_install(&c, &host);
+    }
 #endif
     c.fault = on_fault;
     c.budget = INT64_C(1) << 40;

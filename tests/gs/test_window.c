@@ -116,7 +116,18 @@ static void parse(void) {
     CHECK_EQ(ps2_display_parse(&o, "internal_scale = 5", err, sizeof err), 0);
     CHECK_EQ(ps2_display_parse(&o, "internal_scale = 22", err, sizeof err), 0);
     CHECK_EQ(o.internal_scale, 3);
+    /* DEC-076: ratio and pictures per second (the game's グラフィクス screen) */
+    ps2_display_defaults(&o);
+    CHECK_EQ(o.widescreen, 0); CHECK_EQ(o.fps, 60);
+    CHECK_EQ(ps2_display_parse(&o, "aspect = 16:9\nfps = 30", err, sizeof err), 1);
+    CHECK_EQ(o.widescreen, 1); CHECK_EQ(o.fps, 30);
+    CHECK_EQ(ps2_display_parse(&o, "aspect = 4:3", err, sizeof err), 1);
+    CHECK_EQ(o.widescreen, 0);
+    CHECK_EQ(ps2_display_parse(&o, "aspect = 21:9", err, sizeof err), 0);
+    CHECK_EQ(ps2_display_parse(&o, "fps = 45", err, sizeof err), 0);
+    CHECK_EQ(o.fps, 30);
     o.width = 1280; o.height = 960; o.fullscreen = 1; o.filter = PS2_FILTER_LINEAR; o.integer_scale = 1; o.internal_scale = 4;
+    o.widescreen = 1; o.fps = 30;
     char text[512];
     ps2_display_format(&o, text, sizeof text);
     Ps2DisplayOptions back;
@@ -124,6 +135,15 @@ static void parse(void) {
     CHECK_EQ(ps2_display_parse(&back, text, err, sizeof err), 1);
     CHECK_EQ(back.width, 1280); CHECK_EQ(back.height, 960); CHECK_EQ(back.fullscreen, 1);
     CHECK_EQ(back.filter, PS2_FILTER_LINEAR); CHECK_EQ(back.integer_scale, 1); CHECK_EQ(back.internal_scale, 4);
+    CHECK_EQ(back.widescreen, 1); CHECK_EQ(back.fps, 30);
+    /* 16:9 rectangle */
+    int x, y, w, h;
+    ps2_window_fit_ratio(1920, 1080, 16, 9, &x, &y, &w, &h);
+    CHECK_EQ(x, 0); CHECK_EQ(y, 0); CHECK_EQ(w, 1920); CHECK_EQ(h, 1080);
+    ps2_window_fit_ratio(960, 720, 16, 9, &x, &y, &w, &h); /* bands above and below */
+    CHECK_EQ(x, 0); CHECK_EQ(w, 960); CHECK_EQ(h, 540); CHECK_EQ(y, 90);
+    ps2_window_fit_ratio(1920, 1080, 4, 3, &x, &y, &w, &h);
+    CHECK_EQ(x, 240); CHECK_EQ(w, 1440); CHECK_EQ(h, 1080);
 }
 
 int main(void) {

@@ -1,7 +1,7 @@
 /* Native grafts for Dragon Ball Z (SLPS-25174) — DEC-076.
  *
  * Replaces a few recompiled functions of this game with native ones
- * (ps2_override_table) to add the "グラフィクス" entry to the game's own
+ * (ps2_override_table) to add a "グラフィクス" screen to the game's own
  * 画面設定 (screen settings) menu. Nothing is installed unless the code in
  * RAM is byte for byte the one that was analysed. */
 #ifndef DBZ_GRAFT_H
@@ -13,11 +13,33 @@
 extern "C" {
 #endif
 
+/* Window sizes offered by 画面サイズ */
+#define DBZ_SIZE_COUNT 4
+extern const int dbz_window_sizes[DBZ_SIZE_COUNT][2];
+
+typedef struct DbzSettings {
+    int widescreen; /* 0: 4:3, 1: 16:9 */
+    int fps30;      /* 0: 60 pictures per second, 1: 30 */
+    int size;       /* index in dbz_window_sizes, -1: another size */
+} DbzSettings;
+
+/* The host's display settings, read when the screen opens and written at
+ * each change (from the guest's thread). */
+typedef struct DbzHost {
+    void* user;
+    void (*get)(void* user, DbzSettings* s);
+    void (*set)(void* user, const DbzSettings* s);
+} DbzHost;
+
 /* Checks the program in c->ram and, when it is the analysed build, points
  * c->funcs at a copy of the table with the native functions. Returns 1 when
  * installed, 0 otherwise (c unchanged). Call once, after the program is
- * loaded and c->funcs set. */
-int dbz_graft_install(Ps2Ctx* c);
+ * loaded and c->funcs set. host may be NULL (the screen then changes
+ * nothing outside the game). */
+int dbz_graft_install(Ps2Ctx* c, const DbzHost* host);
+
+/* At each VBLANK: in 16:9, widens the game's camera (ISSUE-099). */
+void dbz_graft_vblank(Ps2Ctx* c);
 
 #ifdef __cplusplus
 }

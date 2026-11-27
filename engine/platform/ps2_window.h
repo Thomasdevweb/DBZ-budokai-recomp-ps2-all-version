@@ -37,14 +37,20 @@ typedef struct Ps2DisplayOptions {
     int integer_scale;   /* picture height a whole multiple of the source's
                           * (black border around it) */
     int internal_scale;  /* PS2_SCALE_AUTO, or 1 (console resolution) .. 4 */
+    int widescreen;      /* picture shape: 0 4:3, 1 16:9 (DEC-076: the game's
+                          * camera is widened, ISSUE-099) */
+    int fps;             /* pictures shown per second: 60, or 30 (every
+                          * other one; the game itself still runs at 60) */
 } Ps2DisplayOptions;
 /* internal_scale chosen from the window: ps2_window_auto_scale */
 #define PS2_SCALE_AUTO 0
-/* 960x720 windowed, nearest, no integer scaling, internal scale auto */
+/* 960x720 windowed, nearest, no integer scaling, internal scale auto, 4:3,
+ * 60 pictures per second */
 void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
- * integer_scale = 0|1, internal_scale = auto|1..4. Keys left out keep their
+ * integer_scale = 0|1, internal_scale = auto|1..4, aspect = 4:3|16:9,
+ * fps = 60|30. Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);
@@ -68,6 +74,8 @@ void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o);
 /* Destination rectangle of a picture in a window of size (ww, wh): the
  * largest 4:3 rectangle, centred. Exposed for tests. */
 void ps2_window_fit(int ww, int wh, int* x, int* y, int* w, int* h);
+/* Same with the shape rw:rh (4:3 or 16:9) */
+void ps2_window_fit_ratio(int ww, int wh, int rw, int rh, int* x, int* y, int* w, int* h);
 /* The same with integer scaling for a source src_h lines high: the height is
  * the largest multiple of src_h that fits (when at least 1), the width 4/3 of
  * it. Exposed for tests. */

@@ -334,6 +334,9 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2vk)
                              PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS)
   target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2vk ps2live
                         ps2hostinput ps2audio ${CMAKE_DL_LIBS})
+  if(UNIX)
+    target_link_libraries(ps2-game PRIVATE m) # dbz_graft.c draws a few digits
+  endif()
   set_target_properties(ps2-game PROPERTIES ENABLE_EXPORTS ON LINKER_LANGUAGE CXX)
   if(WIN32)
     # import library written by CMake next to the program: ps2-game.dll.a

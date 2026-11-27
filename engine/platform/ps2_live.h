@@ -74,6 +74,8 @@ int ps2_live_present_swap(Ps2Live* l, uint8_t** rgba, size_t* cap, uint32_t w, u
 void ps2_live_wait_due(Ps2Live* l, int pal);
 /* Display settings of the window (ps2_window.h): size, fullscreen, filter. */
 struct Ps2DisplayOptions;
+/* Current display settings (window size, fullscreen, aspect, fps...) */
+void ps2_live_options(const Ps2Live* l, struct Ps2DisplayOptions* out);
 void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
 /* Settings of the live window (DEC-075: no menu over the picture).
  * set_scale applies an internal resolution and returns the one used (NULL:

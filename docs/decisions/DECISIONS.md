@@ -1216,7 +1216,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-076 — Greffes natives : entrée « グラフィクス » dans le menu 画面設定 du jeu
 
-- **Date :** 2026-11-27. **Statut :** En développement. Le menu à quatre lignes est implémenté et testé en partie scriptée. L'écran des réglages n'est pas encore fait.
+- **Date :** 2026-11-27. **Statut :** Testé (partie scriptée, hors ligne ; pas encore essayé par l'utilisateur dans une vraie fenêtre). Le menu à quatre lignes et l'écran グラフィクス sont implémentés.
 - **Contexte :** l'utilisateur veut ses réglages graphiques (résolution d'affichage, 16:9, FPS) dans le menu Options japonais du jeu. Il a choisi des libellés recomposés avec les glyphes du jeu, complétés par des chiffres dessinés par nous.
 - **Constats (analyse statique de SLPS_251.74) :**
   - les libellés et les textes d'aide sont des images : aucune chaîne en mémoire ;
@@ -1250,7 +1250,17 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - 明度調整 ouvert puis refermé (les quatre lignes reviennent) ;
   - EXIT vers la liste Options ;
   - écran セーブ・ロード intact.
-- **Reste à faire :**
-  - l'écran グラフィクス lui-même (Rond sur la ligne ne fait encore rien) : 画面タイプ 4:3 / 16:9 (ISSUE-099), フレームレート 60 / 30, 画面サイズ (tailles de fenêtre), avec les valeurs en police verte du jeu (chiffres 0, 3, 4, 5, 6, 9 présents ; 1, 2, 7, 8, « × » et « : » à dessiner) ;
-  - un texte d'aide.
+- **Écran グラフィクス (ajout du même jour) :**
+  - Rond sur グラフィクス : les lignes s'effacent avec les animations du jeu, puis une page de quatre lignes apparaît sur le même écran (le titre 画面設定 reste) : 画面タイプ (4:3 / 16:9), フレームレート (60 / 30), 画面サイズ (640×480, 960×720, 1280×720, 1920×1080) et EXIT ; Croix ou EXIT ramène à la liste ;
+  - haut / bas déplacent le curseur, gauche / droite changent la valeur, appliquée tout de suite à la fenêtre et écrite dans `display.ini` (`aspect`, `fps`, `window`) comme F11 ;
+  - libellés recomposés : 画面 (画面設定) + タ (ゲームデータロード) + イ + プ ; フ + レ + ー + ム + レ + ー + ト ; 画面 + サ (サウンド設定) + イ + ズ (ス + dakuten de ゲ) ;
+  - valeurs en police verte du jeu (0, 3, 4, 5, 6, 9 de ses textures 30 / 45 / 60 / 99) ; 1, 2, 7, 8, « × » et « : » sont dessinés par notre code (traits arrondis, même épaisseur, suréchantillonnage 4 × 4) ;
+  - textures prêtées : 15, 12, 13, 14 (libellés gris) et 24 à 31 (valeurs vertes, avec la palette claire de 24), jamais affichées par ce sous-menu ; pixels et palettes remis à la sortie ;
+  - les valeurs utilisent les sprites 13 à 15 ⚠ (libres sur cet écran d'après les essais, pas d'après l'analyse) ; positions mesurées sur l'image ⚠ ;
+  - 0x208300(4) fait sortir le titre de l'écran (ce n'est pas un son) : il n'est appelé qu'en quittant vers la liste Options ou vers un sous-écran du jeu ;
+  - **16:9** : l'image est présentée au rapport 16:9 et, à chaque VBLANK, le champ horizontal de la caméra 3D (ax = 1,0 → 0,75) est écrit dans ses deux blocs (0x4d9ac0 et sa source 0x5730a0, vérifiés avant écriture) ; les combats montrent alors un champ plus large (vérifié sur une capture). Les menus et le HUD sont des images 2D : ils sont étirés en 16:9 ⚠ (ISSUE-099) ;
+  - **30 images/s** : une VBLANK sur deux est présentée ; le jeu reste cadencé à 60 (jamais plus rapide ni plus lent) ;
+  - pas de texte d'aide pour ces lignes (le cadre du bas reste vide) ; une taille de fenêtre réglée à la souris s'affiche comme la taille proposée la plus proche ;
+  - l'option « upscale auto » demandée au départ n'est pas proposée : le dessin reste à la résolution de la console (DEC-074).
+- **Tests de l'écran :** suite `window` (lecture / écriture de `aspect` et `fps`, cadrage 16:9) ; partie scriptée : ouverture, changement des trois valeurs, retour à la liste, 明度調整 ensuite ; combat contre Raditz en 16:9 comparé au 4:3 (champ plus large).
 
