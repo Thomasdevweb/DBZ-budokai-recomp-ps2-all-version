@@ -95,7 +95,11 @@ void ps2_live_destroy(Ps2Live* l) {
 static void show(Ps2Live* l);
 
 /* The settings menu; returns 0 if the user chose to quit (or closed the window). */
-enum { M_SCALE, M_WINDOW, M_FULL, M_FILTER, M_RESUME, M_QUIT, M_COUNT };
+/* No internal resolution choice for players (DEC-074): the game is drawn at
+ * the console's resolution, textures untouched; "Resolution" is the size of
+ * the picture on the screen. PS2_RUNNER_SCALE stays for tests (M_SCALE is
+ * not shown). */
+enum { M_WINDOW, M_FULL, M_FILTER, M_RESUME, M_QUIT, M_COUNT, M_SCALE };
 static int menu_loop(Ps2Live* l, int pal) {
     static const char* const filters[] = {"net (pixels carres)", "lisse (bilineaire)", "net sans pixels inegaux"};
     Ps2DisplayOptions o = ps2_window_options(l->win), before;
@@ -139,24 +143,16 @@ static int menu_loop(Ps2Live* l, int pal) {
         if ((nav & PS2_NAV_BACK) || ((nav & PS2_NAV_OK) && sel == M_RESUME)) done = 1;
         if ((nav & PS2_NAV_OK) && sel == M_QUIT) { quit = 1; done = 1; }
         auto_scale(l); /* the window changed: auto follows at once */
-        char text[1024], res[96], win[64];
+        char text[1024], win[64];
         int ow, oh;
         ps2_window_output_size(l->win, &ow, &oh);
-        if (o.fullscreen) snprintf(win, sizeof win, "%dx%d (fenetre : %dx%d)", ow, oh, o.width, o.height);
+        if (o.fullscreen) snprintf(win, sizeof win, "%dx%d (ecran ; fenetre : %dx%d)", ow, oh, o.width, o.height);
         else snprintf(win, sizeof win, "%dx%d", o.width, o.height);
-        if (!l->menu.set_scale) snprintf(res, sizeof res, "indisponible (rendu CPU)");
-        else if (o.internal_scale == PS2_SCALE_AUTO)
-            snprintf(res, sizeof res, "auto : %dx (%dx%d)%s", l->scale, 640 * l->scale, 448 * l->scale,
-                     l->auto_cap < 4 && l->scale >= l->auto_cap ? ", limite pour garder 60 images/s" : "");
-        else if (o.internal_scale == 1) snprintf(res, sizeof res, "1x (console)");
-        else if (l->scale < o.internal_scale)
-            snprintf(res, sizeof res, "%dx, ramene a %dx pour garder 60 images/s", o.internal_scale, l->scale);
-        else snprintf(res, sizeof res, "%dx (%dx%d)", o.internal_scale, 640 * o.internal_scale, 448 * o.internal_scale);
         snprintf(text, sizeof text,
-                 "Resolution du jeu : < %s >\nTaille de la fenetre : < %s >\nPlein ecran : < %s >\nFiltre : < %s >\n"
+                 "Resolution : < %s >\nPlein ecran : < %s >\nFiltre : < %s >\n"
                  "Reprendre\nQuitter le jeu\n\n"
                  "Haut/Bas : choisir   Gauche/Droite : changer\nA / Entree : valider   B / Echap : reprendre",
-                 res, win, o.fullscreen ? "oui" : "non", filters[o.filter >= 0 && o.filter <= 2 ? o.filter : 0]);
+                 win, o.fullscreen ? "oui" : "non", filters[o.filter >= 0 && o.filter <= 2 ? o.filter : 0]);
         ps2_window_set_menu(l->win, text, sel);
         show(l);
         SDL_Delay(16);

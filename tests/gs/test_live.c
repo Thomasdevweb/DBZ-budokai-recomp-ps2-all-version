@@ -32,19 +32,12 @@ static void script(void* user, int turn) {
     (void)user;
     if (turn > 0 && turn <= 16) g_scale_at[turn - 1] = ps2_live_stats(g_live).scale; /* after turn - 1 */
     static const SDL_Keycode keys[] = {
-        0,          /* 0: menu shown, game resolution selected */
-        SDLK_RIGHT, /* 1: auto -> 1x */
-        SDLK_RIGHT, /* 2: 2x */
-        SDLK_RIGHT, /* 3: 3x */
-        SDLK_LEFT,  /* 4: 2x */
-        SDLK_LEFT,  /* 5: 1x */
-        SDLK_LEFT,  /* 6: auto */
-        SDLK_DOWN,  /* 7: window size */
-        SDLK_RIGHT, /* 8: 960x720 -> 1280x720 */
-        SDLK_DOWN,  /* 9: fullscreen */
-        SDLK_RETURN,/* 10: fullscreen on */
-        0,          /* 11 */
-        SDLK_ESCAPE /* 12: resume */
+        0,          /* 0: menu shown, resolution selected (no game resolution item, DEC-074) */
+        SDLK_RIGHT, /* 1: 960x720 -> 1280x720 (the scale stays) */
+        SDLK_DOWN,  /* 2: fullscreen */
+        SDLK_RETURN,/* 3: fullscreen on */
+        0,          /* 4 */
+        SDLK_ESCAPE /* 5: resume */
     };
     if (turn < (int)(sizeof keys / sizeof keys[0]) && keys[turn]) key(keys[turn]);
     if (turn > 40) key(SDLK_ESCAPE); /* never stuck */
@@ -130,7 +123,7 @@ int main(void) {
         CHECK_EQ(st.black, 0);
         ps2_live_destroy(l);
     }
-    /* settings menu: game resolution, window size, fullscreen (DEC-069) */
+    /* settings menu: resolution (window size), fullscreen (DEC-069, DEC-074) */
     l = ps2_live_create("test", 0, err, sizeof err);
     CHECK(l != NULL);
     if (l) {
@@ -151,13 +144,8 @@ int main(void) {
         key(SDLK_ESCAPE);                       /* opens the menu */
         CHECK_EQ(ps2_live_present(l, pic2, 1280, 896, 0), 1);
         free(pic2);
-        CHECK_EQ(g_scale_at[0], 2);  /* auto */
-        CHECK_EQ(g_scale_at[1], 1);
-        CHECK_EQ(g_scale_at[2], 2);
-        CHECK_EQ(g_scale_at[3], 3);
-        CHECK_EQ(g_scale_at[4], 2);
-        CHECK_EQ(g_scale_at[5], 1);
-        CHECK_EQ(g_scale_at[6], 2);  /* auto again: 960x720 -> 2 */
+        CHECK_EQ(g_scale_at[0], 2);  /* the menu does not change the scale (DEC-074) */
+        CHECK_EQ(g_scale_at[1], 2);
         FILE* f = fopen(ini, "rb");
         CHECK(f != NULL);
         char text[512] = {0};

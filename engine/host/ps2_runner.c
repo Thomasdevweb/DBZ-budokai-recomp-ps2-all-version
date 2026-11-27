@@ -783,11 +783,14 @@ int main(int argc, char** argv) {
     }
 #endif
     {
-        /* internal resolution (DEC-064): PS2_RUNNER_SCALE=N (or auto), else
-         * the display settings; changed in the game's settings menu. Auto
-         * (DEC-069) needs the window: without it the scale stays 1. */
+        /* internal resolution (DEC-064): no longer offered to players
+         * (DEC-074): the game is drawn at the console's resolution with its
+         * own textures, the picture is scaled to the screen. PS2_RUNNER_SCALE=N
+         * keeps the larger drawing for tests; internal_scale of the display
+         * settings is ignored. */
         const char* sc = getenv("PS2_RUNNER_SCALE");
-        int want = sc && *sc ? atoi(sc) : runner_display_scale;
+        int want = sc && *sc ? atoi(sc) : 1;
+        (void)runner_display_scale;
         (void)want;
 #ifdef PS2_RUNNER_VK
         if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_vk_set_scale(vk, want));
@@ -796,7 +799,7 @@ int main(int argc, char** argv) {
         if (frames.live) {
             Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY"), NULL};
 #ifdef PS2_RUNNER_VK
-            if (vk) { m.user = vk; m.set_scale = runner_set_scale; }
+            if (vk && want != 1) { m.user = vk; m.set_scale = runner_set_scale; }
 #endif
             ps2_live_menu(frames.live, &m);
         }
