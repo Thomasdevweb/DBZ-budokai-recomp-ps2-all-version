@@ -74,6 +74,11 @@ Limites connues (honnetete technique)
   Windows, sans mesure detaillee.
 """
 
+CROSS_NOTE = """- Ce paquet-ci a ete construit sous Linux (compilation croisee llvm-mingw,
+  DEC-083) et n'a pas ete lance sous Windows avant sa publication : en cas
+  de probleme, joindre build.log et game.log.
+"""
+
 SYSTEM_DLLS_PREFIXES = ("api-ms-win-", "ext-ms-")
 
 
@@ -128,6 +133,8 @@ def main():
     ap.add_argument("--zig", help="unpacked Zig folder (holds zig.exe and lib/)")
     ap.add_argument("--pad-db", help="folder with gamecontrollerdb.txt and its licence (put in bin/)")
     ap.add_argument("--prefix-bin", help="MSYS2 prefix bin folder (default: the one of objdump)")
+    ap.add_argument("--cross", action="store_true",
+                    help="built on Linux with llvm-mingw (DEC-083): says so in LISEZMOI.txt (never run on Windows)")
     a = ap.parse_args()
     b = os.path.abspath(a.build)
     out = os.path.abspath(a.out)
@@ -170,6 +177,8 @@ def main():
         return 2
     with open(os.path.join(pkg, "LISEZMOI.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(README)
+        if a.cross:
+            f.write(CROSS_NOTE)
     archive = os.path.join(out, NAME + ".zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for root, _, names in os.walk(pkg):

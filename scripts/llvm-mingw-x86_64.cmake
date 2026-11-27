@@ -9,8 +9,10 @@
 #     -DPS2_SPIRV_CROSS=/path/to/host/spirv-cross
 #
 # Host programs (glslangValidator, spirv-cross, python) are taken from Linux.
-# Vulkan is not searched in the Linux system (no Windows loader here): the
-# Vulkan renderer is left out, OpenGL and Direct3D 11 are built. The targets
+# Vulkan is never taken from the Linux system: with VULKAN_MINGW (prefix of
+# Vulkan-Headers and of a Vulkan-Loader built with this file: include/,
+# lib/libvulkan-1.dll.a, bin/vulkan-1.dll; DEC-083) the Vulkan renderer is
+# built too, otherwise only OpenGL and Direct3D 11. The targets
 # that run a program they just built (VU and EE test cases) fail: they need
 # Windows. Nothing built here is run on Linux.
 set(CMAKE_SYSTEM_NAME Windows)
@@ -25,6 +27,9 @@ set(CMAKE_CXX_COMPILER "${_tc}/bin/x86_64-w64-mingw32-clang++")
 set(CMAKE_RC_COMPILER "${_tc}/bin/x86_64-w64-mingw32-windres")
 
 set(CMAKE_FIND_ROOT_PATH "${_tc}/x86_64-w64-mingw32" "$ENV{SDL3_MINGW}")
+if(DEFINED ENV{VULKAN_MINGW})
+  list(APPEND CMAKE_FIND_ROOT_PATH "$ENV{VULKAN_MINGW}")
+endif()
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
