@@ -8,6 +8,7 @@
 #include <cmath>
 #include <memory>
 #include <cstdint>
+#include <bit>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -951,12 +952,21 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
         if (line >= ih) line = ih - 1u;
         const uint32_t* s = src + size_t{line} * iw;
         uint8_t* o = rgba + size_t{y} * ow * 4u;
-        for (uint32_t x = 0; x < ow; ++x) {
-            uint32_t p = s[x];
-            o[4 * x] = static_cast<uint8_t>(p);
-            o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
-            o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
-            o[4 * x + 3] = 255;
+        // R G B A bytes in memory order: the stored word with A = 255, a
+        // word at a time (little-endian hosts; byte by byte otherwise)
+        if constexpr (std::endian::native == std::endian::little) {
+            for (uint32_t x = 0; x < ow; ++x) {
+                uint32_t p = s[x] | 0xff000000u;
+                std::memcpy(o + 4u * x, &p, 4);
+            }
+        } else {
+            for (uint32_t x = 0; x < ow; ++x) {
+                uint32_t p = s[x];
+                o[4 * x] = static_cast<uint8_t>(p);
+                o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
+                o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
+                o[4 * x + 3] = 255;
+            }
         }
     }
     return 1;

@@ -22,6 +22,10 @@ struct Ps2Live {
     int scale;        /* internal scale in use */
     int setting;      /* PS2_SCALE_AUTO or 1..4 (display.ini, menu) */
     int pic_scale;    /* internal scale the last picture was drawn at */
+    int auto_cap;     /* DEC-070: highest scale the auto setting may use */
+    uint32_t win_frames, win_late; /* frames / late frames of the current window */
+    int bad_windows;  /* windows in a row with too many late frames */
+    int waited;       /* ps2_live_wait_due done for the next picture (DEC-070) */
 };
 
 /* NTSC field rate 60000/1001 Hz ⚠ (nominal; the console's exact rate comes
@@ -47,6 +51,7 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
     l->win = ps2_window_create(title, 960, 720, err, err_size);
     if (!l->win) { free(l); return NULL; }
     l->pace = pace;
+    l->auto_cap = 4;
     if (pace) ps2_window_set_vsync(l->win, 0);
     l->start = SDL_GetTicksNS();
     return l;
@@ -73,6 +78,7 @@ static void auto_scale(Ps2Live* l) {
     ps2_window_output_size(l->win, &ww, &wh);
     uint32_t src = l->h && l->pic_scale > 0 ? l->h / (uint32_t)l->pic_scale : 448u;
     int want = ps2_window_auto_scale(ww, wh, src);
+    if (l->auto_cap >= 1 && want > l->auto_cap) want = l->auto_cap;
     if (want != l->scale) {
         l->scale = l->menu.set_scale(l->menu.user, want);
         ++l->st.scale_changes;
@@ -104,6 +110,7 @@ static int menu_loop(Ps2Live* l, int pal) {
         if (nav & PS2_NAV_DOWN) sel = (sel + 1) % M_COUNT;
         int step = (nav & PS2_NAV_RIGHT) ? 1 : (nav & PS2_NAV_LEFT) ? -1 : 0;
         if ((nav & PS2_NAV_OK) && (sel == M_SCALE || sel == M_WINDOW || sel == M_FILTER || sel == M_FULL)) step = 1;
+        if (step) l->auto_cap = 4; /* a new choice: auto may try higher again (DEC-070) */
         if (step && sel == M_SCALE && l->menu.set_scale) {
             /* auto, 1x .. 4x */
             int want = (o.internal_scale + 5 + step) % 5;
@@ -139,7 +146,8 @@ static int menu_loop(Ps2Live* l, int pal) {
         else snprintf(win, sizeof win, "%dx%d", o.width, o.height);
         if (!l->menu.set_scale) snprintf(res, sizeof res, "indisponible (rendu CPU)");
         else if (o.internal_scale == PS2_SCALE_AUTO)
-            snprintf(res, sizeof res, "auto : %dx (%dx%d)", l->scale, 640 * l->scale, 448 * l->scale);
+            snprintf(res, sizeof res, "auto : %dx (%dx%d)%s", l->scale, 640 * l->scale, 448 * l->scale,
+                     l->auto_cap < 4 && l->scale >= l->auto_cap ? ", limite pour garder 60 images/s" : "");
         else if (o.internal_scale == 1) snprintf(res, sizeof res, "1x (console)");
         else snprintf(res, sizeof res, "%dx (%dx%d)", o.internal_scale, 640 * o.internal_scale, 448 * o.internal_scale);
         snprintf(text, sizeof text,
@@ -175,14 +183,48 @@ static int menu_loop(Ps2Live* l, int pal) {
     return !quit;
 }
 
-static int pace_and_show(Ps2Live* l, int pal) {
-    auto_scale(l);
+static void pace(Ps2Live* l, int pal) {
     if (l->pace) {
         int resynced;
-        uint64_t wait = ps2_live_wait_ns(&l->start, SDL_GetTicksNS(), l->n, pal, &resynced);
+        uint64_t now = SDL_GetTicksNS(), due = l->start + ps2_live_frame_ns(l->n, pal);
+        if (now > due) {
+            ++l->st.late;
+            if (now - due > l->st.late_max_ns) { l->st.late_max_ns = now - due; l->st.late_max_frame = l->n; }
+            l->st.late_big += now - due > 50000000u;
+        }
+        /* DEC-070: the auto setting steps down while this machine cannot keep
+         * the pace at the current scale: two windows of 120 frames in a row
+         * with more than 10 % of them 2 to 50 ms late. Longer stalls (loading,
+         * a save) are not the scale's fault and do not count. It never steps
+         * back up by itself (no oscillation); changing the setting or the
+         * window size starts again from 4x */
+        l->win_late += now > due + 2000000u && now < due + 50000000u;
+        if (++l->win_frames >= 120) {
+            int bad = l->win_late * 10u > l->win_frames;
+            if (bad && l->bad_windows >= 1 && l->setting == PS2_SCALE_AUTO && l->scale > 1) {
+                l->auto_cap = l->scale - 1;
+                ++l->st.scale_downs;
+                bad = 0;
+            }
+            l->bad_windows = bad ? l->bad_windows + 1 : 0;
+            l->win_frames = l->win_late = 0;
+        }
+        uint64_t wait = ps2_live_wait_ns(&l->start, now, l->n, pal, &resynced);
         l->st.resyncs += (uint64_t)resynced;
         if (wait) { SDL_DelayPrecise(wait); l->st.waited_ns += wait; }
     }
+}
+
+void ps2_live_wait_due(Ps2Live* l, int pal) {
+    if (l->waited) return;
+    pace(l, pal);
+    l->waited = 1;
+}
+
+static int pace_and_show(Ps2Live* l, int pal) {
+    auto_scale(l);
+    if (!l->waited) pace(l, pal);
+    l->waited = 0;
     show(l);
     ++l->n;
     ++l->st.frames;
@@ -219,6 +261,25 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
             if (p) { l->rgba = p; l->cap = px; }
         }
         if (px <= l->cap) { memcpy(l->rgba, rgba, px * 4); l->w = w; l->h = h; l->pic_scale = l->scale; }
+    }
+    if (ps2_window_menu_requested(l->win) && !menu_loop(l, pal)) return 0;
+    return pace_and_show(l, pal);
+}
+
+int ps2_live_present_swap(Ps2Live* l, uint8_t** rgba, size_t* cap, uint32_t w, uint32_t h, int pal) {
+    if (!ps2_window_poll(l->win)) return 0;
+    if (rgba && *rgba && w && h && (size_t)w * h <= *cap) {
+        uint8_t* p = l->rgba;
+        size_t c = l->cap;
+        l->rgba = *rgba;
+        l->cap = *cap;
+        *rgba = p;
+        *cap = c;
+        l->w = w;
+        l->h = h;
+        l->pic_scale = l->scale;
+    } else if (rgba) {
+        l->w = l->h = 0; /* a new VBLANK without a picture: black */
     }
     if (ps2_window_menu_requested(l->win) && !menu_loop(l, pal)) return 0;
     return pace_and_show(l, pal);

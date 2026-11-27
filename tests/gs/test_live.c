@@ -174,6 +174,25 @@ int main(void) {
         ps2_live_destroy(l);
     }
     free(vram);
+    /* DEC-070: pictures handed over without a copy; no new picture keeps the
+     * last one on screen, a new VBLANK without a picture is black */
+    l = ps2_live_create("test", 0, err, sizeof err);
+    CHECK(l != NULL);
+    if (l) {
+        size_t cap = 4;
+        uint8_t* mine = malloc(cap * 4);
+        uint8_t* first = mine;
+        CHECK_EQ(ps2_live_present_swap(l, &mine, &cap, 2, 2, 0), 1);
+        CHECK(mine != first);                      /* the window's previous buffer (none yet: NULL) */
+        CHECK_EQ(ps2_live_present_swap(l, NULL, &cap, 0, 0, 0), 1);
+        CHECK_EQ(ps2_live_stats(l).black, 0);      /* the last picture stays */
+        uint8_t* none = NULL;
+        size_t zero = 0;
+        CHECK_EQ(ps2_live_present_swap(l, &none, &zero, 0, 0, 0), 1);
+        CHECK_EQ(ps2_live_stats(l).black, 1);      /* no picture this VBLANK: black */
+        free(mine);
+        ps2_live_destroy(l);                       /* frees `first` */
+    }
     printf("live: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

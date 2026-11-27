@@ -41,6 +41,11 @@ typedef struct Ps2LiveStats {
     uint64_t black;    /* of which: no displayable picture (black) */
     uint64_t resyncs;  /* schedule restarted (host behind) */
     uint64_t waited_ns;/* time spent waiting for the schedule */
+    uint64_t late;     /* frames ready after their due time (paced) */
+    uint64_t late_max_ns; /* worst lateness */
+    uint64_t late_max_frame; /* frame of the worst lateness */
+    uint64_t late_big; /* frames more than 50 ms late (stalls) */
+    uint64_t scale_downs; /* auto setting lowered because frames were late (DEC-070) */
     uint64_t scale_changes; /* internal scale changed by the auto setting (DEC-069) */
     int scale;         /* internal scale in use */
 } Ps2LiveStats;
@@ -58,6 +63,15 @@ int ps2_live_frame(Ps2Live* l, Ps2Gs* gs, int pal);
  * field: CSR FIELD of the VBLANK captured (ps2_gs_display_field). */
 int ps2_live_capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field);
 int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, int pal);
+/* Same without copying (DEC-070): the picture in *rgba (capacity *cap
+ * pixels, malloc'd) becomes the window's, and *rgba / *cap receive the
+ * window's previous buffer for the next capture. rgba == NULL or *rgba ==
+ * NULL with w = 0: no new picture, the last one stays on screen. */
+int ps2_live_present_swap(Ps2Live* l, uint8_t** rgba, size_t* cap, uint32_t w, uint32_t h, int pal);
+/* The pacing wait of the next present, done now (DEC-070): the caller then
+ * takes the newest picture, which may have been finished meanwhile (one
+ * frame less of latency when the GS thread keeps up). */
+void ps2_live_wait_due(Ps2Live* l, int pal);
 /* Display settings of the window (ps2_window.h): size, fullscreen, filter. */
 struct Ps2DisplayOptions;
 void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);

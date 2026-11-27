@@ -132,6 +132,10 @@ typedef struct Ps2Gs {
      * only touched by the EE thread, csr_events only by the GS thread. */
     uint32_t csr_sys;
     uint32_t csr_field;
+    /* DEC-070: per frame buffer page (FBP, 9 bits), the half-line offset of
+     * the last primitive drawn into it: bit 1 set once drawn, bit 0 = OFY
+     * bit 3 (the game alternates OFY by half a line between fields) */
+    uint8_t fb_half[512];
 
     /* vertex queue */
     Ps2GsVertex queue[3];

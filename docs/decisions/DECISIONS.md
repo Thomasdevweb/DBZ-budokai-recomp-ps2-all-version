@@ -1096,3 +1096,36 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - disposition supposée : juste pour la plupart des adaptateurs PlayStation, pas forcément pour d'autres manettes inconnues ⚠ ; pas d'écran de remappage ;
   - une seule manette pour le port 0 ; deux joueurs (port 1) : pas faits ;
   - aucun essai avec une vraie manette Switch, GameCube ou PS1 / PS2 sur adaptateur ⚠.
+
+## DEC-070 — Jouabilité : images qui sautent, latence, rendu en haute résolution, sauvegardes protégées
+
+- **Date :** 2026-11-27. **Statut :** acceptée (demandes de l'utilisateur : « l'input lag que l'on a avec les manettes », « par moment on voit les images monter et descendre », « la musique qui saute maintenant », « quand on change de launcher ça ne corrompt pas la sauvegarde, et pareil quand on enlève et remet la save », « pas de sous-menu avec Start », « jouable avec n'importe quelle résolution, sans freeze »).
+- **Mesures avant (combat contre Raditz, 21 000 VBLANK en temps réel, RTX 5060, fenêtre hors écran) :**
+  - 1x : 42 images en retard, 2 resynchronisations, 71 coupures du son ;
+  - 3x (choix automatique en 1080p depuis DEC-069) : 4 200 images en retard, 39 resynchronisations (sauts d'image et de musique), 112 coupures. C'est la cause de « la musique qui saute maintenant ».
+- **Images qui montent et descendent :**
+  - le jeu dessine chaque trame décalée d'une demi-ligne (OFY + 8 une trame sur deux). DEC-057 compensait selon la trame *affichée*. Quand une image sert pour deux trames (jeu en retard, scènes lourdes), elle était montrée à deux hauteurs : saut d'une ligne (3 pixels à 3x) ;
+  - désormais, le GS retient pour chaque tampon le décalage avec lequel il a été dessiné (`Ps2Gs.fb_half`), et c'est lui qui décide. Mesure : 20 000 images sur 20 003 sont dessinées pour leur trame ; les 3 autres sautaient.
+- **Rendu en haute résolution sans à-coups :**
+  - l'image (10 Mo à 3x) change de main sans copie entre le fil GS, le fil du jeu et la fenêtre (échange de tampons au lieu de deux `memcpy`) ; conversion par mots de 32 bits ;
+  - l'attente de cadence se fait hors du verrou du fil GS, puis la fenêtre prend l'image la plus récente : quand le GS a fini à temps, l'image de la VBLANK en cours est montrée au lieu de la précédente (une image de latence en moins) ;
+  - résolution « auto » adaptative : si plus de 5 % des 120 dernières images ont plus de 2 ms de retard, l'échelle automatique baisse d'un cran (sans remonter seule, pour éviter les oscillations ; un nouveau choix dans le menu ou une autre taille de fenêtre repart de 4x). Le menu affiche « limité pour garder 60 images/s ».
+- **Menu :** il ne s'ouvre plus avec Select + Start ni avec les palettes (elles appartiennent au jeu), mais avec le bouton central de la manette (PS / Xbox / Home), Échap ou F1.
+- **Sauvegardes :**
+  - écriture : fichier temporaire vidé sur le disque (`fsync` / `_commit`), carte précédente gardée en `card0.ps2.bak`, remplacement par `MoveFileEx` sous Windows (avant : suppression puis renommage, une coupure au mauvais moment perdait la carte) ;
+  - lecture : sans `card0.ps2`, le `.tmp` complet ou le `.bak` est repris au lieu de créer une carte vide. Un `card0.ps2` abîmé (taille fausse) est mis de côté en `.bad` et le `.bak` est utilisé ;
+  - pendant le jeu, `card0.ps2` est surveillé chaque seconde (taille, date, identité du fichier). Retiré : la carte est retirée du port 0. Remis ou remplacé (8 Mo, stable une seconde) : il est inséré comme une nouvelle carte, que le jeu relit comme sur la console. Une sauvegarde du jeu qui écraserait un fichier changé par quelqu'un d'autre va dans `card0-<date>.ps2` : rien n'est perdu ;
+  - un seul jeu à la fois par dossier de cartes (`cards.lock`, verrou du système). Un second lancement s'arrête (code 7) et le lanceur affiche « Le jeu est déjà lancé ». Le lanceur ne touche jamais au dossier `save`.
+- **Tests :**
+  - `gs` : décalage choisi par le dessin, pour les deux trames et les deux décalages ; mutation détectée ;
+  - `mcard` : `.bak` gardé, reprise depuis `.tmp` et depuis `.bak`, fichier abîmé mis en `.bad`, empreintes, verrou refusé à un autre processus (`fork`) ; mutations 4/4 détectées ;
+  - `live` : échange de tampons sans copie, image gardée sans nouvelle image, noir sans image ;
+  - jeu (21 000 VBLANK) : en 1x sans cadence, images et son identiques au bit près à ceux d'avant ;
+  - jeu en temps réel, fenêtre 1440 × 1080, échelle auto (reste à 3x) : 271 images en retard au lieu de 4 200, 2 resynchronisations (au démarrage, images 0 à 7, création de la fenêtre) au lieu de 39 ;
+  - jeu : `card0.ps2` retiré puis remis pendant la partie → « retirée » puis « insérée comme nouvelle carte » ; second jeu sur le même dossier → refusé (code 7), le premier continue.
+- **Son :** les coupures comptées dans ces mesures (70, une toutes les 5 s, aussi en 1x) viennent du pilote audio « dummy » de SDL utilisé pour mesurer, qui consomme 1,6 % trop vite (attente de 21 ms au lieu de 21,33). Le jeu produit 47 981 échantillons par seconde de temps réel (48 000 attendus, 0,04 %). Nouveau compteur `gaps` : coupures alors que le jeu envoyait du son. Pas de mesure avec une vraie carte son ici ⚠.
+- **Limites :**
+  - mesures avec la fenêtre hors écran de SDL (présentation logicielle) : le PC de l'utilisateur, avec son GPU, doit faire mieux, non vérifié ⚠ ;
+  - la latence restante des manettes n'est pas mesurée de bout en bout (pas de capteur) : une image de moins quand le GS suit, l'échantillonnage était déjà fait juste après l'attente ;
+  - l'échelle auto ne remonte pas seule pendant une partie ;
+  - carte remplacée pendant que le jeu y écrit : la vérification attend que le fichier soit fermé par le jeu.

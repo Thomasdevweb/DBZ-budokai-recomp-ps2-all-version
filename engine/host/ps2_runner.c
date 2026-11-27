@@ -223,6 +223,9 @@ typedef struct RunnerFrames {
     size_t shown_cap;
     uint32_t sw, sh;
     uint64_t captured;        /* marks done */
+    uint64_t taken;           /* last mark whose picture the window took (DEC-070) */
+    uint8_t* pres;            /* EE side: buffer handed to / received from the window */
+    size_t pres_cap;
     const char* snap_dir;     /* PS2_RUNNER_SNAP_DIR */
     uint64_t snap_every;
 #ifdef PS2_RUNNER_WINDOW
@@ -255,14 +258,96 @@ static int capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t
 }
 
 #ifdef PS2_RUNNER_DISC
-/* the game's card after a save: written to card0.ps2 at once (iop.mcard_changed) */
-static char runner_mc_path[1100];
+/* The card in port 0 and its file (DEC-061, DEC-070). card0.ps2 is the
+ * card: the game's saves are written to it at once, and a file changed by
+ * someone else while the game runs (the player removing, replacing or
+ * putting back the save, another program) is never overwritten:
+ * - removed: the card is pulled out (the game sees no card);
+ * - replaced or put back (8 MB, unchanged for one check): it is inserted as
+ *   a new card, which the game probes again as on the console;
+ * - a save of the previous card that would overwrite it goes to
+ *   card0-<date>.ps2 instead (nothing is lost).
+ * Checked once a second on the EE thread, never while the game has a file
+ * of the card open. */
+typedef struct RunnerCard {
+    Ps2Iop* iop;
+    Ps2McCard slot[2];
+    int cur;                 /* slot[cur] is the card (attached or not) */
+    int attached;
+    char dir[1024], path[1100];
+    Ps2McStamp known;        /* card0.ps2 as last read or written here */
+    Ps2McStamp pending;      /* a changed file waiting one more check */
+    uint64_t saves, kept, swaps, removals;
+} RunnerCard;
+static RunnerCard rcard;
+
+/* the card as it was before the file changed: kept in card0-<date>.ps2 */
+static void card_keep(RunnerCard* r, Ps2McCard* c) {
+    Ps2McTime t;
+    ps2_mcard_now(&t);
+    char p[1200];
+    snprintf(p, sizeof p, "%s/card0-%04u%02u%02u-%02u%02u%02u.ps2", r->dir, t.year, t.month, t.day, t.hour, t.min, t.sec);
+    int ok = ps2_mcard_save(c, p) == PS2_MCS_OK;
+    ++r->kept;
+    fprintf(stderr, "runner: memory card 0: card0.ps2 changed outside the game; the game's card %s %s\n",
+            ok ? "kept as" : "could not be kept as", p);
+}
+
+static int card_busy(const RunnerCard* r) {
+    if (!r->iop->mc) return 0;
+    for (int i = 0; i < PS2_MC_FILES; ++i)
+        if (r->iop->mc->fh[i].status && r->iop->mc->fh[i].port == 0) return 1;
+    return 0;
+}
+
+/* the game saved: written to card0.ps2 at once (iop.mcard_changed) */
 static void runner_mcard_changed(void* user, int port) {
-    static uint64_t saves;
-    Ps2McCard* card = (Ps2McCard*)user;
+    RunnerCard* r = (RunnerCard*)user;
+    Ps2McCard* card = &r->slot[r->cur];
     (void)port;
-    if (ps2_mcard_save(card, runner_mc_path) != PS2_MCS_OK) fprintf(stderr, "runner: memory card 0 not saved\n");
-    else if (++saves <= 3 || saves % 100 == 0) fprintf(stderr, "runner: memory card 0 saved (%llu)\n", (unsigned long long)saves);
+    Ps2McStamp now;
+    ps2_mcard_stamp(r->path, &now);
+    if (!ps2_mcard_stamp_equal(&now, &r->known)) { /* not ours any more: never overwritten */
+        card_keep(r, card);
+        card->dirty = 0;
+        return;
+    }
+    if (ps2_mcard_save(card, r->path) != PS2_MCS_OK) { fprintf(stderr, "runner: memory card 0 not saved\n"); return; }
+    ps2_mcard_stamp(r->path, &r->known);
+    if (++r->saves <= 3 || r->saves % 100 == 0) fprintf(stderr, "runner: memory card 0 saved (%llu)\n", (unsigned long long)r->saves);
+}
+
+static void card_poll(RunnerCard* r, uint64_t vblank) {
+    if (!r->path[0] || vblank % 60u || card_busy(r)) return;
+    Ps2McStamp now;
+    ps2_mcard_stamp(r->path, &now);
+    if (ps2_mcard_stamp_equal(&now, &r->known)) { memset(&r->pending, 0, sizeof r->pending); return; }
+    Ps2McCard* card = &r->slot[r->cur];
+    if (!now.exists) { /* removed: pulled out */
+        if (r->attached) {
+            if (card->dirty) card_keep(r, card);
+            r->iop->mcard[0] = NULL;
+            r->attached = 0;
+            ++r->removals;
+            fprintf(stderr, "runner: memory card 0: card0.ps2 removed, no card in port 0\n");
+        }
+        r->known = now;
+        return;
+    }
+    if (now.size != PS2_MCARD_IMAGE_SIZE) return; /* being copied, or not a card: wait */
+    if (!ps2_mcard_stamp_equal(&now, &r->pending)) { r->pending = now; return; } /* settled for one more check */
+    Ps2McCard* next = &r->slot[r->cur ^ 1];
+    ps2_mcard_free(next);
+    if (ps2_mcard_load_file(next, r->path) != PS2_MCS_OK) return;
+    if (r->attached && card->dirty) card_keep(r, card);
+    ps2_mcard_free(card);
+    r->cur ^= 1;
+    r->iop->mcard[0] = next; /* another card pointer: probed as a new card */
+    r->attached = 1;
+    r->known = now;
+    memset(&r->pending, 0, sizeof r->pending);
+    ++r->swaps;
+    fprintf(stderr, "runner: memory card 0: card0.ps2 changed on the disk, inserted as a new card\n");
 }
 #endif
 
@@ -293,13 +378,15 @@ static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
     ps2_mutex_lock(&f->m);
 #ifdef PS2_RUNNER_WINDOW
     if (f->live) {
-        size_t px = (size_t)f->w * f->h;
-        if (px > f->shown_cap) {
-            uint8_t* p = realloc(f->shown, px * 4);
-            if (p) { f->shown = p; f->shown_cap = px; }
-        }
-        if (px <= f->shown_cap) { if (px) memcpy(f->shown, f->buf, px * 4); f->sw = f->w; f->sh = f->h; }
-        else f->sw = f->sh = 0;
+        /* the picture changes hands without a copy (DEC-070): 10 MB at 3x */
+        uint8_t* p = f->shown;
+        size_t c = f->shown_cap;
+        f->shown = f->buf;
+        f->shown_cap = f->cap;
+        f->buf = p;
+        f->cap = c;
+        f->sw = f->w;
+        f->sh = f->h;
     }
 #endif
     f->captured = n;
@@ -310,6 +397,10 @@ static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
 static void runner_vblank(Ps2Ctx* c, void* user) {
     RunnerFrames* f = (RunnerFrames*)user;
     uint64_t n = f->k->vblank_count;
+#ifdef PS2_RUNNER_DISC
+    card_poll(&rcard, n);
+#endif
+    if (!f->want) return;
     if (f->hw->pipe) {
         ps2_pipe_mark(f->hw->pipe, n);
         /* at most one VBLANK of work ahead of the GS: wait for the previous
@@ -317,13 +408,35 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
         ps2_mutex_lock(&f->m);
         while (f->captured + 1 < n) ps2_cond_wait(&f->done, &f->m);
 #ifdef PS2_RUNNER_WINDOW
-        if (f->live && !ps2_live_present(f->live, f->shown, f->sw, f->sh, f->k->pal)) {
+        /* wait for the display time first, outside the lock (the GS worker
+         * keeps going and may finish this VBLANK's picture meanwhile), then
+         * take the newest picture once and show it (DEC-070) */
+        if (f->live) {
             ps2_mutex_unlock(&f->m);
+            ps2_live_wait_due(f->live, f->k->pal);
+            ps2_mutex_lock(&f->m);
+        }
+        uint32_t pw = 0, ph = 0;
+        int fresh = f->live && f->captured > f->taken;
+        if (fresh) {
+            uint8_t* p = f->pres;
+            size_t cc = f->pres_cap;
+            f->pres = f->shown;
+            f->pres_cap = f->shown_cap;
+            f->shown = p;
+            f->shown_cap = cc;
+            pw = f->sw;
+            ph = f->sh;
+            f->taken = f->captured;
+        }
+        ps2_mutex_unlock(&f->m);
+        if (f->live && !ps2_live_present_swap(f->live, fresh ? &f->pres : NULL, &f->pres_cap, pw, ph, f->k->pal)) {
             f->closed = 1;
             ps2_fault(c, PS2_FAULT_STOP, 0, 0);
         }
-#endif
+#else
         ps2_mutex_unlock(&f->m);
+#endif
         return;
     }
     capture(f->gs, &f->buf, &f->cap, &f->w, &f->h, f->gs->csr_field);
@@ -477,22 +590,34 @@ int main(int argc, char** argv) {
     }
     /* memory card in port 0 (port 1 empty): PS2_RUNNER_MC_DIR, else the user's
      * data directory; a missing card0.ps2 is created formatted */
-    static Ps2McCard card0;
-    char mc_dir[1024], *mc_path = runner_mc_path;
+    Ps2McLock* mc_lock = NULL;
+    char mc_dir[1024];
     {
         const char* d = getenv("PS2_RUNNER_MC_DIR");
         if (d && d[0]) snprintf(mc_dir, sizeof mc_dir, "%s", d);
         else if (!ps2_mcard_default_dir(mc_dir, sizeof mc_dir)) mc_dir[0] = 0;
         Ps2McTime now;
         ps2_mcard_now(&now);
-        int r = mc_dir[0] ? ps2_mcard_load_or_create(&card0, mc_dir, 0, &now) : PS2_MCS_ERR_PATH;
-        if (r >= 0) {
-            iop.mcard[0] = &card0;
-            ps2_mcard_path(mc_dir, 0, runner_mc_path, sizeof runner_mc_path);
-            iop.mcard_changed = runner_mcard_changed; /* the game saved: card0.ps2 written at once */
-            iop.mcard_changed_user = &card0;
+        /* one game per card folder (DEC-070): a second one would write the
+         * same card at the same time */
+        if (mc_dir[0] && !(mc_lock = ps2_mcard_lock(mc_dir))) {
+            fprintf(stderr, "runner: memory card folder %s is used by a game already running: not started\n", mc_dir);
+            return 7;
         }
-        fprintf(stderr, "runner: memory card 0: %s (%s)\n", r == PS2_MCS_CREATED ? "created formatted" : r == PS2_MCS_OK ? "loaded" : "none", r < 0 ? "error" : "card0.ps2");
+        int r = mc_dir[0] ? ps2_mcard_load_or_create(&rcard.slot[0], mc_dir, 0, &now) : PS2_MCS_ERR_PATH;
+        rcard.iop = &iop;
+        if (r >= 0) {
+            iop.mcard[0] = &rcard.slot[0];
+            rcard.attached = 1;
+            snprintf(rcard.dir, sizeof rcard.dir, "%s", mc_dir);
+            ps2_mcard_path(mc_dir, 0, rcard.path, sizeof rcard.path);
+            ps2_mcard_stamp(rcard.path, &rcard.known);
+            iop.mcard_changed = runner_mcard_changed; /* the game saved: card0.ps2 written at once */
+            iop.mcard_changed_user = &rcard;
+        }
+        fprintf(stderr, "runner: memory card 0: %s (%s)\n",
+                r == PS2_MCS_CREATED ? "created formatted" : r == PS2_MCS_RECOVERED ? "recovered from card0.ps2.bak (damaged file kept as .bad)"
+                : r == PS2_MCS_OK ? "loaded" : "none", r < 0 ? "error" : "card0.ps2");
     }
 #endif
     if (!ps2_iop_install(&c, &k, &hw, &iop)) { fprintf(stderr, "runner: IOP install failed\n"); return 2; }
@@ -652,7 +777,8 @@ int main(int argc, char** argv) {
             if (!ps2_hw_pipe_start(&hw)) { fprintf(stderr, "runner: worker threads not started\n"); return 2; }
             ps2_pipe_on_mark(hw.pipe, frame_mark, &frames);
         }
-        if (frames.want) { k.vblank_hook = runner_vblank; k.vblank_user = &frames; }
+        k.vblank_hook = runner_vblank; /* card checks (DEC-070), then pictures if wanted */
+        k.vblank_user = &frames;
     }
     {
         const char* spec = getenv("PS2_RUNNER_PRESS");
@@ -835,8 +961,8 @@ int main(int argc, char** argv) {
 #ifdef PS2_RUNNER_AUDIO
             if (raud.host) {
                 Ps2AudioStats as = ps2_audio_stats(raud.host);
-                fprintf(stderr, " played=%llu dropped=%llu underruns=%llu", (unsigned long long)(as.frames_in - as.frames_dropped),
-                        (unsigned long long)as.frames_dropped, (unsigned long long)as.underruns);
+                fprintf(stderr, " played=%llu dropped=%llu underruns=%llu gaps=%llu", (unsigned long long)(as.frames_in - as.frames_dropped),
+                        (unsigned long long)as.frames_dropped, (unsigned long long)as.underruns, (unsigned long long)as.gaps);
                 ps2_audio_close(raud.host);
                 raud.host = NULL;
             }
@@ -983,8 +1109,13 @@ int main(int argc, char** argv) {
     ps2_iop_free(&iop);
 #ifdef PS2_RUNNER_DISC
     ps2_disc_close(disc);
-    if (card0.raw && card0.dirty && ps2_mcard_save(&card0, mc_path) != PS2_MCS_OK) fprintf(stderr, "runner: memory card 0 not saved\n");
-    ps2_mcard_free(&card0);
+    if (rcard.attached && rcard.slot[rcard.cur].raw && rcard.slot[rcard.cur].dirty) runner_mcard_changed(&rcard, 0);
+    if (rcard.kept || rcard.swaps || rcard.removals)
+        fprintf(stderr, "runner: memory card 0: changed outside the game %llu, removed %llu, kept copies %llu\n",
+                (unsigned long long)rcard.swaps, (unsigned long long)rcard.removals, (unsigned long long)rcard.kept);
+    ps2_mcard_free(&rcard.slot[0]);
+    ps2_mcard_free(&rcard.slot[1]);
+    ps2_mcard_unlock(mc_lock);
 #endif
     uint64_t gsu = 0, hwu = 0;
     for (int i = 0; i < PS2_GSU_COUNT; ++i) gsu += gs.unsupported[i];
@@ -1041,9 +1172,10 @@ int main(int argc, char** argv) {
     if (frames.live) {
         k.vblank_hook = NULL;
         Ps2LiveStats ls = ps2_live_stats(frames.live);
-        fprintf(stderr, "runner: live frames=%llu black=%llu resyncs=%llu waited_ms=%llu closed=%d scale=%d scale_changes=%llu\n",
+        fprintf(stderr, "runner: live frames=%llu black=%llu resyncs=%llu waited_ms=%llu late=%llu late_max_ms=%.1f at=%llu stalls=%llu scale_downs=%llu closed=%d scale=%d scale_changes=%llu\n",
                 (unsigned long long)ls.frames, (unsigned long long)ls.black, (unsigned long long)ls.resyncs,
-                (unsigned long long)(ls.waited_ns / 1000000u), frames.closed, ls.scale, (unsigned long long)ls.scale_changes);
+                (unsigned long long)(ls.waited_ns / 1000000u), (unsigned long long)ls.late, (double)ls.late_max_ns / 1e6,
+                (unsigned long long)ls.late_max_frame, (unsigned long long)ls.late_big, (unsigned long long)ls.scale_downs, frames.closed, ls.scale, (unsigned long long)ls.scale_changes);
         if (!frames.closed && !env_off("PS2_RUNNER_HOLD") && ps2_live_frame(frames.live, &gs, k.pal)) ps2_live_hold(frames.live); /* final picture */
         ps2_live_destroy(frames.live);
         frames.live = NULL;

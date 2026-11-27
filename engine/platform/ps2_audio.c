@@ -8,6 +8,7 @@ struct Ps2Audio {
     SDL_AudioStream* stream;
     Ps2AudioStats st;
     int playing; /* device resumed: PS2_AUDIO_LEAD_MS were queued */
+    uint64_t last_push_ns;
 };
 
 Ps2Audio* ps2_audio_open(const char** why) {
@@ -42,8 +43,11 @@ void ps2_audio_push(void* user, const int16_t* lr, uint32_t frames) {
     Ps2Audio* a = user;
     uint32_t max = PS2_AUDIO_RATE / 1000 * PS2_AUDIO_MAX_QUEUE_MS;
     uint32_t q = ps2_audio_queued(a);
+    uint64_t now = SDL_GetTicksNS(), since = now - a->last_push_ns;
+    a->last_push_ns = now;
     if (q == 0 && a->playing) { /* the device ran dry: a gap; wait for the lead again */
         ++a->st.underruns;
+        if (since < 40000000u) ++a->st.gaps;
         SDL_PauseAudioStreamDevice(a->stream);
         a->playing = 0;
     }

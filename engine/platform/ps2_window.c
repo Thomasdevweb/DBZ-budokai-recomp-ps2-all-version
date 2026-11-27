@@ -305,7 +305,7 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
 
 void ps2_window_set_vsync(Ps2Window* w, int on) { SDL_SetRenderVSync(w->ren, on ? 1 : 0); }
 
-/* gamepad buttons as PS2_NAV_* bits plus 64: Select, 128: Start, 256: a back paddle */
+/* gamepad buttons as PS2_NAV_* bits plus 64: the guide button (PS / Xbox / Home) */
 static unsigned pad_buttons(Ps2Window* w) {
     if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return 0;
     int n = 0;
@@ -320,9 +320,7 @@ static unsigned pad_buttons(Ps2Window* w) {
         {SDL_GAMEPAD_BUTTON_DPAD_UP, PS2_NAV_UP},       {SDL_GAMEPAD_BUTTON_DPAD_DOWN, PS2_NAV_DOWN},
         {SDL_GAMEPAD_BUTTON_DPAD_LEFT, PS2_NAV_LEFT},   {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, PS2_NAV_RIGHT},
         {SDL_GAMEPAD_BUTTON_SOUTH, PS2_NAV_OK},         {SDL_GAMEPAD_BUTTON_EAST, PS2_NAV_BACK},
-        {SDL_GAMEPAD_BUTTON_BACK, 64},                  {SDL_GAMEPAD_BUTTON_START, 128},
-        {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, 256},         {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, 256},
-        {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, 256},         {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, 256},
+        {SDL_GAMEPAD_BUTTON_GUIDE, 64},
     };
     unsigned held = 0;
     for (int i = 0; i < 4; ++i) {
@@ -365,7 +363,9 @@ int ps2_window_poll(Ps2Window* w) {
     }
     unsigned held = pad_buttons(w), down = held & ~w->pad_prev;
     w->pad_prev = held;
-    int combo = ((down & (64 | 128)) && (held & 64) && (held & 128)) || (down & 256);
+    /* DEC-070: the menu opens with the guide button only; Start, Select and
+     * the paddles belong to the game */
+    int combo = (down & 64) != 0;
     if (!w->menu) {
         if (combo) w->menu_req = 1;
     } else {

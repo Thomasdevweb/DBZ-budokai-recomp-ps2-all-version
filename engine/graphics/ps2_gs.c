@@ -471,10 +471,15 @@ static uint64_t prim_source(const Ps2Gs* gs) {
 
 static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
     ++gs->prims;
+    uint64_t pr = prim_source(gs);
+    {
+        unsigned ctx = (pr >> 9) & 1;
+        uint32_t fbp = (uint32_t)(gs->reg[PS2_GS_FRAME_1 + ctx] & 0x1ffu);
+        gs->fb_half[fbp] = (uint8_t)(2u | ((gs->reg[PS2_GS_XYOFFSET_1 + ctx] >> 35) & 1u));
+    }
     if (!gs->prim) return;
     Ps2GsPrim p;
     memset(&p, 0, sizeof p);
-    uint64_t pr = prim_source(gs);
     p.type = type;
     p.attr = (uint32_t)(pr & 0x7f8);
     p.nverts = n;
@@ -834,7 +839,13 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
     uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
     uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
     int halve = (smode2 & 3u) == 3u;
-    uint32_t low = halve ? (~field & 1u) : 0; /* even field: one line lower */
+    /* even field: one line lower (DEC-057). DEC-070: the field the picture
+     * was drawn for decides, not the field being shown: the game draws the
+     * even field's picture half a line lower (OFY + 8, measured: 20 000
+     * pictures out of 20 003), and a picture shown for two fields (the game
+     * late) must not move by a line between them */
+    uint32_t drawn = gs->fb_half[(bp / 32u) & 0x1ffu];
+    uint32_t low = !halve ? 0u : (drawn & 2u) ? (drawn & 1u) : (~field & 1u);
     if (gs->picture && !is16) {
         Ps2GsPicture pic = {psm, bp / 32u, bw, dbx, dby, w, h, halve, low};
         if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) return 1;

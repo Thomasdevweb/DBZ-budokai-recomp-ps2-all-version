@@ -30,6 +30,9 @@ typedef struct Ps2Audio Ps2Audio;
 typedef struct Ps2AudioStats {
     uint64_t frames_in, frames_dropped;
     uint64_t underruns; /* pushes that found the queue empty while playing */
+    uint64_t gaps;      /* of which audible: the game kept sending sound (last push
+                         * under 40 ms before) but the host fell behind (DEC-070);
+                         * the others follow a pause of the game's own output */
 } Ps2AudioStats;
 
 /* Opens the default playback device; NULL (and *why set) if there is none. */

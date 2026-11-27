@@ -13,6 +13,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 static int checks, failures;
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
@@ -305,6 +308,102 @@ static void test_store(void) {
         CHECK(n2.day == a0.tm_mday || n2.day == a1.tm_mday);
     }
     CHECK(now.year >= 2024 && now.month >= 1 && now.month <= 12 && now.day >= 1 && now.day <= 31 && now.hour < 24);
+}
+
+/* DEC-070: saves that survive a crash, a damaged file, a change by someone
+ * else, and a second game on the same cards */
+static int same_file(const char* p, const Ps2McCard* c) {
+    Ps2McCard x;
+    int ok = ps2_mcard_load_file(&x, p) == PS2_MCS_OK && memcmp(x.raw, c->raw, PS2_MCARD_IMAGE_SIZE) == 0;
+    ps2_mcard_free(&x);
+    return ok;
+}
+static void copy_file(const char* from, const char* to) {
+    Ps2McCard x;
+    if (ps2_mcard_load_file(&x, from) != PS2_MCS_OK) return;
+    FILE* f = fopen(to, "wb");
+    if (f) { fwrite(x.raw, 1, PS2_MCARD_IMAGE_SIZE, f); fclose(f); }
+    ps2_mcard_free(&x);
+}
+static void test_store_safety(void) {
+    char tmpl[300];
+    char* dir = make_tmpdir(tmpl, sizeof tmpl);
+    CHECK(dir != NULL);
+    if (!dir) return;
+    char path[600], tmp[700], bak[700], badp[700];
+    CHECK(ps2_mcard_path(dir, 0, path, sizeof path));
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    snprintf(bak, sizeof bak, "%s.bak", path);
+    snprintf(badp, sizeof badp, "%s.bad", path);
+    Ps2McCard a, b;
+    CHECK_EQ(ps2_mcard_load_or_create(&a, dir, 0, &T), PS2_MCS_CREATED);
+    CHECK_EQ(fsize(bak), -1);                                  /* nothing before the first card */
+    CHECK_EQ(ps2_mcard_load_file(&b, path), PS2_MCS_OK);
+    uint8_t page[512];
+    memset(page, 0x33, sizeof page);
+    CHECK(ps2_mcard_write_page(&b, 400, page));
+    CHECK_EQ(ps2_mcard_save(&b, path), PS2_MCS_OK);
+    /* the previous card is kept as .bak, the new one is the card */
+    CHECK(same_file(bak, &a));
+    CHECK(same_file(path, &b));
+    CHECK_EQ(fsize(tmp), -1);
+    /* a save cut after the old card went to .bak: the new card (.tmp) is taken */
+    Ps2McCard c;
+    copy_file(path, tmp);
+    remove(path);
+    CHECK_EQ(ps2_mcard_load_or_create(&c, dir, 0, &T), PS2_MCS_OK);
+    CHECK(c.raw && memcmp(c.raw, b.raw, PS2_MCARD_IMAGE_SIZE) == 0);
+    CHECK_EQ(fsize(tmp), -1);
+    ps2_mcard_free(&c);
+    /* no card0.ps2, no .tmp: the .bak is taken (and stays) */
+    remove(path);
+    CHECK_EQ(ps2_mcard_load_or_create(&c, dir, 0, &T), PS2_MCS_OK);
+    CHECK(c.raw && memcmp(c.raw, a.raw, PS2_MCARD_IMAGE_SIZE) == 0);
+    CHECK(same_file(bak, &a));
+    ps2_mcard_free(&c);
+    /* a half-written card0.ps2: kept as .bad, the .bak card is used */
+    FILE* f = fopen(path, "wb");
+    CHECK(f && fwrite(b.raw, 1, 4096, f) == 4096);
+    if (f) fclose(f);
+    CHECK_EQ(ps2_mcard_load_or_create(&c, dir, 0, &T), PS2_MCS_RECOVERED);
+    CHECK(c.raw && memcmp(c.raw, a.raw, PS2_MCARD_IMAGE_SIZE) == 0);
+    CHECK_EQ(fsize(badp), 4096);
+    CHECK(same_file(path, &a));
+    ps2_mcard_free(&c);
+    /* stamps: unchanged file, rewritten file, removed file */
+    Ps2McStamp s0, s1;
+    ps2_mcard_stamp(path, &s0);
+    ps2_mcard_stamp(path, &s1);
+    CHECK(s0.exists && s0.size == (long long)PS2_MCARD_IMAGE_SIZE);
+    CHECK(ps2_mcard_stamp_equal(&s0, &s1));
+    CHECK_EQ(ps2_mcard_save(&b, path), PS2_MCS_OK);
+    ps2_mcard_stamp(path, &s1);
+    CHECK(!ps2_mcard_stamp_equal(&s0, &s1));
+    copy_file(bak, path);                                      /* the player puts another card in place */
+    ps2_mcard_stamp(path, &s0);
+    CHECK(!ps2_mcard_stamp_equal(&s0, &s1));
+    remove(path);
+    ps2_mcard_stamp(path, &s1);
+    CHECK(!s1.exists);
+    /* one game per card folder */
+    Ps2McLock* l = ps2_mcard_lock(dir);
+    CHECK(l != NULL);
+#ifdef _WIN32
+    CHECK(ps2_mcard_lock(dir) == NULL);
+#else
+    {
+        pid_t pid = fork();
+        if (pid == 0) _exit(ps2_mcard_lock(dir) == NULL ? 0 : 1); /* another process: refused */
+        int st = -1;
+        CHECK(pid > 0 && waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+#endif
+    ps2_mcard_unlock(l);
+    l = ps2_mcard_lock(dir);                                    /* free again */
+    CHECK(l != NULL);
+    ps2_mcard_unlock(l);
+    ps2_mcard_free(&a);
+    ps2_mcard_free(&b);
 }
 
 static void test_match(void) {
@@ -678,6 +777,7 @@ int main(void) {
     int iso = test_ecc_iso();
     test_format();
     test_store();
+    test_store_safety();
     printf("mcard: %d checks, %d failures%s\n", checks, failures, iso ? "" : " (ISO check skipped)");
     return failures ? 1 : 0;
 }

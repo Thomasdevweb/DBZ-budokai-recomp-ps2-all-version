@@ -787,6 +787,28 @@ static void display(void) {
             }
         CHECK(!bad);
     }
+    /* DEC-070: once a primitive is drawn into the shown buffer, its half-line
+     * offset (OFY bit 3) decides the shift, whatever field shows it: OFY + 8
+     * = the even field's picture (one line lower) */
+    for (uint32_t half = 0; half <= 1; ++half) {
+        ps2_gs_write(&gs, PS2_GS_FRAME_1, 64 | 2u << 16);
+        ps2_gs_write(&gs, PS2_GS_XYOFFSET_1, (uint64_t)(0x7900u + 8u * half) << 32 | 0x6c00u);
+        ps2_gs_write(&gs, PS2_GS_PRIM, 0);              /* point */
+        ps2_gs_write(&gs, PS2_GS_XYZ2, 0x6c00u | 0x7900ull << 16);
+        CHECK_EQ(gs.fb_half[64], 2u | half);
+        for (uint32_t field = 0; field <= 1; ++field) {
+            CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, field), 1);
+            bad = 0;
+            for (uint32_t y = 0; y < 32; ++y)
+                for (uint32_t x = 0; x < 64; ++x) {
+                    uint32_t p = pattern(x + 10, (y < half ? 0 : (y - half) / 2) + 5);
+                    const uint8_t* o = img + 4 * (y * 64 + x);
+                    if (o[0] != (uint8_t)p || o[1] != (uint8_t)(p >> 8) || o[2] != (uint8_t)(p >> 16)) bad = 1;
+                }
+            CHECK(!bad);
+        }
+    }
+    memset(gs.fb_half, 0, sizeof gs.fb_half);
     /* ps2_gs_display: the GS's own CSR FIELD */
     static uint8_t ref[64 * 32 * 4];
     for (uint32_t field = 0; field <= 1; ++field) {

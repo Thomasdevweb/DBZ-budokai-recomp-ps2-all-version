@@ -1064,7 +1064,9 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
                 SDL_RaiseWindow(u.win);
                 u.screen = S_HOME;
                 u.sel = 0;
-                if (code != 0 && code != 5) {
+                if (code == 7) /* DEC-070: the card folder is in use */
+                    message(&u, S_HOME, "Le jeu est deja lance.", "Une seule partie a la fois, pour proteger ta sauvegarde.", NULL);
+                else if (code != 0 && code != 5) {
                     char m[96], lf[LC_PATH];
                     snprintf(m, sizeof m, "Le jeu s'est arrete (code %d).", code);
                     data_path(&u.paths, lf, sizeof lf, "game.log");

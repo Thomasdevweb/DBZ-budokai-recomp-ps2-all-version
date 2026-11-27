@@ -59,7 +59,7 @@ Donnees
 %APPDATA%\\ps2-native\\dbz-budokai\\
   save\\card0.ps2   carte memoire (tes sauvegardes)
   display.ini      affichage (resolution du jeu, taille, plein ecran, filtre ;
-                   menu en jeu : Echap ou Select + Start)
+                   menu en jeu : Echap, F1 ou bouton central PS / Xbox / Home)
   gamecontrollerdb.txt  tes propres correspondances de manettes (facultatif)
   game\\            jeu compile pour ta machine
   build.log, game.log  journaux
