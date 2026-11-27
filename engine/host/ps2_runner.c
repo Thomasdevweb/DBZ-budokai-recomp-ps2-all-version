@@ -72,8 +72,34 @@
 #include <string.h>
 
 #ifdef PS2_RUNNER_GAMELIB
-/* game module and VU1 images from a shared library (DEC-063) */
+/* game module and VU1 images from a shared library (DEC-063): game.so
+ * (dlopen) on Linux, game.dll (LoadLibrary) on Windows, where the library
+ * imports the runtime from this executable through its import library */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+static void* lib_open(const char* path, char* err, size_t err_size) {
+    wchar_t w[4096];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, w, (int)(sizeof w / sizeof w[0]))) {
+        snprintf(err, err_size, "invalid path");
+        return NULL;
+    }
+    HMODULE h = LoadLibraryExW(w, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!h) snprintf(err, err_size, "LoadLibrary error %lu", (unsigned long)GetLastError());
+    return (void*)h;
+}
+static void* lib_sym(void* h, const char* name) { return (void*)GetProcAddress((HMODULE)h, name); }
+#else
 #include <dlfcn.h>
+static void* lib_open(const char* path, char* err, size_t err_size) {
+    void* h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) snprintf(err, err_size, "%s", dlerror());
+    return h;
+}
+static void* lib_sym(void* h, const char* name) { return dlsym(h, name); }
+#endif
 static const Ps2FuncEntry* gl_funcs;
 static size_t gl_func_count;
 #ifdef PS2_RUNNER_VU1
@@ -83,16 +109,17 @@ static size_t gl_vu1_count;
 static int load_gamelib(void) {
     const char* path = getenv("PS2_RUNNER_GAMELIB");
     if (!path || !*path) { fprintf(stderr, "runner: PS2_RUNNER_GAMELIB is not set\n"); return 0; }
-    void* h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!h) { fprintf(stderr, "runner: cannot load %s: %s\n", path, dlerror()); return 0; }
-    const Ps2FuncEntry* f = (const Ps2FuncEntry*)dlsym(h, "ps2_module_functions");
-    const size_t* n = (const size_t*)dlsym(h, "ps2_module_function_count");
+    char err[512];
+    void* h = lib_open(path, err, sizeof err);
+    if (!h) { fprintf(stderr, "runner: cannot load %s: %s\n", path, err); return 0; }
+    const Ps2FuncEntry* f = (const Ps2FuncEntry*)lib_sym(h, "ps2_module_functions");
+    const size_t* n = (const size_t*)lib_sym(h, "ps2_module_function_count");
     if (!f || !n) { fprintf(stderr, "runner: %s holds no game module\n", path); return 0; }
     gl_funcs = f;
     gl_func_count = *n;
 #ifdef PS2_RUNNER_VU1
-    const Ps2VuImage* v = (const Ps2VuImage*)dlsym(h, "ps2_vu1_images");
-    const size_t* vn = (const size_t*)dlsym(h, "ps2_vu1_image_count");
+    const Ps2VuImage* v = (const Ps2VuImage*)lib_sym(h, "ps2_vu1_images");
+    const size_t* vn = (const size_t*)lib_sym(h, "ps2_vu1_image_count");
     if (!v || !vn) { fprintf(stderr, "runner: %s holds no VU1 images\n", path); return 0; }
     gl_vu1 = v;
     gl_vu1_count = *vn;

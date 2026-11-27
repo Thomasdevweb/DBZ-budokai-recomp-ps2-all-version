@@ -36,6 +36,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> /* GetACP: the UTF-8 manifest (DEC-068) */
+#endif
 
 #ifndef PS2_VERSION
 #define PS2_VERSION "dev"
@@ -57,6 +63,7 @@ typedef struct Paths {
     char tools[LC_PATH];   /* ps2-recomp, ps2-vurecomp, ps2-game */
     char include[LC_PATH]; /* engine headers the generated C includes */
     char zig[LC_PATH];     /* bundled Zig, or empty */
+    char host_lib[LC_PATH]; /* Windows: import library of ps2-game.exe; empty elsewhere */
     char data[LC_PATH];    /* per-user data */
 } Paths;
 
@@ -69,9 +76,13 @@ static int is_dir(const char* p) {
     return SDL_GetPathInfo(p, &i) && i.type == SDL_PATHTYPE_DIRECTORY;
 }
 
+/* one separator style ('/', Win32 accepts it), no trailing one except at a root */
 static void strip_slash(char* p) {
+#ifdef _WIN32
+    lc_slashes(p);
+#endif
     size_t n = strlen(p);
-    while (n > 1 && p[n - 1] == '/') p[--n] = 0;
+    while (n > 1 && p[n - 1] == '/' && !lc_is_root(p)) p[--n] = 0;
 }
 
 static int find_paths(Paths* p, char* err, size_t err_size) {
@@ -83,11 +94,11 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     char t[LC_PATH];
     /* package layout: bin/ next to the launcher; build tree: same folder */
     lc_join(p->tools, sizeof p->tools, p->base, "bin");
-    lc_join(t, sizeof t, p->tools, "ps2-game");
+    lc_join(t, sizeof t, p->tools, "ps2-game" LC_EXE);
     if (!is_file(t)) snprintf(p->tools, sizeof p->tools, "%s", p->base);
     const char* et = getenv("PS2_LAUNCHER_TOOLS");
     if (et && *et) snprintf(p->tools, sizeof p->tools, "%s", et);
-    static const char* const need[] = {"ps2-recomp", "ps2-vurecomp", "ps2-game"};
+    static const char* const need[] = {"ps2-recomp" LC_EXE, "ps2-vurecomp" LC_EXE, "ps2-game" LC_EXE};
     for (int i = 0; i < 3; ++i) {
         lc_join(t, sizeof t, p->tools, need[i]);
         if (!is_file(t)) { snprintf(err, err_size, "outil manquant: %s", t); return 0; }
@@ -96,7 +107,11 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     if (!is_dir(p->include)) lc_join(p->include, sizeof p->include, PS2_SOURCE_DIR, "engine");
     lc_join(t, sizeof t, p->include, "runtime/ps2_runtime.h");
     if (!is_file(t)) { snprintf(err, err_size, "en-tetes du moteur introuvables: %s", p->include); return 0; }
-    lc_join(p->zig, sizeof p->zig, p->base, "toolchain/zig/zig");
+#ifdef _WIN32
+    lc_join(p->host_lib, sizeof p->host_lib, p->tools, LC_HOST_IMPLIB);
+    if (!is_file(p->host_lib)) { snprintf(err, err_size, "bibliotheque d'import manquante: %s", p->host_lib); return 0; }
+#endif
+    lc_join(p->zig, sizeof p->zig, p->base, "toolchain/zig/zig" LC_EXE);
     if (!is_file(p->zig)) p->zig[0] = 0;
     char* d = SDL_GetPrefPath("ps2-native", "dbz-budokai");
     if (!d) { snprintf(err, err_size, "dossier de donnees: %s", SDL_GetError()); return 0; }
@@ -229,7 +244,7 @@ typedef struct Build {
 } Build;
 
 static void tools_stamp(const Paths* p, LcStamp* s) {
-    static const char* const t[] = {"ps2-recomp", "ps2-vurecomp", "ps2-game"};
+    static const char* const t[] = {"ps2-recomp" LC_EXE, "ps2-vurecomp" LC_EXE, "ps2-game" LC_EXE};
     for (int i = 0; i < 3; ++i) {
         char f[LC_PATH];
         SDL_PathInfo info;
@@ -267,7 +282,7 @@ static int build_is_current(const Paths* p, const char* iso) {
     char* t = load_text(f);
     int ok = t && lc_stamp_read(&have, t) && lc_stamp_equal(&want, &have);
     SDL_free(t);
-    data_path(p, f, sizeof f, "game/game.so");
+    data_path(p, f, sizeof f, "game/" LC_GAMELIB);
     return ok && is_file(f);
 }
 
@@ -306,8 +321,8 @@ static void build_start(const Paths* p, Build* b, const char* iso) {
     /* 1. both recompilers at once */
     static char recomp[LC_PATH], vurecomp[LC_PATH], out_m[LC_PATH], out_v[LC_PATH], img[LC_PATH], rep[LC_PATH], vrep[LC_PATH];
     static char sp_m[8], sp_v[8];
-    lc_join(recomp, sizeof recomp, p->tools, "ps2-recomp");
-    lc_join(vurecomp, sizeof vurecomp, p->tools, "ps2-vurecomp");
+    lc_join(recomp, sizeof recomp, p->tools, "ps2-recomp" LC_EXE);
+    lc_join(vurecomp, sizeof vurecomp, p->tools, "ps2-vurecomp" LC_EXE);
     lc_join(out_m, sizeof out_m, b->work, "module.c");
     lc_join(out_v, sizeof out_v, b->work, "vu1.c");
     lc_join(img, sizeof img, b->work, "image.bin");
@@ -387,21 +402,21 @@ static void build_tick(const Paths* p, Build* b) {
             static char so[LC_PATH];
             const char* objs[MAX_UNITS];
             for (int u = 0; u < b->units; ++u) objs[u] = b->obj[u];
-            lc_join(so, sizeof so, b->work, "game.so");
+            lc_join(so, sizeof so, b->work, LC_GAMELIB);
             const char* argv[LC_MAX_ARGS];
-            lc_link_args(b->cc, b->ncc, objs, b->units, so, argv, LC_MAX_ARGS);
+            lc_link_args(b->cc, b->ncc, objs, b->units, p->host_lib[0] ? p->host_lib : NULL, so, argv, LC_MAX_ARGS);
             if (!proc_start(&b->run[0], argv, b->env, "edition de liens", 1)) { fail(b, "%s%s", b->run[0].last, ""); return; }
             b->running = 1;
             b->state = B_LINK;
-            snprintf(b->status, sizeof b->status, "Edition de liens de game.so...");
+            snprintf(b->status, sizeof b->status, "Edition de liens de " LC_GAMELIB "...");
         }
     } else if (b->state == B_LINK && b->running == 0) {
         static char game[LC_PATH], so[LC_PATH];
-        lc_join(game, sizeof game, p->tools, "ps2-game");
-        lc_join(so, sizeof so, b->work, "game.so");
+        lc_join(game, sizeof game, p->tools, "ps2-game" LC_EXE);
+        lc_join(so, sizeof so, b->work, LC_GAMELIB);
         SDL_SetEnvironmentVariable(b->env, "PS2_RUNNER_GAMELIB", so, true);
         const char* argv[] = {game, "--check-lib", NULL};
-        if (!proc_start(&b->run[0], argv, b->env, "verification de game.so", 1)) { fail(b, "%s%s", b->run[0].last, ""); return; }
+        if (!proc_start(&b->run[0], argv, b->env, "verification de " LC_GAMELIB, 1)) { fail(b, "%s%s", b->run[0].last, ""); return; }
         b->running = 1;
         b->state = B_CHECK;
         snprintf(b->status, sizeof b->status, "Verification de la bibliotheque...");
@@ -476,10 +491,10 @@ static int game_launch(const Paths* p, const char* iso, Proc* game, char* err, s
     SDL_free(rep);
     if (!ok) { snprintf(err, err_size, "rapport de recompilation illisible: %s", f); return 0; }
     static char exe[LC_PATH], img[LC_PATH], ppm[LC_PATH], so[LC_PATH], save[LC_PATH], disp[LC_PATH];
-    lc_join(exe, sizeof exe, p->tools, "ps2-game");
+    lc_join(exe, sizeof exe, p->tools, "ps2-game" LC_EXE);
     data_path(p, img, sizeof img, "game/image.bin");
     data_path(p, ppm, sizeof ppm, "last.ppm");
-    data_path(p, so, sizeof so, "game/game.so");
+    data_path(p, so, sizeof so, "game/" LC_GAMELIB);
     data_path(p, save, sizeof save, "save");
     data_path(p, disp, sizeof disp, "display.ini");
     SDL_CreateDirectory(save);
@@ -525,7 +540,7 @@ static int headless_build(const Paths* p, const char* iso) {
     }
     int ok = b.state == B_DONE;
     if (!ok) fprintf(stderr, "ps2-launcher: %s\n%s\n", b.error, b.status);
-    else printf("%s\nbibliotheque: %s/game.so\n", b.status, b.final_dir);
+    else printf("%s\nbibliotheque: %s/" LC_GAMELIB "\n", b.status, b.final_dir);
     build_end(&b);
     return ok ? 0 : 1;
 }
@@ -538,11 +553,12 @@ static int check_toolchain(const Paths* p) {
     if (!SDL_CreateDirectory(dir)) { fprintf(stderr, "ps2-launcher: %s: %s\n", dir, SDL_GetError()); return 1; }
     lc_join(src, sizeof src, dir, "m.c");
     lc_join(obj, sizeof obj, dir, "m.c.o");
-    lc_join(so, sizeof so, dir, "game.so");
-    lc_join(game, sizeof game, p->tools, "ps2-game");
+    lc_join(so, sizeof so, dir, LC_GAMELIB);
+    lc_join(game, sizeof game, p->tools, "ps2-game" LC_EXE);
     static const char text[] =
         "#include \"runtime/ps2_runtime.h\"\n#include \"runtime/ps2_vu1.h\"\n"
-        "#define PS2_EXPORT __attribute__((visibility(\"default\")))\n"
+        "#ifdef _WIN32\n#define PS2_EXPORT __declspec(dllexport)\n#else\n"
+        "#define PS2_EXPORT __attribute__((visibility(\"default\")))\n#endif\n"
         "void f_00100000(Ps2Ctx* c) { ps2_fault(c, PS2_FAULT_UNSUPPORTED, 0x00100000u, 0u); }\n"
         "PS2_EXPORT const Ps2FuncEntry ps2_module_functions[] = {{0x00100000u, f_00100000}};\n"
         "PS2_EXPORT const size_t ps2_module_function_count = 1;\n"
@@ -553,6 +569,9 @@ static int check_toolchain(const Paths* p) {
     memset(&b, 0, sizeof b);
     compiler_of(p, &b);
     printf("compilateur: %s\nen-tetes: %s\n", b.cc_text, p->include);
+#ifdef _WIN32
+    printf("page de code: %u\n", (unsigned)GetACP()); /* 65001 = UTF-8 */
+#endif
     SDL_Environment* env = SDL_CreateEnvironment(true);
     char zc[LC_PATH];
     data_path(p, zc, sizeof zc, "zig-cache");
@@ -564,7 +583,7 @@ static int check_toolchain(const Paths* p) {
     lc_compile_args(b.cc, b.ncc, p->include, src, obj, inc, sizeof inc, a1);
     const char* objs[] = {obj};
     const char* a2[LC_MAX_ARGS];
-    lc_link_args(b.cc, b.ncc, objs, 1, so, a2, LC_MAX_ARGS);
+    lc_link_args(b.cc, b.ncc, objs, 1, p->host_lib[0] ? p->host_lib : NULL, so, a2, LC_MAX_ARGS);
     const char* a3[] = {game, "--check-lib", NULL};
     const char* const* steps[] = {a1, a2, a3};
     int rc = 0;
@@ -650,13 +669,25 @@ static void open_folder(Ui* u, const char* path) {
     u->sel = u->top = 0;
 }
 
-/* places the picker cycles through (Y / Tab): home, downloads, SD cards */
+/* places the picker cycles through (Y / Tab): home, downloads, SD cards
+ * (Linux) or the drives C: to Z: (Windows) */
 static void next_place(Ui* u) {
     const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME);
     const char* dl = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS);
+#ifdef _WIN32
+    static char drives[24][4];
+    const char* places[2 + 24] = {home, dl};
+    for (int i = 0; i < 24; ++i) {
+        snprintf(drives[i], sizeof drives[i], "%c:/", 'C' + i);
+        places[2 + i] = drives[i];
+    }
+    const int np = 2 + 24;
+#else
     const char* places[] = {home, dl, "/run/media", "/media", "/mnt", "/"};
-    for (int i = 0; i < 6; ++i) {
-        u->place = (u->place + 1) % 6;
+    const int np = 6;
+#endif
+    for (int i = 0; i < np; ++i) {
+        u->place = (u->place + 1) % np;
         if (places[u->place] && is_dir(places[u->place])) { open_folder(u, places[u->place]); return; }
     }
 }
@@ -726,7 +757,7 @@ static void act(Ui* u, int a) {
             static const SDL_DialogFileFilter f[] = {{"Image de disque PS2", "iso;ISO"}};
             SDL_ShowOpenFileDialog(dialog_cb, u, u->win, f, 1, u->folder, false);
         } else if (a == A_BACK) {
-            if (strcmp(u->folder, "/") == 0) { u->screen = S_HOME; u->sel = 1; }
+            if (lc_is_root(u->folder)) { u->screen = S_HOME; u->sel = 1; }
             else { char pth[LC_PATH]; snprintf(pth, sizeof pth, "%s", u->folder); lc_parent(pth); open_folder(u, pth); }
         } else if (a == A_OK) {
             char pth[LC_PATH];

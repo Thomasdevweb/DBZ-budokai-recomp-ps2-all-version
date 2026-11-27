@@ -320,7 +320,7 @@ std::vector<std::string> emit_module_parts(const std::vector<Image>& images, std
         " * Derived from the input executable: do not distribute with game data. */\n"
         "#include \"runtime/ps2_vu1.h\"\n\n"
         "/* tables found by the game host in a shared library (DEC-063) */\n"
-        "#ifndef PS2_EXPORT\n#if defined(__GNUC__) || defined(__clang__)\n"
+        "#ifndef PS2_EXPORT\n#if defined(_WIN32)\n#define PS2_EXPORT __declspec(dllexport)\n#elif defined(__GNUC__) || defined(__clang__)\n"
         "#define PS2_EXPORT __attribute__((visibility(\"default\")))\n"
         "#else\n#define PS2_EXPORT\n#endif\n#endif\n\n";
     std::vector<std::string> bodies;

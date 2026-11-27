@@ -115,23 +115,36 @@ static void commands(void) {
     char st[64];
     const char* argv[LC_MAX_ARGS];
     int n = lc_compile_args(zig, 2, "/pkg/include", "m.0.c", "m.0.c.o", st, sizeof st, argv);
+#ifdef _WIN32
+    const char* want[] = {"zig", "cc", "-std=c11", "-O2", "-w", "-I/pkg/include", "-c", "m.0.c", "-o", "m.0.c.o"};
+#else
     const char* want[] = {"zig", "cc", "-std=c11", "-O2", "-w", "-fPIC", "-fvisibility=hidden", "-I/pkg/include", "-c",
                           "m.0.c", "-o", "m.0.c.o"};
-    CHECK(n == 12);
-    for (int i = 0; i < 12 && i < n; ++i) CHECK_STR(argv[i], want[i]);
+#endif
+    const int nwant = (int)(sizeof want / sizeof want[0]);
+    CHECK(n == nwant);
+    for (int i = 0; i < nwant && i < n; ++i) CHECK_STR(argv[i], want[i]);
     CHECK(argv[n] == NULL);
     char tiny[8];
     CHECK(lc_compile_args(zig, 2, "/pkg/include", "a", "b", tiny, sizeof tiny, argv) == 0);
 
     const char* objs[] = {"a.o", "b.o", "c.o"};
     const char* largv[16];
-    n = lc_link_args(zig, 2, objs, 3, "game.so", largv, 16);
+    n = lc_link_args(zig, 2, objs, 3, NULL, "game.so", largv, 16);
     const char* lwant[] = {"zig", "cc", "-shared", "a.o", "b.o", "c.o", "-o", "game.so"};
     CHECK(n == 8);
     for (int i = 0; i < 8 && i < n; ++i) CHECK_STR(largv[i], lwant[i]);
     CHECK(largv[n] == NULL);
-    CHECK(lc_link_args(zig, 2, objs, 3, "game.so", largv, 8) == 0); /* no room for the NULL */
-    CHECK(lc_link_args(zig, 2, objs, 3, "game.so", largv, 9) == 8);
+    CHECK(lc_link_args(zig, 2, objs, 3, NULL, "game.so", largv, 8) == 0); /* no room for the NULL */
+    CHECK(lc_link_args(zig, 2, objs, 3, NULL, "game.so", largv, 9) == 8);
+    /* Windows: the import library of ps2-game.exe follows the objects */
+    n = lc_link_args(zig, 2, objs, 3, "bin/ps2-game.dll.a", "game.dll", largv, 16);
+    const char* wwant[] = {"zig", "cc", "-shared", "a.o", "b.o", "c.o", "bin/ps2-game.dll.a", "-o", "game.dll"};
+    CHECK(n == 9);
+    for (int i = 0; i < 9 && i < n; ++i) CHECK_STR(largv[i], wwant[i]);
+    CHECK(largv[n] == NULL);
+    CHECK(lc_link_args(zig, 2, objs, 3, "x.a", "game.dll", largv, 9) == 0);
+    CHECK(lc_link_args(zig, 2, objs, 3, "x.a", "game.dll", largv, 10) == 9);
 }
 
 static void picker(void) {
@@ -163,6 +176,22 @@ static void picker(void) {
     snprintf(p, sizeof p, "/run/media/");
     lc_parent(p);
     CHECK_STR(p, "/run");
+    /* Windows drive roots (paths turned to '/' by lc_slashes) */
+    snprintf(p, sizeof p, "C:\\Users\\Joueur\\Jeux\\");
+    lc_slashes(p);
+    CHECK_STR(p, "C:/Users/Joueur/Jeux/");
+    lc_parent(p);
+    CHECK_STR(p, "C:/Users/Joueur");
+    lc_parent(p);
+    lc_parent(p);
+    CHECK_STR(p, "C:/");
+    lc_parent(p);
+    CHECK_STR(p, "C:/");
+    CHECK(lc_is_root("C:/") && lc_is_root("d:") && lc_is_root("/"));
+    CHECK(!lc_is_root("C:/a") && !lc_is_root("/a") && !lc_is_root("") && !lc_is_root("1:/"));
+    snprintf(p, sizeof p, "E:/iso");
+    lc_parent(p);
+    CHECK_STR(p, "E:/");
     char j[16];
     CHECK(lc_join(j, sizeof j, "/a", "b.iso"));
     CHECK_STR(j, "/a/b.iso");

@@ -12,7 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(PS2_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 # Linux package for older distributions (DEC-067): libstdc++ and libgcc are
 # linked into the programs, so they need only the system's glibc.
-option(PS2_STATIC_CXX_RUNTIME "Link libstdc++ and libgcc statically (portable Linux package)" OFF)
+option(PS2_STATIC_CXX_RUNTIME "Link libstdc++ and libgcc statically (portable Linux and Windows packages)" OFF)
 
 if(MSVC)
   add_compile_options(/W4 /permissive- /utf-8)
@@ -26,6 +26,20 @@ else()
     add_link_options(-static-libstdc++ -static-libgcc)
   endif()
 endif()
+
+# DEC-068: Windows programs carry a manifest that sets the UTF-8 code page.
+# The resource script is written here with the manifest's absolute path
+# (windres resolves relative names from the build directory).
+if(WIN32)
+  enable_language(RC)
+  file(WRITE ${CMAKE_BINARY_DIR}/ps2_app.rc
+       "1 24 \"${CMAKE_SOURCE_DIR}/engine/platform/windows/ps2_utf8.manifest\"\n")
+endif()
+function(ps2_win_app target)
+  if(WIN32)
+    target_sources(${target} PRIVATE ${CMAKE_BINARY_DIR}/ps2_app.rc)
+  endif()
+endfunction()
 
 add_library(ps2engine STATIC
   engine/core/sha256.cpp
@@ -59,9 +73,11 @@ target_link_libraries(ps2-disasm PRIVATE ps2engine)
 
 add_executable(ps2-vurecomp tools/ps2-vurecomp/main.cpp)
 target_link_libraries(ps2-vurecomp PRIVATE ps2engine)
+ps2_win_app(ps2-vurecomp)
 
 add_executable(ps2-recomp tools/ps2-recomp/main.cpp)
 target_link_libraries(ps2-recomp PRIVATE ps2engine)
+ps2_win_app(ps2-recomp)
 
 # Runtime linked into recompiled programs (C11, no dependency on the engine).
 add_library(ps2runtime STATIC engine/runtime/ps2_runtime.c engine/runtime/ps2_fpu.c engine/runtime/ps2_vu0.c engine/runtime/ps2_kernel.c engine/runtime/ps2_timer.c
@@ -292,16 +308,26 @@ else()
   message(STATUS "SDL3 not found: presentation window not built")
 endif()
 
-# DEC-063: game host for the launcher (Linux). The recompiled game is not
-# linked in: ps2-game loads it as a shared library built on the user's
-# machine (PS2_RUNNER_GAMELIB) and exports the whole runtime to it.
-if(UNIX AND NOT APPLE AND SDL3_FOUND AND TARGET ps2vk)
+# DEC-063: game host for the launcher (Linux, and Windows: DEC-068). The
+# recompiled game is not linked in: ps2-game loads it as a shared library
+# built on the user's machine (PS2_RUNNER_GAMELIB) and exports the whole
+# runtime to it. On Windows a DLL cannot leave symbols unresolved, so
+# ps2-game.exe exports its symbols and ships the import library
+# ps2-game.dll.a that game.dll is linked against.
+if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2vk)
   add_executable(ps2-game engine/host/ps2_runner.c)
   target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
                              PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK)
   target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2vk ps2live
                         ps2hostinput ps2audio ${CMAKE_DL_LIBS})
-  set_target_properties(ps2-game PROPERTIES ENABLE_EXPORTS ON LINKER_LANGUAGE CXX)
+  if(WIN32)
+    set_target_properties(ps2-game PROPERTIES LINKER_LANGUAGE CXX)
+    target_link_options(ps2-game PRIVATE -Wl,--export-all-symbols
+                        -Wl,--out-implib,${CMAKE_CURRENT_BINARY_DIR}/ps2-game.dll.a)
+  else()
+    set_target_properties(ps2-game PROPERTIES ENABLE_EXPORTS ON LINKER_LANGUAGE CXX)
+  endif()
+  ps2_win_app(ps2-game)
 
   # launcher: ISO choice, recompilation on this machine, start (DEC-063)
   find_package(Git QUIET)
@@ -317,6 +343,10 @@ if(UNIX AND NOT APPLE AND SDL3_FOUND AND TARGET ps2vk)
   target_compile_definitions(ps2-launcher PRIVATE PS2_VERSION="${PS2_VERSION}" PS2_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
   target_link_libraries(ps2-launcher PRIVATE ps2engine SDL3::SDL3)
   set_target_properties(ps2-launcher PROPERTIES LINKER_LANGUAGE CXX)
+  ps2_win_app(ps2-launcher)
+  if(WIN32)
+    set_target_properties(ps2-launcher PROPERTIES WIN32_EXECUTABLE ON) # no console window on double-click
+  endif()
   # paths are cut on purpose by snprintf (messages on screen)
   target_compile_options(ps2-launcher PRIVATE $<$<C_COMPILER_ID:GNU>:-Wno-format-truncation -Wno-restrict>)
   add_dependencies(ps2-launcher ps2-game ps2-recomp ps2-vurecomp)

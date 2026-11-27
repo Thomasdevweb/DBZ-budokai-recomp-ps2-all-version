@@ -3,6 +3,10 @@
 #   Windows: x86-64 (MinGW GCC), x86 (MinGW GCC, 32-bit), ARM64 (Clang)
 #   Linux package: x86-64 launcher with the Zig compiler, built on Ubuntu
 #   20.04 for older distributions, as .tar.gz, .deb and .rpm (DEC-063, DEC-067)
+#   Windows package: x86-64 launcher (Lancer.exe) with its libraries and the
+#   Zig compiler, as .zip (DEC-068)
+# Only the two packages are published as artifacts: the test programs are
+# built and run here but not distributed.
 # A job fails when the build fails. The tests run after the build for
 # information only (continue-on-error): their result is shown on the step.
 # No ISO is available here: the tests that need the game report "skipped".
@@ -69,18 +73,6 @@ jobs:
           if [ -x build/ci/ps2-vk-tests ]; then
             gdb -batch -ex run -ex bt -ex "thread apply all bt 12" --args build/ci/ps2-vk-tests 2>&1 | tail -150
           fi
-      - name: Upload build
-        uses: actions/upload-artifact@v4
-        with:
-          name: ps2-engine-linux-${{ matrix.distro }}-${{ matrix.arch }}
-          path: |
-            build/ci/ps2-analyze
-            build/ci/ps2-disasm
-            build/ci/ps2-recomp
-            build/ci/ps2-vurecomp
-            build/ci/libps2runtime.a
-            build/ci/libps2engine.a
-          if-no-files-found: error
 
   windows:
     name: ${{ matrix.name }}
@@ -125,14 +117,6 @@ jobs:
           SDL_VIDEO_DRIVER: offscreen
           SDL_AUDIO_DRIVER: dummy
         run: ctest --test-dir build/ci --output-on-failure --timeout 1200 -j2
-      - name: Upload build
-        uses: actions/upload-artifact@v4
-        with:
-          name: ps2-engine-windows-${{ matrix.arch }}
-          path: |
-            build/ci/*.exe
-            build/ci/*.a
-          if-no-files-found: error
 
   # Official Zig compiler for the package, checked with the Zig Software
   # Foundation's minisign key (on the runner: the package job's old base
@@ -152,8 +136,12 @@ jobs:
           curl -fsSLo "$f" "https://ziglang.org/download/${ZIG_VERSION}/$f"
           curl -fsSLo "$f.minisig" "https://ziglang.org/download/${ZIG_VERSION}/$f.minisig"
           minisign -Vm "$f" -P "$ZIG_PUBKEY"
-          sha256sum "$f"
-          mkdir zig && mv "$f" zig/
+          w="zig-x86_64-windows-${ZIG_VERSION}.zip"
+          curl -fsSLo "$w" "https://ziglang.org/download/${ZIG_VERSION}/$w"
+          curl -fsSLo "$w.minisig" "https://ziglang.org/download/${ZIG_VERSION}/$w.minisig"
+          minisign -Vm "$w" -P "$ZIG_PUBKEY"
+          sha256sum "$f" "$w"
+          mkdir zig && mv "$f" "$w" zig/
       - uses: actions/upload-artifact@v4
         with:
           name: zig-verified
@@ -177,6 +165,7 @@ jobs:
       SDL_VERSION: "3.2.26"
       SDL_SHA256: "dad488474a51a0b01d547cd2834893d6299328d2e30f479a3564088b5476bae2"
       VULKAN_HEADERS: "v1.3.296"
+      GLSLANG: "15.0.0"
     steps:
       - name: Install dependencies
         run: |
@@ -188,19 +177,27 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates git build-essential gcc-13 g++-13 ninja-build python3 python3-pip python3.9 curl xz-utils \
-            libvulkan-dev glslang-tools binutils dpkg-dev rpm file pkg-config \
+            libvulkan-dev binutils dpkg-dev rpm file pkg-config \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
             libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
           python3 -m pip install --no-cache-dir "cmake==3.31.6"
           cmake --version
-          glslangValidator --version | head -1
       - uses: actions/checkout@v4
       - name: Vulkan 1.3 headers (the loader stays the system's)
         run: |
           git clone --depth 1 --branch "$VULKAN_HEADERS" https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vkh-src
           cmake -S /tmp/vkh-src -B /tmp/vkh-build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/vkh
           cmake --install /tmp/vkh-build
+      - name: glslang (Ubuntu 20.04's is from 2019, without --quiet)
+        run: |
+          git clone --depth 1 --branch "$GLSLANG" https://github.com/KhronosGroup/glslang.git /tmp/glslang-src
+          CC=gcc-13 CXX=g++-13 cmake -S /tmp/glslang-src -B /tmp/glslang-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/opt/glslang -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DBUILD_SHARED_LIBS=OFF \
+            -DPython3_EXECUTABLE=/usr/bin/python3.9
+          cmake --build /tmp/glslang-build --parallel
+          cmake --install /tmp/glslang-build
+          /opt/glslang/bin/glslangValidator --version | head -1
       - name: SDL3 from its release source
         run: |
           f="SDL3-${SDL_VERSION}.tar.gz"
@@ -218,7 +215,7 @@ jobs:
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           CC=gcc-13 CXX=g++-13 cmake -S . -B build/deck -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_STATIC_CXX_RUNTIME=ON \
             -DCMAKE_PREFIX_PATH=/opt/sdl3 -DVulkan_INCLUDE_DIR=/opt/vkh/include \
-            -DPython3_EXECUTABLE=/usr/bin/python3.9
+            -DPS2_GLSLANG=/opt/glslang/bin/glslangValidator -DPython3_EXECUTABLE=/usr/bin/python3.9
           cmake --build build/deck --parallel
       - uses: actions/download-artifact@v4
         with:
@@ -252,4 +249,64 @@ jobs:
             dist/DBZ-Budokai-Native-Linux-x86_64.tar.gz
             dist/dbz-budokai-native.deb
             dist/dbz-budokai-native.rpm
+          if-no-files-found: error
+
+  # DEC-068: Windows x86-64 package. One program to double-click (Lancer.exe)
+  # with every library it needs in the folder (SDL3, Vulkan loader, MinGW
+  # runtime), the game host, the recompilers and the official Zig for
+  # Windows: nothing is installed on the player's PC. No test program is
+  # put in. The self-test runs from a folder with an accent and with the
+  # system PATH only (no MSYS2), so a missing DLL or a non-UTF-8 path fails.
+  windows-package:
+    name: Windows package (.zip; x86-64)
+    runs-on: windows-latest
+    needs: zig
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          pacboy: >-
+            toolchain:p cmake:p ninja:p python:p sdl3:p vulkan-headers:p vulkan-loader:p glslang:p unzip:
+      - name: Build (player programs only)
+        run: |
+          cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_STATIC_CXX_RUNTIME=ON
+          cmake --build build/win --parallel --target ps2-launcher ps2-game ps2-recomp ps2-vurecomp ps2-launcher-tests
+          ls -l build/win/ps2-game.dll.a
+      - name: Launcher unit tests
+        run: build/win/ps2-launcher-tests.exe
+      - uses: actions/download-artifact@v4
+        with:
+          name: zig-verified
+          path: zig-dl
+      - name: Package
+        run: |
+          unzip -q zig-dl/zig-x86_64-windows-*.zip -d zig-tmp
+          mv zig-tmp/zig-x86_64-windows-* zig-unpacked
+          python -I scripts/package_windows.py --build build/win --out dist --zig zig-unpacked | tee package.txt
+          grep -q "programs: Lancer.exe, bin.ps2-game.exe, bin.ps2-recomp.exe, bin.ps2-vurecomp.exe$" package.txt
+      - name: Self-test of the package (folder with an accent, system PATH only)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "Jeux é"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Expand-Archive dist/DBZ-Budokai-Native-Windows-x86_64.zip -DestinationPath $dir
+          $env:PATH = "$env:SystemRoot\system32;$env:SystemRoot"
+          $exe = Join-Path $dir "DBZ-Budokai-Native-Windows-x86_64\Lancer.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--check-toolchain" -NoNewWindow -Wait -PassThru `
+                 -RedirectStandardOutput check.txt -RedirectStandardError check-err.txt
+          Get-Content check.txt, check-err.txt
+          if ($p.ExitCode -ne 0) { throw "check-toolchain exit $($p.ExitCode)" }
+          if (-not (Select-String -Path check.txt -Pattern "compilateur: .*toolchain/zig/zig.exe cc" -Quiet)) { throw "bundled Zig not used" }
+          if (-not (Select-String -Path check.txt -Pattern "page de code: 65001" -Quiet)) { throw "UTF-8 code page not active" }
+          if (-not (Select-String -Path check.txt -Pattern "chaine de compilation: OK" -Quiet)) { throw "toolchain check failed" }
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DBZ-Budokai-Native-Windows-x86_64
+          path: dist/DBZ-Budokai-Native-Windows-x86_64.zip
           if-no-files-found: error

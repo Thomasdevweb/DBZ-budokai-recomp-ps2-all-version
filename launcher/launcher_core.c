@@ -124,7 +124,11 @@ int lc_compile_args(const char* const prefix[], int nprefix, const char* include
                     char* storage, size_t storage_size, const char* argv[LC_MAX_ARGS]) {
     /* -fvisibility=hidden: only the tables marked PS2_EXPORT leave the
      * library, so calls between game functions stay direct (DEC-063) */
+#ifdef _WIN32
+    static const char* const flags[] = {"-std=c11", "-O2", "-w"}; /* PE: exports are the dllexport tables */
+#else
     static const char* const flags[] = {"-std=c11", "-O2", "-w", "-fPIC", "-fvisibility=hidden"};
+#endif
     if (snprintf(storage, storage_size, "-I%s", include_dir) >= (int)storage_size) return 0;
     int n = 0;
     for (int i = 0; i < nprefix; ++i) argv[n++] = prefix[i];
@@ -138,13 +142,14 @@ int lc_compile_args(const char* const prefix[], int nprefix, const char* include
     return n;
 }
 
-int lc_link_args(const char* const prefix[], int nprefix, const char* const objs[], int nobjs, const char* out,
-                 const char* argv[], int max_args) {
-    if (nprefix + nobjs + 4 > max_args) return 0;
+int lc_link_args(const char* const prefix[], int nprefix, const char* const objs[], int nobjs, const char* host_lib,
+                 const char* out, const char* argv[], int max_args) {
+    if (nprefix + nobjs + (host_lib ? 5 : 4) > max_args) return 0;
     int n = 0;
     for (int i = 0; i < nprefix; ++i) argv[n++] = prefix[i];
     argv[n++] = "-shared";
     for (int i = 0; i < nobjs; ++i) argv[n++] = objs[i];
+    if (host_lib) argv[n++] = host_lib;
     argv[n++] = "-o";
     argv[n++] = out;
     argv[n] = NULL;
@@ -181,12 +186,24 @@ void lc_entries_sort(LcEntry* e, int n) {
     if (n > 1) qsort(e, (size_t)n, sizeof *e, entry_cmp);
 }
 
+int lc_is_root(const char* path) {
+    if (path[0] == '/' && !path[1]) return 1;
+    return isalpha((unsigned char)path[0]) && path[1] == ':' && (!path[2] || (path[2] == '/' && !path[3]));
+}
+
+void lc_slashes(char* path) {
+    for (; *path; ++path)
+        if (*path == '\\') *path = '/';
+}
+
 void lc_parent(char* path) {
+    if (lc_is_root(path)) return;
     size_t n = strlen(path);
     while (n > 1 && path[n - 1] == '/') path[--n] = 0;
     char* s = strrchr(path, '/');
     if (!s) { path[0] = 0; return; }
     if (s == path) path[1] = 0;
+    else if (s == path + 2 && path[1] == ':') path[3] = 0; /* "C:/a" -> "C:/" */
     else *s = 0;
 }
 

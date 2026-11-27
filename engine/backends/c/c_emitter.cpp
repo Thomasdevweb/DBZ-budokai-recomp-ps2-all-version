@@ -284,7 +284,7 @@ std::vector<std::string> emit_c_parts(const std::vector<ir::Function>& functions
                        " * derived from the user's game executable. */\n"
                        "#include \"runtime/ps2_runtime.h\"\n\n"
                        "/* tables found by the game host in a shared library (DEC-063) */\n"
-                       "#ifndef PS2_EXPORT\n#if defined(__GNUC__) || defined(__clang__)\n"
+                       "#ifndef PS2_EXPORT\n#if defined(_WIN32)\n#define PS2_EXPORT __declspec(dllexport)\n#elif defined(__GNUC__) || defined(__clang__)\n"
                        "#define PS2_EXPORT __attribute__((visibility(\"default\")))\n"
                        "#else\n#define PS2_EXPORT\n#endif\n#endif\n\n";
     for (auto* f : sorted) head += "void " + c_function_name(f->entry) + "(Ps2Ctx* c);\n";

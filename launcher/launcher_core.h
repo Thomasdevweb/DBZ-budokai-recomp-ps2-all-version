@@ -10,6 +10,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Names of the executables and of the game library on this platform. */
+#ifdef _WIN32
+#define LC_EXE ".exe"
+#define LC_GAMELIB "game.dll"
+#define LC_HOST_IMPLIB "ps2-game.dll.a"
+#else
+#define LC_EXE ""
+#define LC_GAMELIB "game.so"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -60,8 +70,11 @@ int lc_compiler(const char* zig_path, const char* cc_env, const char* prefix[2])
  * The pointers refer to the given strings; storage holds the -I option. */
 int lc_compile_args(const char* const prefix[], int nprefix, const char* include_dir, const char* src, const char* obj,
                     char* storage, size_t storage_size, const char* argv[LC_MAX_ARGS]);
-int lc_link_args(const char* const prefix[], int nprefix, const char* const objs[], int nobjs, const char* out,
-                 const char* argv[], int max_args);
+/* host_lib: import library of ps2-game.exe the game library links against
+ * on Windows (a DLL cannot leave the runtime symbols unresolved); NULL on
+ * Linux, where they are resolved by ps2-game when it loads the library. */
+int lc_link_args(const char* const prefix[], int nprefix, const char* const objs[], int nobjs, const char* host_lib,
+                 const char* out, const char* argv[], int max_args);
 
 /* Picker entries: folders first, then .iso files (any case), each group
  * sorted by name without case; hidden names (starting with '.') left out. */
@@ -71,8 +84,13 @@ typedef struct LcEntry {
 } LcEntry;
 int lc_entry_wanted(const char* name, int is_dir);
 void lc_entries_sort(LcEntry* e, int n);
-/* Parent folder of path ("/a/b" -> "/a", "/a" -> "/"); in place. */
+/* Parent folder of path ("/a/b" -> "/a", "/a" -> "/", "C:/a" -> "C:/"); in
+ * place. Paths use '/' (on Windows, lc_slashes first). */
 void lc_parent(char* path);
+/* 1 for "/" or a drive root ("C:/", "C:") */
+int lc_is_root(const char* path);
+/* '\\' -> '/' in place (Windows paths; Win32 accepts both separators) */
+void lc_slashes(char* path);
 /* dir + "/" + name, without doubling the separator. 0 if it does not fit. */
 int lc_join(char* out, size_t out_size, const char* dir, const char* name);
 
