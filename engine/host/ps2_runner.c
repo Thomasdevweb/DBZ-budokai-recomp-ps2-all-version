@@ -1236,9 +1236,9 @@ int main(int argc, char** argv) {
                         (unsigned long long)hs.lo_prims, (unsigned long long)hs.hd_tex_shown,
                         (unsigned long long)hs.hd_tex_flushes);
             Ps2VkPackStats ps = ps2_vk_pack_stats(vk);
-            if (ps.named)
-                fprintf(stderr, "runner: textures named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu\n",
-                        (unsigned long long)ps.named, (unsigned long long)ps.loaded, (unsigned long long)ps.replaced_prims,
+            if (ps.lookups)
+                fprintf(stderr, "runner: textures lookups=%llu named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu\n",
+                        (unsigned long long)ps.lookups, (unsigned long long)ps.named, (unsigned long long)ps.loaded, (unsigned long long)ps.replaced_prims,
                         (unsigned long long)ps.exported, (unsigned long long)ps.render_targets);
         }
 #endif

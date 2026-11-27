@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -183,6 +184,9 @@ struct Ps2Vk {
     uint64_t gen = 0;                  // change counter of local memory pages
     std::vector<uint64_t> page_gen;    // last change of each 8 KiB page
     std::vector<uint8_t> page_rt;      // page last written by drawing (render target): not named
+    std::vector<uint64_t> page_hash;   // hash of each page's words, valid while page_hashed == page_gen
+    std::vector<uint64_t> page_hashed;
+    std::unordered_map<uint64_t, uint64_t> raw_names; // TEX0/TEXA/CLUT + page words -> name (no decoding)
     uint64_t pictures = 0;
     uint64_t clut_hash = 0, clut_hash_seen = UINT64_MAX;
     struct TexKey {
@@ -620,14 +624,38 @@ int32_t texture_rep(Ps2Vk* vk, const Ps2GsPrim* p, uint32_t first, uint32_t last
     bool stale = e.stamp == 0;
     for (uint32_t pg = first; !stale && pg <= last; ++pg) stale = vk->page_gen[pg % kPages] > e.stamp;
     if (stale) {
-        uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
-        vk->decode_buf.resize(size_t{w} * h * 4);
-        uint8_t* px = vk->decode_buf.data();
+        // the game often sends a texture again unchanged: the words of its
+        // pages (hashed once per change of a page) find its name without
+        // decoding it
+        uint64_t raw = Ps2Vk::TexKeyHash{}(key) * 0x100000001b3ull ^ key.clut;
+        for (uint32_t pg = first; pg <= last; ++pg) {
+            uint32_t q = pg % kPages;
+            if (vk->page_hashed[q] != vk->page_gen[q]) {
+                const uint64_t* w64 = reinterpret_cast<const uint64_t*>(vk->gs->vram) + size_t{q} * 1024u;
+                uint64_t h = 0x9e3779b97f4a7c15ull;
+                for (uint32_t i = 0; i < 1024; ++i) { h ^= w64[i]; h *= 0xff51afd7ed558ccdull; h ^= h >> 32; }
+                vk->page_hash[q] = h;
+                vk->page_hashed[q] = vk->page_gen[q];
+            }
+            raw = (raw ^ vk->page_hash[q]) * 0xc4ceb9fe1a85ec53ull;
+            raw ^= raw >> 29;
+        }
         e = Ps2Vk::TexEntry{};
         e.stamp = ++vk->gen;
-        if (!ps2_texpack_decode(vk->gs, p->tex0, p->texa, nullptr, px)) return -1;
-        e.name = ps2_texpack_hash(px, w, h);
-        ++vk->pack_stats.named;
+        auto rn = vk->raw_names.find(raw);
+        if (rn != vk->raw_names.end()) {
+            e.name = rn->second;
+        } else {
+            uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
+            vk->decode_buf.resize(size_t{w} * h * 4);
+            uint8_t* px = vk->decode_buf.data();
+            if (!ps2_texpack_decode(vk->gs, p->tex0, p->texa, nullptr, px)) return -1;
+            e.name = ps2_texpack_hash(px, w, h);
+            if (vk->raw_names.size() > 262144) vk->raw_names.clear();
+            vk->raw_names[raw] = e.name;
+            ++vk->pack_stats.named;
+        }
+        ++vk->pack_stats.lookups;
         if (vk->pack && ps2_texpack_has(vk->pack, e.name)) e.rep = load_rep(vk, e.name);
         e.exported = vk->export_dir.empty() || vk->exported.count(e.name);
     }
@@ -1548,10 +1576,15 @@ void ps2_vk_set_texpack(Ps2Vk* vk, Ps2TexPack* pack, const char* export_dir) {
     if (pack || !vk->export_dir.empty()) {
         vk->page_gen.assign(kPages, 0);
         vk->page_rt.assign(kPages, 0);
+        vk->page_hash.assign(kPages, 0);
+        vk->page_hashed.assign(kPages, UINT64_MAX);
     } else {
         vk->page_gen.clear();
         vk->page_rt.clear();
+        vk->page_hash.clear();
+        vk->page_hashed.clear();
     }
+    vk->raw_names.clear();
 }
 
 Ps2VkPackStats ps2_vk_pack_stats(const Ps2Vk* vk) { return vk->pack_stats; }

@@ -1185,4 +1185,4 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - export : 214 textures écrites (visages, tenues, décors, nuages) ;
   - pack fabriqué à partir de cet export (chaque texture doublée et teintée en bleu) : 214 remplacements chargés, 70 millions de primitives dessinées avec eux, décor et personnages remplacés à l'écran ;
   - le HUD et les portraits sont restés d'origine : leurs textures n'ont pas été exportées ou ont changé de nom (voir la limite ci-dessus) ⚠ ;
-  - durée : 223 s avec l'export, 230 s avec le pack.
+  - durée : 115 s sans pack. Une première version décodait la texture à chaque nouvel envoi par le jeu (171 679 fois), même inchangée : 230 s. Désormais, les mots de chaque page de mémoire sont hachés une fois par changement de la page, et le nom est retrouvé sans décodage quand le contenu a déjà été vu : 7 375 décodages, 126 s, image identique au bit près.

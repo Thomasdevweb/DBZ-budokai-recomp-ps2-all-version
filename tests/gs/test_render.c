@@ -1218,7 +1218,8 @@ static void texture_pack(void) {
     ps2_vk_set_texpack(vk, NULL, NULL);
     ps2_texpack_close(pack);
     Ps2VkPackStats st = ps2_vk_pack_stats(vk);
-    CHECK(st.loaded == 1 && st.replaced_prims == 2 && st.named == 3);
+    CHECK(st.loaded == 1 && st.replaced_prims == 2 && st.lookups == 3);
+    CHECK_EQ(st.named, 2); /* the third picture was seen before: named from its pages, not decoded */
 }
 #endif
 

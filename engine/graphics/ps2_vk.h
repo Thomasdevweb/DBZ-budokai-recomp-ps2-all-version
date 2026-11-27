@@ -93,7 +93,8 @@ Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk);
  * (ps2_gs_sw) keeps the originals. */
 void ps2_vk_set_texpack(Ps2Vk* vk, Ps2TexPack* pack, const char* export_dir);
 typedef struct Ps2VkPackStats {
-    uint64_t named;           /* textures decoded and named */
+    uint64_t lookups;         /* textures whose pages changed: name looked up again */
+    uint64_t named;           /* of those, decoded and named (contents not seen before) */
     uint64_t loaded;          /* replacements loaded from the pack */
     uint64_t replaced_prims;  /* primitives drawn with a replacement */
     uint64_t exported;        /* textures written */
