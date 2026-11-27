@@ -1129,3 +1129,16 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - la latence restante des manettes n'est pas mesurée de bout en bout (pas de capteur) : une image de moins quand le GS suit, l'échantillonnage était déjà fait juste après l'attente ;
   - l'échelle auto ne remonte pas seule pendant une partie ;
   - carte remplacée pendant que le jeu y écrit : la vérification attend que le fichier soit fermé par le jeu.
+
+## DEC-071 — Bruitages des cinématiques : port MIDI de MODHSYN et banques Prog en natif
+
+- **Date :** 2026-11-27. **Statut :** Testé (tests unitaires, mutations 39/39, partie scriptée jusqu'au combat contre Raditz) ; écoute de l'utilisateur à faire.
+- **Contexte :** l'utilisateur signale des bruitages absents dans les cinématiques (ISSUE-095). Le jeu les joue en MIDI : 119 séquences et 119 banques d'instruments « Prog » sur le disque. MODMIDI était natif (DEC-054), mais sa sortie n'allait à aucun synthétiseur : le port 15 de MODHSYN n'était pas écrit (ISSUE-093).
+- **Décision :** réécrire en C, par analyse statique de MODHSYN.IRX, le chemin MIDI que le jeu utilise vraiment : flux, notes, programmes, pitch bend, contrôleurs 7, 10, 11, 64, 120, 121, 123. Ajouter `sceSdNote2Pitch` de LIBSD, avec ses deux tables lues dans LIBSD.IRX. Aucun module IOP n'est exécuté. Les fonctions inutilisées par le jeu (LFO, portamento, NRPN, suivis, fondus) sont comptées, pas écrites (règle « reconstruire ce que le jeu utilise »). Détails : AMSOUND_PHASE5.md, jalon 5.42.
+- **Alternatives écartées :**
+  - réécrire tout le synthétiseur MIDI de MODHSYN : plusieurs milliers d'instructions pour des fonctions dont le relevé des 119 banques montre qu'aucune n'est utilisée ;
+  - remplacer les bruitages par d'autres sons : interdit (ressources originales).
+- **Conséquences :**
+  - les cinématiques ont leurs bruitages (16 notes jusqu'au combat contre Raditz) ;
+  - le niveau relatif à la musique n'est pas comparé à la console ⚠ ;
+  - quelques saturations quand bruitages, musique et voix s'additionnent (0,03 % des échantillons du passage).

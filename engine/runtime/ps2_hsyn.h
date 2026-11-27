@@ -6,7 +6,10 @@
  * samples, ADSR envelope, pitch, volumes) is reimplemented from the public
  * descriptions (psx-spx, used as documentation) and mixed on the host at
  * 48 kHz. docs/technical/AMSOUND_PHASE5.md (jalon 5.40) lists the rules and what
- * is not reproduced (LFOs, MIDI port 15, Prog banks). The reverb of each core
+ * is not reproduced (LFOs, ...). The MIDI port (15) and its "Prog" banks
+ * (instruments: Prog -> split -> Sset -> Smpl -> Vagi) follow MODHSYN's MIDI
+ * path (jalon 5.42, DEC-071), with LIBSD's sceSdNote2Pitch (export 13, its
+ * two tables read from LIBSD.IRX). The reverb of each core
  * (jalon 5.41, DEC-066) follows LIBSD's sceSdSetEffectAttr (presets and work
  * sizes read from LIBSD.IRX) and the SPU reverb formula of psx-spx.
  *
@@ -24,6 +27,7 @@ extern "C" {
 
 #define PS2_HSYN_PORTS 16       /* MODHSYN port table (AMSOUND: 0-8 SESQ, 9-14 SEIN, 15 MIDI) */
 #define PS2_HSYN_SE_PORTS 15    /* ports in sound-effect mode (amHsynSetup: env +2 = env +3 = 1) */
+#define PS2_HSYN_MIDI_PORT 15   /* port in MIDI mode: its input is MODMIDI's output stream (AMSOUND 0x1ecc: 0x118b8 + 15 x 0x408) */
 #define PS2_HSYN_VOICES 48      /* 2 SPU2 cores x 24 voices */
 #define PS2_HSYN_RATE 48000u    /* SPU2 output rate; pitch 0x1000 = one sample per frame */
 #define PS2_HSYN_RING 16384u    /* frames kept between rendering and output */
@@ -81,7 +85,29 @@ typedef struct Ps2HsynVoice {
     uint8_t env_phase;          /* 0 attack, 1 decay, 2 sustain, 3 release */
     int32_t env;                /* ENVX, 0-0x7fff */
     uint32_t env_wait;          /* samples left before the next envelope step */
+    /* MIDI port voices (Prog banks, DEC-071) */
+    uint8_t midi;               /* 1: started by the MIDI port (ch = channel, d1 = note) */
+    uint8_t pending;            /* key-on not given yet (flag 8 of v +0x10): a note-off frees it */
+    uint8_t sustained;          /* note-off held by the sustain pedal */
+    uint8_t bank_pan;           /* v +0x1e: program + split + sample pan, 0x40 = centre */
+    uint16_t bank_vol;          /* v +0x16: program x split x sample volume x velocity */
+    int16_t note_t;             /* note + program and split transpose */
+    int16_t fine;               /* program + sample + split detune (1/128 semitone) */
+    int16_t bend_fine;          /* v +0x34: pitch bend x split range >> 13 */
+    uint8_t base;               /* sample +0xb: note of the recorded pitch */
+    uint16_t bend_dn, bend_up;  /* split +6 / +8: bend range down / up (1/128 semitone) */
+    uint32_t k;                 /* v +0x3c: sample rate factor */
 } Ps2HsynVoice;
+
+/* MIDI channel of the MIDI port (0x760: 0x38 bytes) */
+typedef struct Ps2HsynMidiCh {
+    uint32_t prog;              /* +0x18: Prog entry (IOP address), 0 = none */
+    uint8_t vol, expr;          /* +0x2b / +0x2c: controllers 7 and 11 scaled to 0-128 (0x80 at init) */
+    uint8_t sustain;            /* +0x32: controller 64 */
+    uint8_t bank;               /* +0x2a: controller 0 */
+    int8_t pan;                 /* +0x31: controller 10 - 0x40, from -0x3f */
+    int16_t bend;               /* +0x26: -0x2000..0x1fff */
+} Ps2HsynMidiCh;
 
 typedef struct Ps2Hsyn {
     const uint8_t* iop;         /* IOP memory (HD banks) */
@@ -98,6 +124,9 @@ typedef struct Ps2Hsyn {
         uint32_t n;
         Ps2HsynRec r[PS2_HSYN_QUEUE];
     } in[PS2_HSYN_SE_PORTS];
+    uint8_t midi_in[PS2_HSYN_STREAM]; /* MIDI port: raw bytes since the last tick */
+    uint32_t midi_n;
+    Ps2HsynMidiCh mch[16];
     Ps2HsynVoice v[PS2_HSYN_VOICES];
     uint64_t next_age;
     /* rendering: frame f of the output at ring[f % PS2_HSYN_RING], per core */
@@ -113,6 +142,10 @@ typedef struct Ps2Hsyn {
     uint64_t ctrl_other, cx_other, other_status, ends, late_frames, mixed_frames;
     uint32_t peak_voices;
     uint64_t rev_sets, rev_bad_mode, rev_steps, rev_clips;
+    uint64_t midi_bytes, midi_overruns, midi_msgs, midi_note_ons, midi_note_offs, midi_voices, midi_freed;
+    uint64_t midi_progs, midi_prog_fail, midi_no_prog, midi_no_split, midi_bends, midi_cc[128];
+    uint64_t midi_unsupported;  /* fields and messages the game does not use (LFO, key / velocity follow, crossfade, ...) */
+    uint64_t midi_other;        /* system messages (f9 / fd: SE messages in a MIDI stream, not reproduced) */
 } Ps2Hsyn;
 
 /* sceHSyn_Init: no bank, port volumes 0x100, no voice. */
@@ -143,6 +176,12 @@ void ps2_hsyn_adpcm(const uint8_t* blk, int16_t* out, int32_t* old, int32_t* old
  * rate (mod = the note's 14-bit value: used as the pitch when not 0) */
 uint16_t ps2_hsyn_pitch(uint32_t rate, uint32_t mod);
 uint32_t ps2_hsyn_voices(const Ps2Hsyn* h);
+/* MODMIDI sendChMsg: raw MIDI bytes appended to the MIDI port's input stream,
+ * read at the next tick. 0, or -1 when they do not fit. */
+int ps2_hsyn_midi_put(Ps2Hsyn* h, const uint8_t* b, uint32_t n);
+/* LIBSD sceSdNote2Pitch (0x3050): pitch register of `note` + `fine` / 128
+ * for a sample recorded at center_note + center_fine / 128 (0x1000 = same) */
+uint16_t ps2_hsyn_note2pitch(uint32_t center_note, uint32_t center_fine, uint32_t note, int32_t fine);
 /* sceSdSetEffectAttr(core, {mode, depth_L, depth_R}) at output frame `frame`
  * (rendering first goes up to it). mode bit 0x100 clears the work area
  * (sceSdClearEffectWorkArea); a mode >= 10 is refused as by LIBSD (-100,

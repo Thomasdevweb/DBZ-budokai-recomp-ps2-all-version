@@ -1059,6 +1059,18 @@ int main(int argc, char** argv) {
                     fprintf(stderr, " core%d mode=%u evol=%x/%x size=%u", rc, h->rev[rc].mode, (unsigned)(uint16_t)h->rev[rc].evol[0],
                             (unsigned)(uint16_t)h->rev[rc].evol[1], h->rev[rc].size);
                 fprintf(stderr, "\n");
+                if (h->midi_bytes) {
+                    fprintf(stderr, "runner: hsyn midi bytes=%llu overruns=%llu msgs=%llu note_on=%llu voices=%llu freed=%llu note_off=%llu "
+                            "progs=%llu prog_fail=%llu no_prog=%llu no_split=%llu bends=%llu unsupported=%llu other=%llu cc:",
+                            (unsigned long long)h->midi_bytes, (unsigned long long)h->midi_overruns, (unsigned long long)h->midi_msgs,
+                            (unsigned long long)h->midi_note_ons, (unsigned long long)h->midi_voices, (unsigned long long)h->midi_freed,
+                            (unsigned long long)h->midi_note_offs, (unsigned long long)h->midi_progs, (unsigned long long)h->midi_prog_fail,
+                            (unsigned long long)h->midi_no_prog, (unsigned long long)h->midi_no_split, (unsigned long long)h->midi_bends,
+                            (unsigned long long)h->midi_unsupported, (unsigned long long)h->midi_other);
+                    for (int i = 0; i < 128; ++i)
+                        if (h->midi_cc[i]) fprintf(stderr, " %d=%llu", i, (unsigned long long)h->midi_cc[i]);
+                    fprintf(stderr, "\n");
+                }
                 if (getenv("PS2_RUNNER_HSYN_VOICES"))
                     for (int i = 0; i < PS2_HSYN_VOICES; ++i) {
                         const Ps2HsynVoice* v = &h->v[i];

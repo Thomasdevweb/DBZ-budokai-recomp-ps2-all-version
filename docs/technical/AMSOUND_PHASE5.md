@@ -526,3 +526,80 @@ Mutations : **31/32**. La restante est équivalente : le filtre est symétrique,
 - temps : 143 s → 149 s pour 22 000 VBLANK sans pacing.
 
 Extraits envoyés à l'utilisateur (secondes 300 à 330, avec / sans, et réverbération seule × 8). Écoute par l'utilisateur le 2026-11-27 : « Oui, c'est bon ». Ce n'est pas une comparaison avec la console.
+
+## Jalon 5.42 — port MIDI (15) et banques Prog de MODHSYN (DEC-071)
+
+Demande de l'utilisateur : les bruitages des cinématiques manquaient (ISSUE-095). Le jeu joue des séquences MIDI (MODMIDI natif, jalon 5.39) dont la sortie n'était lue par personne.
+
+**Ce que le jeu utilise** (relevé statique de `DATA_JP.AFS`) :
+- 119 séquences MIDI et 119 banques HD de type « Prog » (instruments), à côté des 45 banques Setb des combats ;
+- messages des 119 séquences, joués par le MODMIDI natif : notes (9x, 8x), programmes (Cx, canal k → programme k), pitch bend (Ex), contrôleurs 7 (volume), 10 (pan), 64 et 123 (envoyés à l'arrêt). Pas de banque, de modulation, de portamento ni de NRPN ;
+- banques Prog (750 programmes, 1 055 splits) : aucun LFO, aucun suivi de note ou de vélocité, courbe de vélocité 0, aucun fondu. Ce qui varie : volume et transposition du programme, plage de notes, volume et plage de bend des splits (±2 demi-tons ; −12 pour un split), note de base, volume, ADSR et mixage (sec / réverbération) des échantillons.
+
+**Analyse statique** (MODHSYN.IRX, adresses du module) :
+- **Câblage** : AMSOUND (0x1ecc) donne au port HSYN *i* le flux 0x118b8 + 0x408 × *i* ; pour le port 15, c'est 0x15530, le flux de sortie de MODMIDI. Le tic (0x173c) lit les ports dans l'ordre ; un port sans le bit « effets » passe par 0x15cc.
+- **Flux (0x15cc)** : octets MIDI bruts, sans running status (les octets de données sans statut sont sautés). Table 0xb5e0 : 9x, Ax, Bx, Ex ont deux octets de données, **8x un seul** (sa vélocité est ensuite sautée). SysEx sauté jusqu'à f7 ; f9 / fd (messages d'effets dans un flux MIDI) non reproduits, comptés.
+- **Messages (0x12e8)** : 9x (vélocité 0 : note-off) → 0x65bc ; 8x → 0x5cb4 ; Bx → 0x1130 (table 0xb280 : 0 banque, 1 modulation, 2 souffle, 5 et 65 et 84 portamento, 6 / 98 / 99 NRPN, 7 volume, 10 pan, 11 expression, 64 sustain, 120, 121, 123) ; Cx → 0x7dc ; Ex → 0x878 (LSB puis MSB) ; Ax et Dx ignorés.
+- **Canal (0x760, 0x38 octets)** : volume et expression 0x80, pan 0, bend 0, pas de programme. Volume et expression : valeur × 128 / 127 (0x9f8). Pan : valeur − 0x40, borné à −0x3f (0xc98).
+- **Programme (0x7dc)** : enregistrement de banque n° (contrôleur 0) du port ; seul l'enregistrement 0 est chargé par AMSOUND. Programme hors table, absent ou sans split : refusé.
+- **Note (0x65bc)** : pour chaque split dont la plage contient la note, l'Sset dont la plage de vélocité la contient, puis chaque Smpl accepté. Une voix par échantillon retenu. Les splits ont un pas fixe de 0x14 octets.
+- **Démarrage différé** : une voix notée n'est déclenchée qu'au passage suivant (0x37a4). Un note-off reçu avant la libère sans son (0x5e60).
+- **Hauteur (0x43e8, mode MIDI)** :
+  - note = note + transposition du programme + celle du split ;
+  - fin = bend + désaccords du programme, de l'échantillon et du split ;
+  - un fin négatif est ramené dans 0..127 en baissant la note ;
+  - puis `sceSdNote2Pitch(base, 0, note, fin)` × facteur de fréquence, borné à 0x3fff.
+- **`sceSdNote2Pitch`** (LIBSD export 13, 0x3050, tables 0x4860 et 0x4878 lues dans LIBSD.IRX) :
+  - demi-ton × 1/128 de demi-ton, décalé par octave ;
+  - au centre : 0x1000, ce qui confirme l'hypothèse du jalon 5.40 ;
+  - au-delà de deux octaves au-dessus, pas de décalage à gauche.
+- **Bend (0x45f0)** : plage du split (+6 vers le bas, +8 vers le haut) × bend >> 13.
+- **Volume** :
+  - v +0x16 = volume programme × split × échantillon × vélocité >> 14, puis × fondu (0x10000 sans fondu) ;
+  - v +0x18 = volume × expression × v +0x16 >> 14 (0x484c) ;
+  - registres comme pour les effets (0x4644).
+- **Pan** :
+  - pan du programme + du split + de l'échantillon − 0x80, et suivi de note, borné à 0..0x7f (0x4a40, mode « borné », bit 0 de programme +0xc à 0) ;
+  - plus le pan du canal (0x4b14), sans repli ni inversion de phase.
+- **Note-off, sustain, 120, 121, 123** :
+  - note-off : la voix est gardée si la pédale est enfoncée ;
+  - pédale relâchée : les voix gardées sont relâchées ;
+  - 123 : voix jouées et gardées ;
+  - 120 : relâchement rapide (ADSR2 0xc021) ;
+  - 121 : remise à zéro des contrôleurs ;
+  - volume, pan et bend s'appliquent aussi aux voix déjà relâchées.
+
+**Code** :
+- `engine/runtime/ps2_hsyn.c` : `ps2_hsyn_midi_put`, `ps2_hsyn_note2pitch`, état des 16 canaux, flux lu à chaque tic après les ports d'effets ;
+- `ps2_iop_midi.c` : chaque message de MODMIDI va aussi au flux du port 15.
+
+**Non reproduit ⚠** (inutilisé par le jeu, compté dans `midi unsupported`) :
+- LFO et contrôleurs 1 / 2 ;
+- portamento ;
+- NRPN ;
+- suivi de note ou de vélocité de l'ADSR et de la hauteur ;
+- fondus de vélocité ou de note ;
+- courbes de vélocité autres que 0 ;
+- groupes exclusifs ;
+- pan replié ;
+- limite de voix par port (48, jamais atteinte) ;
+- attente de la fin d'enveloppe d'une voix volée ;
+- messages f9 / fd.
+
+**Tests** :
+- `hsyn` (1 047 vérifications), sur une banque Prog synthétique au format du jeu :
+  - Note2Pitch : centre, octaves, demi-ton, 1/128, fin du centre, fin négatif, borne des tables ;
+  - programme absent, refusé ou sans split ; banque 1 ;
+  - choix du split, de l'Sset et de l'échantillon ; cœur imposé, mixage ;
+  - hauteur, transposition, borne 0x3fff ;
+  - volume, contrôleurs 7 et 11, pan (canal, bords) ;
+  - bend (deux plages, arrondi, fin négatif ramené) ;
+  - note-off, démarrage différé, sustain, 120, 121, 123 ;
+  - octets sans statut, message coupé, flux plein, banque malformée, son rendu.
+- Mutations : **39/39**.
+
+**Le jeu** (même partie scriptée, 21 000 VBLANK jusqu'au combat contre Raditz) :
+- 104 messages MIDI → 16 notes, 16 voix, 12 programmes, aucun échec ni champ non reproduit ;
+- le son change seulement pendant les cinématiques de l'arrivée de Raditz (secondes 181 à 242 de la partie) ;
+- 1 853 échantillons saturés sur 6,4 millions dans ce passage (0 avant) : les bruitages s'ajoutent à la musique et aux voix. Le niveau n'est pas comparé à la console ⚠.
+- Écoute par l'utilisateur : à faire (extraits avant / après envoyés).

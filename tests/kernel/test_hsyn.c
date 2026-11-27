@@ -3,7 +3,9 @@
  * port volume, voice stealing, stream limits and output mixing, on a
  * synthetic bank laid out like the game's SE banks (HD in IOP memory, BD in
  * SPU2 memory). Expected values come from the rules written in ps2_hsyn.h /
- * AMSOUND_PHASE5.md, jalon 5.40 (MODHSYN static analysis, psx-spx for the SPU2). */
+ * AMSOUND_PHASE5.md, jalon 5.40 (MODHSYN static analysis, psx-spx for the SPU2).
+ * The MIDI port (15) and its Prog banks, with LIBSD's sceSdNote2Pitch, follow
+ * jalon 5.42 (DEC-071), on a synthetic Prog bank laid out like the game's. */
 #include "runtime/ps2_hsyn.h"
 
 #include <stdio.h>
@@ -910,6 +912,356 @@ static void reverb_preset(void) {
     CHECK_EQ(h.rev_steps, 0);
 }
 
+/* ---- MIDI port 15 and Prog banks (DEC-071) --------------------------------- */
+#define HD2 0x4000u
+#define PROG0 (HD2 + 0x420u)
+#define SPLITA (PROG0 + 0x24u)
+#define SPLITB (SPLITA + 0x14u)
+#define SMPL0 (HD2 + 0x220u)
+#define SMPL1 (HD2 + 0x250u)
+
+static void smpl_entry(uint32_t e, uint32_t vag, uint32_t vol, uint32_t attr) {
+    memset(iop + e, 0, 0x2a);
+    w16(e, vag);
+    w8(e + 2, 1); w8(e + 3, 0x40); w8(e + 4, 0x7f);       /* velocities 1-127 */
+    w8(e + 6, 1); w8(e + 9, 1);
+    w8(e + 0xb, 0x3c);                                     /* recorded at C4 */
+    w8(e + 0xd, 0x40);
+    w8(e + 0xf, 10);
+    w8(e + 0x10, vol);
+    w8(e + 0x11, 0xff);
+    w16(e + 0x12, 0x80ff);
+    w16(e + 0x14, 0x5fcc);
+    for (uint32_t k = 0x17; k < 0x20; k += 2) w8(e + k, 0x3c);
+    w8(e + 0x29, attr);
+}
+static void split_entry(uint32_t e, uint32_t sset, uint32_t lo, uint32_t hi, uint32_t dn, uint32_t up) {
+    memset(iop + e, 0, 0x14);
+    w16(e, sset);
+    w8(e + 2, lo); w8(e + 3, 0x41); w8(e + 4, hi);
+    w16(e + 6, dn); w16(e + 8, up);
+    w8(e + 0xb, 0x3c); w8(e + 0xd, 0x3c); w8(e + 0xf, 0x3c);
+    w8(e + 0x10, 0x7f); w8(e + 0x11, 0x40);
+}
+/* a Prog bank laid out like the game's (DATA_JP.AFS): one program, split A
+ * (notes 0-0x3b, sample 0, bend +-2) and split B (0x3c-0x7f, velocity >= 0x40,
+ * sample 1 = the loop, bend -12 / +2) */
+static void prog_bank(void) {
+    memset(iop + HD2, 0, 0x600);
+    w8(HD2 + 0xe, 2);
+    for (uint32_t o = 0x14; o < 0x38; o += 4) w32(HD2 + 0x10 + o, 0xffffffffu);
+    w32(HD2 + 0x10 + 0x14, 0x400); w32(HD2 + 0x10 + 0x18, 0x300); w32(HD2 + 0x10 + 0x1c, 0x200); w32(HD2 + 0x10 + 0x20, 0x100);
+    w32(HD2 + 0x10c, 1); w32(HD2 + 0x110, 0x20); w32(HD2 + 0x114, 0x30);           /* Vagi */
+    w32(HD2 + 0x120, 0x00); w16(HD2 + 0x124, 48000);
+    w32(HD2 + 0x130, 0x80); w16(HD2 + 0x134, 48000);
+    w32(HD2 + 0x20c, 1); w32(HD2 + 0x210, 0x20); w32(HD2 + 0x214, 0x50);           /* Smpl */
+    smpl_entry(SMPL0, 0, 0x7f, 0x0f);
+    smpl_entry(SMPL1, 1, 0x64, 0x13);                                              /* dry only, core 0 */
+    w8(SMPL1 + 2, 0x50);                                                           /* sample velocities from 0x50 */
+    w32(HD2 + 0x30c, 1); w32(HD2 + 0x310, 0x20); w32(HD2 + 0x314, 0x30);           /* Sset */
+    w8(HD2 + 0x321, 1); w8(HD2 + 0x322, 0x7f); w8(HD2 + 0x323, 1); w16(HD2 + 0x324, 0);
+    w8(HD2 + 0x331, 0x40); w8(HD2 + 0x332, 0x7f); w8(HD2 + 0x333, 1); w16(HD2 + 0x334, 1);
+    w32(HD2 + 0x40c, 1); w32(HD2 + 0x410, 0x20); w32(HD2 + 0x414, 0x80);           /* Prog: programs 0 and 1 (no split) */
+    memset(iop + HD2 + 0x480, 0, 0x24);
+    w32(HD2 + 0x480, 0x24);
+    memset(iop + PROG0, 0, 0x24);
+    w32(PROG0, 0x24); w8(PROG0 + 4, 2); w8(PROG0 + 5, 0x14); w8(PROG0 + 6, 0x78); w8(PROG0 + 7, 0x40);
+    w8(PROG0 + 0xb, 0x3c); w8(PROG0 + 0xd, 0xff);
+    w8(PROG0 + 0x14, 0x64); w8(PROG0 + 0x16, 0x64);
+    for (uint32_t k = 0x18; k < 0x20; k += 2) w8(PROG0 + k, 0x80);
+    split_entry(SPLITA, 0, 0, 0x3b, 0x100, 0x100);
+    split_entry(SPLITB, 1, 0x3c, 0x7f, 0x600, 0x100);
+}
+
+static uint64_t mt; /* frame of the next MIDI tick */
+static void midi_reset(void) {
+    reset();
+    prog_bank();
+    ps2_hsyn_load(&h, 15, BD, HD2);
+    mt = 2000;
+}
+static void midi3(uint32_t a, uint32_t b, uint32_t c, int n) {
+    uint8_t m[3] = {(uint8_t)a, (uint8_t)b, (uint8_t)c};
+    CHECK_EQ(ps2_hsyn_midi_put(&h, m, (uint32_t)n), 0);
+}
+static void mtick(void) { ps2_hsyn_tick(&h, mt); mt += 200; }
+static uint32_t midi_on(void) {
+    uint32_t n = 0;
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i) n += h.v[i].on && h.v[i].midi;
+    return n;
+}
+static uint16_t pitch_of(uint32_t note, int32_t fine) { return (uint16_t)((uint32_t)ps2_hsyn_note2pitch(0x3c, 0, note, fine) * 0x10000u >> 16); }
+
+static void note2pitch(void) {
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 60, 0), 0x1000);
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 72, 0), 0x2000);
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 48, 0), 0x800);
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 84, 0), 0x4000);   /* two octaves: no shift */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 96, 0), 0x4000);   /* three: LIBSD does not shift left */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 61, 0), 0x10f4);   /* (0x879c x 0x8000 >> 16 + 2) >> 2 */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 59, 0), 0xf1a);    /* semitone 11 of the octave below */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 60, 64), 0x1078);  /* half a semitone: 0x83c0 */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 60, 128), 0x10f4); /* 128 / 128 = one semitone */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 64, 60, 64), 0x10f4); /* the centre's fine is added */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 60, -1), 0xffe);   /* f < 0: semitone 11 and step 127 of the octave below */
+    CHECK_EQ(ps2_hsyn_note2pitch(72, 0, 60, 0), 0x800);
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 0, 0), 0x80);      /* five octaves down: 0x4000 >> 7 */
+    CHECK_EQ(ps2_hsyn_note2pitch(60, 0, 60, -129), 0);     /* LIBSD would read before its table (MODHSYN never sends it) */
+}
+
+static void midi_notes(void) {
+    midi_reset();
+    /* no program yet: the note is ignored */
+    midi3(0x90, 0x3c, 0x7f, 3);
+    mtick();
+    CHECK_EQ(midi_on(), 0);
+    CHECK_EQ(h.midi_no_prog, 1);
+    /* program 0, then C4 at full velocity: split B, sample 1 (loop, mix 3, core 0) */
+    midi3(0xc0, 0, 0, 2);
+    midi3(0x90, 0x3c, 0x7f, 3);
+    mtick();
+    CHECK_EQ(h.midi_progs, 1);
+    CHECK_EQ(h.midi_prog_fail, 0);
+    CHECK_EQ(midi_on(), 1);
+    Ps2HsynVoice* v = last();
+    CHECK_EQ(v->port, 15);
+    CHECK_EQ(v->d1, 0x3c);
+    CHECK_EQ(v->pending, 0);
+    CHECK_EQ(v->core, 0);
+    CHECK_EQ(v->mix, 3);
+    CHECK_EQ(v->adsr1, 0x80ff);
+    CHECK_EQ(v->adsr2, 0x5fcc);
+    CHECK_EQ(v->pitch, 0x1000);                            /* 48 kHz sample at its own note */
+    CHECK_EQ(v->bank_vol, 0x78 * 0x7f * 0x64 * 0x7f / 16384);
+    CHECK_EQ(v->base_vol, v->bank_vol);                    /* volume and expression 0x80 at init */
+    CHECK_EQ(v->vol_reg[0], v->bank_vol);
+    CHECK_EQ(v->vol_reg[1], v->bank_vol);
+    CHECK_EQ(v->addr, BD + 0x80);
+    /* an octave up, lower velocity: split B refuses it (Sset from 0x40), so nothing sounds */
+    midi3(0x90, 0x48, 0x20, 3);
+    mtick();
+    CHECK_EQ(midi_on(), 1);
+    CHECK_EQ(h.midi_no_split, 1);
+    /* the octave below the split: split A, sample 0 (both cores, mix 0xf) */
+    midi3(0x90, 0x30, 0x40, 3);
+    mtick();
+    CHECK_EQ(midi_on(), 2);
+    v = last();
+    CHECK_EQ(v->pitch, 0x800);
+    CHECK_EQ(v->mix, 0xf);
+    CHECK_EQ(v->bank_vol, 0x78 * 0x7f * 0x7f * 0x40 / 16384);
+    CHECK_EQ(v->addr, BD);                                 /* sample 0: first block being played */
+    /* velocity 0x45: Sset 1 accepts it (from 0x40), its sample does not (from 0x50) */
+    uint64_t made = h.midi_voices;
+    midi3(0x90, 0x3d, 0x45, 3);
+    mtick();
+    CHECK_EQ(h.midi_voices, made);
+    CHECK_EQ(h.midi_no_split, 2);
+    w8(SMPL1 + 2, 1);                                      /* the sample would take 0x30, its Sset does not */
+    midi3(0x90, 0x3d, 0x30, 3);
+    mtick();
+    CHECK_EQ(h.midi_voices, made);
+    w8(SMPL1 + 2, 0x50);
+    /* note-off of C4 (8x takes one data byte: its velocity is skipped) */
+    midi3(0x80, 0x3c, 0x40, 3);
+    mtick();
+    CHECK_EQ(h.midi_note_offs, 1);
+    int rel = 0;
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i) if (h.v[i].on && h.v[i].d1 == 0x3c) rel = h.v[i].released;
+    CHECK_EQ(rel, 1);
+    /* the sample's core (attribute bits 4-5): core 0 even when core 1 has more free voices */
+    midi_reset();
+    midi3(0xc0, 0, 0, 2);
+    midi3(0x90, 0x30, 0x7f, 3);                            /* split A: any core -> 0 */
+    midi3(0x90, 0x3c, 0x7f, 3);                            /* split B: core 0 */
+    mtick();
+    CHECK_EQ(last()->core, 0);
+    CHECK_EQ(last()->d1, 0x3c);
+    /* pitch above 0x3fff is clamped */
+    midi3(0x90, 0x5a, 0x7f, 3);
+    mtick();
+    CHECK_EQ(last()->pitch, 0x3fff);
+    /* transpose of the program */
+    midi_reset();
+    w8(PROG0 + 8, 12);
+    midi3(0xc0, 0, 0, 2);
+    midi3(0x90, 0x3c, 0x7f, 3);
+    mtick();
+    CHECK_EQ(last()->pitch, 0x2000);
+    /* program 1 has no split: refused */
+    midi3(0xc1, 1, 0, 2);
+    mtick();
+    CHECK_EQ(h.mch[1].prog, 0);
+    CHECK_EQ(h.midi_prog_fail, 1);
+    /* note-on then note-off within one tick: never keyed on, freed */
+    midi_reset();
+    midi3(0xc0, 0, 0, 2);
+    midi3(0x90, 0x3c, 0x7f, 3);
+    midi3(0x90, 0x3c, 0x00, 3);                            /* velocity 0 = note-off */
+    mtick();
+    CHECK_EQ(midi_on(), 0);
+    CHECK_EQ(h.midi_freed, 1);
+    /* data bytes without a status (no running status) and a message cut by the end are dropped */
+    midi_reset();
+    midi3(0xc1, 0, 0, 2);
+    uint8_t m[5] = {0x91, 0x3c, 0x7f, 0x3e, 0x7f};
+    CHECK_EQ(ps2_hsyn_midi_put(&h, m, 5), 0);
+    midi3(0x91, 0x3e, 0, 2);
+    mtick();
+    CHECK_EQ(midi_on(), 1);
+    CHECK_EQ(h.midi_msgs, 2);
+    /* the stream holds 0x408 bytes */
+    uint8_t big[PS2_HSYN_STREAM];
+    memset(big, 0, sizeof big);
+    CHECK_EQ(ps2_hsyn_midi_put(&h, big, PS2_HSYN_STREAM), 0);
+    CHECK_EQ(ps2_hsyn_midi_put(&h, big, 1), -1);
+    CHECK_EQ(h.midi_overruns, 1);
+    mtick();
+    /* sound: the loop renders */
+    mix(mt, 200, unity);
+    int loud = 0;
+    for (int i = 0; i < 400; ++i) loud |= out[i] != 0;
+    CHECK(loud);
+}
+
+static void midi_controllers(void) {
+    midi_reset();
+    midi3(0xc0, 0, 0, 2);
+    midi3(0x90, 0x3c, 0x7f, 3);
+    mtick();
+    Ps2HsynVoice* v = last();
+    uint32_t bv = v->bank_vol;
+    /* 7 = 64 -> 64 / 128 */
+    midi3(0xb0, 7, 64, 3);
+    mtick();
+    CHECK_EQ(h.mch[0].vol, 64);
+    CHECK_EQ(v->base_vol, 64u * 128u * bv >> 14);
+    midi3(0xb0, 7, 127, 3);
+    midi3(0xb0, 11, 32, 3);                                /* expression 32 -> 32 */
+    mtick();
+    CHECK_EQ(h.mch[0].vol, 128);
+    CHECK_EQ(h.mch[0].expr, 32);
+    CHECK_EQ(v->base_vol, 128u * 32u * bv >> 14);
+    /* pan right then left */
+    midi3(0xb0, 10, 0x7f, 3);
+    mtick();
+    CHECK_EQ(h.mch[0].pan, 0x3f);
+    CHECK_EQ(v->pan_l, 0);
+    CHECK_EQ(v->pan_r, 0x80);
+    midi3(0xb0, 10, 0x00, 3);
+    mtick();
+    CHECK_EQ(h.mch[0].pan, -0x3f);
+    CHECK_EQ(v->pan_l, 0x80);
+    CHECK_EQ(v->pan_r, 0);
+    midi3(0xb0, 10, 0x50, 3);                              /* +0x10 */
+    mtick();
+    CHECK_EQ(v->pan_l, ((0x3f - 0x10) << 7) / 0x3f);
+    CHECK_EQ(v->pan_r, 0x80);
+    /* bank pan right of centre (split 0x60) + channel right: past the edge, left side 0 */
+    w8(SPLITB + 0x11, 0x60);
+    midi3(0xb0, 10, 0x7f, 3);
+    midi3(0x90, 0x3d, 0x7f, 3);
+    mtick();
+    CHECK_EQ(last()->bank_pan, 0x60);
+    CHECK_EQ(last()->pan_l, 0);
+    CHECK_EQ(last()->pan_r, 0x80);
+    midi3(0x80, 0x3d, 0, 2);
+    midi3(0xb0, 10, 0x50, 3);
+    mtick();
+    w8(SPLITB + 0x11, 0x40);
+    /* port volume */
+    ps2_hsyn_set_volume(&h, 15, 0x80);
+    CHECK_EQ(v->vol_reg[1], (128u * 32u * bv >> 14) * 0x80u >> 8);
+    ps2_hsyn_set_volume(&h, 15, 0x100);
+    /* bend: full up = +2 semitones (range 0x100 x 0x1f80 >> 13 = 252), full down = -12 (split B) */
+    midi3(0xe0, 0x00, 0x7f, 3);
+    mtick();
+    CHECK_EQ(h.mch[0].bend, 0x1f80);
+    CHECK_EQ(v->bend_fine, 252);
+    CHECK_EQ(v->pitch, pitch_of(0x3c, 252));
+    midi3(0xe0, 0x00, 0x00, 3);
+    mtick();
+    CHECK_EQ(v->bend_fine, -0x600);
+    CHECK_EQ(v->pitch, 0x800);
+    midi3(0xe0, 0x00, 0x20, 3);                            /* -0x1000: -6 semitones */
+    mtick();
+    CHECK_EQ(v->pitch, pitch_of(0x36, 0));
+    midi3(0xe0, 0x01, 0x40, 3);                            /* +1: 0x100 / 8192 rounds to 0 */
+    mtick();
+    CHECK_EQ(v->bend_fine, 0);
+    CHECK_EQ(v->pitch, 0x1000);
+    midi3(0xe0, 0x7f, 0x3f, 3);                            /* -1: -0x600 / 8192 rounds towards 0 */
+    mtick();
+    CHECK_EQ(v->bend_fine, 0);
+    /* -64 / 128 of a semitone (split A, range 0x100): the note one lower, fine 64 */
+    midi3(0xe0, 0x00, 0x30, 3);                            /* -0x800 */
+    midi3(0x90, 0x30, 0x7f, 3);
+    mtick();
+    CHECK_EQ(last()->bend_fine, -64);
+    CHECK_EQ(last()->pitch, pitch_of(0x2f, 64));
+    /* a note keyed on during a bend starts bent */
+    midi3(0xe0, 0x00, 0x60, 3);                            /* +0x1000 = +1 semitone */
+    midi3(0x90, 0x3e, 0x7f, 3);                            /* split B: the loop keeps sounding */
+    mtick();
+    CHECK_EQ(last()->pitch, pitch_of(0x3f, 0));
+    /* sustain: note-off held, released by the pedal */
+    midi3(0xb0, 64, 0x7f, 3);
+    midi3(0x80, 0x3e, 0, 2);
+    mtick();
+    CHECK_EQ(last()->released, 0);
+    CHECK_EQ(last()->sustained, 1);
+    midi3(0xb0, 64, 0, 3);
+    mtick();
+    CHECK_EQ(last()->released, 1);
+    /* all notes off (123): keyed voices released */
+    CHECK_EQ(v->released, 0);
+    midi3(0xb0, 123, 0, 3);
+    mtick();
+    CHECK_EQ(v->released, 1);
+    /* all sound off (120): quick release */
+    midi3(0x90, 0x3c, 0x7f, 3);
+    mtick();
+    v = last();
+    midi3(0xb0, 120, 0, 3);
+    mtick();
+    CHECK_EQ(v->released, 1);
+    CHECK_EQ(v->adsr2, 0xc021);
+    /* reset all controllers (121) */
+    midi3(0xb0, 7, 10, 3);
+    midi3(0xb0, 121, 0, 3);
+    mtick();
+    CHECK_EQ(h.mch[0].vol, 128);
+    CHECK_EQ(h.mch[0].expr, 128);
+    CHECK_EQ(h.mch[0].pan, 0);
+    CHECK_EQ(h.mch[0].bend, 0);
+    /* other channels keep their state */
+    CHECK_EQ(h.mch[1].vol, 128);
+    /* bank 1 has no record: the program is refused; a program past the table too */
+    midi3(0xb2, 0, 1, 3);
+    midi3(0xc2, 0, 0, 2);
+    midi3(0xc3, 5, 0, 2);
+    midi3(0x92, 0x3c, 0x7f, 3);
+    mtick();
+    CHECK_EQ(h.mch[2].prog, 0);
+    CHECK_EQ(h.mch[3].prog, 0);
+    CHECK_EQ(h.midi_prog_fail, 2);
+    /* modulation (LFO depth) is counted, not reproduced */
+    uint64_t un = h.midi_unsupported;
+    midi3(0xb0, 1, 0x40, 3);
+    mtick();
+    CHECK_EQ(h.midi_unsupported, un + 1);
+    CHECK_EQ(h.midi_cc[1], 1);
+    /* a malformed bank only makes its notes fail */
+    midi_reset();
+    midi3(0xc0, 0, 0, 2);
+    mtick();
+    w32(PROG0, 0xfff0u);                                   /* splits outside IOP memory */
+    midi3(0x90, 0x3c, 0x7f, 3);
+    mtick();
+    CHECK_EQ(midi_on(), 0);
+    CHECK_EQ(h.fail_lookup, 1);
+}
+
 int main(void) {
     adpcm();
     pitch();
@@ -926,6 +1278,9 @@ int main(void) {
     reverb_delay();
     reverb_preset();
     reverb_stages();
+    note2pitch();
+    midi_notes();
+    midi_controllers();
     printf("hsyn: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

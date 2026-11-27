@@ -197,8 +197,8 @@ typedef struct Ps2IopAm {
         } loop[8];
     } midi;
     /* the MIDI output stream (_am_midi_out_bfctx 0x15530, 0x408 bytes, data at
-     * +8): raw MIDI bytes read by MODHSYN at its tick (port 15: no native
-     * voices for it, ISSUE-093). pos is emptied at each tick like the SESQ streams */
+     * +8): raw MIDI bytes read by MODHSYN at its tick (port 15, DEC-071: the
+     * bytes go to ps2_hsyn_midi_put). pos is emptied at each tick like the SESQ streams */
     struct Ps2AmMidiOut {
         uint32_t pos;
         uint64_t msgs, bytes, overruns, sysex;

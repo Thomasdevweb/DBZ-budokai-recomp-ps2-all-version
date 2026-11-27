@@ -90,6 +90,7 @@ static void send(Ps2IopAm* a, Env* e, int out, uint32_t msg, uint32_t n) {
         uint8_t* l = o->log[o->log_n++ % 16];
         l[0] = (uint8_t)n;
         for (uint32_t k = 0; k < 3; ++k) l[1 + k] = (uint8_t)(k < n ? msg >> (8 * k) : 0);
+        ps2_hsyn_midi_put(&a->hsyn, l + 1, n); /* the stream is the input of HSYN port 15 (DEC-071) */
     }
 }
 
@@ -476,6 +477,6 @@ int ps2_midi_tick(Ps2Iop* p, Ps2IopAm* a) {
         e->frac = frac;
         playing = (e->flags & 2) != 0;
     }
-    a->midi_out.pos = 0; /* MODHSYN's tick reads the stream ⚠ */
+    a->midi_out.pos = 0; /* emptied by MODHSYN's tick, which follows (ps2_hsyn_tick) */
     return playing;
 }
