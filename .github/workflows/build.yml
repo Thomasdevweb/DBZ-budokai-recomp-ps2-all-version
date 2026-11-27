@@ -187,7 +187,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
             libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
-          python3 -m pip install --no-cache-dir "cmake==3.28.4"
+          python3 -m pip install --no-cache-dir "cmake==3.31.6"
           cmake --version
           glslangValidator --version | head -1
       - uses: actions/checkout@v4
