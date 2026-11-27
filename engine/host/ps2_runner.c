@@ -544,8 +544,9 @@ static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) { return p
  * triangle circle cross square. Only the digital bits are set (pressures
  * stay as they are ⚠). Lets a run that needs the player be repeated exactly.
  * button@vblank[+n]%period[~end]: the same press again every period VBLANKs
- * (until VBLANK end if given), for long scripted runs. */
-typedef struct RunnerPress { uint16_t button; uint64_t from, until, period, end; } RunnerPress;
+ * (until VBLANK end if given), for long scripted runs. lup lright ldown
+ * lleft push the left stick to that edge (a rotation is the four in turn). */
+typedef struct RunnerPress { uint16_t button; uint8_t stick; uint64_t from, until, period, end; } RunnerPress;
 static RunnerPress presses[1024];
 static int npresses;
 static uint64_t presses_applied;
@@ -557,7 +558,7 @@ static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
     /* the host input rewrites the whole state each VBLANK; without it the
      * script owns the buttons, so a press must be released after n VBLANKs */
     if (press_inner) press_inner(press_inner_user, port, d);
-    else if (port == 0) d->in.buttons = 0;
+    else if (port == 0) { d->in.buttons = 0; d->in.lx = d->in.ly = 0x80; }
     if (port != 0) return;
     uint64_t v = press_k->vblank_count;
     for (int i = 0; i < npresses; ++i)
@@ -565,6 +566,10 @@ static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
                                     (v - presses[i].from) % presses[i].period < presses[i].until - presses[i].from
                               : v >= presses[i].from && v < presses[i].until) {
             d->in.buttons |= presses[i].button;
+            if (presses[i].stick == 1) d->in.ly = 0x00;
+            if (presses[i].stick == 2) d->in.lx = 0xff;
+            if (presses[i].stick == 3) d->in.ly = 0xff;
+            if (presses[i].stick == 4) d->in.lx = 0x00;
             ++presses_applied;
         }
 }
@@ -574,6 +579,7 @@ static int parse_presses(const char* spec) {
         {"down", PS2_DS2_DOWN}, {"left", PS2_DS2_LEFT}, {"l2", PS2_DS2_L2}, {"r2", PS2_DS2_R2}, {"l1", PS2_DS2_L1},
         {"r1", PS2_DS2_R1}, {"triangle", PS2_DS2_TRIANGLE}, {"circle", PS2_DS2_CIRCLE}, {"cross", PS2_DS2_CROSS},
         {"square", PS2_DS2_SQUARE}};
+    static const char* sticks[] = {"lup", "lright", "ldown", "lleft"};
     static char buf[32768];
     snprintf(buf, sizeof buf, "%s", spec);
     for (char* tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
@@ -581,9 +587,12 @@ static int parse_presses(const char* spec) {
         if (!at || npresses == (int)(sizeof presses / sizeof presses[0])) return 0;
         *at = 0;
         uint16_t bit = 0;
+        uint8_t stick = 0;
         for (size_t j = 0; j < sizeof names / sizeof names[0]; ++j)
             if (!strcmp(tok, names[j].name)) bit = names[j].bit;
-        if (!bit) return 0;
+        for (size_t j = 0; j < 4; ++j)
+            if (!strcmp(tok, sticks[j])) stick = (uint8_t)(j + 1);
+        if (!bit && !stick) return 0;
         char* end;
         uint64_t from = strtoull(at + 1, &end, 10), n = 6;
         if (*end == '+') n = strtoull(end + 1, &end, 10);
@@ -591,7 +600,7 @@ static int parse_presses(const char* spec) {
         if (*end == '%') period = strtoull(end + 1, &end, 10);
         if (*end == '~') last = strtoull(end + 1, &end, 10);
         if (*end || !n || (period && period < n)) return 0;
-        presses[npresses++] = (RunnerPress){bit, from, from + n, period, last};
+        presses[npresses++] = (RunnerPress){bit, stick, from, from + n, period, last};
     }
     return npresses > 0;
 }
@@ -1263,10 +1272,10 @@ int main(int argc, char** argv) {
     uint64_t gsu = 0, hwu = 0;
     for (int i = 0; i < PS2_GSU_COUNT; ++i) gsu += gs.unsupported[i];
     for (int i = 0; i < PS2_HWU_COUNT; ++i) hwu += hw.unsupported[i];
-    fprintf(stderr, "runner: gs packets=%llu prims=%llu image_qwords=%llu dma=%llu gs_unsupported=%llu hw_unsupported=%llu d1_sadr=%llu/%x\n",
+    fprintf(stderr, "runner: gs packets=%llu prims=%llu image_qwords=%llu dma=%llu gs_unsupported=%llu hw_unsupported=%llu d1_sadr=%llu/%x d2_sadr=%llu/%x\n",
             (unsigned long long)gs.packets, (unsigned long long)gs.prims, (unsigned long long)gs.image_qwords,
             (unsigned long long)hw.dma_transfers, (unsigned long long)gsu, (unsigned long long)hwu,
-            (unsigned long long)hw.d1_sadr_writes, hw.d1_sadr_last);
+            (unsigned long long)hw.d1_sadr_writes, hw.d1_sadr_last, (unsigned long long)hw.d2_sadr_writes, hw.d2_sadr_last);
     if (hw.vif1_stat_writes)
         fprintf(stderr, "runner: vif1 stat_writes=%llu fdr_sets=%llu fdr=%d gs_reads=%llu/%llu pixels=%llu\n", (unsigned long long)hw.vif1_stat_writes,
                 (unsigned long long)hw.vif1_fdr_sets, hw.vif1_fdr, (unsigned long long)hw.read_transfers, (unsigned long long)hw.read_qwords,

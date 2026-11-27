@@ -451,7 +451,14 @@ static void dma1(void) {
     CHECK_EQ(hw.d1_sadr_last, 0x1234);
     CHECK(!ctx.io_load(&ctx, PS2_HW_D1_SADR, 4, &v, 0));
     CHECK(!ctx.io_store(&ctx, PS2_HW_D1_SADR + 0x10u, 4, 0, 0)); /* +0x90: still refused */
-    CHECK(!ctx.io_store(&ctx, 0x1000a080u, 4, 0, 0));            /* channel 2 +0x80: not reached yet */
+    CHECK_EQ(hw.d1_sadr_writes, 1);
+    /* channel 2 +0x80 the same (ISSUE-101: written after Piccolo beats Nappa) */
+    Ps2DmaChan before2 = hw.d2;
+    CHECK(ctx.io_store(&ctx, PS2_HW_D2_SADR, 4, 0x5678, 0));
+    CHECK(memcmp(&before2, &hw.d2, sizeof before2) == 0);
+    CHECK_EQ(hw.d2_sadr_writes, 1);
+    CHECK_EQ(hw.d2_sadr_last, 0x5678);
+    CHECK(!ctx.io_load(&ctx, PS2_HW_D2_SADR, 4, &v, 0));
     CHECK_EQ(hw.d1_sadr_writes, 1);
     /* COP2 control: FBRST write keeps DE1/TE1, VPU-STAT reads idle */
     if (setjmp(jb) == 0) {

@@ -69,9 +69,11 @@ typedef struct Ps2Hw {
     /* +0x80 of channel 1 (0x10009080): SADR exists only on the scratchpad
      * channels 8 and 9; the game's generic DMA queue (0x14f4c0) writes it for
      * every channel. Writes are accepted without effect on the transfer and
-     * counted; reads fault (value not documented) ⚠ (ISSUE-051, DEC-026). */
-    uint64_t d1_sadr_writes;
-    uint32_t d1_sadr_last;
+     * counted; reads fault (value not documented) ⚠ (ISSUE-051, DEC-026).
+     * Channel 2 (0x1000a080) the same: first written by the same routine
+     * after Piccolo beats Nappa (ISSUE-101). */
+    uint64_t d1_sadr_writes, d2_sadr_writes;
+    uint32_t d1_sadr_last, d2_sadr_last;
     /* VIF1_STAT.FDR (bit 23), the direction of the VIF1 FIFO (DEC-049) */
     uint8_t vif1_fdr;
     uint64_t vif1_stat_writes, vif1_fdr_sets;
@@ -103,6 +105,7 @@ typedef struct Ps2Hw {
 #define PS2_HW_D2_TADR 0x1000a030u
 #define PS2_HW_D2_ASR0 0x1000a040u
 #define PS2_HW_D2_ASR1 0x1000a050u
+#define PS2_HW_D2_SADR 0x1000a080u /* not a register of channel 2, see d2_sadr_writes */
 #define PS2_HW_D8_CHCR 0x1000d000u
 #define PS2_HW_D8_MADR 0x1000d010u
 #define PS2_HW_D8_QWC 0x1000d020u

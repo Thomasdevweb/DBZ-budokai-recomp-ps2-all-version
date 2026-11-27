@@ -294,6 +294,7 @@ static int hw_store(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t v, uint32_
     case PS2_HW_D1_ASR0: hw->d1.asr[0] = v32 & ~15u; return 1;
     case PS2_HW_D1_ASR1: hw->d1.asr[1] = v32 & ~15u; return 1;
     case PS2_HW_D1_SADR: ++hw->d1_sadr_writes; hw->d1_sadr_last = v32; return 1; /* no effect on channel 1 ⚠ */
+    case PS2_HW_D2_SADR: ++hw->d2_sadr_writes; hw->d2_sadr_last = v32; return 1; /* no effect on channel 2 ⚠ */
     case PS2_HW_D8_CHCR: case PS2_HW_D9_CHCR: {
         Ps2SprChan* ch = phys == PS2_HW_D8_CHCR ? &hw->d8 : &hw->d9;
         ch->chcr = v32;
