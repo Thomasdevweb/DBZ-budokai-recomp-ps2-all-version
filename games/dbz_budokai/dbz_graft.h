@@ -16,11 +16,15 @@ extern "C" {
 /* Window sizes offered by 画面サイズ */
 #define DBZ_SIZE_COUNT 4
 extern const int dbz_window_sizes[DBZ_SIZE_COUNT][2];
+/* レンダリング: x1 .. x4 */
+#define DBZ_SCALE_COUNT 4
 
 typedef struct DbzSettings {
     int widescreen; /* 0: 4:3, 1: 16:9 */
     int fps30;      /* 0: 60 pictures per second, 1: 30 */
-    int size;       /* index in dbz_window_sizes, -1: another size */
+    int fullscreen; /* 0: window, 1: full screen */
+    int size;       /* index in dbz_window_sizes */
+    int scale;      /* 3D drawn 1..4 times larger (DEC-077), textures unchanged */
 } DbzSettings;
 
 /* The host's display settings, read when the screen opens and written at

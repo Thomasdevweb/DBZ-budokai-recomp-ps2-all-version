@@ -147,6 +147,20 @@ int main(void) {
         CHECK_EQ(o.width, 960);
         CHECK_EQ(o.height, 720);
         CHECK_EQ(o.fullscreen, 1);
+        /* DEC-077: a scale chosen while running is applied at once and kept */
+        ps2_live_options(l, &o);
+        o.internal_scale = 4;
+        o.fullscreen = 0;
+        int calls = g_set_calls;
+        ps2_live_display(l, &o);
+        CHECK_EQ(g_set_calls, calls + 1);
+        CHECK_EQ(g_last_set, 4);
+        CHECK_EQ(ps2_live_stats(l).scale, 4);
+        ps2_live_display(l, &o);              /* unchanged: not applied again */
+        CHECK_EQ(g_set_calls, calls + 1);
+        ps2_live_options(l, &o);
+        CHECK_EQ(o.internal_scale, 4);
+        CHECK_EQ(o.fullscreen, 0);
         remove(ini);
         ps2_live_destroy(l);
     }

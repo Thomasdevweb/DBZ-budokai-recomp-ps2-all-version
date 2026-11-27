@@ -66,6 +66,14 @@ void ps2_live_options(const Ps2Live* l, Ps2DisplayOptions* out) {
 
 void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) {
     ps2_window_apply(l->win, o);
+    /* a new scale chosen while running (DEC-077): applied now, and the
+     * step-down of DEC-072 starts again from it */
+    if (o->internal_scale != l->setting && l->menu.set_scale && o->internal_scale >= 1 && o->internal_scale <= 4) {
+        l->scale = l->menu.set_scale(l->menu.user, o->internal_scale);
+        l->auto_cap = 4;
+        l->bad_windows = 0;
+        l->win_frames = l->win_late = 0;
+    }
     l->setting = o->internal_scale;
 }
 

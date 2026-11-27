@@ -164,7 +164,7 @@ typedef struct Pic {
 typedef struct Glyph {
     uint8_t tex, x0, x1, y0, h, op;
 } Glyph;
-enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN };
+enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN, G_RU };
 
 /* label font (grey), rows 5..25 */
 #define L(tex, a, b, op) {tex, a, b, 5, 21, op}
@@ -186,6 +186,11 @@ enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN };
 #define GL_TA L(16, 124, 142, G_PLAIN)        /* タ of ゲームデータロード */
 #define GL_SA L(10, 56, 74, G_PLAIN)          /* サ of サウンド設定 */
 #define GL_DAKUTEN_SRC L(6, 40, 57, G_PLAIN)  /* ゲ: its dakuten (top right) */
+#define GL_N L(6, 167, 185, G_PLAIN)          /* ン of ゲームオプション */
+#define GL_O L(6, 95, 112, G_PLAIN)           /* オ of ゲームオプション */
+#define GL_RI L(20, 70, 84, G_PLAIN)          /* リ of BGMボリューム */
+#define GL_DA L(16, 124, 142, G_DAKUTEN)      /* ダ: タ + the dakuten of ゲ */
+#define GL_RU L(53, 0, 20, G_RU)              /* ル: no font of the game has it, see glyph_at */
 /* value font (green), rows 3..20 of the 80 x 24 textures 30, 45, 60, 99 */
 #define V(tex, a, b) {tex, a, b, 3, 18, G_PLAIN}
 #define D(ch, w) {(uint8_t)(ch), 0, w, 0, 18, G_DRAWN} /* drawn here, see drawn() */
@@ -272,6 +277,20 @@ static int drawn(char ch, int x, int y) {
 static int glyph_at(Ps2Ctx* c, uint32_t base, const Glyph* g, int x, int y) {
     if (x < 0 || x >= g->x1 - g->x0 || y < 0 || y >= g->h) return 0;
     if (g->op == G_DRAWN) return drawn((char)g->tex, x, y);
+    if (g->op == G_RU) {
+        /* ル = the left stroke of バ (バイブレーション, columns 5..11), a
+         * blank column, then レ (レイアウト変更, columns 49..66) narrowed
+         * from 18 to 12 columns (area average) */
+        const Glyph ha = L(53, 5, 12, G_PLAIN), re = L(18, 49, 67, G_PLAIN);
+        if (x < 7) return glyph_at(c, base, &ha, x, y);
+        if (x < 8) return 0;
+        float a = (float)(x - 8) * 1.5f, b = a + 1.5f, acc = 0;
+        for (int k = (int)a; (float)k < b && k < 18; ++k) {
+            float lo = a > (float)k ? a : (float)k, hi = b < (float)(k + 1) ? b : (float)(k + 1);
+            acc += (float)glyph_at(c, base, &re, k, y) * (hi - lo);
+        }
+        return (int)(acc / 1.5f + 0.5f);
+    }
     Tex t;
     if (!archive_tex(c, base, g->tex, &t)) return 0;
     return (int)px(c, &t, (uint32_t)(g->y0 + y) * t.w + g->x0 + (uint32_t)x);
@@ -284,7 +303,7 @@ static void blit(Pic* p, int dx, int dy, int v) {
 /* Appends one glyph; returns 0 if a source texture is not what was analysed */
 static int add_glyph(Ps2Ctx* c, uint32_t base, Pic* p, const Glyph* g) {
     Tex t;
-    if (g->op != G_DRAWN && (!archive_tex(c, base, g->tex, &t) || g->x1 > t.w || g->y0 + g->h > t.h)) return 0;
+    if (g->op != G_DRAWN && g->op != G_RU && (!archive_tex(c, base, g->tex, &t) || g->x1 > t.w || g->y0 + g->h > t.h)) return 0;
     int gw = g->x1 - g->x0, x0 = p->w ? p->w + 1 : 0;
     p->h = g->h;
     if (g->op == G_SMALL) {
@@ -344,12 +363,15 @@ enum {
     P_GFX,    /* グラフィクス   -> 15 ゲームデータセーブ */
     P_ASPECT, /* 画面タイプ     -> 12 ゲーム難易度 */
     P_FPS,    /* フレームレート -> 13 VS時COM難易度 */
+    P_FULL,   /* フルスクリーン -> 21 ボイス・SEボリューム */
     P_SIZE,   /* 画面サイズ     -> 14 VS時対戦時間 */
-    /* values (green, 168 wide; palette of 24 for all) */
-    P_4_3, P_16_9, P_60, P_30, P_SIZE0,
-    P_COUNT = P_SIZE0 + DBZ_SIZE_COUNT
+    P_RENDER, /* レンダリング   -> 23 EXIT of サウンド設定 */
+    /* values (168 wide; all with the bright green palette of 24) */
+    P_4_3, P_16_9, P_60, P_30, P_ON, P_OFF, P_SIZE0,
+    P_SCALE1 = P_SIZE0 + DBZ_SIZE_COUNT,
+    P_COUNT = P_SCALE1 + DBZ_SCALE_COUNT
 };
-static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 14, 24, 25, 26, 27, 28, 29, 30, 31};
+static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 21, 14, 23, 24, 25, 26, 27, 32, 33, 28, 29, 30, 31, 39, 40, 52, 53};
 #define VALUE_CLUT_TEX 24
 
 static struct {
@@ -387,18 +409,27 @@ static int borrow_donors(Ps2Ctx* c) {
         if (!archive_tex(c, base, donor_tex[i], &t) || t.w * t.h / 2 > sizeof donor[i].pixels || t.w < (value ? 160u : 216u)) return 0;
         if (donor[i].saved && memcmp(&t, &donor[i].t, sizeof t) != 0) return 0;
     }
-    /* the glyph sources (6, 8, 9, 10, 16, 18, 19, 22, 34 .. 37) are not
-     * among the borrowed textures */
+    /* every picture first (once): 53 is both a glyph source and borrowed;
+     * the others (6, 8, 9, 10, 16, 18, 19, 20, 22, 34 .. 37) are not borrowed */
     static Pic pic[P_COUNT];
+    static const Glyph full[] = {GL_FU, GL_RU, GL_SU, GL_KU, GL_RI, GL_BAR, GL_N};
+    static const Glyph render[] = {GL_RE, GL_N, GL_DA, GL_RI, GL_N, GL_GU};
+    static const Glyph on[] = {GL_O, GL_N}, off[] = {GL_O, GL_FU};
     static const Glyph gfx[] = {GL_GU, GL_RA, GL_FU, GL_SMALL_I, GL_KU, GL_SU};
     static const Glyph aspect[] = {GL_GA, GL_MEN, GL_TA, GL_I, GL_PU};
     static const Glyph fps[] = {GL_FU, GL_RE, GL_BAR, GL_MU, GL_RE, GL_BAR, GL_TO};
     static const Glyph size[] = {GL_GA, GL_MEN, GL_SA, GL_I, GL_ZU};
-    int ok = compose(c, base, &pic[P_GFX], gfx, 6) && compose(c, base, &pic[P_ASPECT], aspect, 5) &&
+    int ok = donor[0].saved || (compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], render, 6) &&
+             compose(c, base, &pic[P_ON], on, 2) && compose(c, base, &pic[P_OFF], off, 2) && compose(c, base, &pic[P_GFX], gfx, 6) && compose(c, base, &pic[P_ASPECT], aspect, 5) &&
              compose(c, base, &pic[P_FPS], fps, 7) && compose(c, base, &pic[P_SIZE], size, 5) &&
              compose_value(c, base, &pic[P_4_3], "4:3") && compose_value(c, base, &pic[P_16_9], "16:9") &&
-             compose_value(c, base, &pic[P_60], "60") && compose_value(c, base, &pic[P_30], "30");
-    for (int k = 0; ok && k < DBZ_SIZE_COUNT; ++k) {
+             compose_value(c, base, &pic[P_60], "60") && compose_value(c, base, &pic[P_30], "30"));
+    for (int k = 0; ok && !donor[0].saved && k < DBZ_SCALE_COUNT; ++k) {
+        char s[8];
+        snprintf(s, sizeof s, "x%d", k + 1);
+        ok = compose_value(c, base, &pic[P_SCALE1 + k], s);
+    }
+    for (int k = 0; ok && !donor[0].saved && k < DBZ_SIZE_COUNT; ++k) {
         char s[16];
         snprintf(s, sizeof s, "%dx%d", dbz_window_sizes[k][0], dbz_window_sizes[k][1]);
         ok = compose_value(c, base, &pic[P_SIZE0 + k], s);
@@ -415,9 +446,9 @@ static int borrow_donors(Ps2Ctx* c) {
         memcpy(donor[i].pixels, mem(c, t.data), t.w * t.h / 2);
         memcpy(donor[i].clut, mem(c, t.clut), 0x40);
         donor[i].saved = 1;
-        /* labels: rows 5.. like the game's; values (18 rows): centred in 32 */
+        /* labels: rows 5.. like the game's; values: centred in the 32 rows */
         int value = i >= P_4_3;
-        write_pic(c, &t, &pic[i], (int)t.w / 2, value ? 7 : 5);
+        write_pic(c, &t, &pic[i], (int)t.w / 2, value ? ((int)t.h - pic[i].h) / 2 : 5);
         if (value) memcpy(mem(c, t.clut), green, 0x40);
     }
     return 1;
@@ -453,36 +484,50 @@ static void sprite(Ps2Ctx* c, int slot, int entry, int tex, int kind, int second
     if (fixed) place(c, slot, x, y);
 }
 
-#define ROW_Y(r) (152.0f + 32.0f * (float)(r))
+/* list rows 32 apart from 152 (the game's); the グラフィクス page has six,
+ * 28 apart from 128 (measured on the 640 x 448 picture ⚠) */
+#define ROW_Y(r) (page ? 128.0f + 28.0f * (float)(r) : 152.0f + 32.0f * (float)(r))
 #define LIST_X 207.0f /* 224-wide label centred on 320 */
 #define LABEL_X 120.0f
 #define VALUE_X 330.0f
+#define VALUE_SLOT 17 /* sprites of the values: 17 + row (after the rows' 5 .. 16) */
+
+/* rows of the グラフィクス page */
+enum { G_ASPECT, G_FPS, G_FULL, G_SIZE, G_RENDER, G_EXIT, G_ROWS };
 
 static int page; /* 0: the 画面設定 list, 1: グラフィクス */
 static int fade; /* frames left before the other page appears */
 static int gcur; /* cursor of the グラフィクス page */
 static DbzSettings set;
 
+static int page_rows(void) { return page ? G_ROWS : ROWS; }
+static int exit_row(void) { return page ? G_EXIT : ROW_EXIT; }
+
 static int row_tex(int row) {
-    if (page == 0) return row == 0 ? 0x11 : row == 1 ? 0x12 : row == ROW_GFX ? donor_tex[P_GFX] : TEX_EXIT;
-    return row == ROW_EXIT ? TEX_EXIT : donor_tex[P_ASPECT + row];
+    static const uint8_t label[G_EXIT] = {P_ASPECT, P_FPS, P_FULL, P_SIZE, P_RENDER};
+    if (row == exit_row()) return TEX_EXIT;
+    if (page == 0) return row == 0 ? 0x11 : row == 1 ? 0x12 : donor_tex[P_GFX];
+    return donor_tex[label[row]];
 }
 
 static int value_tex(int row) {
-    if (row == 0) return donor_tex[set.widescreen ? P_16_9 : P_4_3];
-    if (row == 1) return donor_tex[set.fps30 ? P_30 : P_60];
-    int s = set.size < 0 ? 1 : set.size;
-    return donor_tex[P_SIZE0 + s];
+    switch (row) {
+    case G_ASPECT: return donor_tex[set.widescreen ? P_16_9 : P_4_3];
+    case G_FPS: return donor_tex[set.fps30 ? P_30 : P_60];
+    case G_FULL: return donor_tex[set.fullscreen ? P_ON : P_OFF];
+    case G_SIZE: return donor_tex[P_SIZE0 + (set.size >= 0 && set.size < DBZ_SIZE_COUNT ? set.size : 1)];
+    default: return donor_tex[P_SCALE1 + (set.scale >= 1 && set.scale <= DBZ_SCALE_COUNT ? set.scale - 1 : 0)];
+    }
 }
 
-/* the two sprites of a row, and on the グラフィクス page its value (sprite
- * 13 + row) */
+/* the two sprites of a row, and on the グラフィクス page its value */
 static void row_anim(Ps2Ctx* c, int row, int kind) {
-    int entry = 0x71 + (row < ROW_EXIT ? row : 2);
-    int fixed = page == 1 || row == ROW_EXIT;
-    float x = page == 1 && row != ROW_EXIT ? LABEL_X : LIST_X;
+    int ex = exit_row();
+    int entry = 0x71 + (row < 2 ? row : 2);
+    int fixed = page == 1 || row == ex;
+    float x = page == 1 && row != ex ? LABEL_X : LIST_X;
     for (int s = 0; s < 2; ++s) sprite(c, 2 * row + 5 + s, entry, row_tex(row), kind, s, fixed, x, ROW_Y(row));
-    if (page == 1 && row != ROW_EXIT) sprite(c, 13 + row, entry, value_tex(row), kind == A_PICK ? A_OTHER : kind, 0, 1, VALUE_X, ROW_Y(row));
+    if (page == 1 && row != ex) sprite(c, VALUE_SLOT + row, entry, value_tex(row), kind == A_PICK ? A_OTHER : kind, 0, 1, VALUE_X, ROW_Y(row));
 }
 
 static void sound(Ps2Ctx* c, int se) {
@@ -505,12 +550,12 @@ static void list_help(Ps2Ctx* c, int row) { help(c, row < 2 ? 0x12 + row : row =
 static void show_page(Ps2Ctx* c, int p) {
     page = p;
     int cur = p == 0 ? ROW_GFX : gcur;
-    for (int r = 0; r < ROWS; ++r) row_anim(c, r, r == cur ? A_ON : A_SHOW);
+    for (int r = 0; r < page_rows(); ++r) row_anim(c, r, r == cur ? A_ON : A_SHOW);
     if (p == 0) list_help(c, cur);
 }
 
 static void hide_page(Ps2Ctx* c, int cur) {
-    for (int r = 0; r < ROWS; ++r) row_anim(c, r, r == cur ? A_PICK : A_OTHER);
+    for (int r = 0; r < page_rows(); ++r) row_anim(c, r, r == cur ? A_PICK : A_OTHER);
 }
 
 /* ---- overridden task functions */
@@ -541,26 +586,30 @@ static void apply(void) {
 }
 
 static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
-    if ((edge & BTN_CROSS) || ((edge & BTN_CIRCLE) && gcur == ROW_EXIT)) {
+    if ((edge & BTN_CROSS) || ((edge & BTN_CIRCLE) && gcur == G_EXIT)) {
         hide_page(c, gcur);
         sound(c, 5);
         fade = 20;
         return;
     }
-    int step = (rep & BTN_DOWN) ? 1 : (rep & BTN_UP) ? ROWS - 1 : 0;
+    int step = (rep & BTN_DOWN) ? 1 : (rep & BTN_UP) ? G_ROWS - 1 : 0;
     if (step) {
         row_anim(c, gcur, A_OFF);
-        gcur = (gcur + step) % ROWS;
+        gcur = (gcur + step) % G_ROWS;
         row_anim(c, gcur, A_ON);
         sound(c, 2);
         return;
     }
     int dir = (rep & BTN_RIGHT) ? 1 : (rep & BTN_LEFT) ? -1 : 0;
-    if (!dir || gcur == ROW_EXIT) return;
-    if (gcur == 0) set.widescreen ^= 1;
-    else if (gcur == 1) set.fps30 ^= 1;
-    else set.size = ((set.size < 0 ? 1 : set.size) + dir + DBZ_SIZE_COUNT) % DBZ_SIZE_COUNT;
-    sprite(c, 13 + gcur, 0x71 + gcur, value_tex(gcur), A_ON, 0, 1, VALUE_X, ROW_Y(gcur));
+    if (!dir || gcur == G_EXIT) return;
+    switch (gcur) {
+    case G_ASPECT: set.widescreen ^= 1; break;
+    case G_FPS: set.fps30 ^= 1; break;
+    case G_FULL: set.fullscreen ^= 1; break;
+    case G_SIZE: set.size = ((set.size >= 0 ? set.size : 1) + dir + DBZ_SIZE_COUNT) % DBZ_SIZE_COUNT; break;
+    default: set.scale = ((set.scale >= 1 ? set.scale - 1 : 0) + dir + DBZ_SCALE_COUNT) % DBZ_SCALE_COUNT + 1; break;
+    }
+    sprite(c, VALUE_SLOT + gcur, 0x71 + (gcur < 2 ? gcur : 2), value_tex(gcur), A_ON, 0, 1, VALUE_X, ROW_Y(gcur));
     sound(c, 2);
     apply();
 }
@@ -672,6 +721,7 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
         widescreen = set.widescreen;
     } else {
         set.size = 1;
+        set.scale = 1;
     }
     fprintf(stderr, "dbz graft: screen settings menu with グラフィクス (DEC-076)\n");
     return 1;

@@ -1189,7 +1189,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-074 — Plus de rendu agrandi pour les joueurs : résolution console, image mise à l'échelle de l'écran
 
-- **Date :** 2026-11-27. **Statut :** Implémenté et testé (tests `live` et `window`, suite complète ; partie avec un ancien `internal_scale = 3` : image de 640 × 448).
+- **Date :** 2026-11-27. **Statut :** Remplacée en partie par DEC-077 (la résolution 3D revient, choisie dans le menu du jeu). Implémenté et testé (tests `live` et `window`, suite complète ; partie avec un ancien `internal_scale = 3` : image de 640 × 448).
 - **Contexte :** l'utilisateur ne veut plus du rendu agrandi (DEC-064, DEC-069). Les effets fabriqués à la résolution de la console y sont agrandis et mélangés à la 3D plus fine, ce qui donne des défauts de textures. Il veut le jeu avec ses textures d'origine, sans aucun agrandissement automatique. L'amélioration des textures viendra de packs faits par les joueurs (DEC-073).
 - **Décision :**
   - le jeu est toujours dessiné à la résolution de la console ;
@@ -1262,5 +1262,17 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - **30 images/s** : une VBLANK sur deux est présentée ; le jeu reste cadencé à 60 (jamais plus rapide ni plus lent) ;
   - pas de texte d'aide pour ces lignes (le cadre du bas reste vide) ; une taille de fenêtre réglée à la souris s'affiche comme la taille proposée la plus proche ;
   - l'option « upscale auto » demandée au départ n'est pas proposée : le dessin reste à la résolution de la console (DEC-074).
+- **Lignes ajoutées ensuite (même jour, à la demande de l'utilisateur) :** フルスクリーン (オン / オフ) au-dessus de 画面サイズ, et レンダリング (×1 à ×4, DEC-077) ; la page a six lignes, 28 pixels d'écart à partir de y = 128 ⚠. « ル » n'existe dans aucune police du jeu : il est composé du trait gauche de バ (バイブレーション) et de レ resserré de 18 à 12 colonnes. Textures prêtées en plus : 21 et 23 (libellés), 32, 33, 39, 40, 52, 53 (valeurs) ; 53 sert aussi de source pour ル, donc toutes les images sont composées une seule fois, avant le premier prêt. Valeurs sur les sprites 17 à 21 ⚠.
 - **Tests de l'écran :** suite `window` (lecture / écriture de `aspect` et `fps`, cadrage 16:9) ; partie scriptée : ouverture, changement des trois valeurs, retour à la liste, 明度調整 ensuite ; combat contre Raditz en 16:9 comparé au 4:3 (champ plus large).
+
+## DEC-077 — Résolution de la 3D choisie dans le menu du jeu (レンダリング)
+
+- **Date :** 2026-11-27. **Statut :** Testé (suites `live` et `window` ; partie scriptée : ×1 → ×3 pendant le jeu, image de 640 × 448 puis 1920 × 1344).
+- **Contexte :** l'utilisateur précise sa demande : changer la résolution doit affiner les modèles 3D, pas les textures. C'est exactement le rendu agrandi de DEC-064 (les tampons affichés sont dessinés N fois plus grands ; les textures restent celles de la mémoire du GS, à leur résolution d'origine), retiré pour les joueurs par DEC-074.
+- **Décision :**
+  - ligne レンダリング de l'écran グラフィクス (DEC-076) : ×1 à ×4, appliquée tout de suite (`ps2_live_display` appelle `ps2_vk_set_scale`, utilisable depuis n'importe quel fil) ;
+  - enregistrée dans `display.ini` (`internal_scale`), relue au lancement par `ps2-game` ; l'ancienne valeur `auto` (DEC-069) donne ×1 ;
+  - la baisse automatique quand la machine ne suit pas (DEC-072) reste active ; elle repart du choix à chaque changement ;
+  - `PS2_RUNNER_SCALE` garde la priorité pour les tests.
+- **Limites connues :** les défauts vus avec le rendu agrandi (ISSUE-097 : effets dessinés à la résolution de la console puis agrandis à côté d'une 3D plus fine) peuvent revenir en ×2 à ×4 ⚠ ; ×1 reste le réglage par défaut.
 

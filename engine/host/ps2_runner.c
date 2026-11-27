@@ -440,6 +440,8 @@ static void graft_get(void* user, DbzSettings* s) {
 #endif
     s->widescreen = o.widescreen;
     s->fps30 = o.fps == 30;
+    s->fullscreen = o.fullscreen;
+    s->scale = o.internal_scale >= 1 && o.internal_scale <= DBZ_SCALE_COUNT ? o.internal_scale : 1;
     /* the closest offered size (by area) when the window was resized */
     long best = -1;
     for (int i = 0; i < DBZ_SIZE_COUNT; ++i) {
@@ -456,6 +458,8 @@ static void graft_set(void* user, const DbzSettings* s) {
     ps2_live_options(frames.live, &o);
     o.widescreen = s->widescreen;
     o.fps = s->fps30 ? 30 : 60;
+    o.fullscreen = s->fullscreen;
+    o.internal_scale = s->scale; /* DEC-077: the 3D drawn larger, textures unchanged */
     if (s->size >= 0 && s->size < DBZ_SIZE_COUNT) {
         o.width = dbz_window_sizes[s->size][0];
         o.height = dbz_window_sizes[s->size][1];
@@ -845,8 +849,11 @@ int main(int argc, char** argv) {
          * settings is ignored. */
         const char* sc = getenv("PS2_RUNNER_SCALE");
         int want = sc && *sc ? atoi(sc) : 1;
-        (void)runner_display_scale;
-        (void)want;
+#ifdef PS2_RUNNER_GRAFTS
+        /* DEC-077: レンダリング of the game's グラフィクス screen (display.ini
+         * internal_scale 1..4; "auto" of DEC-069 is drawn at 1) */
+        if (!(sc && *sc)) want = runner_display_scale >= 1 && runner_display_scale <= 4 ? runner_display_scale : 1;
+#endif
 #ifdef PS2_RUNNER_VK
         if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_vk_set_scale(vk, want));
 #endif
@@ -854,7 +861,12 @@ int main(int argc, char** argv) {
         if (frames.live) {
             Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY")};
 #ifdef PS2_RUNNER_VK
-            if (vk && want != 1) { m.user = vk; m.set_scale = runner_set_scale; }
+#ifdef PS2_RUNNER_GRAFTS
+            const int scalable = grafts; /* レンダリング may change it while running */
+#else
+            const int scalable = 0;
+#endif
+            if (vk && (want != 1 || scalable)) { m.user = vk; m.set_scale = runner_set_scale; }
 #endif
             ps2_live_menu(frames.live, &m);
         }

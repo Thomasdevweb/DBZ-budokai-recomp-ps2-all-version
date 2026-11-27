@@ -39,3 +39,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-11-27 : rendu agrandi retiré pour les joueurs (DEC-074) — jeu dessiné à la résolution de la console avec ses textures d'origine, « Résolution » = taille de l'image à l'écran : Testé.
 - 2026-11-27 : menu du moteur retiré (DEC-075) — plein écran avec F11 ou Alt+Entrée, enregistré dans `display.ini` : Testé.
 - 2026-11-27 : greffes natives (DEC-076) — remplacement de fonctions du jeu par du code C (`ps2_override_table`), ligne « グラフィクス » recomposée avec les glyphes du jeu dans son menu 画面設定, puis écran グラフィクス (画面タイプ 4:3/16:9 avec caméra élargie, フレームレート 60/30, 画面サイズ) : Testé (unitaire, partie scriptée) ; essai réel par l'utilisateur à faire.
+- 2026-11-27 : écran グラフィクス complété (フルスクリーン, レンダリング ×1 à ×4 = résolution de la 3D, DEC-077) : Testé (unitaire, partie scriptée). Bug du chapitre bonus Piccolo contre Nappa (ISSUE-101) : Ouvert.
