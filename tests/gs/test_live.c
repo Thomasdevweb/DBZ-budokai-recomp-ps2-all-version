@@ -3,12 +3,52 @@
  * close request are checked with SDL's offscreen video driver. Exit 77
  * without any video driver. */
 #include "platform/ps2_live.h"
+#include "platform/ps2_window.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 static int checks, failures;
+
+/* settings menu driven by scripted keys (DEC-069) */
+static Ps2Live* g_live;
+static int g_set_calls, g_last_set;
+static int g_scale_at[16];
+static int fake_set_scale(void* user, int scale) {
+    (void)user;
+    ++g_set_calls;
+    g_last_set = scale < 1 ? 1 : scale > 4 ? 4 : scale;
+    return g_last_set;
+}
+static void key(SDL_Keycode k) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_KEY_DOWN;
+    e.key.key = k;
+    SDL_PushEvent(&e);
+}
+static void script(void* user, int turn) {
+    (void)user;
+    if (turn > 0 && turn <= 16) g_scale_at[turn - 1] = ps2_live_stats(g_live).scale; /* after turn - 1 */
+    static const SDL_Keycode keys[] = {
+        0,          /* 0: menu shown, game resolution selected */
+        SDLK_RIGHT, /* 1: auto -> 1x */
+        SDLK_RIGHT, /* 2: 2x */
+        SDLK_RIGHT, /* 3: 3x */
+        SDLK_LEFT,  /* 4: 2x */
+        SDLK_LEFT,  /* 5: 1x */
+        SDLK_LEFT,  /* 6: auto */
+        SDLK_DOWN,  /* 7: window size */
+        SDLK_RIGHT, /* 8: 960x720 -> 1280x720 */
+        SDLK_DOWN,  /* 9: fullscreen */
+        SDLK_RETURN,/* 10: fullscreen on */
+        0,          /* 11 */
+        SDLK_ESCAPE /* 12: resume */
+    };
+    if (turn < (int)(sizeof keys / sizeof keys[0]) && keys[turn]) key(keys[turn]);
+    if (turn > 40) key(SDLK_ESCAPE); /* never stuck */
+}
 #define CHECK(x) do { ++checks; if (!(x)) { ++failures; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
 #define CHECK_EQ(a, b) do { unsigned long long a_ = (unsigned long long)(a), b_ = (unsigned long long)(b); ++checks; \
     if (a_ != b_) { ++failures; printf("FAIL %s:%d: %s = %llu, expected %llu\n", __FILE__, __LINE__, #a, a_, b_); } } while (0)
@@ -88,6 +128,49 @@ int main(void) {
         CHECK_EQ(st.frames, 10);
         CHECK_EQ(st.waited_ns, 0);
         CHECK_EQ(st.black, 0);
+        ps2_live_destroy(l);
+    }
+    /* settings menu: game resolution, window size, fullscreen (DEC-069) */
+    l = ps2_live_create("test", 0, err, sizeof err);
+    CHECK(l != NULL);
+    if (l) {
+        g_live = l;
+        const char* ini = "test_live_display.ini";
+        remove(ini);
+        Ps2LiveMenu m = {NULL, fake_set_scale, PS2_SCALE_AUTO, ini, script};
+        ps2_live_menu(l, &m);
+        CHECK_EQ(ps2_live_stats(l).scale, 1); /* auto: decided at the first frame */
+        static uint8_t pic[640 * 448 * 4];
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(ps2_live_stats(l).scale, 2);  /* 960x720 window: 2 x 448 >= 720 */
+        CHECK_EQ(ps2_live_stats(l).scale_changes, 1);
+        /* the next picture is drawn at 2x (as the renderer does after set_scale) */
+        uint8_t* pic2 = calloc((size_t)1280 * 896, 4);
+        CHECK_EQ(ps2_live_present(l, pic2, 1280, 896, 0), 1);
+        CHECK_EQ(ps2_live_stats(l).scale_changes, 1); /* stays 2: no back and forth */
+        key(SDLK_ESCAPE);                       /* opens the menu */
+        CHECK_EQ(ps2_live_present(l, pic2, 1280, 896, 0), 1);
+        free(pic2);
+        CHECK_EQ(g_scale_at[0], 2);  /* auto */
+        CHECK_EQ(g_scale_at[1], 1);
+        CHECK_EQ(g_scale_at[2], 2);
+        CHECK_EQ(g_scale_at[3], 3);
+        CHECK_EQ(g_scale_at[4], 2);
+        CHECK_EQ(g_scale_at[5], 1);
+        CHECK_EQ(g_scale_at[6], 2);  /* auto again: 960x720 -> 2 */
+        FILE* f = fopen(ini, "rb");
+        CHECK(f != NULL);
+        char text[512] = {0};
+        if (f) { CHECK(fread(text, 1, sizeof text - 1, f) > 0); fclose(f); }
+        Ps2DisplayOptions o;
+        ps2_display_defaults(&o);
+        o.internal_scale = 3;
+        CHECK_EQ(ps2_display_parse(&o, text, err, sizeof err), 1);
+        CHECK_EQ(o.internal_scale, PS2_SCALE_AUTO);
+        CHECK_EQ(o.width, 1280);
+        CHECK_EQ(o.height, 720);
+        CHECK_EQ(o.fullscreen, 1);
+        remove(ini);
         ps2_live_destroy(l);
     }
     free(vram);

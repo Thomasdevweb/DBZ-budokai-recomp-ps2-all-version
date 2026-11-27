@@ -67,5 +67,6 @@ Le runner construit avec `-DPS2_RUNNER_INPUT` (et SDL3) installe le rappel. Avec
 ## Limites
 - **Clavier** : il faut la fenêtre en direct au premier plan (runner `-DPS2_RUNNER_WINDOW -DPS2_RUNNER_INPUT`, `LIVE_PHASE5.md`). Ce n'est pas vérifié automatiquement.
 - **Bouton ANALOG** : non reproduit. Le jeu choisit lui-même le mode, avec ou sans verrou.
-- **Une seule manette** sur le port 0 ; le port 1 reste vide (DEC-025).
+- **Une seule manette** sur le port 0 ; le port 1 reste vide (DEC-025). Depuis DEC-069, toutes les manettes branchées sont ouvertes et la dernière utilisée pilote le port 0 (et vibre).
+- **Manettes reconnues** (DEC-069) : celles de SDL3 (Xbox, DualShock 3 / 4, DualSense, Switch, GameCube), puis la base SDL_GameControllerDB fournie (`bin/gamecontrollerdb.txt`) et celle du joueur (`<données>/gamecontrollerdb.txt`, variables `PS2_RUNNER_PAD_DB` et `PS2_RUNNER_PAD_DB_USER`), puis une disposition d'adaptateur PlayStation supposée (`ps2_input_guess_mapping`) ⚠ non vérifiée sur de vrais adaptateurs.
 - **Pas de fichier de configuration** : le remappage, les profils et l'interface relèvent de la phase 9 et du launcher.

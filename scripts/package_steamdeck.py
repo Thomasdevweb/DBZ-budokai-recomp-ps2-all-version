@@ -10,6 +10,8 @@ Package (one folder, also written as <name>.tar.gz):
   include/runtime/     engine headers the generated C includes
   lib/                 SDL3 (SteamOS does not provide it, ⚠ not checked
                        on every SteamOS version)
+  bin/gamecontrollerdb.txt  controller mappings (SDL_GameControllerDB,
+                       zlib licence, --pad-db; DEC-069)
   toolchain/zig/       the Zig compiler (--zig: an unpacked official
                        archive), used to compile the game on the Deck
   LISEZMOI.txt
@@ -66,7 +68,9 @@ Donnees
 -------
 ~/.local/share/ps2-native/dbz-budokai/
   save/card0.ps2   carte memoire (tes sauvegardes)
-  display.ini      affichage (taille, plein ecran, filtre)
+  display.ini      affichage (resolution du jeu, taille, plein ecran, filtre ;
+                   menu en jeu : Echap ou Select + Start)
+  gamecontrollerdb.txt  tes propres correspondances de manettes (facultatif)
   game/            jeu compile pour ta machine
   build.log, game.log  journaux
 
@@ -203,11 +207,25 @@ cat > %{{buildroot}}/usr/share/applications/{PKG}.desktop <<'DESKTOP_EOF'
     return rpm
 
 
+PAD_DB = ("gamecontrollerdb.txt", "gamecontrollerdb.LICENSE.txt")
+
+
+def copy_pad_db(src, dest):
+    """DEC-069: the SDL_GameControllerDB file and its licence, into dest"""
+    for n in PAD_DB:
+        if not os.path.isfile(os.path.join(src, n)):
+            print(f"missing {n} in {src}")
+            return False
+        shutil.copy2(os.path.join(src, n), os.path.join(dest, n))
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", required=True, help="CMake build directory (Release)")
     ap.add_argument("--out", required=True, help="output folder")
     ap.add_argument("--zig", help="unpacked Zig folder (holds the zig executable and lib/)")
+    ap.add_argument("--pad-db", help="folder with gamecontrollerdb.txt and its licence (put in bin/)")
     ap.add_argument("--deb", action="store_true", help="also write a .deb")
     ap.add_argument("--rpm", action="store_true", help="also write a .rpm")
     ap.add_argument("--version", default="0.0.0", help="package version (.deb / .rpm)")
@@ -245,6 +263,8 @@ def main():
             print(f"no zig executable in {z}")
             return 2
         shutil.copytree(z, os.path.join(pkg, "toolchain", "zig"), symlinks=True)
+    if a.pad_db and not copy_pad_db(os.path.abspath(a.pad_db), os.path.join(pkg, "bin")):
+        return 2
     launch = os.path.join(pkg, "Lancer.sh")
     with open(launch, "w", encoding="utf-8") as f:
         f.write('#!/bin/sh\n# Starts the launcher with the bundled libraries (DEC-063).\n'
@@ -261,7 +281,7 @@ def main():
     with tarfile.open(tgz, "w:gz") as t:
         t.add(pkg, arcname=NAME)
     print(f"package: {pkg}\narchive: {tgz} ({os.path.getsize(tgz) / 1e6:.1f} MB)\nbundled: {', '.join(sdl) or 'none'}"
-          f"{', zig' if a.zig else ''}\nhighest glibc symbol needed: {glibc}\n"
+          f"{', zig' if a.zig else ''}{', controller database' if a.pad_db else ''}\nhighest glibc symbol needed: {glibc}\n"
           f"libstdc++ needed: {'GLIBCXX ' + glibcxx if glibcxx else 'no (linked in)'}")
     if a.deb:
         print("deb:", write_deb(pkg, out, a.version, glibc))

@@ -26,12 +26,31 @@ _Static_assert((int)SDL_SCANCODE_COUNT <= PS2_HOST_KEYS, "key array size");
 
 #define RUMBLE_MS 1000u    /* length of one rumble request */
 #define RUMBLE_RENEW 500u  /* renewed this often while the motors run */
+#define PADS 8             /* gamepads held open at once */
+#define GUESSED 32         /* joysticks given a guessed mapping */
+#define MOVED 12000        /* stick or trigger change that makes a gamepad the active one */
 
 struct Ps2HostInput {
-    SDL_Gamepad* gp;
-    uint16_t low, high;     /* last rumble sent */
+    SDL_Gamepad* pad[PADS];
+    uint32_t prev_buttons[PADS];
+    int16_t prev_axis[PADS][PS2_HOST_AXES];
+    int active;              /* index in pad[], -1: none */
+    uint16_t low, high;      /* last rumble sent (to the active gamepad) */
     uint64_t sent_at, rumbles;
+    SDL_JoystickID guessed[GUESSED];
+    int nguessed;
+    int db_mappings;
 };
+
+/* SDL_GameControllerDB files (DEC-069): PS2_RUNNER_PAD_DB (the package's
+ * copy) then PS2_RUNNER_PAD_DB_USER (the player's own, later lines win) */
+static int load_db(const char* var) {
+    const char* p = getenv(var);
+    if (!p || !*p) return 0;
+    int n = SDL_AddGamepadMappingsFromFile(p);
+    if (n < 0) { fprintf(stderr, "host input: %s: %s\n", p, SDL_GetError()); return 0; }
+    return n;
+}
 
 Ps2HostInput* ps2_host_input_create(char* err, size_t err_size) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -41,50 +60,129 @@ Ps2HostInput* ps2_host_input_create(char* err, size_t err_size) {
     }
     Ps2HostInput* in = calloc(1, sizeof *in);
     if (!in) { SDL_QuitSubSystem(SDL_INIT_GAMEPAD); return NULL; }
+    in->active = -1;
+    in->db_mappings = load_db("PS2_RUNNER_PAD_DB") + load_db("PS2_RUNNER_PAD_DB_USER");
     return in;
 }
 
 void ps2_host_input_destroy(Ps2HostInput* in) {
     if (!in) return;
-    if (in->gp) { SDL_RumbleGamepad(in->gp, 0, 0, 0); SDL_CloseGamepad(in->gp); }
+    for (int i = 0; i < PADS; ++i)
+        if (in->pad[i]) {
+            if (i == in->active) SDL_RumbleGamepad(in->pad[i], 0, 0, 0);
+            SDL_CloseGamepad(in->pad[i]);
+        }
     free(in);
     SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 
-static void open_gamepad(Ps2HostInput* in) {
-    if (in->gp && !SDL_GamepadConnected(in->gp)) { SDL_CloseGamepad(in->gp); in->gp = NULL; in->low = in->high = 0; }
-    if (in->gp || !SDL_HasGamepad()) return;
+/* joysticks no mapping knows: given the guessed PlayStation-style layout */
+static void guess_unknown(Ps2HostInput* in) {
+    int n = 0;
+    SDL_JoystickID* ids = SDL_GetJoysticks(&n);
+    for (int i = 0; ids && i < n; ++i) {
+        if (SDL_IsGamepad(ids[i])) continue;
+        SDL_JoystickType ty = SDL_GetJoystickTypeForID(ids[i]); /* wheels, flight sticks... keep their own use */
+        if (ty != SDL_JOYSTICK_TYPE_UNKNOWN && ty != SDL_JOYSTICK_TYPE_GAMEPAD) continue;
+        int seen = 0;
+        for (int k = 0; k < in->nguessed; ++k) seen |= in->guessed[k] == ids[i];
+        if (seen || in->nguessed >= GUESSED) continue;
+        in->guessed[in->nguessed++] = ids[i];
+        SDL_Joystick* j = SDL_OpenJoystick(ids[i]);
+        if (!j) continue;
+        char guid[64], map[1024];
+        SDL_GUIDToString(SDL_GetJoystickGUID(j), guid, (int)sizeof guid);
+        if (ps2_input_guess_mapping(guid, SDL_GetJoystickName(j), SDL_GetNumJoystickButtons(j), SDL_GetNumJoystickAxes(j),
+                                    SDL_GetNumJoystickHats(j), map, sizeof map) &&
+            SDL_AddGamepadMapping(map) >= 0)
+            fprintf(stderr, "host input: unknown controller \"%s\": guessed PlayStation-style layout\n", SDL_GetJoystickName(j));
+        SDL_CloseJoystick(j);
+    }
+    SDL_free(ids);
+}
+
+/* every gamepad open (hot-plug, checked at each sample) */
+static void open_gamepads(Ps2HostInput* in) {
+    for (int i = 0; i < PADS; ++i)
+        if (in->pad[i] && !SDL_GamepadConnected(in->pad[i])) {
+            SDL_CloseGamepad(in->pad[i]);
+            in->pad[i] = NULL;
+            if (i == in->active) { in->active = -1; in->low = in->high = 0; }
+        }
+    guess_unknown(in);
     int n = 0;
     SDL_JoystickID* ids = SDL_GetGamepads(&n);
-    for (int i = 0; ids && i < n && !in->gp; ++i) in->gp = SDL_OpenGamepad(ids[i]);
+    for (int k = 0; ids && k < n; ++k) {
+        int open = 0, slot = -1;
+        for (int i = 0; i < PADS; ++i) {
+            if (in->pad[i] && SDL_GetGamepadID(in->pad[i]) == ids[k]) open = 1;
+            if (!in->pad[i] && slot < 0) slot = i;
+        }
+        if (open || slot < 0) continue;
+        in->pad[slot] = SDL_OpenGamepad(ids[k]);
+        if (!in->pad[slot]) continue;
+        in->prev_buttons[slot] = 0;
+        for (int a = 0; a < PS2_HOST_AXES; ++a) in->prev_axis[slot][a] = SDL_GetGamepadAxis(in->pad[slot], (SDL_GamepadAxis)a);
+        if (in->active < 0) in->active = slot;
+    }
     SDL_free(ids);
+    if (in->active < 0)
+        for (int i = 0; i < PADS && in->active < 0; ++i)
+            if (in->pad[i]) in->active = i;
 }
 
 void ps2_host_input_sample(Ps2HostInput* in, Ps2HostState* out) {
     memset(out, 0, sizeof *out);
     SDL_PumpEvents();
     SDL_FlushEvents(SDL_EVENT_JOYSTICK_AXIS_MOTION, SDL_EVENT_FINGER_DOWN - 1); /* joystick and gamepad events */
-    open_gamepad(in);
+    open_gamepads(in);
     int nkeys = 0;
     const bool* keys = SDL_GetKeyboardState(&nkeys);
     for (int i = 0; keys && i < nkeys && i < PS2_HOST_KEYS; ++i) out->key[i] = keys[i] ? 1 : 0;
-    if (!in->gp) return;
+    /* the active gamepad is the last one used: a button newly pressed or a
+     * stick / trigger moved far enough */
+    for (int i = 0; i < PADS; ++i) {
+        if (!in->pad[i]) continue;
+        uint32_t b = 0;
+        for (int k = 0; k < PS2_HOST_BUTTONS; ++k)
+            if (SDL_GetGamepadButton(in->pad[i], (SDL_GamepadButton)k)) b |= 1u << k;
+        int used = (b & ~in->prev_buttons[i]) != 0;
+        for (int a = 0; a < PS2_HOST_AXES; ++a) {
+            int16_t v = SDL_GetGamepadAxis(in->pad[i], (SDL_GamepadAxis)a);
+            if (abs((int)v - (int)in->prev_axis[i][a]) >= MOVED) { used = 1; in->prev_axis[i][a] = v; }
+        }
+        in->prev_buttons[i] = b;
+        if (used && i != in->active) {
+            if (in->active >= 0 && (in->low || in->high)) SDL_RumbleGamepad(in->pad[in->active], 0, 0, 0);
+            in->active = i;
+            in->low = in->high = 0;
+            in->sent_at = 0;
+        }
+    }
+    if (in->active < 0) return;
+    SDL_Gamepad* gp = in->pad[in->active];
     out->gamepad = 1;
-    for (int b = 0; b < PS2_HOST_BUTTONS; ++b)
-        if (SDL_GetGamepadButton(in->gp, (SDL_GamepadButton)b)) out->buttons |= 1u << b;
-    for (int a = 0; a < PS2_HOST_AXES; ++a) out->axis[a] = SDL_GetGamepadAxis(in->gp, (SDL_GamepadAxis)a);
+    out->buttons = in->prev_buttons[in->active];
+    for (int a = 0; a < PS2_HOST_AXES; ++a) out->axis[a] = SDL_GetGamepadAxis(gp, (SDL_GamepadAxis)a);
 }
 
 void ps2_host_input_rumble(Ps2HostInput* in, uint16_t low, uint16_t high) {
-    if (!in->gp) return;
+    if (in->active < 0) return;
+    SDL_Gamepad* gp = in->pad[in->active];
     uint64_t now = SDL_GetTicks();
     int changed = low != in->low || high != in->high;
     int renew = (low || high) && now - in->sent_at >= RUMBLE_RENEW;
     if (!changed && !renew) return;
-    SDL_RumbleGamepad(in->gp, low, high, RUMBLE_MS); /* strengths 0: motors stopped */
+    SDL_RumbleGamepad(gp, low, high, RUMBLE_MS); /* strengths 0: motors stopped */
     in->low = low; in->high = high; in->sent_at = now;
     ++in->rumbles;
 }
 
-const char* ps2_host_input_gamepad(const Ps2HostInput* in) { return in->gp ? SDL_GetGamepadName(in->gp) : NULL; }
+const char* ps2_host_input_gamepad(const Ps2HostInput* in) { return in->active >= 0 ? SDL_GetGamepadName(in->pad[in->active]) : NULL; }
+int ps2_host_input_count(const Ps2HostInput* in) {
+    int n = 0;
+    for (int i = 0; i < PADS; ++i) n += in->pad[i] != NULL;
+    return n;
+}
+int ps2_host_input_db_mappings(const Ps2HostInput* in) { return in->db_mappings; }
 uint64_t ps2_host_input_rumbles(const Ps2HostInput* in) { return in->rumbles; }

@@ -72,6 +72,12 @@ typedef struct Ps2VkHdStats {
     uint64_t hd_skipped;       /* flushes on a larger image drawn at GS resolution only (area outside it) */
     uint64_t pages_refreshed;  /* 8 KiB pages enlarged again from local memory */
     uint64_t pictures;         /* pictures read from a larger image */
+    /* what stays at GS resolution (DEC-069 measures) */
+    uint64_t lo_flushes;       /* flushes into a frame buffer that is not shown (render to texture) */
+    uint64_t lo_prims;         /* their primitives */
+    uint64_t hd_tex_shown;     /* flushes drawn twice whose textures read a shown buffer's pages */
+    uint64_t pages_at_picture; /* of pages_refreshed: enlarged when the picture was read */
+    uint64_t hd_tex_flushes;   /* flushes whose larger pass read a shown buffer's larger image as texture (DEC-069) */
 } Ps2VkHdStats;
 Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk);
 

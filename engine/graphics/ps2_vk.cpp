@@ -31,8 +31,13 @@ struct PrimRec {
     uint32_t c0, c1, texa;
     int32_t spx0, spx1, spu0, spu1, spy0, spy1, spv0, spv1;
     uint32_t clut; // CLUT version of this primitive (Ps2Vk::cluts)
+    // internal resolution (DEC-069): texture read from the larger image of a
+    // shown buffer, at GS pixel (bits 0-11, 12-23) of it; bit 31 = used.
+    // Read by the larger pass only.
+    uint32_t hd;
 };
-static_assert(sizeof(PrimRec) == 96, "std430 layout of struct Prim");
+static_assert(sizeof(PrimRec) == 100, "std430 layout of struct Prim");
+constexpr uint32_t kHdTex = 0x80000000u;
 struct Vertex {
     float x, y, r, g, b, a, z;
     uint32_t pid;
@@ -44,6 +49,7 @@ static_assert(sizeof(Vertex) == 48, "vertex layout");
 struct PushConstants {
     float ndc[2];      // 2 * scale / target image size
     uint32_t scale[2]; // image pixels per GS pixel
+    uint32_t src[2];   // DEC-069: GS size of the larger texture source (0: none)
 };
 
 struct Rect {
@@ -82,6 +88,7 @@ struct HdTarget {
     uint32_t bp = 0, bw = 0;  // FBP / ZBP (2048-word pages), FBW
     bool z = false;           // Z buffer (PSMZ32 page layout), else frame (PSMCT32)
     bool display = false;     // shown by the PCRTC: drawn at the larger size
+    uint32_t shown_rows = 0;  // page rows read by the last picture (DEC-069: the larger texture source)
     uint32_t sx = 1, sy = 1;
     uint32_t w1 = 0, h1 = 0;  // size in GS pixels
     Image img;
@@ -155,6 +162,9 @@ struct Ps2Vk {
     uint64_t hd_tick = 0;
     VkDescriptorSet hd_set = VK_NULL_HANDLE;
     Image tmp;                 // GS-resolution scratch image of the enlargements
+    Image hd_src;              // copy of a larger image read as a texture by the larger pass (DEC-069)
+    uint32_t hd_src_w = 0, hd_src_h = 0;
+    bool hd_src_init = false;
     bool tmp_init = false;
     Buffer refresh_stage, hd_read;
     uint32_t max_dim = 4096, max_viewport = 4096;
@@ -256,19 +266,19 @@ VkShaderModule shader(Ps2Vk* vk, const uint32_t* code, size_t bytes) {
 }
 
 bool make_pipeline(Ps2Vk* vk) {
-    VkDescriptorSetLayoutBinding b[5]{};
-    for (uint32_t i = 0; i < 5; ++i) {
+    VkDescriptorSetLayoutBinding b[6]{};
+    for (uint32_t i = 0; i < 6; ++i) {
         b[i].binding = i;
-        b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorType = i < 2 || i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl.bindingCount = 5;
+    dl.bindingCount = 6;
     dl.pBindings = b;
     if (!VKCHECK(vk, vkCreateDescriptorSetLayout(vk->dev, &dl, nullptr, &vk->dsl))) return false;
     // two sets: GS-resolution images, and the internal-resolution ones (DEC-064)
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = 2;
     dp.poolSizeCount = 2;
@@ -346,21 +356,26 @@ bool make_pipeline(Ps2Vk* vk) {
     return ok;
 }
 
-void write_set(Ps2Vk* vk, VkDescriptorSet set, VkImageView fbv, VkImageView zbv) {
-    VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, fbv, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, zbv, VK_IMAGE_LAYOUT_GENERAL}};
+// binding 5: the larger texture source (DEC-069); any storage image where
+// it is not read (GS-resolution pass)
+void write_set(Ps2Vk* vk, VkDescriptorSet set, VkImageView fbv, VkImageView zbv, VkImageView srcv = VK_NULL_HANDLE) {
+    VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, fbv, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, zbv, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, srcv ? srcv : zbv, VK_IMAGE_LAYOUT_GENERAL}};
     VkDescriptorBufferInfo bi[3] = {{vk->pbuf.buf, 0, VK_WHOLE_SIZE}, {vk->vram_buf.buf, 0, VK_WHOLE_SIZE},
                                     {vk->clut_buf.buf, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet w[5]{};
-    for (uint32_t i = 0; i < 5; ++i) {
+    VkWriteDescriptorSet w[6]{};
+    for (uint32_t i = 0; i < 6; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set;
         w[i].dstBinding = i;
         w[i].descriptorCount = 1;
-        w[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        if (i < 2) w[i].pImageInfo = &ii[i];
+        bool img = i < 2 || i == 5;
+        w[i].descriptorType = img ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (img) w[i].pImageInfo = &ii[i == 5 ? 2 : i];
         else w[i].pBufferInfo = &bi[i - 2];
     }
-    vkUpdateDescriptorSets(vk->dev, 5, w, 0, nullptr);
+    vkUpdateDescriptorSets(vk->dev, 6, w, 0, nullptr);
 }
 void update_descriptors(Ps2Vk* vk) { write_set(vk, vk->dset, vk->fb.view, vk->zb.view); }
 
@@ -823,6 +838,55 @@ void mirror_pages(Ps2Vk* vk, HdTarget& t, const Rect& r) {
         }
 }
 
+// Internal resolution (DEC-069): primitives of the larger pass whose texture
+// is a shown frame buffer (the game reading back what it drew: glow, blur,
+// copies) read the larger image of that buffer instead of local memory, as
+// it was before this flush (copied to hd_src). Only a 32 / 24-bit texture
+// starting on a page of the buffer, with the buffer's width, at the scale of
+// this pass, and without REGION_REPEAT; one source buffer per flush. The
+// texture may be larger than the buffer (power-of-two sizes: the game's
+// 1024 x 256 texture over its 640-pixel buffer): texels outside the buffer
+// are read from local memory by the shader. Only the lines the PCRTC shows
+// count as the buffer (shown_rows): the image holds kHdLines, and below the
+// shown field lie other data (the other frame buffer, the Z buffer, effect
+// textures) that the larger pass never draws. Returns the source (nullptr:
+// none), the GS rectangle read and the source's height in GS lines.
+HdTarget* pick_hd_source(Ps2Vk* vk, const HdTarget& hf, Rect& read, uint32_t& src_h) {
+    HdTarget* src = nullptr;
+    read = Rect{};
+    src_h = 0;
+    for (PrimRec& p : vk->prims) {
+        if (!(p.flags & F_TEX)) continue;
+        const uint32_t tbp = p.t0 & 0x3fffu, tbw = (p.t0 >> 14) & 63u, psm = (p.t0 >> 20) & 63u;
+        const uint32_t tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
+        if ((psm != PS2_PSMCT32 && psm != PS2_PSMCT24) || (p.c0 & 3u) == 3u || ((p.c0 >> 2) & 3u) == 3u) continue;
+        HdTarget* t = nullptr;
+        uint32_t col = 0, row = 0;
+        for (auto& h : vk->hd) {
+            if (!h->display || h->z || h->bw != tbw || h->sx != hf.sx || h->sy != hf.sy) continue;
+            uint32_t rel = (tbp + kBlocks - h->bp * 32u) % kBlocks;
+            if (rel % 32u) continue;
+            uint32_t pg = rel / 32u;
+            if (pg >= h->cols() * h->shown_rows) continue;
+            t = h.get();
+            col = pg % h->cols();
+            row = pg / h->cols();
+            break;
+        }
+        if (!t || (src && t != src)) continue;
+        Rect r{static_cast<int>(col * 64u), static_cast<int>(row * 32u), static_cast<int>(col * 64u + (1u << tw) - 1u),
+               static_cast<int>(row * 32u + (1u << th) - 1u)};
+        r.x1 = std::min(r.x1, static_cast<int>(t->w1) - 1);
+        r.y1 = std::min(r.y1, static_cast<int>(t->shown_rows * 32u) - 1);
+        if (r.empty()) continue;
+        src = t;
+        src_h = t->shown_rows * 32u;
+        read.add(r);
+        p.hd = kHdTex | (col * 64u) | (row * 32u) << 12;
+    }
+    return src;
+}
+
 bool submit_wait(Ps2Vk* vk, VkCommandBuffer cmd) {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
@@ -843,6 +907,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     HdTarget* t = hd_get(vk, pic->fbp, pic->fbw, false, sx, sy);
     if (!t) return 0;
     t->display = true;
+    t->shown_rows = std::min(t->rows(), (pic->dby + rows + 31u) / 32u);
     const uint32_t ow = pic->w * n, oh = pic->h * n;
     *w = ow;
     *h = oh;
@@ -861,7 +926,9 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     vkBeginCommandBuffer(cmd, &bi);
     uint32_t staged = 0;
     Rect r{static_cast<int>(pic->dbx), static_cast<int>(pic->dby), static_cast<int>(pic->dbx + pic->w - 1u), static_cast<int>(pic->dby + rows - 1u)};
+    uint64_t before = vk->hd_stats.pages_refreshed;
     record_refresh(vk, cmd, *t, r, 0, staged);
+    vk->hd_stats.pages_at_picture += vk->hd_stats.pages_refreshed - before;
     barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     VkBufferImageCopy c{};
@@ -1069,6 +1136,7 @@ void ps2_vk_destroy(Ps2Vk* vk) {
         free_image(vk, vk->fb);
         free_image(vk, vk->zb);
         free_image(vk, vk->tmp);
+        free_image(vk, vk->hd_src);
         for (auto& h : vk->hd) free_image(vk, h->img);
         free_buffer(vk, vk->refresh_stage);
         free_buffer(vk, vk->hd_read);
@@ -1122,10 +1190,41 @@ void ps2_vk_flush(Ps2Vk* vk) {
             fits = hz != nullptr;
         }
         if (hf && !fits) { ++vk->hd_stats.hd_skipped; hf = hz = nullptr; }
-        if (hf) {
-            ++vk->hd_stats.hd_flushes;
-            write_set(vk, vk->hd_set, hf->img.view, hz ? hz->img.view : vk->zb.view);
+        if (!hd_find(vk, vk->fbp, vk->fbw, false) || !hd_find(vk, vk->fbp, vk->fbw, false)->display) {
+            ++vk->hd_stats.lo_flushes;
+            vk->hd_stats.lo_prims += vk->prims.size();
         }
+        if (hf && vk->uses_tex) {
+            bool shown = false;
+            for (uint32_t q : vk->tex_pages)
+                for (auto& t : vk->hd)
+                    if (t->display && !t->z && (q + kPages - t->bp) % kPages < t->cols() * t->shown_rows) shown = true;
+            vk->hd_stats.hd_tex_shown += shown;
+        }
+    }
+    HdTarget* hs = nullptr; // larger texture source (DEC-069)
+    Rect hs_read;
+    uint32_t hs_h = 0;
+    if (hf && vk->uses_tex) {
+        hs = pick_hd_source(vk, *hf, hs_read, hs_h);
+        const uint32_t need_w = hs ? hs->w1 * hs->sx : 0, need_h = hs ? hs->h1 * hs->sy : 0;
+        if (hs && (vk->hd_src_w < need_w || vk->hd_src_h < need_h)) {
+            vkDeviceWaitIdle(vk->dev);
+            free_image(vk, vk->hd_src);
+            vk->hd_src_w = vk->hd_src_h = 0;
+            vk->hd_src_init = false;
+            if (make_image(vk, vk->hd_src, need_w, need_h)) { vk->hd_src_w = need_w; vk->hd_src_h = need_h; }
+            else free_image(vk, vk->hd_src);
+        }
+        if (hs && !vk->hd_src.img) { // no copy possible: GS-resolution textures
+            for (PrimRec& p : vk->prims) p.hd = 0;
+            hs = nullptr;
+        }
+        if (hs) ++vk->hd_stats.hd_tex_flushes;
+    }
+    if (hf) {
+        ++vk->hd_stats.hd_flushes;
+        write_set(vk, vk->hd_set, hf->img.view, hz ? hz->img.view : vk->zb.view, hs ? vk->hd_src.view : VK_NULL_HANDLE);
     }
     std::memcpy(vk->vbuf.map, vk->verts.data(), vk->verts.size() * sizeof(Vertex));
     std::memcpy(vk->pbuf.map, vk->prims.data(), vk->prims.size() * sizeof(PrimRec));
@@ -1156,6 +1255,19 @@ void ps2_vk_flush(Ps2Vk* vk) {
     }
     if (hf) {
         uint32_t staged = 0;
+        if (hs) {
+            // the source as local memory has it now, then its copy
+            record_refresh(vk, cmd, *hs, hs_read, 0, staged);
+            if (!vk->hd_src_init) { image_barrier_init(cmd, vk->hd_src.img); vk->hd_src_init = true; }
+            barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+            VkImageCopy c{};
+            c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            c.srcOffset = c.dstOffset = {hs_read.x0 * static_cast<int>(hs->sx), hs_read.y0 * static_cast<int>(hs->sy), 0};
+            c.extent = {static_cast<uint32_t>(hs_read.x1 - hs_read.x0 + 1) * hs->sx, static_cast<uint32_t>(hs_read.y1 - hs_read.y0 + 1) * hs->sy, 1};
+            vkCmdCopyImage(cmd, hs->img.img, VK_IMAGE_LAYOUT_GENERAL, vk->hd_src.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        }
         record_refresh(vk, cmd, *hf, r, 0, staged);
         if (hz) record_refresh(vk, cmd, *hz, r, 1, staged);
     }
@@ -1169,10 +1281,10 @@ void ps2_vk_flush(Ps2Vk* vk) {
     // vertices are in GS pixels + 0.5; the viewport is a power of two in
     // pixels of the target image, so in_pos * ndc - 1 then the viewport
     // transform give in_pos * scale exactly
-    auto draw_pass = [&](VkDescriptorSet set, uint32_t sx, uint32_t sy, uint32_t img_w, uint32_t img_h) {
+    auto draw_pass = [&](VkDescriptorSet set, uint32_t sx, uint32_t sy, uint32_t img_w, uint32_t img_h, const HdTarget* src) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->layout, 0, 1, &set, 0, nullptr);
         uint32_t vw = pow2_at_least(img_w), vh = pow2_at_least(img_h);
-        PushConstants pc{{2.0f * static_cast<float>(sx) / static_cast<float>(vw), 2.0f * static_cast<float>(sy) / static_cast<float>(vh)}, {sx, sy}};
+        PushConstants pc{{2.0f * static_cast<float>(sx) / static_cast<float>(vw), 2.0f * static_cast<float>(sy) / static_cast<float>(vh)}, {sx, sy}, {src ? src->w1 : 0u, src ? hs_h : 0u}};
         vkCmdPushConstants(cmd, vk->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
         VkViewport vp{0, 0, static_cast<float>(vw), static_cast<float>(vh), 0, 1};
         // only the pixels of the pending area (all of the image at GS resolution, as before)
@@ -1192,8 +1304,8 @@ void ps2_vk_flush(Ps2Vk* vk) {
             vk->end_rendering(cmd);
         }
     };
-    draw_pass(vk->dset, 1, 1, kDim, kDim);
-    if (hf) draw_pass(vk->hd_set, hf->sx, hf->sy, hf->w1 * hf->sx, hf->h1 * hf->sy);
+    draw_pass(vk->dset, 1, 1, kDim, kDim, nullptr);
+    if (hf) draw_pass(vk->hd_set, hf->sx, hf->sy, hf->w1 * hf->sx, hf->h1 * hf->sy, hs);
     vk->stats.groups += vk->groups.size();
     barrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     copy_rect(cmd, vk->fb_stage, vk->fb, r, false);

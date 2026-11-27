@@ -41,6 +41,8 @@ typedef struct Ps2LiveStats {
     uint64_t black;    /* of which: no displayable picture (black) */
     uint64_t resyncs;  /* schedule restarted (host behind) */
     uint64_t waited_ns;/* time spent waiting for the schedule */
+    uint64_t scale_changes; /* internal scale changed by the auto setting (DEC-069) */
+    int scale;         /* internal scale in use */
 } Ps2LiveStats;
 
 /* Opens the window. Returns NULL (message in err) without a video device. */
@@ -69,8 +71,12 @@ void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
 typedef struct Ps2LiveMenu {
     void* user;
     int (*set_scale)(void* user, int scale);
-    int scale;              /* internal scale to apply now (1..4) */
+    int scale;              /* internal scale to apply now (1..4), or PS2_SCALE_AUTO
+                             * (0): follows the window's size (DEC-069) */
     const char* save_path;
+    /* tests only (NULL otherwise): called at each turn of the menu loop,
+     * before its events are read, to push scripted key events */
+    void (*script)(void* user, int turn);
 } Ps2LiveMenu;
 void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
 

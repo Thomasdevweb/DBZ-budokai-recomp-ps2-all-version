@@ -1,7 +1,8 @@
 /* Tests of the SDL3 host input backend (engine/platform/ps2_host_input.c,
- * DEC-027) with an SDL virtual gamepad: opening, buttons, axes, triggers,
- * rumble requests, unplug and plug again, and the whole chain to the
- * DualShock 2 input. The keyboard needs a focused window: not covered here
+ * DEC-027, DEC-069) with SDL virtual gamepads: opening, buttons, axes,
+ * triggers, rumble requests, unplug and plug again, the whole chain to the
+ * DualShock 2 input, several gamepads (the last one used drives the game)
+ * and an unknown joystick given the guessed layout. The keyboard needs a focused window: not covered here
  * (the mapping of keys is tested by tests/input/test_input.c). Exit 77 if
  * SDL's gamepad subsystem is not available. */
 #include "platform/ps2_host_input.h"
@@ -28,13 +29,66 @@ static SDL_JoystickID attach(void) {
     desc.button_mask = (1u << PS2_HOST_BUTTONS) - 1u; /* buttons 0..14: virtual index = SDL button */
     desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
     desc.name = "virtual test pad";
+    desc.vendor_id = 0x1209;
+    desc.product_id = 0x0001;
     desc.Rumble = on_rumble;
+    return SDL_AttachVirtualJoystick(&desc);
+}
+
+static int rumbles2;
+static bool SDLCALL on_rumble2(void* u, Uint16 low, Uint16 high) { (void)u; (void)low; (void)high; ++rumbles2; return true; }
+
+/* a second gamepad, and a joystick no mapping knows (12 buttons, 4 axes, a hat:
+ * the layout of PlayStation-style USB adapters) */
+static SDL_JoystickID attach2(void) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = PS2_HOST_BUTTONS;
+    desc.button_mask = (1u << PS2_HOST_BUTTONS) - 1u;
+    desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
+    desc.name = "second pad";
+    desc.vendor_id = 0x1209;
+    desc.product_id = 0x0002;
+    desc.Rumble = on_rumble2;
+    return SDL_AttachVirtualJoystick(&desc);
+}
+static SDL_JoystickID attach_unknown(void) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
+    desc.naxes = 4;
+    desc.nbuttons = 12;
+    desc.nhats = 1;
+    desc.name = "USB adapter, unknown";
+    desc.vendor_id = 0x1209;
+    desc.product_id = 0x0003;
     return SDL_AttachVirtualJoystick(&desc);
 }
 
 int main(void) {
     char err[256];
+    /* only the virtual devices of this test (a real gamepad plugged in would
+     * otherwise be opened too) */
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x1209/0x0001,0x1209/0x0002,0x1209/0x0003");
+    /* DEC-069: a mapping file named by PS2_RUNNER_PAD_DB is loaded (one line
+     * for this platform, one for another: SDL keeps only the first) */
+    static const char db_name[] = "ps2_host_input_test_db.txt";
+    SDL_IOStream* dbf = SDL_IOFromFile(db_name, "w");
+    CHECK(dbf != NULL);
+    if (dbf) {
+        SDL_IOprintf(dbf, "# test\n"
+                          "03000000fe0f00000100000000000000,Test Adapter,a:b2,b:b1,x:b3,y:b0,platform:%s,\n"
+                          "03000000fe0f00000200000000000000,Other Platform,a:b0,platform:NoSuchOS,\n",
+                     SDL_GetPlatform());
+        SDL_CloseIO(dbf);
+    }
+    SDL_setenv_unsafe("PS2_RUNNER_PAD_DB", db_name, 1);
     Ps2HostInput* in = ps2_host_input_create(err, sizeof err);
+    SDL_unsetenv_unsafe("PS2_RUNNER_PAD_DB");
+    SDL_RemovePath(db_name);
+    CHECK_EQ(in ? ps2_host_input_db_mappings(in) : -1, 1);
     if (!in) { printf("host-input: skipped (%s)\n", err); return 77; }
     Ps2HostState h;
 
@@ -112,6 +166,46 @@ int main(void) {
     for (int i = 0; i < PS2_HOST_KEYS; ++i) any |= h.key[i];
     CHECK_EQ(any, 0);
 
+    /* DEC-069: a second gamepad; the game follows the last one used */
+    SDL_JoystickID id2 = attach2();
+    SDL_Joystick* vj2 = SDL_OpenJoystick(id2);
+    SDL_SetJoystickVirtualButton(vj, SDL_GAMEPAD_BUTTON_START, false);
+    ps2_host_input_sample(in, &h);
+    CHECK_EQ(ps2_host_input_count(in), 2);
+    CHECK(ps2_host_input_gamepad(in) && strcmp(ps2_host_input_gamepad(in), "virtual test pad") == 0); /* nothing pressed yet */
+    SDL_SetJoystickVirtualButton(vj2, SDL_GAMEPAD_BUTTON_EAST, true);
+    ps2_host_input_sample(in, &h);
+    CHECK(ps2_host_input_gamepad(in) && strcmp(ps2_host_input_gamepad(in), "second pad") == 0);
+    CHECK_EQ(h.buttons, 1u << PS2_HOST_EAST);
+    ps2_host_input_rumble(in, 0x1000, 0);
+    CHECK_EQ(rumbles2, 1);                 /* the rumble goes to the active one */
+    SDL_SetJoystickVirtualButton(vj2, SDL_GAMEPAD_BUTTON_EAST, false);
+    SDL_SetJoystickVirtualAxis(vj, SDL_GAMEPAD_AXIS_LEFTY, 30000); /* first pad: a stick moved */
+    ps2_host_input_sample(in, &h);
+    CHECK(ps2_host_input_gamepad(in) && strcmp(ps2_host_input_gamepad(in), "virtual test pad") == 0);
+    CHECK_EQ(h.axis[PS2_HOST_LY], 30000);
+    SDL_SetJoystickVirtualAxis(vj, SDL_GAMEPAD_AXIS_LEFTY, 0);
+    SDL_SetJoystickVirtualAxis(vj, SDL_GAMEPAD_AXIS_LEFTY, 3000); /* a small move does not switch */
+    SDL_SetJoystickVirtualAxis(vj2, SDL_GAMEPAD_AXIS_LEFTX, 2000);
+    ps2_host_input_sample(in, &h);
+    CHECK(ps2_host_input_gamepad(in) && strcmp(ps2_host_input_gamepad(in), "virtual test pad") == 0);
+
+    /* an unknown joystick gets the guessed layout and becomes a gamepad */
+    SDL_JoystickID id3 = attach_unknown();
+    SDL_Joystick* vj3 = SDL_OpenJoystick(id3);
+    ps2_host_input_sample(in, &h);
+    CHECK_EQ(ps2_host_input_count(in), 3);
+    SDL_SetJoystickVirtualButton(vj3, 2, true);   /* cross on these adapters */
+    SDL_SetJoystickVirtualButton(vj3, 7, true);   /* R1 */
+    SDL_SetJoystickVirtualHat(vj3, 0, SDL_HAT_LEFT);
+    ps2_host_input_sample(in, &h);
+    CHECK(ps2_host_input_gamepad(in) && strstr(ps2_host_input_gamepad(in), "USB adapter") != NULL);
+    CHECK_EQ(h.buttons, 1u << PS2_HOST_SOUTH | 1u << PS2_HOST_RSHOULDER | 1u << PS2_HOST_DPAD_LEFT);
+
+    SDL_CloseJoystick(vj3);
+    SDL_DetachVirtualJoystick(id3);
+    SDL_CloseJoystick(vj2);
+    SDL_DetachVirtualJoystick(id2);
     SDL_CloseJoystick(vj);
     SDL_DetachVirtualJoystick(id);
     ps2_host_input_destroy(in);

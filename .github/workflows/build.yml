@@ -127,6 +127,10 @@ jobs:
     env:
       ZIG_VERSION: "0.14.1"
       ZIG_PUBKEY: "RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U"
+      # DEC-069: SDL_GameControllerDB (zlib licence), pinned commit and sha256
+      PAD_DB_COMMIT: "01af257a606ebec9b932f274129c383873bbda67"
+      PAD_DB_SHA256: "70215ee73f266b91e863fe42bd798bd5a1cee471932748c6660d9c9b97b96c7c"
+      PAD_DB_LICENSE_SHA256: "97f35b302b361680ec1e891e95d2d52097bb95abff361434916d99dc1305f127"
     steps:
       - name: Download and verify Zig
         run: |
@@ -142,6 +146,14 @@ jobs:
           minisign -Vm "$w" -P "$ZIG_PUBKEY"
           sha256sum "$f" "$w"
           mkdir zig && mv "$f" "$w" zig/
+      - name: Download and verify the controller database
+        run: |
+          u="https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${PAD_DB_COMMIT}"
+          mkdir zig/padb
+          curl -fsSLo zig/padb/gamecontrollerdb.txt "$u/gamecontrollerdb.txt"
+          curl -fsSLo zig/padb/gamecontrollerdb.LICENSE.txt "$u/LICENSE"
+          echo "${PAD_DB_SHA256}  zig/padb/gamecontrollerdb.txt" | sha256sum -c
+          echo "${PAD_DB_LICENSE_SHA256}  zig/padb/gamecontrollerdb.LICENSE.txt" | sha256sum -c
       - uses: actions/upload-artifact@v4
         with:
           name: zig-verified
@@ -226,7 +238,7 @@ jobs:
           mkdir zig-unpacked
           tar -xJf zig-dl/zig-x86_64-linux-*.tar.xz -C zig-unpacked --strip-components=1
           v="0.0.$(git rev-list --count HEAD)+git$(git rev-parse --short HEAD)"
-          python3.9 -I scripts/package_steamdeck.py --build build/deck --out dist --zig zig-unpacked --deb --rpm --version "$v" | tee package.txt
+          python3.9 -I scripts/package_steamdeck.py --build build/deck --out dist --zig zig-unpacked --pad-db zig-dl/padb --deb --rpm --version "$v" | tee package.txt
           grep -q "highest glibc symbol needed: 2\.\(2[0-9]\|3[01]\)$" package.txt
           grep -q "libstdc++ needed: no" package.txt
       - name: Self-test of the package with Zig
@@ -288,7 +300,7 @@ jobs:
         run: |
           unzip -q zig-dl/zig-x86_64-windows-*.zip -d zig-tmp
           mv zig-tmp/zig-x86_64-windows-* zig-unpacked
-          python -I scripts/package_windows.py --build build/win --out dist --zig zig-unpacked | tee package.txt
+          python -I scripts/package_windows.py --build build/win --out dist --zig zig-unpacked --pad-db zig-dl/padb | tee package.txt
           grep -q "programs: Lancer.exe, bin.ps2-game.exe, bin.ps2-recomp.exe, bin.ps2-vurecomp.exe$" package.txt
       - name: Self-test of the package (folder with an accent, system PATH only)
         shell: pwsh

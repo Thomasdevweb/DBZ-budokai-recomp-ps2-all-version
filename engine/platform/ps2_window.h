@@ -36,13 +36,15 @@ typedef struct Ps2DisplayOptions {
                           * without uneven pixel sizes) */
     int integer_scale;   /* picture height a whole multiple of the source's
                           * (black border around it) */
-    int internal_scale;  /* 1 (console resolution) .. 4 */
+    int internal_scale;  /* PS2_SCALE_AUTO, or 1 (console resolution) .. 4 */
 } Ps2DisplayOptions;
-/* 960x720 windowed, nearest, no integer scaling, internal scale 1 */
+/* internal_scale chosen from the window: ps2_window_auto_scale */
+#define PS2_SCALE_AUTO 0
+/* 960x720 windowed, nearest, no integer scaling, internal scale auto */
 void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
- * integer_scale = 0|1, internal_scale = 1..4. Keys left out keep their
+ * integer_scale = 0|1, internal_scale = auto|1..4. Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);
@@ -83,6 +85,21 @@ void ps2_window_fit(int ww, int wh, int* x, int* y, int* w, int* h);
  * the largest multiple of src_h that fits (when at least 1), the width 4/3 of
  * it. Exposed for tests. */
 void ps2_window_fit_integer(int ww, int wh, uint32_t src_h, int* x, int* y, int* w, int* h);
+/* Automatic internal scale (DEC-069): the smallest N (1..4) for which a
+ * picture of N * src_h lines is at least as high as the 4:3 rectangle of a
+ * window of size (ww, wh); 4 if none is. The picture is then never enlarged
+ * by the presentation, only reduced (1080 lines: N = 3 for 448 lines). */
+int ps2_window_auto_scale(int ww, int wh, uint32_t src_h);
+/* Size in pixels the pictures are presented at (window or screen). */
+void ps2_window_output_size(Ps2Window* w, int* ww, int* wh);
+/* Window sizes offered by the settings menu (DEC-069), smallest first: 4:3
+ * sizes and common 16:9 ones (the picture stays 4:3, bars on the sides).
+ * ps2_window_next_size gives the size `step` (+1 / -1) after (w, h) in that
+ * list, skipping sizes larger than (max_w, max_h) when those are > 0; a size
+ * not in the list moves to the nearest one in that direction. Wraps around. */
+void ps2_window_next_size(int w, int h, int step, int max_w, int max_h, int* out_w, int* out_h);
+/* Size of the desktop of the window's screen (0 x 0 if unknown). */
+void ps2_window_desktop_size(Ps2Window* w, int* dw, int* dh);
 
 #ifdef __cplusplus
 }

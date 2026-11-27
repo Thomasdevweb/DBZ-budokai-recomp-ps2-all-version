@@ -1063,3 +1063,36 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - x86 32 bits et ARM64 : construits, pas empaquetés ;
   - pas d'installateur (.msi / .exe) : le .zip s'extrait et se lance ;
   - macOS : pas de paquet (pas de Vulkan natif ; il faudrait MoltenVK, non étudié).
+
+## DEC-069 — Résolution du jeu automatique, taille de fenêtre dans le menu, textures agrandies, toutes les manettes
+
+- **Date :** 2026-11-27. **Statut :** acceptée (demandes de l'utilisateur : « si la fenêtre fait 1080p, la résolution du jeu elle-même […] fasse 1080p. En gros, faire un upscale de tout » ; « rajouter une option dans les paramètres qui existent déjà pour […] la résolution du jeu et la résolution […] de la fenêtre », en plein écran aussi ; « la détection de toutes les sortes de manettes […] Xbox, PS2, PS3, PS1, PS4, PS5 avec palette, et Switch […] même les manettes GameCube »).
+- **Résolution du jeu automatique :**
+  - nouveau réglage `internal_scale = auto` (valeur par défaut ; 1 à 4 restent possibles). Le moteur prend le plus petit N de 1 à 4 tel que N × hauteur de l'image du GS ≥ hauteur de la zone 4:3 de la fenêtre. Exemple : fenêtre ou plein écran 1080p → 3x (1 920 × 1 344, ramené à 1 440 × 1 080) ;
+  - recalculé quand la fenêtre change de taille ou passe en plein écran ;
+  - quand l'image est plus grande que sa zone, elle est réduite avec un filtre bilinéaire, quel que soit le filtre choisi (le filtre « net » donnerait des lignes manquantes).
+- **Menu en jeu (Échap / F1 / Select + Start) :** Résolution du jeu (auto, 1x à 4x), Taille de la fenêtre (640 × 480 … 3 840 × 2 160, limitée à la taille du bureau), Plein écran, Filtre, Reprendre, Quitter. Tout est écrit dans `display.ini`. Une taille de fenêtre changée à la souris est gardée aussi.
+- **Textures agrandies (rendu vers texture) :** DEC-064 laissait les textures à la résolution du GS. Les effets qui relisent l'image du jeu (lueurs, flous, traînées autour des personnages) apparaissaient en gros blocs à 3x.
+  - Quand une primitive lit comme texture un tampon affiché (CT32 / CT24, même largeur, aligné sur une page, sans REGION_REPEAT), la passe agrandie lit une copie de l'image agrandie au lieu de la mémoire locale ;
+  - la texture peut dépasser le tampon : le jeu déclare 1 024 × 256 sur son tampon de 640 pixels (tailles en puissances de 2). Les texels hors du tampon sont lus dans la mémoire locale. La première version exigeait une texture entièrement dans le tampon : le jeu n'en profitait jamais (0 groupe sur 21 000 VBLANK). Le relevé des 102 groupes concernés a montré la cause ;
+  - seules les lignes affichées comptent comme le tampon (224 lignes ici). L'image agrandie couvre 512 lignes ; en dessous se trouvent d'autres données : l'autre tampon, le Z, des textures d'effets. Sans cette limite, 3 958 groupes lisaient ces zones, recopiées en basse résolution à chaque fois : 78 183 pages rafraîchies et 467 s au lieu de 268 s, sans vrai détail en plus ;
+  - la mémoire locale ne change pas : le jeu voit toujours le résultat du GS ;
+  - une seule source agrandie par groupe de primitives (sinon : lecture de la mémoire locale, comme avant) ;
+  - **résultat dans le jeu (honnêteté) :** jusqu'au combat contre Raditz, 102 groupes seulement lisent un tampon affiché. Les images 3x relevées toutes les 500 VBLANK sont identiques à celles d'avant. Les flous en blocs autour des personnages et du décor ne viennent donc pas de ce chemin. Le jeu envoie depuis l'EE environ 35 700 qwords d'image par trame (≈ une image 640 × 224 en 32 bits) : l'effet est vraisemblablement fabriqué hors du GS, à la résolution de la console ⚠ (hypothèse, non tracée). L'agrandir demanderait de traiter cet envoi : pas fait.
+- **Manettes :**
+  - SDL3 reconnaît déjà Xbox 360 / One / Series, DualShock 3 / 4, DualSense (Edge compris), Switch Pro et Joy-Con, et les adaptateurs GameCube (pilotes HIDAPI) ;
+  - toutes les manettes branchées sont ouvertes (8 au plus) ; le jeu suit la dernière utilisée (bouton appuyé ou stick poussé franchement), qui reçoit aussi les vibrations ;
+  - base SDL_GameControllerDB (licence zlib, commit `01af257a`, sha256 vérifié par la CI) fournie dans les paquets (`bin/gamecontrollerdb.txt`) : manettes USB génériques, adaptateurs PS1 / PS2 vers USB. Le joueur peut ajouter les siennes dans `<données>/gamecontrollerdb.txt` (lu après) ;
+  - manette encore inconnue (type « inconnu » ou « manette », au moins 4 boutons) : disposition des adaptateurs PlayStation supposée (boutons 0 à 11 : triangle, rond, croix, carré, L2, R2, L1, R1, Select, Start, L3, R3 ; chapeau = croix directionnelle ; axes par paires). Volants et joysticks de vol sont laissés de côté.
+- **Ce n'est pas de l'émulation :** le moteur natif dessine les mêmes primitives plus grandes et lit une manette PC ; rien du matériel PS2 n'est reproduit.
+- **Tests :**
+  - `window` : valeurs `auto`, calcul de l'échelle automatique, liste des tailles de fenêtre ;
+  - `live` : menu piloté par script (changements d'échelle après chaque touche, `display.ini` écrit) ;
+  - `gs-vulkan` (llvmpipe et RTX 5060, 0 message de validation) : tampon affiché relu comme texture à 2x, avec une texture plus large que le tampon ; copie du GS identique à la source, copie agrandie identique aux pixels agrandis de la source, texels hors du tampon lus dans la mémoire locale ; mutations 4/4 détectées ;
+  - partie scriptée jusqu'au combat contre Raditz (21 000 VBLANK, RTX 5060, sans fenêtre) : à l'échelle 1, images et son identiques au bit près à ceux de da175c0 ; à l'échelle 3, son identique, image 1 920 × 1 344, 255 s (temps réel : 350 s) ;
+  - `input` : disposition supposée ; `host-input` : deux manettes virtuelles (la dernière utilisée pilote le jeu et vibre), manette inconnue avec la disposition supposée, fichier de correspondances chargé (mutation détectée).
+- **Limites :**
+  - textures lues dans un tampon non affiché, envoyées par l'EE, ou dans plusieurs sources par groupe : toujours à la résolution du GS. Les flous du combat restent en blocs à 3x ⚠ ;
+  - disposition supposée : juste pour la plupart des adaptateurs PlayStation, pas forcément pour d'autres manettes inconnues ⚠ ; pas d'écran de remappage ;
+  - une seule manette pour le port 0 ; deux joueurs (port 1) : pas faits ;
+  - aucun essai avec une vraie manette Switch, GameCube ou PS1 / PS2 sur adaptateur ⚠.

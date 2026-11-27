@@ -125,6 +125,28 @@ int main(void) {
     d.large_motor = 0xff; d.small_motor = 0;
     ps2_input_rumble(&d, &lo, &hi); CHECK_EQ(lo, 0xffff); CHECK_EQ(hi, 0);
 
+    /* mapping guessed for an unknown controller (DEC-069) */
+    {
+        char mt[512];
+        const char* g = "03000000100800000100000000000000";
+        size_t n = ps2_input_guess_mapping(g, "Twin USB, Joystick", 12, 4, 1, mt, sizeof mt);
+        CHECK_EQ(n, strlen(mt));
+        CHECK_EQ(strcmp(mt, "03000000100800000100000000000000,Twin USB  Joystick,y:b0,b:b1,a:b2,x:b3,lefttrigger:b4,"
+                           "righttrigger:b5,leftshoulder:b6,rightshoulder:b7,back:b8,start:b9,leftstick:b10,rightstick:b11,"
+                           "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,leftx:a0,lefty:a1,rightx:a2,righty:a3,"), 0);
+        /* fewer controls: only what exists; an odd axis left out */
+        n = ps2_input_guess_mapping(g, "", 6, 3, 0, mt, sizeof mt);
+        CHECK_EQ(strcmp(mt, "03000000100800000100000000000000,Unknown controller,y:b0,b:b1,a:b2,x:b3,lefttrigger:b4,"
+                           "righttrigger:b5,leftx:a0,lefty:a1,"), 0);
+        n = ps2_input_guess_mapping(g, "X", 16, 0, 1, mt, sizeof mt);    /* hat only, buttons past 11 ignored */
+        CHECK_EQ(strstr(mt, "b12") == NULL, 1);
+        CHECK_EQ(strstr(mt, "dpup:h0.1") != NULL, 1);
+        CHECK_EQ(strstr(mt, ":a") == NULL, 1);
+        CHECK_EQ(ps2_input_guess_mapping(g, "X", 3, 4, 1, mt, sizeof mt), 0);   /* too few buttons */
+        CHECK_EQ(ps2_input_guess_mapping(g, "X", 8, 1, 0, mt, sizeof mt), 0);   /* no direction */
+        CHECK_EQ(ps2_input_guess_mapping(g, "X", 12, 4, 1, mt, 60), 0);        /* does not fit */
+        CHECK_EQ(ps2_input_guess_mapping(NULL, "X", 12, 4, 1, mt, sizeof mt), 0);
+    }
     printf("input: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

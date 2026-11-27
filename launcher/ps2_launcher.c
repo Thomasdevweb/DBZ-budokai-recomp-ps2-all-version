@@ -513,6 +513,12 @@ static int game_launch(const Paths* p, const char* iso, Proc* game, char* err, s
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_THREADS", "1", false);
     SDL_SetEnvironmentVariable(env, "PS2_VK_HARDWARE", "1", false);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_HOLD", "0", false);
+    /* DEC-069: controller mappings, the package's copy then the player's own */
+    static char padb[LC_PATH], padu[LC_PATH];
+    lc_join(padb, sizeof padb, p->tools, "gamecontrollerdb.txt");
+    if (is_file(padb)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_PAD_DB", padb, false);
+    data_path(p, padu, sizeof padu, "gamecontrollerdb.txt");
+    if (is_file(padu)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_PAD_DB_USER", padu, false);
     char lf[LC_PATH];
     data_path(p, lf, sizeof lf, "game.log");
     if (g_log) SDL_CloseIO(g_log);

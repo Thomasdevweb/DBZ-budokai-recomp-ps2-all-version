@@ -11,6 +11,8 @@ Package (one folder, also written as <name>.zip):
                        ps2-vurecomp.exe, ps2-game.dll.a (import library the
                        game DLL is linked against) and their libraries
   include/runtime/     engine headers the generated C includes
+  bin/gamecontrollerdb.txt  controller mappings (SDL_GameControllerDB,
+                       zlib licence, --pad-db; DEC-069)
   toolchain/zig/       the Zig compiler (--zig: an unpacked official
                        archive) that compiles the game on the machine
   LISEZMOI.txt
@@ -56,7 +58,9 @@ Donnees
 -------
 %APPDATA%\\ps2-native\\dbz-budokai\\
   save\\card0.ps2   carte memoire (tes sauvegardes)
-  display.ini      affichage (taille, plein ecran, filtre)
+  display.ini      affichage (resolution du jeu, taille, plein ecran, filtre ;
+                   menu en jeu : Echap ou Select + Start)
+  gamecontrollerdb.txt  tes propres correspondances de manettes (facultatif)
   game\\            jeu compile pour ta machine
   build.log, game.log  journaux
 
@@ -66,8 +70,8 @@ Limites connues (honnetete technique)
 - Il faut un GPU Vulkan 1.3 a jour ; sans Vulkan, le jeu passe au rendu
   CPU (plus lent).
 - Construit et verifie automatiquement (compilation + chargement d'une
-  bibliotheque de test) ; pas encore teste avec le jeu complet sur un vrai PC
-  Windows.
+  bibliotheque de test) ; le jeu complet a ete lance par un joueur sur un PC
+  Windows, sans mesure detaillee.
 """
 
 SYSTEM_DLLS_PREFIXES = ("api-ms-win-", "ext-ms-")
@@ -104,11 +108,25 @@ def bundle(binaries, prefix_bin, dest, found):
     return copied
 
 
+PAD_DB = ("gamecontrollerdb.txt", "gamecontrollerdb.LICENSE.txt")
+
+
+def copy_pad_db(src, dest):
+    """DEC-069: the SDL_GameControllerDB file and its licence, into dest"""
+    for n in PAD_DB:
+        if not os.path.isfile(os.path.join(src, n)):
+            print(f"missing {n} in {src}")
+            return False
+        shutil.copy2(os.path.join(src, n), os.path.join(dest, n))
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", required=True, help="CMake build directory (Release, MSYS2 UCRT64)")
     ap.add_argument("--out", required=True, help="output folder")
     ap.add_argument("--zig", help="unpacked Zig folder (holds zig.exe and lib/)")
+    ap.add_argument("--pad-db", help="folder with gamecontrollerdb.txt and its licence (put in bin/)")
     ap.add_argument("--prefix-bin", help="MSYS2 prefix bin folder (default: the one of objdump)")
     a = ap.parse_args()
     b = os.path.abspath(a.build)
@@ -148,6 +166,8 @@ def main():
             print(f"no zig.exe in {z}")
             return 2
         shutil.copytree(z, os.path.join(pkg, "toolchain", "zig"))
+    if a.pad_db and not copy_pad_db(os.path.abspath(a.pad_db), os.path.join(pkg, "bin")):
+        return 2
     with open(os.path.join(pkg, "LISEZMOI.txt"), "w", encoding="utf-8", newline="\r\n") as f:
         f.write(README)
     archive = os.path.join(out, NAME + ".zip")
@@ -160,7 +180,8 @@ def main():
                   if n.endswith(".exe") and "toolchain" not in r)
     print(f"package: {pkg}\narchive: {archive} ({os.path.getsize(archive) / 1e6:.1f} MB)\n"
           f"programs: {', '.join(exes)}\nlibraries next to Lancer.exe: {', '.join(sorted(top)) or 'none'}\n"
-          f"libraries in bin: {', '.join(sorted(tools)) or 'none'}{chr(10) + 'zig: bundled' if a.zig else ''}")
+          f"libraries in bin: {', '.join(sorted(tools)) or 'none'}{chr(10) + 'zig: bundled' if a.zig else ''}"
+          f"{chr(10) + 'controller database: bundled' if a.pad_db else ''}")
     return 0
 
 

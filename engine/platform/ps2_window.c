@@ -30,14 +30,16 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->fullscreen = 0;
     o->filter = PS2_FILTER_NEAREST;
     o->integer_scale = 0;
-    o->internal_scale = 1;
+    o->internal_scale = PS2_SCALE_AUTO;
 }
 
 void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) {
     static const char* const filters[] = {"nearest", "linear", "sharp"};
-    snprintf(out, out_size, "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %d\n", o->width,
-             o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0,
-             o->internal_scale);
+    char sc[8];
+    if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
+    else snprintf(sc, sizeof sc, "auto");
+    snprintf(out, out_size, "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\n", o->width,
+             o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc);
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -77,8 +79,9 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
         } else if (!strcmp(key, "integer_scale")) {
             if (!parse_bool(val, &o->integer_scale)) goto bad;
         } else if (!strcmp(key, "internal_scale")) {
-            if (strlen(val) != 1 || val[0] < '1' || val[0] > '4') goto bad;
-            o->internal_scale = val[0] - '0';
+            if (!strcmp(val, "auto")) o->internal_scale = PS2_SCALE_AUTO;
+            else if (strlen(val) != 1 || val[0] < '1' || val[0] > '4') goto bad;
+            else o->internal_scale = val[0] - '0';
         } else if (!strcmp(key, "filter")) {
             if (!strcmp(val, "nearest")) o->filter = PS2_FILTER_NEAREST;
             else if (!strcmp(val, "linear")) o->filter = PS2_FILTER_LINEAR;
@@ -117,6 +120,53 @@ void ps2_window_fit_integer(int ww, int wh, uint32_t src_h, int* x, int* y, int*
     *y = (wh - *h) / 2;
 }
 
+int ps2_window_auto_scale(int ww, int wh, uint32_t src_h) {
+    int x, y, w, h;
+    if (!src_h || ww <= 0 || wh <= 0) return 1;
+    ps2_window_fit(ww, wh, &x, &y, &w, &h);
+    for (int n = 1; n < 4; ++n)
+        if ((uint64_t)n * src_h >= (uint64_t)h) return n;
+    return 4;
+}
+
+void ps2_window_output_size(Ps2Window* w, int* ww, int* wh) {
+    if (!SDL_GetRenderOutputSize(w->ren, ww, wh)) *ww = *wh = 0;
+}
+
+static const int kSizes[][2] = {{640, 480},   {960, 720},   {1280, 720},  {1280, 960},  {1600, 900},
+                                {1440, 1080}, {1920, 1080}, {1920, 1440}, {2560, 1440}, {3840, 2160}};
+enum { kSizeCount = (int)(sizeof kSizes / sizeof kSizes[0]) };
+
+void ps2_window_next_size(int w, int h, int step, int max_w, int max_h, int* out_w, int* out_h) {
+    int ok[kSizeCount], n = 0;
+    for (int i = 0; i < kSizeCount; ++i)
+        if ((max_w <= 0 || kSizes[i][0] <= max_w) && (max_h <= 0 || kSizes[i][1] <= max_h)) ok[n++] = i;
+    if (!n) { ok[0] = 0; n = 1; }
+    long long area = (long long)w * h;
+    int cur = -1;
+    for (int k = 0; k < n; ++k)
+        if (kSizes[ok[k]][0] == w && kSizes[ok[k]][1] == h) cur = k;
+    int next;
+    if (cur >= 0) next = (cur + (step < 0 ? n - 1 : 1)) % n;
+    else if (step < 0) { /* largest below */
+        next = n - 1;
+        for (int k = n - 1; k >= 0; --k)
+            if ((long long)kSizes[ok[k]][0] * kSizes[ok[k]][1] < area) { next = k; break; }
+    } else { /* smallest above */
+        next = 0;
+        for (int k = 0; k < n; ++k)
+            if ((long long)kSizes[ok[k]][0] * kSizes[ok[k]][1] > area) { next = k; break; }
+    }
+    *out_w = kSizes[ok[next]][0];
+    *out_h = kSizes[ok[next]][1];
+}
+
+void ps2_window_desktop_size(Ps2Window* w, int* dw, int* dh) {
+    const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(w->win));
+    *dw = m ? m->w : 0;
+    *dh = m ? m->h : 0;
+}
+
 Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         if (err && err_size) snprintf(err, err_size, "SDL_Init: %s", SDL_GetError());
@@ -140,8 +190,14 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o) {
     w->opt = *o;
     SDL_SetWindowFullscreen(w->win, o->fullscreen ? true : false);
-    if (!o->fullscreen) SDL_SetWindowSize(w->win, o->width, o->height);
-    if (w->tex) SDL_SetTextureScaleMode(w->tex, o->filter == PS2_FILTER_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+    if (!o->fullscreen) {
+        int cw = 0, ch = 0;
+        SDL_GetWindowSize(w->win, &cw, &ch);
+        if (cw != o->width || ch != o->height) {
+            SDL_SetWindowSize(w->win, o->width, o->height);
+            SDL_SetWindowPosition(w->win, (int)SDL_WINDOWPOS_CENTERED, (int)SDL_WINDOWPOS_CENTERED);
+        }
+    }
 }
 
 void ps2_window_destroy(Ps2Window* w) {
@@ -206,7 +262,6 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
         /* SDL_PIXELFORMAT_RGBA32: bytes R, G, B, A in memory on any host */
         w->tex = SDL_CreateTexture(w->ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, (int)width, (int)height);
         if (!w->tex) return 0;
-        SDL_SetTextureScaleMode(w->tex, w->opt.filter == PS2_FILTER_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
         w->tw = width;
         w->th = height;
     }
@@ -215,9 +270,14 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     SDL_GetRenderOutputSize(w->ren, &ww, &wh);
     if (w->opt.integer_scale) ps2_window_fit_integer(ww, wh, height, &x, &y, &dw, &dh);
     else ps2_window_fit(ww, wh, &x, &y, &dw, &dh);
+    /* a picture larger than its rectangle (internal resolution, DEC-069) is
+     * reduced bilinearly whatever the filter: nearest would drop whole lines
+     * and columns (shimmering edges) */
+    int reduce = (int)width > dw || (int)height > dh;
+    SDL_SetTextureScaleMode(w->tex, reduce || w->opt.filter == PS2_FILTER_LINEAR ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     SDL_FRect dst = {(float)x, (float)y, (float)dw, (float)dh};
     SDL_Texture* src = w->tex;
-    if (w->opt.filter == PS2_FILTER_SHARP && dw > 0 && dh > 0) {
+    if (w->opt.filter == PS2_FILTER_SHARP && !reduce && dw > 0 && dh > 0) {
         /* enlarge by whole multiples first (each source pixel the same size),
          * then bilinear for the fraction left: no blur inside pixels, no
          * uneven pixel widths */
@@ -282,6 +342,12 @@ int ps2_window_poll(Ps2Window* w) {
             (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
             w->opt.fullscreen = !w->opt.fullscreen;              /* F11 or Alt+Enter */
             SDL_SetWindowFullscreen(w->win, w->opt.fullscreen ? true : false);
+            continue;
+        }
+        if (e.type == SDL_EVENT_WINDOW_RESIZED && !w->opt.fullscreen &&
+            !(SDL_GetWindowFlags(w->win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
+            w->opt.width = e.window.data1; /* resized with the mouse: kept in display.ini */
+            w->opt.height = e.window.data2;
             continue;
         }
         if (e.type != SDL_EVENT_KEY_DOWN) continue;

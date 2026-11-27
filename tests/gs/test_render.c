@@ -1057,6 +1057,54 @@ static void hd_scale(void) {
     CHECK(match);
     CHECK(clipped);
     ps2_gs_write(&gs, PS2_GS_SCISSOR_1, 255u << 16 | (uint64_t)255 << 48);
+    /* DEC-069: the shown buffer read back as a texture (a copy of the
+     * triangle's edge, nearest, 1:1) reads the larger image: the copy keeps
+     * the finer edge, pixel for pixel; local memory gets the GS result */
+    {
+        static uint8_t before[128 * 64 * 4];
+        memcpy(before, hd_img, sizeof before);
+        uint32_t src_gs[32 * 16];
+        for (uint32_t y = 0; y < 16; ++y)
+            for (uint32_t x = 0; x < 32; ++x) src_gs[y * 32 + x] = *pix(32 + x, y);
+        Ps2VkHdStats t0 = ps2_vk_hd_stats(vk);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)FBW << 14 | (uint64_t)PS2_PSMCT32 << 20 | (uint64_t)9 << 26 | (uint64_t)6 << 30 |
+                                             (uint64_t)1 << 34 | (uint64_t)1 << 35);
+        /* TBP0 = frame buffer, 512x64 (wider than the 256-pixel buffer, as the
+         * game's 1024x256 texture over its 640-pixel buffer), RGBA, DECAL */
+        tsprite(0, 16, 32, 32, 32 << 4, 0, 64 << 4, 16 << 4, 0x80808080u);
+        flush();
+        CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+        CHECK_EQ(ps2_vk_hd_stats(vk).hd_tex_flushes, t0.hd_tex_flushes + 1);
+        int gs_same = 1, hd_same = 1, csplit = 0;
+        for (uint32_t y = 0; y < 16; ++y)
+            for (uint32_t x = 0; x < 32; ++x) gs_same &= *pix(x, 16 + y) == src_gs[y * 32 + x];
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 64; ++x)
+                hd_same &= memcmp(hd_px(hd_img, 128, x, 32 + y), hd_px(before, 128, 64 + x, y), 3) == 0;
+        for (uint32_t y = 0; y < 16; ++y)
+            for (uint32_t x = 0; x < 32; ++x) {
+                int g = 0;
+                for (uint32_t k = 0; k < 4; ++k) g += is_rgb(hd_px(hd_img, 128, 2 * x + (k & 1), 32 + 2 * y + (k >> 1)), 0, 255, 0);
+                csplit += g > 0 && g < 4;
+            }
+        CHECK(gs_same);
+        CHECK(hd_same);
+        CHECK(csplit > 5);
+        /* texels past the buffer's width: read from local memory (the GS
+         * texel under each larger pixel) */
+        tsprite(48, 24, 64, 32, 300 << 4, 0, 316 << 4, 8 << 4, 0x80808080u);
+        flush();
+        CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+        CHECK_EQ(ps2_vk_hd_stats(vk).hd_tex_flushes, t0.hd_tex_flushes + 2);
+        int past = 1;
+        for (uint32_t y = 24; y < 32; ++y)
+            for (uint32_t x = 48; x < 64; ++x)
+                for (uint32_t k = 0; k < 4; ++k) {
+                    uint32_t v = *pix(x, y);
+                    past &= is_rgb(hd_px(hd_img, 128, 2 * x + (k & 1), 2 * y + (k >> 1)), (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16));
+                }
+        CHECK(past);
+    }
     ps2_gs_write(&gs, PS2_GS_TEX0_1, 0);
     /* a transfer into the displayed buffer reaches the larger image */
     ps2_gs_write(&gs, PS2_GS_BITBLTBUF, (uint64_t)FBW << 48);

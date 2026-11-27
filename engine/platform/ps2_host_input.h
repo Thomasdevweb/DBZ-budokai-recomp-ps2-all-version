@@ -1,8 +1,13 @@
 /* Host keyboard and gamepads through SDL3 (DEC-027): fills the SDL-free
  * snapshot of engine/input/ps2_input.h and drives the gamepad's rumble.
  *
- * - The first gamepad found is used; it is reopened if unplugged and
- *   another (or the same) one appears (hot-plug, checked at each sample).
+ * - Every gamepad SDL knows is opened (up to 8, hot-plug checked at each
+ *   sample): Xbox, PlayStation 3 / 4 / 5, Switch, GameCube adapters... The
+ *   game follows the last one used (a button pressed, a stick or trigger
+ *   moved), which also gets the rumble (DEC-069).
+ * - Mappings: SDL's own, then the SDL_GameControllerDB files named by
+ *   PS2_RUNNER_PAD_DB and PS2_RUNNER_PAD_DB_USER; a joystick still unknown
+ *   gets the guessed layout of ps2_input_guess_mapping (USB adapters).
  * - Gamepad state is read directly (SDL_GetGamepadButton / Axis) after
  *   SDL_PumpEvents; joystick and gamepad events are then dropped from the
  *   queue, so that a program without a window does not fill it. Window and
@@ -33,8 +38,11 @@ void ps2_host_input_sample(Ps2HostInput* in, Ps2HostState* out);
 /* Rumble strengths (0..0xffff), see ps2_input_rumble. Sent when they
  * change, and renewed while they are not zero. */
 void ps2_host_input_rumble(Ps2HostInput* in, uint16_t low, uint16_t high);
-/* Name of the open gamepad, or NULL. */
+/* Name of the active gamepad (the last one used), or NULL. */
 const char* ps2_host_input_gamepad(const Ps2HostInput* in);
+/* Gamepads open; mappings read from the PS2_RUNNER_PAD_DB files. */
+int ps2_host_input_count(const Ps2HostInput* in);
+int ps2_host_input_db_mappings(const Ps2HostInput* in);
 /* diagnostics */
 uint64_t ps2_host_input_rumbles(const Ps2HostInput* in); /* rumble requests sent */
 

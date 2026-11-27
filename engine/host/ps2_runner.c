@@ -529,6 +529,8 @@ int main(int argc, char** argv) {
             char ierr[256];
             rin.host = ps2_host_input_create(ierr, sizeof ierr);
             if (!rin.host) fprintf(stderr, "runner: input: %s\n", ierr);
+            else if (ps2_host_input_db_mappings(rin.host) > 0)
+                fprintf(stderr, "runner: input: %d controller mappings loaded\n", ps2_host_input_db_mappings(rin.host));
             ps2_input_map_default(&rin.map);
             iop.pad_input = runner_pad_input;
             iop.pad_input_user = &rin;
@@ -614,8 +616,9 @@ int main(int argc, char** argv) {
     }
 #endif
     {
-        /* internal resolution (DEC-064): PS2_RUNNER_SCALE=N, else the
-         * display settings; changed in the game's settings menu */
+        /* internal resolution (DEC-064): PS2_RUNNER_SCALE=N (or auto), else
+         * the display settings; changed in the game's settings menu. Auto
+         * (DEC-069) needs the window: without it the scale stays 1. */
         const char* sc = getenv("PS2_RUNNER_SCALE");
         int want = sc && *sc ? atoi(sc) : runner_display_scale;
         (void)want;
@@ -624,7 +627,7 @@ int main(int argc, char** argv) {
 #endif
 #ifdef PS2_RUNNER_WINDOW
         if (frames.live) {
-            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY")};
+            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY"), NULL};
 #ifdef PS2_RUNNER_VK
             if (vk) { m.user = vk; m.set_scale = runner_set_scale; }
 #endif
@@ -1038,9 +1041,9 @@ int main(int argc, char** argv) {
     if (frames.live) {
         k.vblank_hook = NULL;
         Ps2LiveStats ls = ps2_live_stats(frames.live);
-        fprintf(stderr, "runner: live frames=%llu black=%llu resyncs=%llu waited_ms=%llu closed=%d\n",
+        fprintf(stderr, "runner: live frames=%llu black=%llu resyncs=%llu waited_ms=%llu closed=%d scale=%d scale_changes=%llu\n",
                 (unsigned long long)ls.frames, (unsigned long long)ls.black, (unsigned long long)ls.resyncs,
-                (unsigned long long)(ls.waited_ns / 1000000u), frames.closed);
+                (unsigned long long)(ls.waited_ns / 1000000u), frames.closed, ls.scale, (unsigned long long)ls.scale_changes);
         if (!frames.closed && !env_off("PS2_RUNNER_HOLD") && ps2_live_frame(frames.live, &gs, k.pal)) ps2_live_hold(frames.live); /* final picture */
         ps2_live_destroy(frames.live);
         frames.live = NULL;
@@ -1058,6 +1061,14 @@ int main(int argc, char** argv) {
             ps2_vk_flush(vk);
             rs = ps2_vk_stats(vk);
             rlabel = "vulkan";
+            Ps2VkHdStats hs = ps2_vk_hd_stats(vk);
+            if (hs.scale > 1 || hs.hd_flushes)
+                fprintf(stderr, "runner: hd scale=%d targets=%u hd_flushes=%llu hd_skipped=%llu pages_refreshed=%llu pages_at_picture=%llu "
+                        "pictures=%llu lo_flushes=%llu lo_prims=%llu hd_tex_shown=%llu hd_tex_flushes=%llu\n", hs.scale, hs.targets,
+                        (unsigned long long)hs.hd_flushes, (unsigned long long)hs.hd_skipped, (unsigned long long)hs.pages_refreshed,
+                        (unsigned long long)hs.pages_at_picture, (unsigned long long)hs.pictures, (unsigned long long)hs.lo_flushes,
+                        (unsigned long long)hs.lo_prims, (unsigned long long)hs.hd_tex_shown,
+                        (unsigned long long)hs.hd_tex_flushes);
         }
 #endif
         if (sw) {

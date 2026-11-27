@@ -55,7 +55,61 @@ static void parse(void) {
     CHECK_EQ(ps2_display_parse(&o, NULL, err, sizeof err), 1);
     /* internal resolution (DEC-064): 1..4, written back by the menu */
     ps2_display_defaults(&o);
+    CHECK_EQ(o.internal_scale, PS2_SCALE_AUTO); /* DEC-069: default auto */
+    CHECK_EQ(ps2_display_parse(&o, "internal_scale = 1", err, sizeof err), 1);
     CHECK_EQ(o.internal_scale, 1);
+    CHECK_EQ(ps2_display_parse(&o, "internal_scale = AUTO", err, sizeof err), 1);
+    CHECK_EQ(o.internal_scale, PS2_SCALE_AUTO);
+    {
+        char t[512];
+        ps2_display_format(&o, t, sizeof t);
+        CHECK_EQ(strstr(t, "internal_scale = auto\n") != NULL, 1);
+        Ps2DisplayOptions r;
+        ps2_display_defaults(&r);
+        r.internal_scale = 2;
+        CHECK_EQ(ps2_display_parse(&r, t, err, sizeof err), 1);
+        CHECK_EQ(r.internal_scale, PS2_SCALE_AUTO);
+    }
+    /* auto scale: smallest N with N * 448 >= height of the 4:3 rectangle */
+    CHECK_EQ(ps2_window_auto_scale(1920, 1080, 448), 3); /* 1344 >= 1080 > 896 */
+    CHECK_EQ(ps2_window_auto_scale(1280, 720, 448), 2);  /* 896 >= 720 */
+    CHECK_EQ(ps2_window_auto_scale(1280, 800, 448), 2);  /* Steam Deck */
+    CHECK_EQ(ps2_window_auto_scale(960, 720, 448), 2);
+    CHECK_EQ(ps2_window_auto_scale(640, 448, 448), 1);   /* exactly the console's size */
+    CHECK_EQ(ps2_window_auto_scale(640, 449, 448), 2);   /* one line more: 2 */
+    CHECK_EQ(ps2_window_auto_scale(800, 600, 448), 2);
+    CHECK_EQ(ps2_window_auto_scale(2560, 1440, 448), 4); /* 1792 >= 1440 > 1344 */
+    CHECK_EQ(ps2_window_auto_scale(3840, 2160, 448), 4); /* beyond 4: 4 */
+    CHECK_EQ(ps2_window_auto_scale(1080, 1920, 448), 2); /* portrait: 1080 wide -> 810 high */
+    CHECK_EQ(ps2_window_auto_scale(1920, 1080, 224), 4); /* a 224-line picture */
+    CHECK_EQ(ps2_window_auto_scale(1920, 1080, 0), 1);
+    CHECK_EQ(ps2_window_auto_scale(0, 0, 448), 1);
+    /* window sizes of the menu */
+    {
+        int w, h;
+        ps2_window_next_size(960, 720, 1, 0, 0, &w, &h);
+        CHECK_EQ(w, 1280); CHECK_EQ(h, 720);
+        ps2_window_next_size(1280, 720, 1, 0, 0, &w, &h);
+        CHECK_EQ(w, 1280); CHECK_EQ(h, 960);
+        ps2_window_next_size(1440, 1080, 1, 0, 0, &w, &h);
+        CHECK_EQ(w, 1920); CHECK_EQ(h, 1080);
+        ps2_window_next_size(960, 720, -1, 0, 0, &w, &h);
+        CHECK_EQ(w, 640); CHECK_EQ(h, 480);
+        ps2_window_next_size(640, 480, -1, 0, 0, &w, &h);      /* wraps to the largest */
+        CHECK_EQ(w, 3840); CHECK_EQ(h, 2160);
+        ps2_window_next_size(3840, 2160, 1, 0, 0, &w, &h);     /* and back */
+        CHECK_EQ(w, 640); CHECK_EQ(h, 480);
+        ps2_window_next_size(1920, 1080, 1, 1920, 1080, &w, &h); /* desktop 1080p: nothing larger */
+        CHECK_EQ(w, 640); CHECK_EQ(h, 480);
+        ps2_window_next_size(640, 480, -1, 1920, 1080, &w, &h);
+        CHECK_EQ(w, 1920); CHECK_EQ(h, 1080);
+        ps2_window_next_size(1000, 750, 1, 0, 0, &w, &h);      /* size resized by hand */
+        CHECK_EQ(w, 1280); CHECK_EQ(h, 720);
+        ps2_window_next_size(1000, 750, -1, 0, 0, &w, &h);
+        CHECK_EQ(w, 960); CHECK_EQ(h, 720);
+        ps2_window_next_size(960, 720, 1, 100, 100, &w, &h);   /* tiny desktop: the smallest */
+        CHECK_EQ(w, 640); CHECK_EQ(h, 480);
+    }
     CHECK_EQ(ps2_display_parse(&o, "internal_scale = 3", err, sizeof err), 1);
     CHECK_EQ(o.internal_scale, 3);
     CHECK_EQ(ps2_display_parse(&o, "internal_scale = 0", err, sizeof err), 0);

@@ -19,7 +19,7 @@
 layout(pixel_interlock_ordered) in;
 #endif
 
-layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; } pc;
+layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; } pc; // src: DEC-069
 layout(set = 0, binding = 0, r32ui) uniform coherent uimage2D fb;
 layout(set = 0, binding = 1, r32ui) uniform coherent uimage2D zb;
 
@@ -44,10 +44,14 @@ struct Prim {
     int spx0, spx1, spu0, spu1; // sprite with UV: X (12.4, offset removed) and U (10.4) of both vertices
     int spy0, spy1, spv0, spv1;
     uint clut;   // CLUT version (index of a 512-halfword table in the Clut buffer)
+    uint hd;     // DEC-069: texture read from hdtex at GS pixel (bits 0-11, 12-23) when bit 31 is set (larger pass only)
 };
 layout(std430, set = 0, binding = 2) readonly buffer Prims { Prim prims[]; };
 layout(std430, set = 0, binding = 3) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
 layout(std430, set = 0, binding = 4) readonly buffer Clut { uint clut[]; }; // CLUT buffer versions, 512 halfwords each
+// DEC-069: copy of the larger image of a shown frame buffer, read as a
+// texture by the larger pass (same scale as this pass)
+layout(set = 0, binding = 5, r32ui) uniform readonly uimage2D hdtex;
 
 const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
            F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u;
@@ -182,6 +186,29 @@ int wrap(int c, uint mode, uint size_log2, uint mn, uint mx) {
 
 int floordiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
 
+// Larger texture (DEC-069): texel (u, v) of the larger image, in its pixels
+// counted from the texture's origin; 32 / 24-bit as texel() does. Outside
+// the source buffer (pc.src, GS pixels), the GS texel under it is read from
+// local memory.
+uvec4 hd_texel(Prim p, int u, int v) {
+    ivec2 o = ivec2(int(p.hd & 0xfffu) * int(pc.scale.x) + u, int((p.hd >> 12) & 0xfffu) * int(pc.scale.y) + v);
+    if (o.x >= int(pc.src.x * pc.scale.x) || o.y >= int(pc.src.y * pc.scale.y))
+        return texel(p, u / int(pc.scale.x), v / int(pc.scale.y));
+    uint raw = imageLoad(hdtex, o).r;
+    if (((p.t0 >> 20) & 63u) == 0x00u) return uvec4(raw & 255u, (raw >> 8) & 255u, (raw >> 16) & 255u, raw >> 24);
+    raw &= 0xffffffu;
+    uint a = (((p.texa >> 15) & 1u) != 0u && raw == 0u) ? 0u : p.texa & 255u;
+    return uvec4(raw & 255u, (raw >> 8) & 255u, (raw >> 16) & 255u, a);
+}
+
+// wrap of a larger texel coordinate: the GS rule with s larger texels per texel
+int hd_wrap(int c, uint mode, uint size_log2, uint mn, uint mx, int s) {
+    int size = (1 << size_log2) * s;
+    if (mode == 0u) return ((c % size) + size) % size;           // REPEAT
+    if (mode == 1u) return clamp(c, 0, size - 1);                // CLAMP
+    return clamp(c, int(mn) * s, int(mx) * s + s - 1);           // REGION_CLAMP (REGION_REPEAT not sent here)
+}
+
 // Texture colour at this fragment (image pixel xy), in 1/16 texel coordinates.
 uvec4 sample_texture(Prim p, ivec2 xy) {
     uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
@@ -210,6 +237,29 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
     bool linear = lod <= 0.0 ? ((p.t1 >> 16) & 1u) != 0u : (mmin == 1u || mmin == 4u || mmin == 5u);
     uint wms = p.c0 & 3u, wmt = (p.c0 >> 2) & 3u;
     uint minu = (p.c0 >> 4) & 1023u, maxu = (p.c0 >> 14) & 1023u, minv = p.c1 & 1023u, maxv = (p.c1 >> 10) & 1023u;
+    if ((p.hd & 0x80000000u) != 0u && (pc.scale.x != 1u || pc.scale.y != 1u)) {
+        // the same position in 1/16 larger texels: more precise than u16 * s
+        int sx = int(pc.scale.x), sy = int(pc.scale.y);
+        int hu, hv;
+        if ((p.flags & F_SPRITE_UV) != 0u) {
+            hu = p.spx1 == p.spx0 ? p.spu0 * sx : p.spu0 * sx + floordiv((xy.x * 16 - p.spx0 * sx) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
+            hv = p.spy1 == p.spy0 ? p.spv0 * sy : p.spv0 * sy + floordiv((xy.y * 16 - p.spy0 * sy) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
+        } else if ((p.flags & F_FST) != 0u) {
+            hu = int(floor(v_stq.x * 16.0 * float(sx)));
+            hv = int(floor(v_stq.y * 16.0 * float(sy)));
+        } else {
+            hu = int(floor(v_stq.x / v_stq.z * float(1 << tw) * 16.0 * float(sx)));
+            hv = int(floor(v_stq.y / v_stq.z * float(1 << th) * 16.0 * float(sy)));
+        }
+        if (!linear) return hd_texel(p, hd_wrap(hu >> 4, wms, tw, minu, maxu, sx), hd_wrap(hv >> 4, wmt, th, minv, maxv, sy));
+        int hub = hu - 8, hvb = hv - 8;
+        int hfu = hub & 15, hfv = hvb & 15;
+        int a0 = hd_wrap(hub >> 4, wms, tw, minu, maxu, sx), a1 = hd_wrap((hub >> 4) + 1, wms, tw, minu, maxu, sx);
+        int b0 = hd_wrap(hvb >> 4, wmt, th, minv, maxv, sy), b1 = hd_wrap((hvb >> 4) + 1, wmt, th, minv, maxv, sy);
+        ivec4 h00 = ivec4(hd_texel(p, a0, b0)), h10 = ivec4(hd_texel(p, a1, b0)), h01 = ivec4(hd_texel(p, a0, b1)), h11 = ivec4(hd_texel(p, a1, b1));
+        ivec4 hr = h00 * ((16 - hfu) * (16 - hfv)) + h10 * (hfu * (16 - hfv)) + h01 * ((16 - hfu) * hfv) + h11 * (hfu * hfv);
+        return uvec4(hr >> 8);
+    }
     if (!linear) return texel(p, wrap(u16 >> 4, wms, tw, minu, maxu), wrap(v16 >> 4, wmt, th, minv, maxv));
     // bilinear: texel centres at +0.5, weights with 4 fractional bits (to confirm)
     int ub = u16 - 8, vb = v16 - 8;

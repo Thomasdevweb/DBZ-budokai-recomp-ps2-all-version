@@ -1,6 +1,7 @@
 /* See ps2_input.h. */
 #include "input/ps2_input.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* USB HID usage IDs (keyboard page) used by the default mapping */
@@ -92,4 +93,36 @@ void ps2_input_apply(const Ps2InputMap* m, const Ps2HostState* h, Ps2Ds2Input* o
 void ps2_input_rumble(const Ps2Ds2* d, uint16_t* low, uint16_t* high) {
     *low = (uint16_t)(d->large_motor * 257u);
     *high = d->small_motor ? 0xffffu : 0;
+}
+
+size_t ps2_input_guess_mapping(const char* guid, const char* name, int buttons, int axes, int hats, char* out, size_t out_size) {
+    static const char* const btn[] = {"y", "b", "a", "x", "lefttrigger", "righttrigger", "leftshoulder", "rightshoulder",
+                                      "back", "start", "leftstick", "rightstick"};
+    if (!out || !out_size || !guid || buttons < 4 || (axes < 2 && hats < 1)) return 0;
+    size_t n = 0;
+    int w = snprintf(out, out_size, "%s,", guid);
+    if (w < 0 || (size_t)w >= out_size) return 0;
+    n = (size_t)w;
+    for (const char* p = name && *name ? name : "Unknown controller"; *p && n + 1 < out_size; ++p) out[n++] = *p == ',' ? ' ' : *p;
+    out[n] = 0;
+    for (int i = 0; i < 12 && i < buttons; ++i) {
+        w = snprintf(out + n, out_size - n, ",%s:b%d", btn[i], i);
+        if (w < 0 || (size_t)w >= out_size - n) return 0;
+        n += (size_t)w;
+    }
+    if (hats > 0) {
+        w = snprintf(out + n, out_size - n, ",dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8");
+        if (w < 0 || (size_t)w >= out_size - n) return 0;
+        n += (size_t)w;
+    }
+    static const char* const ax[] = {"leftx", "lefty", "rightx", "righty"};
+    for (int i = 0; i < 4 && (i / 2 + 1) * 2 <= axes; ++i) { /* whole pairs only */
+        w = snprintf(out + n, out_size - n, ",%s:a%d", ax[i], i);
+        if (w < 0 || (size_t)w >= out_size - n) return 0;
+        n += (size_t)w;
+    }
+    if (n + 1 >= out_size) return 0;
+    out[n++] = ',';
+    out[n] = 0;
+    return n;
 }

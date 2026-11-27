@@ -20,6 +20,8 @@ struct Ps2Live {
     Ps2LiveMenu menu;
     char save_path[1024];
     int scale;        /* internal scale in use */
+    int setting;      /* PS2_SCALE_AUTO or 1..4 (display.ini, menu) */
+    int pic_scale;    /* internal scale the last picture was drawn at */
 };
 
 /* NTSC field rate 60000/1001 Hz ⚠ (nominal; the console's exact rate comes
@@ -52,14 +54,29 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
 
 void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) {
     ps2_window_apply(l->win, o);
-    l->scale = o->internal_scale;
+    l->setting = o->internal_scale;
 }
 
 void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m) {
     l->menu = *m;
     snprintf(l->save_path, sizeof l->save_path, "%s", m->save_path ? m->save_path : "");
     l->menu.save_path = l->save_path;
-    l->scale = m->set_scale ? m->set_scale(m->user, m->scale > 0 ? m->scale : 1) : 1;
+    l->setting = m->scale >= 1 && m->scale <= 4 ? m->scale : PS2_SCALE_AUTO;
+    l->scale = m->set_scale ? m->set_scale(m->user, l->setting ? l->setting : 1) : 1;
+}
+
+/* Auto internal scale (DEC-069): follows the window's size; the picture
+ * shown now was drawn at l->pic_scale, so its console height is h / that. */
+static void auto_scale(Ps2Live* l) {
+    if (l->setting != PS2_SCALE_AUTO || !l->menu.set_scale) return;
+    int ww, wh;
+    ps2_window_output_size(l->win, &ww, &wh);
+    uint32_t src = l->h && l->pic_scale > 0 ? l->h / (uint32_t)l->pic_scale : 448u;
+    int want = ps2_window_auto_scale(ww, wh, src);
+    if (want != l->scale) {
+        l->scale = l->menu.set_scale(l->menu.user, want);
+        ++l->st.scale_changes;
+    }
 }
 
 void ps2_live_destroy(Ps2Live* l) {
@@ -72,27 +89,39 @@ void ps2_live_destroy(Ps2Live* l) {
 static void show(Ps2Live* l);
 
 /* The settings menu; returns 0 if the user chose to quit (or closed the window). */
-enum { M_SCALE, M_FILTER, M_FULL, M_RESUME, M_QUIT, M_COUNT };
+enum { M_SCALE, M_WINDOW, M_FULL, M_FILTER, M_RESUME, M_QUIT, M_COUNT };
 static int menu_loop(Ps2Live* l, int pal) {
     static const char* const filters[] = {"net (pixels carres)", "lisse (bilineaire)", "net sans pixels inegaux"};
     Ps2DisplayOptions o = ps2_window_options(l->win), before;
-    o.internal_scale = l->scale ? l->scale : 1;
+    o.internal_scale = l->setting;
     before = o;
     int sel = 0, quit = 0, done = 0;
-    while (!done) {
+    for (int turn = 0; !done; ++turn) {
+        if (l->menu.script) l->menu.script(l->menu.user, turn);
         if (!ps2_window_poll(l->win)) { quit = 1; break; }
         unsigned nav = ps2_window_nav(l->win);
         if (nav & PS2_NAV_UP) sel = (sel + M_COUNT - 1) % M_COUNT;
         if (nav & PS2_NAV_DOWN) sel = (sel + 1) % M_COUNT;
         int step = (nav & PS2_NAV_RIGHT) ? 1 : (nav & PS2_NAV_LEFT) ? -1 : 0;
-        if ((nav & PS2_NAV_OK) && (sel == M_SCALE || sel == M_FILTER || sel == M_FULL)) step = 1;
+        if ((nav & PS2_NAV_OK) && (sel == M_SCALE || sel == M_WINDOW || sel == M_FILTER || sel == M_FULL)) step = 1;
         if (step && sel == M_SCALE && l->menu.set_scale) {
-            int want = o.internal_scale + step;
-            if (want < 1) want = 4;
-            if (want > 4) want = 1;
-            int got = l->menu.set_scale(l->menu.user, want);
-            if (got != want && step > 0) got = l->menu.set_scale(l->menu.user, 1); /* above what the device takes: back to 1 */
-            o.internal_scale = l->scale = got;
+            /* auto, 1x .. 4x */
+            int want = (o.internal_scale + 5 + step) % 5;
+            if (want == PS2_SCALE_AUTO) {
+                l->setting = PS2_SCALE_AUTO;
+                auto_scale(l);
+            } else {
+                int got = l->menu.set_scale(l->menu.user, want);
+                if (got != want && step > 0) { want = PS2_SCALE_AUTO; l->setting = want; auto_scale(l); } /* above what the device takes */
+                else { l->setting = want = got; l->scale = got; }
+            }
+            o.internal_scale = want;
+        } else if (step && sel == M_WINDOW) {
+            /* window size (kept for windowed mode while in fullscreen) */
+            int dw, dh;
+            ps2_window_desktop_size(l->win, &dw, &dh);
+            ps2_window_next_size(o.width, o.height, step, dw, dh, &o.width, &o.height);
+            ps2_window_apply(l->win, &o);
         } else if (step && sel == M_FILTER) {
             o.filter = (o.filter + 3 + step) % 3;
             ps2_window_apply(l->win, &o);
@@ -102,21 +131,29 @@ static int menu_loop(Ps2Live* l, int pal) {
         }
         if ((nav & PS2_NAV_BACK) || ((nav & PS2_NAV_OK) && sel == M_RESUME)) done = 1;
         if ((nav & PS2_NAV_OK) && sel == M_QUIT) { quit = 1; done = 1; }
-        char text[1024], res[64];
+        auto_scale(l); /* the window changed: auto follows at once */
+        char text[1024], res[96], win[64];
+        int ow, oh;
+        ps2_window_output_size(l->win, &ow, &oh);
+        if (o.fullscreen) snprintf(win, sizeof win, "%dx%d (fenetre : %dx%d)", ow, oh, o.width, o.height);
+        else snprintf(win, sizeof win, "%dx%d", o.width, o.height);
         if (!l->menu.set_scale) snprintf(res, sizeof res, "indisponible (rendu CPU)");
+        else if (o.internal_scale == PS2_SCALE_AUTO)
+            snprintf(res, sizeof res, "auto : %dx (%dx%d)", l->scale, 640 * l->scale, 448 * l->scale);
         else if (o.internal_scale == 1) snprintf(res, sizeof res, "1x (console)");
         else snprintf(res, sizeof res, "%dx (%dx%d)", o.internal_scale, 640 * o.internal_scale, 448 * o.internal_scale);
         snprintf(text, sizeof text,
-                 "Resolution interne : < %s >\nFiltre : < %s >\nPlein ecran : < %s >\nReprendre\nQuitter le jeu\n\n"
+                 "Resolution du jeu : < %s >\nTaille de la fenetre : < %s >\nPlein ecran : < %s >\nFiltre : < %s >\n"
+                 "Reprendre\nQuitter le jeu\n\n"
                  "Haut/Bas : choisir   Gauche/Droite : changer\nA / Entree : valider   B / Echap : reprendre",
-                 res, filters[o.filter >= 0 && o.filter <= 2 ? o.filter : 0], o.fullscreen ? "oui" : "non");
+                 res, win, o.fullscreen ? "oui" : "non", filters[o.filter >= 0 && o.filter <= 2 ? o.filter : 0]);
         ps2_window_set_menu(l->win, text, sel);
         show(l);
         SDL_Delay(16);
     }
     ps2_window_set_menu(l->win, NULL, 0);
     o = ps2_window_options(l->win);
-    o.internal_scale = l->scale ? l->scale : 1;
+    o.internal_scale = l->setting;
     if (l->save_path[0] && memcmp(&o, &before, sizeof o) != 0) {
         char text[512];
         ps2_display_format(&o, text, sizeof text);
@@ -139,6 +176,7 @@ static int menu_loop(Ps2Live* l, int pal) {
 }
 
 static int pace_and_show(Ps2Live* l, int pal) {
+    auto_scale(l);
     if (l->pace) {
         int resynced;
         uint64_t wait = ps2_live_wait_ns(&l->start, SDL_GetTicksNS(), l->n, pal, &resynced);
@@ -180,7 +218,7 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
             uint8_t* p = realloc(l->rgba, px * 4);
             if (p) { l->rgba = p; l->cap = px; }
         }
-        if (px <= l->cap) { memcpy(l->rgba, rgba, px * 4); l->w = w; l->h = h; }
+        if (px <= l->cap) { memcpy(l->rgba, rgba, px * 4); l->w = w; l->h = h; l->pic_scale = l->scale; }
     }
     if (ps2_window_menu_requested(l->win) && !menu_loop(l, pal)) return 0;
     return pace_and_show(l, pal);
@@ -189,6 +227,7 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
 int ps2_live_frame(Ps2Live* l, Ps2Gs* gs, int pal) {
     if (!ps2_window_poll(l->win)) return 0;
     ps2_live_capture(gs, &l->rgba, &l->cap, &l->w, &l->h, gs->csr_field);
+    l->pic_scale = l->scale;
     if (ps2_window_menu_requested(l->win) && !menu_loop(l, pal)) return 0;
     return pace_and_show(l, pal);
 }
@@ -200,4 +239,8 @@ void ps2_live_hold(Ps2Live* l) {
     }
 }
 
-Ps2LiveStats ps2_live_stats(const Ps2Live* l) { return l->st; }
+Ps2LiveStats ps2_live_stats(const Ps2Live* l) {
+    Ps2LiveStats s = l->st;
+    s.scale = l->scale;
+    return s;
+}

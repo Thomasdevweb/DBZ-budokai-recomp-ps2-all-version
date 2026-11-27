@@ -18,6 +18,7 @@
 #ifndef PS2_INPUT_H
 #define PS2_INPUT_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "input/ps2_ds2.h"
@@ -64,6 +65,16 @@ uint8_t ps2_input_axis(int16_t v);
  * large motor (low frequency) = its value x 257, small motor (high
  * frequency) = 0xffff when on. */
 void ps2_input_rumble(const Ps2Ds2* d, uint16_t* low, uint16_t* high);
+/* Gamepad mapping (SDL's mapping text, "GUID,name,a:b2,...") for a
+ * controller no mapping knows (DEC-069), with the button order of common
+ * PlayStation-style USB adapters ⚠ (a guess, not checked on every adapter):
+ * buttons 0-3 triangle, circle, cross, square; 4-7 L2, R2, L1, R1; 8 select,
+ * 9 start, 10-11 L3, R3; hat 0 = D-pad; axes 0-1 left stick, 2-3 right
+ * stick. Only the buttons, axes and hat the device has are mapped; commas in
+ * the name are replaced. Returns the length written, 0 if it does not fit or
+ * the device has fewer than 4 buttons or no axis pair nor hat for
+ * directions. */
+size_t ps2_input_guess_mapping(const char* guid, const char* name, int buttons, int axes, int hats, char* out, size_t out_size);
 
 #ifdef __cplusplus
 }
