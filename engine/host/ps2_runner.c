@@ -36,6 +36,9 @@
  * at a long scripted run (menus, fights) afterwards.
  * PS2_VK_NO_INTERLOCK=1: the Vulkan renderer orders overlapping primitives
  * with barriers, as on GPUs without the pixel interlock (AMD), for tests.
+ * PS2_RUNNER_RAM_DUMP=file: EE main memory written at exit (diagnostics).
+ * PS2_RUNNER_POKE=addr=value,...: words written into EE memory at every
+ * VBLANK (diagnostics: trying a value the game keeps in memory).
  * PS2_RUNNER_TEXTURE_PACK=file.zip: textures replaced by a community pack,
  * PS2_RUNNER_TEXTURE_EXPORT=dir: textures written to dir as <name>.png to
  * make packs (DEC-073, Vulkan renderer only; set by the launcher).
@@ -401,9 +404,28 @@ static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
     ps2_mutex_unlock(&f->m);
 }
 
+/* PS2_RUNNER_POKE=addr=value,...: 32-bit words written into EE memory at
+ * every VBLANK (diagnostics: trying a value the game keeps in memory). */
+static void poke_vblank(Ps2Ctx* c) {
+    static int init;
+    static uint32_t n, addr[16], val[16];
+    if (!init) {
+        init = 1;
+        const char* v = getenv("PS2_RUNNER_POKE");
+        for (char* e; v && *v && n < 16; v = *e ? e + 1 : e) {
+            uint32_t a = (uint32_t)strtoul(v, &e, 16) & 0x1ffffffcu;
+            if (*e != '=' || a >= PS2_RAM_SIZE) break;
+            addr[n] = a;
+            val[n++] = (uint32_t)strtoul(e + 1, &e, 16);
+        }
+    }
+    for (uint32_t i = 0; i < n; ++i) memcpy(c->ram + addr[i], &val[i], 4);
+}
+
 static void runner_vblank(Ps2Ctx* c, void* user) {
     RunnerFrames* f = (RunnerFrames*)user;
     uint64_t n = f->k->vblank_count;
+    poke_vblank(c);
 #ifdef PS2_RUNNER_DISC
     card_poll(&rcard, n);
 #endif
@@ -1202,6 +1224,11 @@ int main(int argc, char** argv) {
         if (df) { fwrite(vu.mem, 1, sizeof vu.mem, df); fclose(df); }
     }
 #endif
+    {
+        const char* dump = getenv("PS2_RUNNER_RAM_DUMP"); /* diagnostics: EE main memory at exit */
+        FILE* df = dump ? fopen(dump, "wb") : NULL;
+        if (df) { fwrite(c.ram, 1, PS2_RAM_SIZE, df); fclose(df); }
+    }
 #ifdef PS2_RUNNER_WINDOW
     if (frames.live) {
         k.vblank_hook = NULL;
