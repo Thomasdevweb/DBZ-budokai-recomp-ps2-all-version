@@ -62,6 +62,17 @@ typedef struct LcSettings {
 void lc_settings_write(const LcSettings* s, char* out, size_t out_size);
 void lc_settings_read(LcSettings* s, const char* text);
 
+/* display.ini (DEC-062) lines "key = value": value of key (first line, no
+ * comment) into out; 0 if absent. lc_ini_set writes text with that line
+ * replaced, or added at the end; 0 if out is too small. */
+int lc_ini_get(const char* text, const char* key, char* out, size_t out_size);
+int lc_ini_set(const char* text, const char* key, const char* value, char* out, size_t out_size);
+/* DEC-079: renderer values of display.ini in the launcher's order, after
+ * cur ("auto" -> "vulkan" -> "opengl" -> ["direct3d11" on Windows] -> "cpu"
+ * -> "auto"); an unknown cur gives "auto". lc_renderer_label: shown name. */
+const char* lc_renderer_next(const char* cur, int windows);
+const char* lc_renderer_label(const char* value);
+
 /* "entry": "00100008" from ps2-recomp's report. 1 if found (8 hex digits). */
 int lc_report_entry(const char* json, char* out9);
 

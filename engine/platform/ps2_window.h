@@ -41,7 +41,12 @@ typedef struct Ps2DisplayOptions {
                           * camera is widened, ISSUE-099) */
     int fps;             /* pictures shown per second: 60, or 30 (every
                           * other one; the game itself still runs at 60) */
+    int renderer;        /* DEC-079: PS2_RENDERER_*, the graphics API the
+                          * game is drawn and shown with; read at start */
 } Ps2DisplayOptions;
+enum { PS2_RENDERER_AUTO = 0, PS2_RENDERER_VULKAN, PS2_RENDERER_OPENGL, PS2_RENDERER_D3D11, PS2_RENDERER_CPU, PS2_RENDERER_COUNT };
+/* "auto", "vulkan", "opengl", "direct3d11", "cpu" (display.ini values) */
+const char* ps2_renderer_name(int renderer);
 /* internal_scale chosen from the window: ps2_window_auto_scale */
 #define PS2_SCALE_AUTO 0
 /* 960x720 windowed, nearest, no integer scaling, internal scale auto, 4:3,
@@ -50,13 +55,19 @@ void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
  * integer_scale = 0|1, internal_scale = auto|1..4, aspect = 4:3|16:9,
- * fps = 60|30. Keys left out keep their
+ * fps = 60|30, renderer = auto|vulkan|opengl|direct3d11|cpu. Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);
 /* Writes o in the format ps2_display_parse reads (every key). */
 void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size);
 
+/* DEC-079: the presentation uses the same graphics API as the renderer
+ * ("vulkan", "opengl", "direct3d11"; NULL or other: SDL's choice). Call
+ * before ps2_window_create; SDL's own choice if that API cannot present. */
+void ps2_window_set_driver(const char* api);
+/* SDL's name of the presentation driver in use */
+const char* ps2_window_driver(const Ps2Window* w);
 /* Returns NULL (message in err) if no video device is available. */
 Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size);
 void ps2_window_destroy(Ps2Window* w);

@@ -1,8 +1,11 @@
 /* Phase 5.2 / 5.3 tests: rendering of GS primitives, untextured and
  * textured, into GS local memory. Built once per renderer (DEC-056):
- *   ps2-vk-tests  Vulkan, on a CPU Vulkan implementation (lavapipe) with the
- *                 validation layer when available (PS2_VK_HARDWARE=1:
- *                 hardware GPU instead); exit 77 (skip) if no Vulkan device;
+ *   ps2-vk-tests  GPU renderer with Vulkan, on a CPU Vulkan implementation
+ *                 (lavapipe) with the validation layer when available
+ *                 (PS2_VK_HARDWARE=1: hardware GPU instead); exit 77 (skip)
+ *                 if no Vulkan device;
+ *   ps2-gl-tests  the same with OpenGL 4.3 (llvmpipe; -DPS2_TEST_API=PS2_GPU_OPENGL);
+ *   ps2-d3d11-tests the same with Direct3D 11 (WARP; -DPS2_TEST_API=PS2_GPU_D3D11);
  *   ps2-sw-tests  CPU renderer (built with -DPS2_TEST_SW).
  * Expected results are computed here from the GS rules (coverage with
  * integer edge functions, blending formula, tests), independently of the
@@ -13,7 +16,10 @@
 #else
 #include "formats/ps2_inflate.h"
 #include "formats/ps2_png.h"
-#include "graphics/ps2_vk.h"
+#include "graphics/ps2_gpu.h"
+#endif
+#ifndef PS2_TEST_API
+#define PS2_TEST_API PS2_GPU_VULKAN
 #endif
 
 #include <math.h>
@@ -35,11 +41,11 @@ static void flush(void) { ps2_sw_flush(sw); }
 static Ps2RenderStats stats(void) { return ps2_sw_stats(sw); }
 static int interlock(void) { return 1; }
 #else
-static Ps2Vk* vk;
-enum { kVulkan = 1 };
-static void flush(void) { ps2_vk_flush(vk); }
-static Ps2RenderStats stats(void) { return ps2_vk_stats(vk); }
-static int interlock(void) { return ps2_vk_interlock(vk); }
+static Ps2Gpu* vk;
+enum { kVulkan = 1 }; /* the GPU renderer, whatever its API */
+static void flush(void) { ps2_gpu_flush(vk); }
+static Ps2RenderStats stats(void) { return ps2_gpu_stats(vk); }
+static int interlock(void) { return ps2_gpu_interlock(vk); }
 #endif
 
 #define FBW 4 /* 256 pixels */
@@ -996,12 +1002,12 @@ static void hd_scale(void) {
     ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
     ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
     uint32_t w = 0, h = 0;
-    CHECK_EQ(ps2_vk_set_scale(vk, 2), 2);
-    CHECK_EQ(ps2_vk_set_scale(vk, 9), 4);   /* above 4: 4 at most */
-    CHECK_EQ(ps2_vk_set_scale(vk, 0), 1);
-    CHECK_EQ(ps2_vk_set_scale(vk, 2), 2);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 2), 2);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 9), 4);   /* above 4: 4 at most */
+    CHECK_EQ(ps2_gpu_set_scale(vk, 0), 1);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 2), 2);
     CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1); /* the PCRTC buffer becomes a larger image */
-    Ps2VkHdStats h0 = ps2_vk_hd_stats(vk);
+    Ps2GpuHdStats h0 = ps2_gpu_hd_stats(vk);
     sprite(0, 0, 0, 32, 16, 0x000000ffu, 0);                    /* red */
     ps2_gs_write(&gs, PS2_GS_PRIM, 3);                         /* flat triangle, a diagonal edge */
     rgba(0x0000ff00u);
@@ -1012,7 +1018,7 @@ static void hd_scale(void) {
     CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
     CHECK_EQ(w, 128);
     CHECK_EQ(h, 64);
-    Ps2VkHdStats h1 = ps2_vk_hd_stats(vk);
+    Ps2GpuHdStats h1 = ps2_gpu_hd_stats(vk);
     CHECK_EQ(h1.scale, 2);
     CHECK(h1.targets >= 1);
     CHECK(h1.hd_flushes > h0.hd_flushes);
@@ -1068,7 +1074,7 @@ static void hd_scale(void) {
         uint32_t src_gs[32 * 16];
         for (uint32_t y = 0; y < 16; ++y)
             for (uint32_t x = 0; x < 32; ++x) src_gs[y * 32 + x] = *pix(32 + x, y);
-        Ps2VkHdStats t0 = ps2_vk_hd_stats(vk);
+        Ps2GpuHdStats t0 = ps2_gpu_hd_stats(vk);
         ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)FBW << 14 | (uint64_t)PS2_PSMCT32 << 20 | (uint64_t)9 << 26 | (uint64_t)6 << 30 |
                                              (uint64_t)1 << 34 | (uint64_t)1 << 35);
         /* TBP0 = frame buffer, 512x64 (wider than the 256-pixel buffer, as the
@@ -1076,7 +1082,7 @@ static void hd_scale(void) {
         tsprite(0, 16, 32, 32, 32 << 4, 0, 64 << 4, 16 << 4, 0x80808080u);
         flush();
         CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
-        CHECK_EQ(ps2_vk_hd_stats(vk).hd_tex_flushes, t0.hd_tex_flushes + 1);
+        CHECK_EQ(ps2_gpu_hd_stats(vk).hd_tex_flushes, t0.hd_tex_flushes + 1);
         int gs_same = 1, hd_same = 1, csplit = 0;
         for (uint32_t y = 0; y < 16; ++y)
             for (uint32_t x = 0; x < 32; ++x) gs_same &= *pix(x, 16 + y) == src_gs[y * 32 + x];
@@ -1097,7 +1103,7 @@ static void hd_scale(void) {
         tsprite(48, 24, 64, 32, 300 << 4, 0, 316 << 4, 8 << 4, 0x80808080u);
         flush();
         CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
-        CHECK_EQ(ps2_vk_hd_stats(vk).hd_tex_flushes, t0.hd_tex_flushes + 2);
+        CHECK_EQ(ps2_gpu_hd_stats(vk).hd_tex_flushes, t0.hd_tex_flushes + 2);
         int past = 1;
         for (uint32_t y = 24; y < 32; ++y)
             for (uint32_t x = 48; x < 64; ++x)
@@ -1115,14 +1121,14 @@ static void hd_scale(void) {
     ps2_gs_write(&gs, PS2_GS_TRXDIR, 0);
     ps2_gs_write(&gs, PS2_GS_HWREG, 0x00ff000000ff0000ull);       /* two blue pixels at (0,0), (1,0) */
     CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
-    CHECK(ps2_vk_hd_stats(vk).pages_refreshed > h1.pages_refreshed);
+    CHECK(ps2_gpu_hd_stats(vk).pages_refreshed > h1.pages_refreshed);
     int blue = 1;
     for (uint32_t x = 0; x < 4; ++x)
         for (uint32_t y = 0; y < 2; ++y) blue &= is_rgb(hd_px(hd_img, 128, x, y), 0, 0, 255);
     CHECK(blue);
     CHECK(is_rgb(hd_px(hd_img, 128, 4, 0), 255, 0, 0));        /* the rest of the larger drawing stays */
     /* scale 1: the GS picture again, as read from local memory */
-    CHECK_EQ(ps2_vk_set_scale(vk, 1), 1);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
     CHECK_EQ(ps2_gs_display_field(&gs, hd_ref, 64 * 32, &w, &h, 0), 1);
     CHECK_EQ(w, 64);
     CHECK_EQ(h, 32);
@@ -1182,7 +1188,7 @@ static void texture_pack(void) {
     remove("vk_texpack_test.zip");
     CHECK(pack != NULL);
     if (!pack) return;
-    ps2_vk_set_texpack(vk, pack, NULL);
+    ps2_gpu_set_texpack(vk, pack, NULL);
     ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
     tsprite(0, 0, 16, 16, 0, 0, 4 * 16, 4 * 16, 0);
     flush();
@@ -1206,18 +1212,18 @@ static void texture_pack(void) {
     /* a texture read from pages drawn by the renderer: not named */
     sprite(0, 40, 40, 44, 44, 0x80405060u, 0);
     flush();
-    Ps2VkPackStats before = ps2_vk_pack_stats(vk);
+    Ps2GpuPackStats before = ps2_gpu_pack_stats(vk);
     ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)FBW << 14 | (uint64_t)6 << 26 | (uint64_t)6 << 30 | (uint64_t)1 << 34 |
                                          (uint64_t)1 << 35); /* TBP0 0 = frame, CT32, 64 x 64, DECAL */
     tsprite(50, 50, 54, 54, 40 * 16, 40 * 16, 44 * 16, 44 * 16, 0);
     flush();
-    Ps2VkPackStats after = ps2_vk_pack_stats(vk);
+    Ps2GpuPackStats after = ps2_gpu_pack_stats(vk);
     CHECK_EQ(after.render_targets - before.render_targets, 1);
     CHECK_EQ(after.named, before.named);
     CHECK_EQ(*pix(52, 52), 0x80405060u);
-    ps2_vk_set_texpack(vk, NULL, NULL);
+    ps2_gpu_set_texpack(vk, NULL, NULL);
     ps2_texpack_close(pack);
-    Ps2VkPackStats st = ps2_vk_pack_stats(vk);
+    Ps2GpuPackStats st = ps2_gpu_pack_stats(vk);
     CHECK(st.loaded == 1 && st.replaced_prims == 2 && st.lookups == 3);
     CHECK_EQ(st.named, 2); /* the third picture was seen before: named from its pages, not decoded */
 }
@@ -1252,7 +1258,7 @@ static void texture_pack_zone(void) {
     remove("vk_texpack_zone.zip");
     CHECK(pack != NULL);
     if (!pack) return;
-    ps2_vk_set_texpack(vk, pack, NULL);
+    ps2_gpu_set_texpack(vk, pack, NULL);
     ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
     tsprite(60, 0, 68, 8, 2 * 16, 2 * 16, 4 * 16, 4 * 16, 0); /* texels 2..4 drawn 4 times larger */
     /* the whole texture is another name: the original */
@@ -1262,7 +1268,7 @@ static void texture_pack_zone(void) {
     CHECK_EQ(*pix(63, 1), 0x8007003cu); /* replacement texel (1, 0) */
     CHECK_EQ(*pix(67, 7), 0x8007b4b4u);
     CHECK_EQ(*pix(71, 2), 0x80000000u | (1u * 4 + 2 + 1) * 0x030507u);
-    ps2_vk_set_texpack(vk, NULL, NULL);
+    ps2_gpu_set_texpack(vk, NULL, NULL);
     ps2_texpack_close(pack);
 }
 #endif
@@ -1290,19 +1296,19 @@ int main(int argc, char** argv) {
     /* both ordering paths: ordered pixel interlock if the device has it,
      * then barriers between overlapping primitives (DEC-042) */
     for (int pass = 0; pass < 2; ++pass) {
-        Ps2VkOptions opt = {!(hw && hw[0] == '1'), 1, pass};
-        vk = ps2_vk_create(&opt, err, sizeof err);
+        Ps2GpuOptions opt = {!(hw && hw[0] == '1'), 1, pass, PS2_TEST_API};
+        vk = ps2_gpu_create(&opt, err, sizeof err);
         if (!vk) {
             printf("SKIP: %s\n", err);
             return 77;
         }
-        int il = ps2_vk_interlock(vk);
-        printf("device: %s, ordering: %s\n", ps2_vk_device_name(vk), il ? "pixel interlock" : "barriers");
+        int il = ps2_gpu_interlock(vk);
+        printf("%s device: %s, ordering: %s\n", ps2_gpu_api_name(ps2_gpu_api(vk)), ps2_gpu_device_name(vk), il ? "pixel interlock" : "barriers");
         if (pass == 0 && !il) printf("  (no ordered pixel interlock on this device: barriers tested twice)\n");
         CHECK(pass == 0 || !il);
         memset(&gs, 0, sizeof gs);
         ps2_gs_init(&gs, vram);
-        ps2_vk_attach(vk, &gs);
+        ps2_gpu_attach(vk, &gs);
         run_all(only_textures);
         hd_scale();
         texture_pack();
@@ -1310,10 +1316,10 @@ int main(int argc, char** argv) {
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);
-        printf("vk: %d checks, %d failures (%llu primitives, %llu groups, %llu flushes, %llu validation messages)\n", checks,
+        printf("%s: %d checks, %d failures (%llu primitives, %llu groups, %llu flushes, %llu validation messages)\n", ps2_gpu_api_name(PS2_TEST_API), checks,
                failures, (unsigned long long)st.prims_drawn, (unsigned long long)st.groups, (unsigned long long)st.flushes,
                (unsigned long long)st.validation_messages);
-        ps2_vk_destroy(vk);
+        ps2_gpu_destroy(vk);
     }
 #endif
     free(vram);

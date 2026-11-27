@@ -482,6 +482,17 @@ static int check_iso(const char* iso, char* err, size_t err_size) {
 
 /* ----------------------------------------------------------------- game -- */
 
+/* display.ini with the launcher's first settings, if the game has none yet */
+static void display_defaults(const Paths* p) {
+    char disp[LC_PATH];
+    data_path(p, disp, sizeof disp, "display.ini");
+    if (is_file(disp)) return;
+    /* Steam sets SteamDeck=1 in Game Mode: fullscreen at the panel size */
+    const char* deck = getenv("SteamDeck");
+    save_text(disp, deck && deck[0] == '1' ? "window = 1280x800\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\n"
+                                           : "window = 1440x1080\nfullscreen = 0\nfilter = sharp\ninteger_scale = 0\n");
+}
+
 static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* err, size_t err_size) {
     const char* iso = set->iso;
     const char* set_pad = set->pad;
@@ -500,12 +511,7 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     data_path(p, save, sizeof save, "save");
     data_path(p, disp, sizeof disp, "display.ini");
     SDL_CreateDirectory(save);
-    if (!is_file(disp)) {
-        /* Steam sets SteamDeck=1 in Game Mode: fullscreen at the panel size */
-        const char* deck = getenv("SteamDeck");
-        save_text(disp, deck && deck[0] == '1' ? "window = 1280x800\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\n"
-                                               : "window = 1440x1080\nfullscreen = 0\nfilter = sharp\ninteger_scale = 0\n");
-    }
+    display_defaults(p);
     SDL_Environment* env = SDL_CreateEnvironment(true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_ISO", iso, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAMELIB", so, true);
@@ -655,6 +661,31 @@ typedef struct Ui {
     void (*snap_next)(void* user, SDL_Renderer* r); /* scripted test drive only */
     void* snap_user;
 } Ui;
+
+/* DEC-079: renderer of display.ini (the game reads it at start; its own
+ * グラフィクス screen keeps it) */
+static void renderer_get(const Ui* u, char* out, size_t n) {
+    char f[LC_PATH];
+    data_path(&u->paths, f, sizeof f, "display.ini");
+    char* t = load_text(f);
+    if (!t || !lc_ini_get(t, "renderer", out, n)) snprintf(out, n, "auto");
+    SDL_free(t);
+}
+static void renderer_cycle(Ui* u) {
+    char f[LC_PATH], cur[32];
+    data_path(&u->paths, f, sizeof f, "display.ini");
+    renderer_get(u, cur, sizeof cur);
+    display_defaults(&u->paths);
+#ifdef _WIN32
+    const char* next = lc_renderer_next(cur, 1);
+#else
+    const char* next = lc_renderer_next(cur, 0);
+#endif
+    char* t = load_text(f);
+    static char out[16384];
+    if (lc_ini_set(t ? t : "", "renderer", next, out, sizeof out)) save_text(f, out);
+    SDL_free(t);
+}
 
 static void save_settings(Ui* u) {
     char t[3 * LC_PATH], f[LC_PATH];
@@ -839,7 +870,7 @@ static int pad_guid_is(SDL_JoystickID id, const char* guid) {
 static void act(Ui* u, int a) {
     switch (u->screen) {
     case S_HOME: {
-        const int n = 6;
+        const int n = 7;
         if (a == A_UP) u->sel = (u->sel + n - 1) % n;
         else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
         else if (a == A_OK) {
@@ -856,6 +887,8 @@ static void act(Ui* u, int a) {
             } else if (u->sel == 3) {
                 open_mods(u, -1);
             } else if (u->sel == 4) {
+                renderer_cycle(u);
+            } else if (u->sel == 5) {
                 if (u->set.iso[0]) start_build(u, 0);
                 else message(u, S_HOME, "Choisis d'abord l'ISO du jeu.", NULL, NULL);
             } else SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
@@ -1013,8 +1046,11 @@ static void draw(Ui* u) {
         char modline[300];
         snprintf(modline, sizeof modline, "Mods : %s%s", u->set.pack[0] ? u->set.pack : "textures originales",
                  u->set.export_textures ? " (export des textures)" : "");
-        const char* const items[] = {"Jouer", "Choisir l'ISO", padline, modline, "Recompiler", "Quitter"};
-        for (int i = 0; i < 6; ++i) {
+        char rcur[32], rline[80];
+        renderer_get(u, rcur, sizeof rcur);
+        snprintf(rline, sizeof rline, "Rendu : %s", lc_renderer_label(rcur));
+        const char* const items[] = {"Jouer", "Choisir l'ISO", padline, modline, rline, "Recompiler", "Quitter"};
+        for (int i = 0; i < 7; ++i) {
             if (i == u->sel) { color(&p, 255, 170, 40); text(&p, 3, 9.0f + 1.5f * (float)i, ">"); }
             else color(&p, 200, 205, 215);
             text(&p, 5, 9.0f + 1.5f * (float)i, items[i]);

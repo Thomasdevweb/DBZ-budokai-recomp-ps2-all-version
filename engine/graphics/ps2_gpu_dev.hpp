@@ -1,0 +1,138 @@
+// What the GPU renderer of GS primitives (ps2_gpu.cpp, DEC-079) asks of a
+// graphics API. The core keeps all the GS logic: primitives, groups,
+// texture packs, local memory layouts, larger images (DEC-064). A backend
+// only holds images and buffers, moves data and draws. Backends: Vulkan
+// (ps2_gpu_vk.cpp), OpenGL 4.3 (ps2_gpu_gl.cpp), Direct3D 11 (Windows,
+// ps2_gpu_d3d11.cpp). They run the same shader (gs_draw.vert / .frag).
+//
+// Work is recorded between begin() and submit(), in order; submit() runs
+// it and waits. Each operation sees the results of the previous ones (the
+// backend places the barriers it needs). image_to_stage() data may be read
+// through stage() only after submit().
+#ifndef PS2_GPU_DEV_HPP
+#define PS2_GPU_DEV_HPP
+
+#include <cstddef>
+#include <cstdint>
+
+namespace ps2gpu {
+
+constexpr uint32_t kDim = 2048; // GS coordinate space and size of the GS-resolution images
+
+// keep in sync with gs_draw.frag
+constexpr uint32_t F_GOURAUD = 1, F_ZINTERP = 2, F_ABE = 4, F_PABE = 8, F_FBA = 16, F_COLCLAMP = 32, F_FB24 = 64,
+                   F_Z24 = 128, F_ZMSK = 256, F_TEX = 512, F_FST = 1024, F_SPRITE_UV = 2048;
+struct PrimRec {
+    uint32_t flags, rgba, z, fbmsk, test, alpha, fix, sx, sy;
+    uint32_t t0, t1;
+    int32_t k;
+    uint32_t c0, c1, texa;
+    int32_t spx0, spx1, spu0, spu1, spy0, spy1, spv0, spv1;
+    uint32_t clut; // CLUT version of this primitive (core: cluts)
+    // internal resolution (DEC-069): texture read from the larger image of a
+    // shown buffer, at GS pixel (bits 0-11, 12-23) of it; bit 31 = used.
+    // Read by the larger pass only.
+    uint32_t hd;
+    // texture pack (DEC-073): replacement of rep_w x rep_h texels at word
+    // rep_off of the replacement buffer (binding 6); rep_wh = 0: none
+    uint32_t rep_off, rep_wh;
+    // DEC-078: texel area of the original texture the replacement covers,
+    // u0 | v0 << 16 and width | height << 16
+    uint32_t rep_zo, rep_zs;
+};
+static_assert(sizeof(PrimRec) == 116, "std430 layout of struct Prim");
+struct Vertex {
+    float x, y, r, g, b, a, z;
+    uint32_t pid;
+    float s, t, q, pad;
+};
+static_assert(sizeof(Vertex) == 48, "vertex layout");
+
+// keep in sync with the push constant / uniform blocks of the shaders
+struct PushConstants {
+    float ndc[2];      // 2 * scale / viewport size
+    uint32_t scale[2]; // image pixels per GS pixel
+    uint32_t src[2];   // DEC-069: GS size of the larger texture source (0: none)
+};
+static_assert(sizeof(PushConstants) == 24, "push constants");
+
+// r32ui image; each backend derives its own
+struct Image {
+    uint32_t w = 0, h = 0;
+    virtual ~Image() = default;
+};
+
+// host memory the backend can copy from / to (mapped staging memory)
+enum Stage { ST_FB, ST_ZB, ST_REFRESH, ST_READ, ST_COUNT };
+// buffers read by the shaders: vertices, then bindings 2, 3, 4, 6
+enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_COUNT };
+
+struct Group { uint32_t first, count; }; // vertices of one draw
+
+struct Pass {
+    Image* fb;       // binding 0
+    Image* zb;       // binding 1
+    Image* src;      // binding 5 (DEC-069), nullptr: any image (not read)
+    PushConstants pc;
+    uint32_t vw, vh; // viewport, a power of two: in_pos * ndc - 1 then the viewport give in_pos * scale exactly
+    int sc_x, sc_y;  // scissor (pixels of the target image)
+    uint32_t sc_w, sc_h;
+};
+
+class Dev {
+public:
+    virtual ~Dev() = default;
+    virtual const char* name() const = 0;     // device / driver name
+    virtual bool interlock() const = 0;       // ordered pixel interlock: groups may overlap
+    virtual uint32_t max_dim() const = 0;     // largest image side
+    virtual uint32_t max_viewport() const = 0;
+    // OpenGL: makes the context current on the calling thread (every entry
+    // point of the core brackets its work with these); others: nothing
+    virtual void acquire() {}
+    virtual void release() {}
+
+    virtual Image* make_image(uint32_t w, uint32_t h) = 0; // contents undefined; nullptr on failure
+    virtual void free_image(Image* im) = 0;                // waits for the device if needed
+    // host memory of stage s, at least `words` 32-bit words (contents kept
+    // only if not grown); nullptr on failure. Valid until the next call for s.
+    // Grows only outside begin / submit.
+    virtual uint32_t* stage(Stage s, size_t words) = 0;
+    // buffer b holds at least `bytes` (contents not kept when it grows:
+    // *grown set)
+    virtual bool ensure(Buf b, size_t bytes, bool* grown = nullptr) = 0;
+    // copy into buffer b (outside begin / submit, before the draws that read it)
+    virtual void upload(Buf b, size_t offset, const void* data, size_t bytes) = 0;
+
+    virtual void begin() = 0;
+    // stage words [off, off + row_len * h) -> rectangle (x, y, w, h) of im
+    virtual void stage_to_image(Stage s, size_t off, uint32_t row_len, Image* im, int x, int y, uint32_t w, uint32_t h) = 0;
+    // rectangle of im -> stage words (readable after submit)
+    virtual void image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) = 0;
+    // 64 x 32 GS pixels at stage words off (row length 64), drawn sx x sy
+    // times larger into dst at (x * sx, y * sy) (nearest: each word repeated)
+    virtual void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) = 0;
+    // same rectangle of src into dst
+    virtual void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) = 0;
+    // the groups in order (vertices of B_VERT); without interlock, each group
+    // sees the writes of the previous ones
+    virtual void draw(const Pass& p, const Group* groups, size_t n) = 0;
+    virtual bool submit() = 0; // runs the recorded work and waits; false on failure
+
+    uint64_t api_errors = 0;
+    uint64_t validation_messages = 0;
+};
+
+struct DevOptions {
+    int prefer_software; // a CPU implementation (lavapipe, llvmpipe, WARP) for reproducible tests
+    int validation;      // API validation / debug output if available
+    int no_interlock;    // never use the ordered pixel interlock
+};
+
+// nullptr (and a message in err) if the API or a suitable device is absent
+Dev* make_vulkan(const DevOptions& o, char* err, size_t err_size);
+Dev* make_opengl(const DevOptions& o, char* err, size_t err_size);
+Dev* make_d3d11(const DevOptions& o, char* err, size_t err_size);
+
+} // namespace ps2gpu
+
+#endif

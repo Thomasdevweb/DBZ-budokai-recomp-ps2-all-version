@@ -1,4 +1,6 @@
-/* Vulkan renderer for GS primitives (phase 5, milestone 5.2), DEC-004 level A.
+/* GPU renderer for GS primitives (phase 5, milestone 5.2), DEC-004 level A.
+ * One core (ps2_gpu.cpp) and one backend per graphics API (DEC-079):
+ * Vulkan 1.3, OpenGL 4.3, Direct3D 11 (Windows); all run the same shader.
  *
  * GS local memory (Ps2Gs.vram) stays the only source of truth. At a flush,
  * the rectangle touched by the pending primitives is copied (in linear
@@ -6,8 +8,9 @@
  * drawn by a fragment shader that applies the GS per-pixel rules with exact
  * integer arithmetic, and the rectangle is written back into local memory
  * with the GS pixel layout. Overlapping primitives must read-modify-write
- * in submission order: with VK_EXT_fragment_shader_interlock (ordered pixel
- * interlock) the device orders them and a flush is one draw; otherwise they
+ * in submission order: with the ordered pixel interlock
+ * (VK_EXT_fragment_shader_interlock, GL_ARB_fragment_shader_interlock,
+ * Direct3D rasterizer ordered views) the device orders them and a flush is one draw; otherwise they
  * are separated by barriers (DEC-042).
  *
  * Supported: sprites and triangles (flat, Gouraud), XYOFFSET, scissor,
@@ -24,8 +27,8 @@
  * source of truth and receives the result before anything reads it. Not
  * waiting at the flushes internal to the renderer was measured on SLPS-25174
  * and saved nothing (ISSUE-068, DEC-039). Read-back buffers are host-cached. */
-#ifndef PS2_VK_H
-#define PS2_VK_H
+#ifndef PS2_GPU_H
+#define PS2_GPU_H
 
 #include "graphics/ps2_gs.h"
 #include "graphics/ps2_render.h"
@@ -35,26 +38,40 @@
 extern "C" {
 #endif
 
-typedef struct Ps2VkOptions {
-    int prefer_software; /* 1: choose a CPU implementation (lavapipe) for reproducible tests */
-    int validation;      /* 1: enable VK_LAYER_KHRONOS_validation if installed */
+typedef enum Ps2GpuApi {
+    PS2_GPU_VULKAN = 0,
+    PS2_GPU_OPENGL = 1,
+    PS2_GPU_D3D11 = 2, /* Windows only */
+    PS2_GPU_API_COUNT
+} Ps2GpuApi;
+
+/* "vulkan", "opengl", "direct3d11" */
+const char* ps2_gpu_api_name(Ps2GpuApi api);
+/* 1 if this build has the backend (Direct3D 11: Windows builds) */
+int ps2_gpu_api_built(Ps2GpuApi api);
+
+typedef struct Ps2GpuOptions {
+    int prefer_software; /* 1: choose a CPU implementation (lavapipe, llvmpipe, WARP) for reproducible tests */
+    int validation;      /* 1: API validation (VK_LAYER_KHRONOS_validation, GL debug output, D3D11 debug layer) if installed */
     int no_interlock;    /* 1: separate overlapping primitives with barriers even if the
                           * device has the ordered pixel interlock (tests of both paths) */
-} Ps2VkOptions;
+    Ps2GpuApi api;
+} Ps2GpuOptions;
 
-typedef struct Ps2Vk Ps2Vk;
+typedef struct Ps2Gpu Ps2Gpu;
 
-/* Returns NULL (and a message in err) if no suitable Vulkan device exists. */
-Ps2Vk* ps2_vk_create(const Ps2VkOptions* opt, char* err, size_t err_size);
-void ps2_vk_destroy(Ps2Vk* vk);
-/* Installs the renderer as gs->prim / gs->flush (gs->user = vk). */
-void ps2_vk_attach(Ps2Vk* vk, Ps2Gs* gs);
+/* Returns NULL (and a message in err) if the API or a suitable device is absent. */
+Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size);
+void ps2_gpu_destroy(Ps2Gpu* g);
+/* Installs the renderer as gs->prim / gs->flush (gs->user = g). */
+void ps2_gpu_attach(Ps2Gpu* g, Ps2Gs* gs);
 /* Draws all pending primitives and writes the result into local memory. */
-void ps2_vk_flush(Ps2Vk* vk);
-const char* ps2_vk_device_name(const Ps2Vk* vk);
+void ps2_gpu_flush(Ps2Gpu* g);
+const char* ps2_gpu_device_name(const Ps2Gpu* g);
+Ps2GpuApi ps2_gpu_api(const Ps2Gpu* g);
 /* 1: overlapping primitives are ordered by the ordered pixel interlock (one draw per flush) */
-int ps2_vk_interlock(const Ps2Vk* vk);
-Ps2RenderStats ps2_vk_stats(const Ps2Vk* vk);
+int ps2_gpu_interlock(const Ps2Gpu* g);
+Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
 
 /* Internal resolution (DEC-064). scale 1: GS resolution only (default).
  * scale 2..4: the frame buffers the PCRTC shows, and their Z buffers, are
@@ -65,8 +82,8 @@ Ps2RenderStats ps2_vk_stats(const Ps2Vk* vk);
  * read from it (render-to-texture effects keep the GS resolution). May be
  * called from any thread: applied at the next flush or picture. Returns the
  * scale that will be used (lowered to what the device supports). */
-int ps2_vk_set_scale(Ps2Vk* vk, int scale);
-typedef struct Ps2VkHdStats {
+int ps2_gpu_set_scale(Ps2Gpu* g, int scale);
+typedef struct Ps2GpuHdStats {
     int scale;                 /* scale in use */
     uint32_t targets;          /* larger images held */
     uint64_t hd_flushes;       /* flushes drawn twice */
@@ -79,11 +96,11 @@ typedef struct Ps2VkHdStats {
     uint64_t hd_tex_shown;     /* flushes drawn twice whose textures read a shown buffer's pages */
     uint64_t pages_at_picture; /* of pages_refreshed: enlarged when the picture was read */
     uint64_t hd_tex_flushes;   /* flushes whose larger pass read a shown buffer's larger image as texture (DEC-069) */
-} Ps2VkHdStats;
-Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk);
+} Ps2GpuHdStats;
+Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* g);
 
 /* Texture packs (DEC-073). pack (NULL: none, kept by the caller until
- * ps2_vk_destroy or the next call): a texture whose name the pack holds is
+ * ps2_gpu_destroy or the next call): a texture whose name the pack holds is
  * drawn from the replacement (sampled with its own size, bilinear when it
  * is larger than the original or the game filters). export_dir (NULL or
  * "": none): every texture used in 3 pictures or more is written once as
@@ -91,16 +108,16 @@ Ps2VkHdStats ps2_vk_hd_stats(const Ps2Vk* vk);
  * (render targets) are neither named nor replaced. Also drawn at GS
  * resolution, so local memory holds the replaced picture. The CPU renderer
  * (ps2_gs_sw) keeps the originals. */
-void ps2_vk_set_texpack(Ps2Vk* vk, Ps2TexPack* pack, const char* export_dir);
-typedef struct Ps2VkPackStats {
+void ps2_gpu_set_texpack(Ps2Gpu* g, Ps2TexPack* pack, const char* export_dir);
+typedef struct Ps2GpuPackStats {
     uint64_t lookups;         /* textures whose pages changed: name looked up again */
     uint64_t named;           /* of those, decoded and named (contents not seen before) */
     uint64_t loaded;          /* replacements loaded from the pack */
     uint64_t replaced_prims;  /* primitives drawn with a replacement */
     uint64_t exported;        /* textures written */
     uint64_t render_targets;  /* textured primitives reading drawn pages (not named) */
-} Ps2VkPackStats;
-Ps2VkPackStats ps2_vk_pack_stats(const Ps2Vk* vk);
+} Ps2GpuPackStats;
+Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
 
 #ifdef __cplusplus
 }

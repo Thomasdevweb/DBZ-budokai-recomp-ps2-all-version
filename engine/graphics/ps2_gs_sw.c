@@ -258,7 +258,7 @@ static void draw_pixel(Ps2Gs* gs, const Prim* p, const Frag* f, int x, int y) {
  * The Vulkan renderer's shader reads textures from a copy of local memory
  * taken before the primitive is drawn. A primitive whose texture lies in
  * its own frame or Z buffer reads the same here: its texture pages are
- * copied first (same block ranges as ps2_vk.cpp). How the GS itself behaves
+ * copied first (same block ranges as ps2_gpu.cpp). How the GS itself behaves
  * when a primitive reads what it writes (texture cache) is to confirm. */
 typedef struct BlockRange { uint32_t lo, hi; } BlockRange;
 enum { kBlocks = PS2_GS_VRAM_WORDS / 64u, kPages = kBlocks / 32u };

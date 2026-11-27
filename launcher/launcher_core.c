@@ -253,3 +253,90 @@ int lc_join(char* out, size_t out_size, const char* dir, const char* name) {
     const char* sep = n && dir[n - 1] == '/' ? "" : "/";
     return snprintf(out, out_size, "%s%s%s", dir, sep, name) < (int)out_size;
 }
+
+/* ---- display.ini keys (DEC-062, DEC-079) ---- */
+
+/* line [b, e) holds "key = ..." (spaces around, before any comment)? value start in *v */
+static int ini_line_is(const char* b, const char* e, const char* key, const char** v) {
+    while (b < e && (*b == ' ' || *b == '\t')) ++b;
+    size_t k = strlen(key);
+    if ((size_t)(e - b) < k || strncmp(b, key, k) != 0) return 0;
+    b += k;
+    while (b < e && (*b == ' ' || *b == '\t')) ++b;
+    if (b >= e || *b != '=') return 0;
+    ++b;
+    while (b < e && (*b == ' ' || *b == '\t')) ++b;
+    *v = b;
+    return 1;
+}
+
+int lc_ini_get(const char* text, const char* key, char* out, size_t out_size) {
+    for (const char* b = text; b && *b;) {
+        const char* e = strchr(b, '\n');
+        if (!e) e = b + strlen(b);
+        const char* v;
+        if (ini_line_is(b, e, key, &v)) {
+            const char* ve = v;
+            while (ve < e && *ve != '#' && *ve != ';' && *ve != '\r' && *ve != ' ' && *ve != '\t') ++ve;
+            if (!out_size) return 1;
+            size_t n = (size_t)(ve - v) < out_size - 1 ? (size_t)(ve - v) : out_size - 1;
+            memcpy(out, v, n);
+            out[n] = 0;
+            return 1;
+        }
+        b = *e ? e + 1 : e;
+    }
+    return 0;
+}
+
+int lc_ini_set(const char* text, const char* key, const char* value, char* out, size_t out_size) {
+    size_t o = 0;
+    int done = 0;
+    if (!out_size) return 0;
+    out[0] = 0;
+#define LC_PUT(s, n) do { if (o + (n) >= out_size) return 0; memcpy(out + o, (s), (n)); o += (n); out[o] = 0; } while (0)
+    for (const char* b = text ? text : ""; *b;) {
+        const char* e = strchr(b, '\n');
+        const char* next = e ? e + 1 : b + strlen(b);
+        if (!e) e = next;
+        const char* v;
+        if (!done && ini_line_is(b, e, key, &v)) {
+            LC_PUT(key, strlen(key));
+            LC_PUT(" = ", 3);
+            LC_PUT(value, strlen(value));
+            LC_PUT("\n", 1);
+            done = 1;
+        } else {
+            LC_PUT(b, (size_t)(e - b));
+            LC_PUT("\n", 1);
+        }
+        b = next;
+    }
+    if (!done) {
+        LC_PUT(key, strlen(key));
+        LC_PUT(" = ", 3);
+        LC_PUT(value, strlen(value));
+        LC_PUT("\n", 1);
+    }
+#undef LC_PUT
+    return 1;
+}
+
+const char* lc_renderer_next(const char* cur, int windows) {
+    static const char* const order[] = {"auto", "vulkan", "opengl", "direct3d11", "cpu"};
+    int i = -1;
+    for (int k = 0; k < 5; ++k)
+        if (cur && strcmp(cur, order[k]) == 0) i = k;
+    if (i < 0) return "auto";
+    int n = (i + 1) % 5;
+    if (n == 3 && !windows) n = 4;
+    return order[n];
+}
+
+const char* lc_renderer_label(const char* value) {
+    if (value && strcmp(value, "vulkan") == 0) return "Vulkan";
+    if (value && strcmp(value, "opengl") == 0) return "OpenGL";
+    if (value && strcmp(value, "direct3d11") == 0) return "Direct3D 11";
+    if (value && strcmp(value, "cpu") == 0) return "processeur (lent)";
+    return "automatique";
+}

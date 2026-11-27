@@ -63,7 +63,7 @@
 #include "runtime/ps2_kernel.h"
 #include "graphics/ps2_gs_sw.h" /* CPU renderer (DEC-056) */
 #ifdef PS2_RUNNER_VK
-#include "graphics/ps2_vk.h" /* primitives drawn by the Vulkan renderer (phase 5.2) */
+#include "graphics/ps2_gpu.h" /* primitives drawn by the GPU renderer (phase 5.2, DEC-079) */
 #endif
 #ifdef PS2_RUNNER_WINDOW
 #ifdef PS2_RUNNER_GRAFTS
@@ -248,8 +248,30 @@ typedef struct RunnerFrames {
 } RunnerFrames;
 static RunnerFrames frames;
 static int runner_display_scale = 1; /* internal_scale of PS2_RUNNER_DISPLAY */
+static const char* runner_api = NULL; /* DEC-079: graphics API of the renderer, for the presentation */
+
+/* renderer of the display settings (PS2_RUNNER_DISPLAY), read before the
+ * renderer and the window are made; "auto" without them */
+static const char* runner_renderer_setting(void) {
+#ifdef PS2_RUNNER_WINDOW
+    const char* dcfg = getenv("PS2_RUNNER_DISPLAY");
+    if (!(dcfg && *dcfg)) return "auto";
+    FILE* f = fopen(dcfg, "rb");
+    if (!f) return "auto";
+    char text[8192];
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    Ps2DisplayOptions o;
+    ps2_display_defaults(&o);
+    ps2_display_parse(&o, text, NULL, 0); /* the lines before a bad one apply (reported later) */
+    return ps2_renderer_name(o.renderer);
+#else
+    return "auto";
+#endif
+}
 #ifdef PS2_RUNNER_VK
-static int runner_set_scale(void* user, int scale) { return ps2_vk_set_scale((Ps2Vk*)user, scale); }
+static int runner_set_scale(void* user, int scale) { return ps2_gpu_set_scale((Ps2Gpu*)user, scale); }
 #endif
 
 /* field: CSR FIELD of the VBLANK shown (it toggles at each VBLANK start from 0) */
@@ -790,25 +812,54 @@ int main(int argc, char** argv) {
     ps2_hw_attach_vif1(&c, &hw, &vif);
 #endif
 #ifdef PS2_RUNNER_VK
-    Ps2Vk* vk = NULL;
+    Ps2Gpu* vk = NULL;
     Ps2TexPack* texpack = NULL;
 #endif
     Ps2Sw* sw = NULL;
     {
+        /* DEC-079: PS2_RUNNER_RENDERER (strict: exit 77 if it cannot
+         * start), else renderer of display.ini (falls back to the others),
+         * else auto: Vulkan, then OpenGL, then Direct3D 11, then the CPU */
         const char* rn = getenv("PS2_RUNNER_RENDERER");
-        int chosen = rn && *rn;
+        int chosen = rn && *rn; /* by the environment */
+        if (!chosen) rn = runner_renderer_setting();
 #ifdef PS2_RUNNER_VK
-        if (!chosen) rn = "vulkan";
-        if (strcmp(rn, "vulkan") == 0) {
-            char vkerr[256];
+        Ps2GpuApi order[3] = {PS2_GPU_VULKAN, PS2_GPU_OPENGL, PS2_GPU_D3D11};
+        int want_gpu = strcmp(rn, "auto") == 0, first = -1;
+        for (int a = 0; a < 3; ++a)
+            if (strcmp(rn, ps2_gpu_api_name(order[a])) == 0) first = a;
+        if (first > 0) { /* the API asked for first, then the others in order */
+            Ps2GpuApi f = order[first];
+            for (int a = first; a > 0; --a) order[a] = order[a - 1];
+            order[0] = f;
+        }
+        want_gpu |= first >= 0;
+        if (want_gpu) {
+            char vkerr[256] = "";
             const char* vkhw = getenv("PS2_VK_HARDWARE");
             const char* noil = getenv("PS2_VK_NO_INTERLOCK"); /* 1: the path of GPUs without the pixel interlock */
-            Ps2VkOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, noil && noil[0] == '1'};
-            vk = ps2_vk_create(&vkopt, vkerr, sizeof vkerr);
-            if (!vk && chosen) { fprintf(stderr, "runner: %s\n", vkerr); return 77; }
+            for (int a = 0; a < (chosen && first >= 0 ? 1 : 3) && !vk; ++a) {
+                if (!ps2_gpu_api_built(order[a])) {
+                    snprintf(vkerr, sizeof vkerr, "%s: not built in this version", ps2_gpu_api_name(order[a]));
+                    continue;
+                }
+                Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, noil && noil[0] == '1', order[a]};
+                char e[200];
+                vk = ps2_gpu_create(&vkopt, e, sizeof e);
+                if (!vk) {
+                    snprintf(vkerr, sizeof vkerr, "%s: %s", ps2_gpu_api_name(order[a]), e);
+                    fprintf(stderr, "runner: renderer %s unavailable (%s)\n", ps2_gpu_api_name(order[a]), e);
+                }
+            }
+            if (!vk && chosen && first >= 0) {
+                fprintf(stderr, "runner: %s\n", vkerr);
+                return 77;
+            }
             if (vk) {
-                ps2_vk_attach(vk, &gs);
-                fprintf(stderr, "runner: renderer %s%s\n", ps2_vk_device_name(vk), ps2_vk_interlock(vk) ? "" : " (no pixel interlock)");
+                ps2_gpu_attach(vk, &gs);
+                rn = ps2_gpu_api_name(ps2_gpu_api(vk));
+                runner_api = rn;
+                fprintf(stderr, "runner: renderer %s %s%s\n", rn, ps2_gpu_device_name(vk), ps2_gpu_interlock(vk) ? "" : " (no pixel interlock)");
                 /* texture packs (DEC-073): a pack that cannot be read leaves the originals */
                 const char* pk = getenv("PS2_RUNNER_TEXTURE_PACK");
                 const char* ex = getenv("PS2_RUNNER_TEXTURE_EXPORT");
@@ -819,23 +870,26 @@ int main(int argc, char** argv) {
                     else fprintf(stderr, "runner: texture pack ignored: %s\n", perr);
                 }
                 if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
-                if (texpack || (ex && *ex)) ps2_vk_set_texpack(vk, texpack, ex);
+                if (texpack || (ex && *ex)) ps2_gpu_set_texpack(vk, texpack, ex);
             } else {
-                fprintf(stderr, "runner: Vulkan unavailable (%s): CPU renderer\n", vkerr);
+                fprintf(stderr, "runner: GPU renderer unavailable (%s): CPU renderer\n", vkerr);
                 rn = "cpu";
             }
         }
 #else
-        if (!chosen) rn = "none";
-        if (strcmp(rn, "vulkan") == 0) { fprintf(stderr, "runner: built without the Vulkan renderer\n"); return 77; }
+        if (!chosen || strcmp(rn, "auto") == 0) rn = "none";
+        if (strcmp(rn, "vulkan") == 0 || strcmp(rn, "opengl") == 0 || strcmp(rn, "direct3d11") == 0) {
+            fprintf(stderr, "runner: built without the GPU renderer\n");
+            return 77;
+        }
 #endif
         if (strcmp(rn, "cpu") == 0) {
             sw = ps2_sw_create();
             if (!sw) { fprintf(stderr, "runner: out of memory\n"); return 2; }
             ps2_sw_attach(sw, &gs);
             fprintf(stderr, "runner: renderer CPU\n");
-        } else if (strcmp(rn, "vulkan") != 0 && strcmp(rn, "none") != 0) {
-            fprintf(stderr, "runner: unknown PS2_RUNNER_RENDERER '%s' (vulkan, cpu, none)\n", rn);
+        } else if (strcmp(rn, "none") != 0 && !runner_api) {
+            fprintf(stderr, "runner: unknown PS2_RUNNER_RENDERER '%s' (auto, vulkan, opengl, direct3d11, cpu, none)\n", rn);
             return 2;
         }
     }
@@ -848,9 +902,13 @@ int main(int argc, char** argv) {
     {
         char werr[256];
         const char* title = getenv("PS2_RUNNER_TITLE");  // window title, e.g. the game's name
+        ps2_window_set_driver(runner_api);
         frames.live = ps2_live_create(title && *title ? title : "PS2 native", !env_off("PS2_RUNNER_PACE"), werr, sizeof werr);
         if (!frames.live) fprintf(stderr, "runner: window: %s\n", werr);
-        else frames.want = 1;
+        else {
+            frames.want = 1;
+            fprintf(stderr, "runner: presentation %s\n", ps2_live_driver(frames.live));
+        }
         /* PS2_RUNNER_DISPLAY=file: display settings (window size, fullscreen,
          * filter, integer scaling; ps2_display_parse) */
         const char* dcfg = getenv("PS2_RUNNER_DISPLAY");
@@ -887,7 +945,7 @@ int main(int argc, char** argv) {
         if (!(sc && *sc)) want = runner_display_scale >= 1 && runner_display_scale <= 4 ? runner_display_scale : 1;
 #endif
 #ifdef PS2_RUNNER_VK
-        if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_vk_set_scale(vk, want));
+        if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_gpu_set_scale(vk, want));
 #endif
 #ifdef PS2_RUNNER_WINDOW
         if (frames.live) {
@@ -1347,10 +1405,10 @@ int main(int argc, char** argv) {
         const char* rlabel = NULL;
 #ifdef PS2_RUNNER_VK
         if (vk) {
-            ps2_vk_flush(vk);
-            rs = ps2_vk_stats(vk);
-            rlabel = "vulkan";
-            Ps2VkHdStats hs = ps2_vk_hd_stats(vk);
+            ps2_gpu_flush(vk);
+            rs = ps2_gpu_stats(vk);
+            rlabel = ps2_gpu_api_name(ps2_gpu_api(vk));
+            Ps2GpuHdStats hs = ps2_gpu_hd_stats(vk);
             if (hs.scale > 1 || hs.hd_flushes)
                 fprintf(stderr, "runner: hd scale=%d targets=%u hd_flushes=%llu hd_skipped=%llu pages_refreshed=%llu pages_at_picture=%llu "
                         "pictures=%llu lo_flushes=%llu lo_prims=%llu hd_tex_shown=%llu hd_tex_flushes=%llu\n", hs.scale, hs.targets,
@@ -1358,7 +1416,7 @@ int main(int argc, char** argv) {
                         (unsigned long long)hs.pages_at_picture, (unsigned long long)hs.pictures, (unsigned long long)hs.lo_flushes,
                         (unsigned long long)hs.lo_prims, (unsigned long long)hs.hd_tex_shown,
                         (unsigned long long)hs.hd_tex_flushes);
-            Ps2VkPackStats ps = ps2_vk_pack_stats(vk);
+            Ps2GpuPackStats ps = ps2_gpu_pack_stats(vk);
             if (ps.lookups)
                 fprintf(stderr, "runner: textures lookups=%llu named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu\n",
                         (unsigned long long)ps.lookups, (unsigned long long)ps.named, (unsigned long long)ps.loaded, (unsigned long long)ps.replaced_prims,
@@ -1384,7 +1442,7 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef PS2_RUNNER_VK
-    ps2_vk_destroy(vk);
+    ps2_gpu_destroy(vk);
     ps2_texpack_close(texpack);
 #endif
     ps2_sw_destroy(sw);

@@ -2,7 +2,7 @@
  * cases it does not draw, and its statistics. A renderer installs itself as
  * the Ps2Gs hooks (prim / flush / writes) and writes its result into GS
  * local memory, which stays the only source of truth; the renderers
- * available are the Vulkan one (ps2_vk.h) and the CPU one (ps2_gs_sw.h).
+ * available are the GPU one (ps2_gpu.h: Vulkan, OpenGL, Direct3D 11) and the CPU one (ps2_gs_sw.h).
  * They follow the same GS rules and are checked by the same tests
  * (tests/gs/test_vk.c, built once per renderer). */
 #ifndef PS2_RENDER_H

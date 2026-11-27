@@ -1,6 +1,6 @@
 # Étude : choix de l'API de rendu (Vulkan, OpenGL, Direct3D)
 
-Date : 2026-11-27. Statut : **étude, rien d'implémenté**. Demande de l'utilisateur : pouvoir choisir Vulkan ou OpenGL sur toutes les versions, et en plus DirectX sous Windows. Cette étude prolonge DEC-056, qui prévoyait déjà « une troisième API ».
+Date : 2026-11-27. Statut : **réalisé** (DEC-079 : Vulkan et OpenGL Testé, Direct3D 11 En développement). Demande de l'utilisateur : pouvoir choisir Vulkan ou OpenGL sur toutes les versions, et en plus DirectX sous Windows. Cette étude prolonge DEC-056, qui prévoyait déjà « une troisième API ».
 
 ## 1. Ce qui existe
 

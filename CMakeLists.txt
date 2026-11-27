@@ -219,14 +219,22 @@ target_compile_definitions(ps2-sw-tests PRIVATE PS2_TEST_SW)
 target_link_libraries(ps2-sw-tests PRIVATE ps2runtime)
 add_test(NAME gs-cpu COMMAND ps2-sw-tests)
 
-# Phase 5.2: Vulkan renderer of GS primitives (DEC-004/007). Shaders are
-# compiled to SPIR-V at build time and embedded as C arrays. Skipped if the
-# Vulkan SDK headers/loader or glslangValidator are absent.
+# Phase 5.2: GPU renderer of GS primitives (DEC-004/007), one core and one
+# backend per graphics API (DEC-079): Vulkan, OpenGL 4.3, Direct3D 11
+# (Windows). Shaders are compiled to SPIR-V at build time and embedded as C
+# arrays (Vulkan; Direct3D 11 translates that SPIR-V to HLSL with
+# SPIRV-Cross); OpenGL compiles the same GLSL source at run time. Each
+# backend is skipped if its tools are absent: Vulkan SDK headers/loader and
+# glslangValidator; SDL3 (OpenGL context); spirv-cross (Direct3D 11).
 find_package(Vulkan)
 find_program(PS2_GLSLANG glslangValidator)
-if(Vulkan_FOUND AND PS2_GLSLANG)
-  set(PS2_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
-  set(PS2_SHADER_HEADERS)
+find_package(SDL3 CONFIG)
+set(PS2_SHADER_DIR ${CMAKE_BINARY_DIR}/shaders)
+set(PS2_GPU_SOURCES)
+set(PS2_GPU_DEFS)
+set(PS2_GPU_LIBS)
+set(PS2_SHADER_HEADERS)
+if(PS2_GLSLANG)
   foreach(stage vert frag)
     set(out ${PS2_SHADER_DIR}/gs_draw_${stage}.h)
     add_custom_command(
@@ -246,27 +254,119 @@ if(Vulkan_FOUND AND PS2_GLSLANG)
     DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
     COMMENT "Compiling gs_draw.frag (interlock) to SPIR-V")
   list(APPEND PS2_SHADER_HEADERS ${out})
-  add_library(ps2vk STATIC engine/graphics/ps2_vk.cpp ${PS2_SHADER_HEADERS})
-  target_include_directories(ps2vk PUBLIC engine PRIVATE ${PS2_SHADER_DIR})
-  target_link_libraries(ps2vk PUBLIC Vulkan::Vulkan ps2runtime ps2texpack)
+endif()
+if(Vulkan_FOUND AND PS2_GLSLANG)
+  list(APPEND PS2_GPU_SOURCES engine/graphics/ps2_gpu_vk.cpp)
+  list(APPEND PS2_GPU_DEFS PS2_GPU_HAVE_VULKAN)
+  list(APPEND PS2_GPU_LIBS Vulkan::Vulkan)
   if(NOT MSVC) # Vulkan idiom: Info{sType} zero-initialises the other members
-    set_source_files_properties(engine/graphics/ps2_vk.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
+    set_source_files_properties(engine/graphics/ps2_gpu_vk.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
   endif()
-
-  add_executable(ps2-vk-tests tests/gs/test_render.c)
-  target_link_libraries(ps2-vk-tests PRIVATE ps2vk)
-  if(NOT MSVC)
-    target_link_libraries(ps2-vk-tests PRIVATE m)
-  endif()
-  set_target_properties(ps2-vk-tests PROPERTIES LINKER_LANGUAGE CXX)
-  add_test(NAME gs-vulkan COMMAND ps2-vk-tests)
-  # the homebrew test builds its own runner with the renderer (gs2d_draw)
-  set(PS2_HOMEBREW_VK_ARGS ${CMAKE_CXX_COMPILER} ${PS2_SHADER_DIR} ${Vulkan_LIBRARY})
-  # LeakSanitizer reports allocations made by the Vulkan driver's own threads
-  # (lavapipe, unknown module at exit): leak detection is off for this test only.
-  set_tests_properties(gs-vulkan PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
 else()
-  message(STATUS "Vulkan or glslangValidator not found: renderer and gs-vulkan test not built")
+  message(STATUS "Vulkan or glslangValidator not found: Vulkan renderer and gs-vulkan test not built")
+endif()
+if(SDL3_FOUND)
+  # GLSL source embedded, compiled by the driver (DEC-079)
+  foreach(stage vert frag)
+    set(out ${PS2_SHADER_DIR}/gs_draw_${stage}_glsl.h)
+    set(in ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.${stage})
+    add_custom_command(
+      OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+      COMMAND ${CMAKE_COMMAND} -DIN=${in} -DOUT=${out} -DNAME=gs_draw_${stage}_glsl -P ${CMAKE_SOURCE_DIR}/scripts/embed_text.cmake
+      DEPENDS ${in} ${CMAKE_SOURCE_DIR}/scripts/embed_text.cmake
+      COMMENT "Embedding gs_draw.${stage} (OpenGL)")
+    list(APPEND PS2_SHADER_HEADERS ${out})
+  endforeach()
+  list(APPEND PS2_GPU_SOURCES engine/graphics/ps2_gpu_gl.cpp)
+  list(APPEND PS2_GPU_DEFS PS2_GPU_HAVE_OPENGL)
+  list(APPEND PS2_GPU_LIBS SDL3::SDL3)
+else()
+  message(STATUS "SDL3 not found: OpenGL renderer and gs-opengl test not built")
+endif()
+if(WIN32 AND PS2_GLSLANG)
+  # Direct3D 11 (DEC-079): HLSL translated from the Vulkan SPIR-V by
+  # SPIRV-Cross at build time, compiled by d3dcompiler_47.dll at run time
+  find_program(PS2_SPIRV_CROSS spirv-cross)
+  if(PS2_SPIRV_CROSS)
+    foreach(v vert frag frag_il)
+      if(v STREQUAL "vert")
+        set(src gs_draw.vert)
+        set(defs)
+        set(model 50)
+      elseif(v STREQUAL "frag")
+        set(src gs_draw.frag)
+        set(defs)
+        set(model 50)
+      else()
+        set(src gs_draw.frag)
+        set(defs -DPS2_INTERLOCK)
+        set(model 51) # rasterizer ordered views: shader model 5.1 (to confirm)
+      endif()
+      set(spv ${PS2_SHADER_DIR}/gs_draw_${v}.spv)
+      set(hlsl ${PS2_SHADER_DIR}/gs_draw_${v}.hlsl)
+      set(out ${PS2_SHADER_DIR}/gs_draw_${v}_hlsl.h)
+      add_custom_command(
+        OUTPUT ${out}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+        COMMAND ${PS2_GLSLANG} -V --quiet ${defs} -o ${spv} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/${src}
+        COMMAND ${PS2_SPIRV_CROSS} ${spv} --hlsl --shader-model ${model} --flip-vert-y --output ${hlsl}
+        COMMAND ${CMAKE_COMMAND} -DIN=${hlsl} -DOUT=${out} -DNAME=gs_draw_${v}_hlsl -P ${CMAKE_SOURCE_DIR}/scripts/embed_text.cmake
+        DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/${src} ${CMAKE_SOURCE_DIR}/scripts/embed_text.cmake
+        COMMENT "Translating ${src} ${defs} to HLSL")
+      list(APPEND PS2_SHADER_HEADERS ${out})
+    endforeach()
+    list(APPEND PS2_GPU_SOURCES engine/graphics/ps2_gpu_d3d11.cpp)
+    list(APPEND PS2_GPU_DEFS PS2_GPU_HAVE_D3D11)
+    list(APPEND PS2_GPU_LIBS d3d11 dxgi)
+  else()
+    message(STATUS "spirv-cross not found: Direct3D 11 renderer and gs-d3d11 test not built")
+  endif()
+endif()
+if(PS2_GPU_SOURCES)
+  add_library(ps2gpu STATIC engine/graphics/ps2_gpu.cpp ${PS2_GPU_SOURCES} ${PS2_SHADER_HEADERS})
+  target_include_directories(ps2gpu PUBLIC engine PRIVATE ${PS2_SHADER_DIR})
+  target_compile_definitions(ps2gpu PRIVATE ${PS2_GPU_DEFS})
+  target_link_libraries(ps2gpu PUBLIC ${PS2_GPU_LIBS} ps2runtime ps2texpack)
+
+  # the same tests once per API (DEC-079); 77: no device for that API (skip)
+  foreach(api vulkan opengl d3d11)
+    if(api STREQUAL "vulkan")
+      set(def PS2_GPU_HAVE_VULKAN)
+      set(exe ps2-vk-tests)
+      set(enum PS2_GPU_VULKAN)
+    elseif(api STREQUAL "opengl")
+      set(def PS2_GPU_HAVE_OPENGL)
+      set(exe ps2-gl-tests)
+      set(enum PS2_GPU_OPENGL)
+    else()
+      set(def PS2_GPU_HAVE_D3D11)
+      set(exe ps2-d3d11-tests)
+      set(enum PS2_GPU_D3D11)
+    endif()
+    if(NOT def IN_LIST PS2_GPU_DEFS)
+      continue()
+    endif()
+    add_executable(${exe} tests/gs/test_render.c)
+    target_compile_definitions(${exe} PRIVATE PS2_TEST_API=${enum})
+    target_link_libraries(${exe} PRIVATE ps2gpu)
+    if(NOT MSVC)
+      target_link_libraries(${exe} PRIVATE m)
+    endif()
+    set_target_properties(${exe} PROPERTIES LINKER_LANGUAGE CXX)
+    add_test(NAME gs-${api} COMMAND ${exe})
+    # LeakSanitizer reports allocations made by the drivers' own threads
+    # (lavapipe, llvmpipe, unknown module at exit): leak detection is off for these tests only.
+    set_tests_properties(gs-${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+  endforeach()
+  if(TARGET ps2-gl-tests)
+    # no display needed: SDL's offscreen driver (EGL)
+    set_property(TEST gs-opengl APPEND PROPERTY ENVIRONMENT "SDL_VIDEO_DRIVER=offscreen")
+  endif()
+  if(Vulkan_FOUND AND PS2_GLSLANG)
+    # the homebrew test builds its own runner with the renderer (gs2d_draw)
+    set(PS2_HOMEBREW_VK_ARGS ${CMAKE_CXX_COMPILER} ${PS2_SHADER_DIR} ${Vulkan_LIBRARY})
+  endif()
 endif()
 
 # DEC-073: DEFLATE, PNG and .zip readers of community texture packs (no
@@ -327,12 +427,12 @@ endif()
 # runtime to it. On Windows a DLL cannot leave symbols unresolved, so
 # ps2-game.exe exports its symbols and ships the import library
 # ps2-game.dll.a that game.dll is linked against.
-if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2vk)
+if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
   add_executable(ps2-game engine/host/ps2_runner.c games/dbz_budokai/dbz_graft.c)
   target_include_directories(ps2-game PRIVATE games)
   target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
                              PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS)
-  target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2vk ps2live
+  target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2gpu ps2live
                         ps2hostinput ps2audio ${CMAKE_DL_LIBS})
   if(UNIX)
     target_link_libraries(ps2-game PRIVATE m) # dbz_graft.c draws a few digits

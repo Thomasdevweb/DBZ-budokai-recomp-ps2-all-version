@@ -26,6 +26,13 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->internal_scale = PS2_SCALE_AUTO;
     o->widescreen = 0;
     o->fps = 60;
+    o->renderer = PS2_RENDERER_AUTO;
+}
+
+static const char* const renderer_names[PS2_RENDERER_COUNT] = {"auto", "vulkan", "opengl", "direct3d11", "cpu"};
+
+const char* ps2_renderer_name(int renderer) {
+    return renderer >= 0 && renderer < PS2_RENDERER_COUNT ? renderer_names[renderer] : renderer_names[0];
 }
 
 void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) {
@@ -33,9 +40,10 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) 
     char sc[8];
     if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
     else snprintf(sc, sizeof sc, "auto");
-    snprintf(out, out_size, "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\n",
+    snprintf(out, out_size,
+             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\n",
              o->width, o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc,
-             o->widescreen ? "16:9" : "4:3", o->fps == 30 ? 30 : 60);
+             o->widescreen ? "16:9" : "4:3", o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer));
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -90,6 +98,12 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
             if (!strcmp(val, "auto")) o->internal_scale = PS2_SCALE_AUTO;
             else if (strlen(val) != 1 || val[0] < '1' || val[0] > '4') goto bad;
             else o->internal_scale = val[0] - '0';
+        } else if (!strcmp(key, "renderer")) {
+            int r = -1;
+            for (int i = 0; i < PS2_RENDERER_COUNT; ++i)
+                if (!strcmp(val, renderer_names[i])) r = i;
+            if (r < 0) goto bad;
+            o->renderer = r;
         } else if (!strcmp(key, "filter")) {
             if (!strcmp(val, "nearest")) o->filter = PS2_FILTER_NEAREST;
             else if (!strcmp(val, "linear")) o->filter = PS2_FILTER_LINEAR;
@@ -181,6 +195,14 @@ void ps2_window_desktop_size(Ps2Window* w, int* dw, int* dh) {
     *dh = m ? m->h : 0;
 }
 
+static char render_driver[16];
+
+void ps2_window_set_driver(const char* api) {
+    render_driver[0] = 0;
+    if (api && (!strcmp(api, "vulkan") || !strcmp(api, "opengl") || !strcmp(api, "direct3d11")))
+        snprintf(render_driver, sizeof render_driver, "%s", api);
+}
+
 Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         if (err && err_size) snprintf(err, err_size, "SDL_Init: %s", SDL_GetError());
@@ -188,10 +210,17 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
     }
     Ps2Window* w = calloc(1, sizeof *w);
     if (!w) return NULL;
-    if (!SDL_CreateWindowAndRenderer(title, width, height, SDL_WINDOW_RESIZABLE, &w->win, &w->ren)) {
+    /* DEC-079: shown with the renderer's API when SDL can (else its choice) */
+    if (render_driver[0]) SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver);
+    int made = SDL_CreateWindowAndRenderer(title, width, height, SDL_WINDOW_RESIZABLE, &w->win, &w->ren);
+    if (!made && render_driver[0]) {
+        SDL_ResetHint(SDL_HINT_RENDER_DRIVER);
+        made = SDL_CreateWindowAndRenderer(title, width, height, SDL_WINDOW_RESIZABLE, &w->win, &w->ren);
+    }
+    if (!made) {
         if (err && err_size) snprintf(err, err_size, "SDL_CreateWindowAndRenderer: %s", SDL_GetError());
         free(w);
-        SDL_Quit();
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
         return NULL;
     }
     SDL_SetRenderVSync(w->ren, 1);
@@ -199,6 +228,11 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
     w->opt.width = width;
     w->opt.height = height;
     return w;
+}
+
+const char* ps2_window_driver(const Ps2Window* w) {
+    const char* n = w && w->ren ? SDL_GetRendererName(w->ren) : NULL;
+    return n ? n : "?";
 }
 
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o) {
@@ -221,7 +255,7 @@ void ps2_window_destroy(Ps2Window* w) {
     if (w->ren) SDL_DestroyRenderer(w->ren);
     if (w->win) SDL_DestroyWindow(w->win);
     free(w);
-    SDL_Quit();
+    SDL_QuitSubSystem(SDL_INIT_VIDEO); /* DEC-079: the OpenGL renderer may still hold its own window */
 }
 
 int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height) {

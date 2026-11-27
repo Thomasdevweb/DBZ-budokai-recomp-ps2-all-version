@@ -52,6 +52,8 @@ typedef struct Ps2LiveStats {
 
 /* Opens the window. Returns NULL (message in err) without a video device. */
 Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size);
+/* SDL's presentation driver (DEC-079: ps2_window_set_driver before create) */
+const char* ps2_live_driver(const Ps2Live* l);
 void ps2_live_destroy(Ps2Live* l);
 /* One guest VBLANK: events, picture of gs (black if none), pacing.
  * Returns 0 once the user asked to close the window. */

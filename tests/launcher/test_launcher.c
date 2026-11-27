@@ -264,7 +264,36 @@ static void picker(void) {
     CHECK(!lc_join(j, sizeof j, "/very/long/folder", "name.iso"));
 }
 
+/* DEC-079: the renderer line of display.ini, other lines kept */
+static void display_ini(void) {
+    char v[32], out[256];
+    const char* t = "window = 1440x1080\nfullscreen = 0\n  renderer=opengl ; chosen\nfps = 60\n";
+    CHECK(lc_ini_get(t, "renderer", v, sizeof v));
+    CHECK_STR(v, "opengl");
+    CHECK(lc_ini_get(t, "fullscreen", v, sizeof v));
+    CHECK_STR(v, "0");
+    CHECK(!lc_ini_get(t, "render", v, sizeof v)); /* whole key only */
+    CHECK(!lc_ini_get("", "renderer", v, sizeof v));
+    CHECK(lc_ini_set(t, "renderer", "vulkan", out, sizeof out));
+    CHECK_STR(out, "window = 1440x1080\nfullscreen = 0\nrenderer = vulkan\nfps = 60\n");
+    CHECK(lc_ini_set("window = 800x600", "renderer", "cpu", out, sizeof out)); /* added, last line without newline */
+    CHECK_STR(out, "window = 800x600\nrenderer = cpu\n");
+    CHECK(lc_ini_set(NULL, "renderer", "auto", out, sizeof out));
+    CHECK_STR(out, "renderer = auto\n");
+    CHECK(!lc_ini_set(t, "renderer", "vulkan", out, 20)); /* too small */
+    CHECK_STR(lc_renderer_next("auto", 0), "vulkan");
+    CHECK_STR(lc_renderer_next("vulkan", 0), "opengl");
+    CHECK_STR(lc_renderer_next("opengl", 0), "cpu");
+    CHECK_STR(lc_renderer_next("opengl", 1), "direct3d11");
+    CHECK_STR(lc_renderer_next("direct3d11", 1), "cpu");
+    CHECK_STR(lc_renderer_next("cpu", 1), "auto");
+    CHECK_STR(lc_renderer_next("d3d12", 1), "auto");
+    CHECK_STR(lc_renderer_label("direct3d11"), "Direct3D 11");
+    CHECK_STR(lc_renderer_label(NULL), "automatique");
+}
+
 int main(void) {
+    display_ini();
     boot_names();
     stamps();
     settings();

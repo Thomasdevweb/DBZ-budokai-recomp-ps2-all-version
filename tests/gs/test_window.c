@@ -70,6 +70,27 @@ static void parse(void) {
         CHECK_EQ(ps2_display_parse(&r, t, err, sizeof err), 1);
         CHECK_EQ(r.internal_scale, PS2_SCALE_AUTO);
     }
+    /* DEC-079: graphics API of the renderer, auto by default, written back */
+    ps2_display_defaults(&o);
+    CHECK_EQ(o.renderer, PS2_RENDERER_AUTO);
+    CHECK_EQ(ps2_display_parse(&o, "renderer = OpenGL", err, sizeof err), 1);
+    CHECK_EQ(o.renderer, PS2_RENDERER_OPENGL);
+    CHECK_EQ(ps2_display_parse(&o, "renderer = direct3d11", err, sizeof err), 1);
+    CHECK_EQ(o.renderer, PS2_RENDERER_D3D11);
+    CHECK_EQ(ps2_display_parse(&o, "renderer = d3d12", err, sizeof err), 0);
+    CHECK_EQ(o.renderer, PS2_RENDERER_D3D11);
+    {
+        char t[512];
+        o.renderer = PS2_RENDERER_VULKAN;
+        ps2_display_format(&o, t, sizeof t);
+        CHECK_EQ(strstr(t, "renderer = vulkan\n") != NULL, 1);
+        Ps2DisplayOptions r;
+        ps2_display_defaults(&r);
+        CHECK_EQ(ps2_display_parse(&r, t, err, sizeof err), 1);
+        CHECK_EQ(r.renderer, PS2_RENDERER_VULKAN);
+        CHECK_EQ(strcmp(ps2_renderer_name(PS2_RENDERER_CPU), "cpu"), 0);
+        CHECK_EQ(strcmp(ps2_renderer_name(99), "auto"), 0);
+    }
     /* auto scale: smallest N with N * 448 >= height of the 4:3 rectangle */
     CHECK_EQ(ps2_window_auto_scale(1920, 1080, 448), 3); /* 1344 >= 1080 > 896 */
     CHECK_EQ(ps2_window_auto_scale(1280, 720, 448), 2);  /* 896 >= 720 */

@@ -59,6 +59,8 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
     return l;
 }
 
+const char* ps2_live_driver(const Ps2Live* l) { return ps2_window_driver(l->win); }
+
 void ps2_live_options(const Ps2Live* l, Ps2DisplayOptions* out) {
     *out = ps2_window_options(l->win);
     out->internal_scale = l->setting;

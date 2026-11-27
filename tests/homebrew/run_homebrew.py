@@ -145,11 +145,14 @@ def main():
             run([host_bin, os.path.join(tmp, prog + "-expected.ppm")])
             expected_ppm = open(os.path.join(tmp, prog + "-expected.ppm"), "rb").read()
             vk_obj = None
-            if use_vk and not os.path.exists(os.path.join(tmp, "ps2_vk.o")):
-                run([cxx, "-std=c++20", "-O1", "-I" + os.path.join(src, "engine"), "-I" + shader_dir, "-c",
-                     os.path.join(src, "engine", "graphics", "ps2_vk.cpp"), "-o", os.path.join(tmp, "ps2_vk.o")])
-            if use_vk:
-                vk_obj = os.path.join(tmp, "ps2_vk.o")
+            if use_vk:  # renderer core and its Vulkan backend (DEC-079)
+                vk_obj = []
+                for n in ("ps2_gpu", "ps2_gpu_vk"):
+                    o = os.path.join(tmp, n + ".o")
+                    if not os.path.exists(o):
+                        run([cxx, "-std=c++20", "-O1", "-DPS2_GPU_HAVE_VULKAN", "-I" + os.path.join(src, "engine"), "-I" + shader_dir,
+                             "-c", os.path.join(src, "engine", "graphics", n + ".cpp"), "-o", o])
+                    vk_obj.append(o)
             for lvl in LEVELS:
                 d = os.path.join(tmp, prog + lvl.strip("-"))
                 os.mkdir(d)
@@ -185,7 +188,7 @@ def main():
                     for i, c_src in enumerate(sources):
                         objs.append(p(f"o{i}.o"))
                         run([cc, *cflags, "-DPS2_RUNNER_VK", "-c", c_src, "-o", objs[-1]])
-                    run([cxx, *objs, vk_obj, vk_lib, "-o", p("runner")])
+                    run([cxx, *objs, *vk_obj, vk_lib, "-o", p("runner")])
                 else:
                     run([cc, *cflags, *sources, "-lm", "-o", p("runner")])
                 for rname in renderers:

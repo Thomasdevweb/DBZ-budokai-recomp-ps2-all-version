@@ -19,11 +19,20 @@
 layout(pixel_interlock_ordered) in;
 #endif
 
+// Vulkan (glslang -V defines VULKAN): push constants and set 0. OpenGL 4.3
+// (DEC-079, compiled at run time): a uniform block at binding 0, same layout.
+// Keep the block identical in both stages (one OpenGL program).
+#ifdef VULKAN
+#define BIND(n) set = 0, binding = n
 layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; } pc; // src: DEC-069
-layout(set = 0, binding = 0, r32ui) uniform coherent uimage2D fb;
-layout(set = 0, binding = 1, r32ui) uniform coherent uimage2D zb;
+#else
+#define BIND(n) binding = n
+layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; } pc;
+#endif
+layout(BIND(0), r32ui) uniform coherent uimage2D fb;
+layout(BIND(1), r32ui) uniform coherent uimage2D zb;
 
-// Decoded per-primitive state (packed by ps2_vk.cpp; keep in sync).
+// Decoded per-primitive state (packed by ps2_gpu.cpp; keep in sync).
 struct Prim {
     uint flags;  // F_* below
     uint rgba;   // flat colour (R 0..7 ... A 24..31)
@@ -34,7 +43,7 @@ struct Prim {
     uint fix;    // ALPHA.FIX
     uint sx;     // SCAX0 | SCAX1 << 16
     uint sy;     // SCAY0 | SCAY1 << 16
-    // texture (milestone 5.3), decoded by ps2_vk.cpp
+    // texture (milestone 5.3), decoded by ps2_gpu.cpp
     uint t0;     // TBP0 0..13 | TBW 14..19 | PSM 20..25 | TW 26..29
     uint t1;     // TH 0..3 | TCC 4 | TFX 5..6 | CPSM 7..10 | CSA 11..15 | MMAG 16 | MMIN 17..19 | LCM 20 | L 21..22
     int k;       // TEX1.K, signed 7.4
@@ -50,14 +59,14 @@ struct Prim {
     uint rep_zo;  // DEC-078: texel area of the original it covers: u0 | v0 << 16,
     uint rep_zs;  // width | height << 16
 };
-layout(std430, set = 0, binding = 2) readonly buffer Prims { Prim prims[]; };
-layout(std430, set = 0, binding = 3) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
-layout(std430, set = 0, binding = 4) readonly buffer Clut { uint clut[]; }; // CLUT buffer versions, 512 halfwords each
+layout(std430, BIND(2)) readonly buffer Prims { Prim prims[]; };
+layout(std430, BIND(3)) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
+layout(std430, BIND(4)) readonly buffer Clut { uint clut[]; }; // CLUT buffer versions, 512 halfwords each
 // DEC-069: copy of the larger image of a shown frame buffer, read as a
 // texture by the larger pass (same scale as this pass)
-layout(set = 0, binding = 5, r32ui) uniform readonly uimage2D hdtex;
+layout(BIND(5), r32ui) uniform readonly uimage2D hdtex;
 // DEC-073: texels of the texture pack replacements, RGBA8 (A on the GS scale)
-layout(std430, set = 0, binding = 6) readonly buffer Rep { uint rep[]; };
+layout(std430, BIND(6)) readonly buffer Rep { uint rep[]; };
 
 const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
            F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u;

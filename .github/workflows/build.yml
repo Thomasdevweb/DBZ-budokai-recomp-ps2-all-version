@@ -41,7 +41,8 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates git build-essential cmake ninja-build python3 \
-            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld gdb
+            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld gdb \
+            libegl1 libegl-mesa0 libgl1-mesa-dri
       - name: Install dependencies (Debian, 32-bit multilib)
         if: matrix.distro == 'debian32'
         run: |
@@ -52,7 +53,7 @@ jobs:
         if: matrix.distro == 'arch'
         run: |
           pacman -Syu --noconfirm --needed git base-devel cmake ninja python \
-            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast clang lld gdb
+            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast mesa clang lld gdb
       - uses: actions/checkout@v4
       - name: Configure
         run: >-
@@ -85,7 +86,8 @@ jobs:
             runner: windows-latest
             msys: UCRT64
             arch: x86_64
-            extra: "sdl3:p vulkan-headers:p vulkan-loader:p glslang:p"
+            # spirv-cross: the Direct3D 11 renderer and its gs-d3d11 test (DEC-079)
+            extra: "sdl3:p vulkan-headers:p vulkan-loader:p glslang:p spirv-cross:p"
           - name: "Windows x86 (MinGW GCC, 32-bit)"
             runner: windows-latest
             msys: MINGW32

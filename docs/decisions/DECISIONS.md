@@ -1297,7 +1297,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-079 — Choix de l'API de rendu : Vulkan, OpenGL, Direct3D 11
 
-- **Date :** 2026-11-27. **Statut :** Proposée, en attente de validation par l'utilisateur. Rien d'implémenté.
+- **Date :** 2026-11-27. **Statut :** Acceptée (« Tout d'un coup », 2026-11-27). Vulkan et OpenGL : Testé. Direct3D 11 : En développement (compilé, jamais exécuté ; CI Windows WARP en attente).
 - **Contexte :** l'utilisateur veut choisir Vulkan ou OpenGL sur toutes les versions, et DirectX en plus sous Windows. DEC-056 prévoyait déjà une troisième API.
 - **Proposition :** étude complète dans `docs/technical/RENDU_API.md`. En résumé :
   - une interface commune `Ps2Renderer` ;
@@ -1306,3 +1306,9 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - la présentation suit la même API ;
   - le choix est fait dans `display.ini`, avec un repli automatique.
   - Direct3D 12 n'est pas proposé : pas de gain pour ce rendu, beaucoup plus de code.
+- **Réalisation (2026-11-27) :**
+  - `graphics/ps2_gpu.cpp` garde toute la logique GS (primitives, groupes, packs, résolution interne) ; un rendu implémente `ps2gpu::Dev` (`ps2_gpu_dev.hpp`) : `ps2_gpu_vk.cpp`, `ps2_gpu_gl.cpp` (OpenGL 4.3 core, images R32UI, FBO sans attache), `ps2_gpu_d3d11.cpp` (UAV, ROV si `ROVsSupported`, sinon barrières entre groupes). `ps2_vk.cpp` / `ps2_vk.h` supprimés.
+  - Un seul source GLSL : Vulkan via glslang, OpenGL en `#version 430 core` au lancement, HLSL produit par SPIRV-Cross au build (Windows seulement), compilé par `d3dcompiler_47.dll`.
+  - Choix : `renderer = auto|vulkan|opengl|direct3d11|cpu` dans `display.ini`, ligne « Rendu » du lanceur, ou `PS2_RUNNER_RENDERER` (strict : code 77 si l'API manque). Ordre auto : Vulkan → OpenGL → Direct3D 11 → CPU. La présentation SDL reçoit la même API (`SDL_HINT_RENDER_DRIVER`, repli sans indice).
+  - Vérifié : `gs-vulkan` et `gs-opengl` passent sur lavapipe / llvmpipe et sur RTX 5060 ; 6 000 VBLANK scriptés de SLPS-25174 donnent des images identiques au bit près entre l'ancien rendu Vulkan, le nouveau et OpenGL.
+  - Non fait : pas de ligne dans l'écran グラフィクス du jeu, la police des valeurs du jeu n'ayant ni lettres latines ni nom d'API ; dessiner « Vulkan » serait inventer des glyphes (ISSUE-103).
