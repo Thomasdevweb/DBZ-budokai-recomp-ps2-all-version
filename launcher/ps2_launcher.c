@@ -662,31 +662,6 @@ typedef struct Ui {
     void* snap_user;
 } Ui;
 
-/* DEC-079: renderer of display.ini (the game reads it at start; its own
- * グラフィクス screen keeps it) */
-static void renderer_get(const Ui* u, char* out, size_t n) {
-    char f[LC_PATH];
-    data_path(&u->paths, f, sizeof f, "display.ini");
-    char* t = load_text(f);
-    if (!t || !lc_ini_get(t, "renderer", out, n)) snprintf(out, n, "auto");
-    SDL_free(t);
-}
-static void renderer_cycle(Ui* u) {
-    char f[LC_PATH], cur[32];
-    data_path(&u->paths, f, sizeof f, "display.ini");
-    renderer_get(u, cur, sizeof cur);
-    display_defaults(&u->paths);
-#ifdef _WIN32
-    const char* next = lc_renderer_next(cur, 1);
-#else
-    const char* next = lc_renderer_next(cur, 0);
-#endif
-    char* t = load_text(f);
-    static char out[16384];
-    if (lc_ini_set(t ? t : "", "renderer", next, out, sizeof out)) save_text(f, out);
-    SDL_free(t);
-}
-
 static void save_settings(Ui* u) {
     char t[3 * LC_PATH], f[LC_PATH];
     lc_settings_write(&u->set, t, sizeof t);
@@ -830,7 +805,7 @@ static void import_pack(Ui* u, const char* path) {
     if (n < 0) { message(u, S_MODS, "Ce .zip est illisible.", path, NULL); return; }
     if (n == 0) {
         message(u, S_MODS, "Ce .zip ne contient aucune texture du jeu.",
-                "Noms attendus : 16 chiffres hexadecimaux + .png (ceux de l'export des textures).", path);
+                "Noms attendus : ceux de l'export (16 chiffres), suivis ou non de _mots libres, ou un textures.txt.", path);
         return;
     }
     data_path(&u->paths, dir, sizeof dir, "mods");
@@ -870,7 +845,7 @@ static int pad_guid_is(SDL_JoystickID id, const char* guid) {
 static void act(Ui* u, int a) {
     switch (u->screen) {
     case S_HOME: {
-        const int n = 7;
+        const int n = 6;
         if (a == A_UP) u->sel = (u->sel + n - 1) % n;
         else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
         else if (a == A_OK) {
@@ -887,8 +862,6 @@ static void act(Ui* u, int a) {
             } else if (u->sel == 3) {
                 open_mods(u, -1);
             } else if (u->sel == 4) {
-                renderer_cycle(u);
-            } else if (u->sel == 5) {
                 if (u->set.iso[0]) start_build(u, 0);
                 else message(u, S_HOME, "Choisis d'abord l'ISO du jeu.", NULL, NULL);
             } else SDL_PushEvent(&(SDL_Event){.type = SDL_EVENT_QUIT});
@@ -1046,11 +1019,9 @@ static void draw(Ui* u) {
         char modline[300];
         snprintf(modline, sizeof modline, "Mods : %s%s", u->set.pack[0] ? u->set.pack : "textures originales",
                  u->set.export_textures ? " (export des textures)" : "");
-        char rcur[32], rline[80];
-        renderer_get(u, rcur, sizeof rcur);
-        snprintf(rline, sizeof rline, "Rendu : %s", lc_renderer_label(rcur));
-        const char* const items[] = {"Jouer", "Choisir l'ISO", padline, modline, rline, "Recompiler", "Quitter"};
-        for (int i = 0; i < 7; ++i) {
+        /* DEC-084: the renderer is chosen in the game (画面設定 > グラフィクス) */
+        const char* const items[] = {"Jouer", "Choisir l'ISO", padline, modline, "Recompiler", "Quitter"};
+        for (int i = 0; i < 6; ++i) {
             if (i == u->sel) { color(&p, 255, 170, 40); text(&p, 3, 9.0f + 1.5f * (float)i, ">"); }
             else color(&p, 200, 205, 215);
             text(&p, 5, 9.0f + 1.5f * (float)i, items[i]);

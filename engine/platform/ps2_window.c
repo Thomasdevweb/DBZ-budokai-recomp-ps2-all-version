@@ -27,6 +27,20 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->widescreen = 0;
     o->fps = 60;
     o->renderer = PS2_RENDERER_AUTO;
+    o->vsync = 1;
+}
+
+static const char* const aspect_names[PS2_ASPECT_COUNT] = {"4:3", "16:9", "16:10"};
+
+const char* ps2_aspect_name(int aspect) {
+    return aspect_names[aspect >= 0 && aspect < PS2_ASPECT_COUNT ? aspect : 0];
+}
+
+void ps2_aspect_ratio(int aspect, int* w, int* h) {
+    static const int r[PS2_ASPECT_COUNT][2] = {{4, 3}, {16, 9}, {16, 10}};
+    int a = aspect >= 0 && aspect < PS2_ASPECT_COUNT ? aspect : 0;
+    *w = r[a][0];
+    *h = r[a][1];
 }
 
 static const char* const renderer_names[PS2_RENDERER_COUNT] = {"auto", "vulkan", "opengl", "direct3d11", "cpu"};
@@ -41,9 +55,9 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) 
     if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
     else snprintf(sc, sizeof sc, "auto");
     snprintf(out, out_size,
-             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\n",
+             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\nvsync = %d\n",
              o->width, o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc,
-             o->widescreen ? "16:9" : "4:3", o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer));
+             ps2_aspect_name(o->widescreen), o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer), o->vsync ? 1 : 0);
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -72,9 +86,11 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
         if (!n) continue;
         if (!eq || sscanf(line, " %63[A-Za-z_] ", key) != 1 || sscanf(eq + 1, " %127s", val) != 1) goto bad;
         if (!strcmp(key, "aspect")) {
-            if (!strcmp(val, "4:3")) o->widescreen = 0;
-            else if (!strcmp(val, "16:9")) o->widescreen = 1;
-            else goto bad;
+            int a = -1;
+            for (int i = 0; i < PS2_ASPECT_COUNT; ++i)
+                if (!strcmp(val, aspect_names[i])) a = i;
+            if (a < 0) goto bad;
+            o->widescreen = a;
             continue;
         }
         if (!strcmp(key, "fps")) {
@@ -92,6 +108,8 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
             o->height = h;
         } else if (!strcmp(key, "fullscreen")) {
             if (!parse_bool(val, &o->fullscreen)) goto bad;
+        } else if (!strcmp(key, "vsync")) {
+            if (!parse_bool(val, &o->vsync)) goto bad;
         } else if (!strcmp(key, "integer_scale")) {
             if (!parse_bool(val, &o->integer_scale)) goto bad;
         } else if (!strcmp(key, "internal_scale")) {
@@ -236,6 +254,7 @@ const char* ps2_window_driver(const Ps2Window* w) {
 }
 
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o) {
+    if (o->vsync != w->opt.vsync) SDL_SetRenderVSync(w->ren, o->vsync ? 1 : 0);
     w->opt = *o;
     SDL_SetWindowFullscreen(w->win, o->fullscreen ? true : false);
     if (!o->fullscreen) {
@@ -271,7 +290,8 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     if (!SDL_UpdateTexture(w->tex, NULL, rgba, (int)(width * 4))) return 0;
     int ww, wh, x, y, dw, dh;
     SDL_GetRenderOutputSize(w->ren, &ww, &wh);
-    int rw = w->opt.widescreen ? 16 : 4, rh = w->opt.widescreen ? 9 : 3;
+    int rw, rh;
+    ps2_aspect_ratio(w->opt.widescreen, &rw, &rh);
     if (w->opt.integer_scale) fit_integer(ww, wh, height, rw, rh, &x, &y, &dw, &dh);
     else ps2_window_fit_ratio(ww, wh, rw, rh, &x, &y, &dw, &dh);
     /* a picture larger than its rectangle (internal resolution, DEC-069) is

@@ -135,6 +135,42 @@ int main(void) {
         CHECK(ps2_texpack_load(p, 42, &w, &h) == NULL);
         ps2_texpack_close(p);
     }
+    /* DEC-085: free names. "<name>_words.png", and textures.txt naming
+     * any file (one file for two textures; it wins over a file name; bad
+     * lines skipped) */
+    {
+        char m1[96], m2[64], list[512];
+        snprintf(m1, sizeof m1, "hud/%016llx_goku face.PNG", (unsigned long long)0x1111111111111111ull);
+        snprintf(m2, sizeof m2, "%016llxx.png", (unsigned long long)0x2222222222222222ull); /* no separator: not a name */
+        snprintf(list, sizeof list,
+                 "# my pack\r\n%016llx = art/sky.png\n  %016llX=art/sky.png  # same file\n"
+                 "%016llx = missing.png\nnot a line\n%016llx = hud/%016llx_goku face.PNG\n",
+                 (unsigned long long)0x3333333333333333ull, (unsigned long long)0x4444444444444444ull,
+                 (unsigned long long)0x5555555555555555ull, (unsigned long long)0x1111111111111111ull,
+                 (unsigned long long)0x1111111111111111ull);
+        size_t bsz = 0;
+        uint8_t* png2 = ps2_png_write(big, 4, 2, &bsz);
+        const char* nm[] = {"textures.txt", m1, m2, "art/sky.png", "art/x.png"};
+        const uint8_t* dm[] = {(const uint8_t*)list, png, png, png2, png};
+        const size_t sm[] = {strlen(list), psz, psz, bsz, psz};
+        write_zip("texpack_test.zip", 5, nm, dm, sm);
+        Ps2TexPack* q = ps2_texpack_open("texpack_test.zip", err, sizeof err);
+        CHECK(q != NULL);
+        if (q) {
+            CHECK(ps2_texpack_count(q) == 3); /* 1111 (list and name, once), 3333, 4444 */
+            CHECK(ps2_texpack_has(q, 0x1111111111111111ull));
+            CHECK(!ps2_texpack_has(q, 0x2222222222222222ull));
+            CHECK(!ps2_texpack_has(q, 0x5555555555555555ull));
+            uint8_t* r = ps2_texpack_load(q, 0x4444444444444444ull, &w, &h);
+            CHECK(r && w == 4 && h == 2);
+            free(r);
+            r = ps2_texpack_load(q, 0x1111111111111111ull, &w, &h);
+            CHECK(r && w == 8 && h == 4);
+            free(r);
+            ps2_texpack_close(q);
+        }
+        free(png2);
+    }
     free(png);
     /* not a pack */
     const char* n3[] = {"readme.txt"};

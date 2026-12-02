@@ -1296,7 +1296,7 @@ int main(int argc, char** argv) {
     /* both ordering paths: ordered pixel interlock if the device has it,
      * then barriers between overlapping primitives (DEC-042) */
     for (int pass = 0; pass < 2; ++pass) {
-        Ps2GpuOptions opt = {!(hw && hw[0] == '1'), 1, pass, PS2_TEST_API};
+        Ps2GpuOptions opt = {!(hw && hw[0] == '1'), 1, pass, PS2_TEST_API, 1}; /* hd_textures: tested below (DEC-069) */
         vk = ps2_gpu_create(&opt, err, sizeof err);
         if (!vk) {
             printf("SKIP: %s\n", err);

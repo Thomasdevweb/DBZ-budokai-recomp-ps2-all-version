@@ -460,7 +460,8 @@ static void graft_get(void* user, DbzSettings* s) {
 #ifdef PS2_RUNNER_WINDOW
     if (frames.live) ps2_live_options(frames.live, &o);
 #endif
-    s->widescreen = o.widescreen;
+    s->aspect = o.widescreen >= 0 && o.widescreen < DBZ_ASPECT_COUNT ? o.widescreen : 0;
+    s->renderer = o.renderer >= 0 && o.renderer < DBZ_RENDERER_COUNT ? o.renderer : 0;
     s->fps30 = o.fps == 30;
     s->fullscreen = o.fullscreen;
     s->scale = o.internal_scale >= 1 && o.internal_scale <= DBZ_SCALE_COUNT ? o.internal_scale : 1;
@@ -478,10 +479,11 @@ static void graft_set(void* user, const DbzSettings* s) {
     if (!frames.live) return;
     Ps2DisplayOptions o;
     ps2_live_options(frames.live, &o);
-    o.widescreen = s->widescreen;
+    o.widescreen = s->aspect; /* PS2_ASPECT_* */
+    o.renderer = s->renderer; /* DEC-084: read by the next start of the game */
     o.fps = s->fps30 ? 30 : 60;
     o.fullscreen = s->fullscreen;
-    o.internal_scale = s->scale; /* DEC-077: the 3D drawn larger, textures unchanged */
+    o.internal_scale = s->scale; /* DEC-077: the 3D drawn larger; textures unchanged (DEC-084) */
     if (s->size >= 0 && s->size < DBZ_SIZE_COUNT) {
         o.width = dbz_window_sizes[s->size][0];
         o.height = dbz_window_sizes[s->size][1];
@@ -843,7 +845,7 @@ int main(int argc, char** argv) {
                     snprintf(vkerr, sizeof vkerr, "%s: not built in this version", ps2_gpu_api_name(order[a]));
                     continue;
                 }
-                Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, noil && noil[0] == '1', order[a]};
+                Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, noil && noil[0] == '1', order[a], 0};
                 char e[200];
                 vk = ps2_gpu_create(&vkopt, e, sizeof e);
                 if (!vk) {

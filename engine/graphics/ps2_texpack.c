@@ -10,8 +10,10 @@
 
 #define MAX_FILE ((size_t)1 << 31)       /* pack size read into memory */
 #define MAX_PNG ((size_t)256 << 20)      /* one PNG entry */
+#define MAX_LIST ((size_t)4 << 20)       /* textures.txt */
 
-typedef struct Entry { uint64_t hash; uint32_t index; } Entry;
+/* prio 0: named by textures.txt, 1: by the file's own name */
+typedef struct Entry { uint64_t hash; uint32_t index, prio; } Entry;
 
 struct Ps2TexPack {
     uint8_t* data;
@@ -29,15 +31,10 @@ static int hexval(char c) {
     return -1;
 }
 
-/* "<any folder>/<16 hex>.png" (extension in any case) -> hash */
-static int name_hash(const char* name, uint64_t* h) {
-    const char* b = strrchr(name, '/');
-    b = b ? b + 1 : name;
-    if (strlen(b) != 20) return 0;
-    if (b[16] != '.' || (b[17] | 0x20) != 'p' || (b[18] | 0x20) != 'n' || (b[19] | 0x20) != 'g') return 0;
+static int hex16(const char* s, uint64_t* h) {
     uint64_t v = 0;
     for (int i = 0; i < 16; ++i) {
-        int d = hexval(b[i]);
+        int d = hexval(s[i]);
         if (d < 0) return 0;
         v = v << 4 | (uint64_t)d;
     }
@@ -45,9 +42,83 @@ static int name_hash(const char* name, uint64_t* h) {
     return 1;
 }
 
+static int is_png(const char* s, size_t n) {
+    return n >= 4 && s[n - 4] == '.' && (s[n - 3] | 0x20) == 'p' && (s[n - 2] | 0x20) == 'n' && (s[n - 1] | 0x20) == 'g';
+}
+
+/* "<any folder>/<16 hex>.png" or "<16 hex><_ - space .><any words>.png"
+ * (extension in any case) -> hash. DEC-085: the words after the name are
+ * free, so a pack can say what each picture is. */
+static int name_hash(const char* name, uint64_t* h) {
+    const char* b = strrchr(name, '/');
+    b = b ? b + 1 : name;
+    size_t n = strlen(b);
+    if (n < 20 || !is_png(b, n)) return 0;
+    if (n > 20 && b[16] != '_' && b[16] != '-' && b[16] != ' ' && b[16] != '.') return 0;
+    return hex16(b, h);
+}
+
+/* DEC-085: textures.txt (at the root of the pack) names the file of a
+ * texture freely: one "<16 hex> = <path in the pack>.png" per line, '#'
+ * starts a comment. A file may serve several textures. Bad lines are
+ * reported (8 at most) and skipped. Returns the entries added. */
+static uint32_t read_list(Ps2TexPack* p, const char* path) {
+    uint32_t li = p->zip.count;
+    for (uint32_t i = 0; i < p->zip.count; ++i)
+        if (!p->zip.entries[i].is_dir && strcmp(p->zip.entries[i].name, "textures.txt") == 0) li = i;
+    if (li == p->zip.count) return 0;
+    uint8_t* text = ps2_zip_extract(&p->zip, li, MAX_LIST);
+    if (!text) { fprintf(stderr, "texture pack %s: textures.txt unreadable\n", path); return 0; }
+    size_t size = p->zip.entries[li].size;
+    uint32_t added = 0, bad = 0, line = 0;
+    for (size_t s = 0; s < size;) {
+        size_t e = s;
+        while (e < size && text[e] != '\n') ++e;
+        ++line;
+        char buf[600];
+        size_t n = e - s < sizeof buf - 1 ? e - s : sizeof buf - 1;
+        memcpy(buf, text + s, n);
+        buf[n] = 0;
+        s = e + 1;
+        char* c = strchr(buf, '#');
+        if (c) *c = 0;
+        char* a = buf;
+        while (*a == ' ' || *a == '\t') ++a;
+        size_t l = strlen(a);
+        while (l && (a[l - 1] == ' ' || a[l - 1] == '\t' || a[l - 1] == '\r')) a[--l] = 0;
+        if (!l) continue;
+        uint64_t h;
+        char* f = a + 16;
+        while (*f == ' ' || *f == '\t') ++f;
+        int ok = l > 16 && hex16(a, &h) && (a[16] == ' ' || a[16] == '\t' || a[16] == '=') && *f == '=';
+        uint32_t idx = p->zip.count;
+        if (ok) {
+            ++f;
+            while (*f == ' ' || *f == '\t') ++f;
+            ok = is_png(f, strlen(f));
+            for (uint32_t i = 0; ok && i < p->zip.count; ++i)
+                if (!p->zip.entries[i].is_dir && strcmp(p->zip.entries[i].name, f) == 0) { idx = i; break; }
+            ok = ok && idx < p->zip.count;
+        }
+        if (!ok) {
+            if (bad++ < 8) fprintf(stderr, "texture pack %s: textures.txt line %u ignored\n", path, line);
+            continue;
+        }
+        p->e[p->n].hash = h;
+        p->e[p->n].index = idx;
+        p->e[p->n].prio = 0;
+        ++p->n;
+        ++added;
+    }
+    free(text);
+    return added;
+}
+
 static int cmp_entry(const void* a, const void* b) {
-    uint64_t x = ((const Entry*)a)->hash, y = ((const Entry*)b)->hash;
-    return x < y ? -1 : x > y;
+    const Entry *x = a, *y = b;
+    if (x->hash != y->hash) return x->hash < y->hash ? -1 : 1;
+    if (x->prio != y->prio) return x->prio < y->prio ? -1 : 1;
+    return x->index < y->index ? -1 : x->index > y->index;
 }
 
 Ps2TexPack* ps2_texpack_open(const char* path, char* err, size_t err_size) {
@@ -64,19 +135,22 @@ Ps2TexPack* ps2_texpack_open(const char* path, char* err, size_t err_size) {
     fclose(f);
     f = NULL;
     if (!ps2_zip_open(&p->zip, p->data, p->size)) { snprintf(err, err_size, "%s: not a readable .zip", path); goto fail; }
-    p->e = calloc(p->zip.count ? p->zip.count : 1, sizeof *p->e);
+    /* room for every entry, and for every line textures.txt may hold (a
+     * valid line has more than 16 characters) */
+    size_t cap = (size_t)p->zip.count + MAX_LIST / 17 + 2;
+    p->e = calloc(cap, sizeof *p->e);
     if (!p->e) goto fail;
+    (void)read_list(p, path);
     for (uint32_t i = 0; i < p->zip.count; ++i) {
         uint64_t h;
-        if (!p->zip.entries[i].is_dir && name_hash(p->zip.entries[i].name, &h)) { p->e[p->n].hash = h; p->e[p->n].index = i; ++p->n; }
+        if (!p->zip.entries[i].is_dir && name_hash(p->zip.entries[i].name, &h)) { p->e[p->n].hash = h; p->e[p->n].index = i; p->e[p->n].prio = 1; ++p->n; }
     }
-    if (!p->n) { snprintf(err, err_size, "%s: no texture (<16 hex digits>.png)", path); goto fail; }
+    if (!p->n) { snprintf(err, err_size, "%s: no texture (<16 hex digits>.png, or textures.txt)", path); goto fail; }
     qsort(p->e, p->n, sizeof *p->e, cmp_entry);
-    /* a name twice: the first entry of the archive wins */
+    /* a name twice: textures.txt first, then the first entry of the archive */
     uint32_t k = 0;
     for (uint32_t i = 0; i < p->n; ++i)
         if (!k || p->e[k - 1].hash != p->e[i].hash) p->e[k++] = p->e[i];
-        else if (p->e[i].index < p->e[k - 1].index) p->e[k - 1] = p->e[i];
     p->n = k;
     return p;
 io:

@@ -56,6 +56,10 @@ typedef struct Ps2GpuOptions {
     int no_interlock;    /* 1: separate overlapping primitives with barriers even if the
                           * device has the ordered pixel interlock (tests of both paths) */
     Ps2GpuApi api;
+    int hd_textures;     /* DEC-069: at internal scale 2..4, primitives reading a shown
+                          * buffer as a texture read its larger image. 0 (players,
+                          * DEC-084): textures always come from local memory, at the
+                          * console's resolution; only the 3D is drawn finer */
 } Ps2GpuOptions;
 
 typedef struct Ps2Gpu Ps2Gpu;

@@ -37,13 +37,20 @@ typedef struct Ps2DisplayOptions {
     int integer_scale;   /* picture height a whole multiple of the source's
                           * (black border around it) */
     int internal_scale;  /* PS2_SCALE_AUTO, or 1 (console resolution) .. 4 */
-    int widescreen;      /* picture shape: 0 4:3, 1 16:9 (DEC-076: the game's
-                          * camera is widened, ISSUE-099) */
+    int widescreen;      /* picture shape: PS2_ASPECT_* (DEC-076: the game's
+                          * camera is widened, ISSUE-099; 16:10 for the
+                          * Steam Deck's screen, DEC-084) */
     int fps;             /* pictures shown per second: 60, or 30 (every
                           * other one; the game itself still runs at 60) */
     int renderer;        /* DEC-079: PS2_RENDERER_*, the graphics API the
                           * game is drawn and shown with; read at start */
+    int vsync;           /* DEC-084: 1 (default) each picture is shown at the
+                          * screen's refresh (no tearing) */
 } Ps2DisplayOptions;
+enum { PS2_ASPECT_4_3 = 0, PS2_ASPECT_16_9 = 1, PS2_ASPECT_16_10 = 2, PS2_ASPECT_COUNT };
+/* "4:3", "16:9", "16:10"; *w : *h the shape */
+const char* ps2_aspect_name(int aspect);
+void ps2_aspect_ratio(int aspect, int* w, int* h);
 enum { PS2_RENDERER_AUTO = 0, PS2_RENDERER_VULKAN, PS2_RENDERER_OPENGL, PS2_RENDERER_D3D11, PS2_RENDERER_CPU, PS2_RENDERER_COUNT };
 /* "auto", "vulkan", "opengl", "direct3d11", "cpu" (display.ini values) */
 const char* ps2_renderer_name(int renderer);
@@ -54,8 +61,8 @@ const char* ps2_renderer_name(int renderer);
 void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
- * integer_scale = 0|1, internal_scale = auto|1..4, aspect = 4:3|16:9,
- * fps = 60|30, renderer = auto|vulkan|opengl|direct3d11|cpu. Keys left out keep their
+ * integer_scale = 0|1, internal_scale = auto|1..4, aspect = 4:3|16:9|16:10,
+ * fps = 60|30, renderer = auto|vulkan|opengl|direct3d11|cpu, vsync = 0|1. Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);

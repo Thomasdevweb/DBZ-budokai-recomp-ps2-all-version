@@ -136,6 +136,14 @@ typedef struct Ps2Gs {
      * the last primitive drawn into it: bit 1 set once drawn, bit 0 = OFY
      * bit 3 (the game alternates OFY by half a line between fields) */
     uint8_t fb_half[512];
+    /* DEC-084: in interlaced field mode (SMODE2 = 3) the game alternates OFY
+     * by half a line between fields (0x7900 / 0x7908 on SLPS-25174) so that
+     * a TV interleaves them. The picture is shown progressively, each field
+     * line doubled: that half line only made it move up and down (the 2D
+     * round back to the same lines, the 3D does not). 0 (default): OFY bit 3
+     * is dropped in field mode, both fields are drawn alike and shown at the
+     * same height. 1: drawn as the console does (tests of DEC-057 / 070). */
+    int keep_field_offset;
 
     /* vertex queue */
     Ps2GsVertex queue[3];

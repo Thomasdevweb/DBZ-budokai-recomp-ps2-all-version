@@ -72,6 +72,7 @@ struct Ps2Gpu {
     // ordered pixel interlock: all pending primitives in one draw, ordered
     // per pixel by the device (DEC-042)
     bool interlock = false;
+    bool hd_textures = false; // Ps2GpuOptions.hd_textures (DEC-069, off since DEC-084)
 
     Image *fb = nullptr, *zb = nullptr; // GS-resolution images (kDim x kDim)
 
@@ -976,6 +977,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     auto* gp = new Ps2Gpu();
     gp->dev = d;
     gp->api = api;
+    gp->hd_textures = opt && opt->hd_textures;
     Ctx ctx(gp);
     gp->interlock = d->interlock();
     gp->max_dim = d->max_dim();
@@ -1067,7 +1069,7 @@ void ps2_gpu_flush(Ps2Gpu* gp) {
     HdTarget* hs = nullptr; // larger texture source (DEC-069)
     Rect hs_read;
     uint32_t hs_h = 0;
-    if (hf && gp->uses_tex) {
+    if (hf && gp->uses_tex && gp->hd_textures) {
         hs = pick_hd_source(gp, *hf, hs_read, hs_h);
         const uint32_t need_w = hs ? hs->w1 * hs->sx : 0, need_h = hs ? hs->h1 * hs->sy : 0;
         if (hs && (gp->hd_src_w < need_w || gp->hd_src_h < need_h)) {

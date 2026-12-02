@@ -178,6 +178,17 @@ int lc_entry_wanted_ext(const char* name, int is_dir, const char* ext) {
     return is_dir || ends_with(name, ext);
 }
 
+/* the rule of ps2_texpack.c (DEC-073, DEC-085): "<16 hex>.png" or
+ * "<16 hex><_ - space .><words>.png" */
+static int texture_name(const char* b) {
+    size_t n = strlen(b);
+    if (n < 20 || !ends_with(b, "png") || b[n - 4] != '.') return 0;
+    if (n > 20 && b[16] != '_' && b[16] != '-' && b[16] != ' ' && b[16] != '.') return 0;
+    for (int k = 0; k < 16; ++k)
+        if (!isxdigit((unsigned char)b[k])) return 0;
+    return 1;
+}
+
 int lc_pack_textures(const uint8_t* data, size_t size) {
     Ps2Zip z;
     if (!ps2_zip_open(&z, data, size)) return -1;
@@ -185,10 +196,23 @@ int lc_pack_textures(const uint8_t* data, size_t size) {
     for (uint32_t i = 0; i < z.count; ++i) {
         const char* b = strrchr(z.entries[i].name, '/');
         b = b ? b + 1 : z.entries[i].name;
-        if (z.entries[i].is_dir || strlen(b) != 20 || !ends_with(b, "png")) continue;
-        int hex = 1;
-        for (int k = 0; k < 16; ++k) hex &= isxdigit((unsigned char)b[k]) != 0;
-        n += hex;
+        if (z.entries[i].is_dir) continue;
+        if (texture_name(b)) {
+            ++n;
+        } else if (strcmp(z.entries[i].name, "textures.txt") == 0) {
+            /* lines that start with a name (checked fully by the game) */
+            uint8_t* t = ps2_zip_extract(&z, i, (size_t)4 << 20);
+            size_t len = z.entries[i].size;
+            for (size_t s = 0; t && s < len;) {
+                while (s < len && (t[s] == ' ' || t[s] == '\t')) ++s;
+                int hex = s + 16 < len;
+                for (size_t k = 0; hex && k < 16; ++k) hex = isxdigit(t[s + k]) != 0;
+                n += hex;
+                while (s < len && t[s] != '\n') ++s;
+                ++s;
+            }
+            free(t);
+        }
     }
     ps2_zip_close(&z);
     return n;
@@ -322,21 +346,3 @@ int lc_ini_set(const char* text, const char* key, const char* value, char* out, 
     return 1;
 }
 
-const char* lc_renderer_next(const char* cur, int windows) {
-    static const char* const order[] = {"auto", "vulkan", "opengl", "direct3d11", "cpu"};
-    int i = -1;
-    for (int k = 0; k < 5; ++k)
-        if (cur && strcmp(cur, order[k]) == 0) i = k;
-    if (i < 0) return "auto";
-    int n = (i + 1) % 5;
-    if (n == 3 && !windows) n = 4;
-    return order[n];
-}
-
-const char* lc_renderer_label(const char* value) {
-    if (value && strcmp(value, "vulkan") == 0) return "Vulkan";
-    if (value && strcmp(value, "opengl") == 0) return "OpenGL";
-    if (value && strcmp(value, "direct3d11") == 0) return "Direct3D 11";
-    if (value && strcmp(value, "cpu") == 0) return "processeur (lent)";
-    return "automatique";
-}

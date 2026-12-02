@@ -54,7 +54,8 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
     if (!l->win) { free(l); return NULL; }
     l->pace = pace;
     l->auto_cap = 4;
-    if (pace) ps2_window_set_vsync(l->win, 0);
+    /* DEC-084: VSync stays on while paced (display.ini vsync = 0 turns it
+     * off): a picture is shown at the screen's refresh, without tearing */
     l->start = SDL_GetTicksNS();
     return l;
 }

@@ -67,11 +67,6 @@ void lc_settings_read(LcSettings* s, const char* text);
  * replaced, or added at the end; 0 if out is too small. */
 int lc_ini_get(const char* text, const char* key, char* out, size_t out_size);
 int lc_ini_set(const char* text, const char* key, const char* value, char* out, size_t out_size);
-/* DEC-079: renderer values of display.ini in the launcher's order, after
- * cur ("auto" -> "vulkan" -> "opengl" -> ["direct3d11" on Windows] -> "cpu"
- * -> "auto"); an unknown cur gives "auto". lc_renderer_label: shown name. */
-const char* lc_renderer_next(const char* cur, int windows);
-const char* lc_renderer_label(const char* value);
 
 /* "entry": "00100008" from ps2-recomp's report. 1 if found (8 hex digits). */
 int lc_report_entry(const char* json, char* out9);
@@ -101,8 +96,9 @@ typedef struct LcEntry {
 int lc_entry_wanted(const char* name, int is_dir);
 /* the same for files ending in "." + ext (lower case, any case in name) */
 int lc_entry_wanted_ext(const char* name, int is_dir, const char* ext);
-/* DEC-073: textures ("<16 hex digits>.png", any folder) in a pack .zip held
- * in memory; -1 if it is not a readable .zip. */
+/* DEC-073 / DEC-085: textures in a pack .zip held in memory ("<16 hex
+ * digits>.png" or "<16 hex digits>_<words>.png" in any folder, and lines of
+ * a textures.txt at the root); -1 if it is not a readable .zip. */
 int lc_pack_textures(const uint8_t* data, size_t size);
 /* File name a chosen pack is copied under in <data>/mods: the last part of
  * path, ending in .zip, without characters Windows refuses. 0 if unusable. */

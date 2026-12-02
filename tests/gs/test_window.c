@@ -144,11 +144,22 @@ static void parse(void) {
     CHECK_EQ(o.widescreen, 1); CHECK_EQ(o.fps, 30);
     CHECK_EQ(ps2_display_parse(&o, "aspect = 4:3", err, sizeof err), 1);
     CHECK_EQ(o.widescreen, 0);
+    CHECK_EQ(ps2_display_parse(&o, "aspect = 16:10", err, sizeof err), 1); /* DEC-084: Steam Deck */
+    CHECK_EQ(o.widescreen, PS2_ASPECT_16_10);
+    { int rw, rh; ps2_aspect_ratio(PS2_ASPECT_16_10, &rw, &rh); CHECK_EQ(rw, 16); CHECK_EQ(rh, 10);
+      ps2_aspect_ratio(PS2_ASPECT_4_3, &rw, &rh); CHECK_EQ(rw, 4); CHECK_EQ(rh, 3); }
+    CHECK_EQ(strcmp(ps2_aspect_name(PS2_ASPECT_16_9), "16:9"), 0);
+    CHECK_EQ(ps2_display_parse(&o, "aspect = 4:3", err, sizeof err), 1);
     CHECK_EQ(ps2_display_parse(&o, "aspect = 21:9", err, sizeof err), 0);
+    /* DEC-084: VSync on unless display.ini says otherwise */
+    CHECK_EQ(o.vsync, 1);
+    CHECK_EQ(ps2_display_parse(&o, "vsync = 0", err, sizeof err), 1);
+    CHECK_EQ(o.vsync, 0);
+    CHECK_EQ(ps2_display_parse(&o, "vsync = 2", err, sizeof err), 0);
     CHECK_EQ(ps2_display_parse(&o, "fps = 45", err, sizeof err), 0);
     CHECK_EQ(o.fps, 30);
     o.width = 1280; o.height = 960; o.fullscreen = 1; o.filter = PS2_FILTER_LINEAR; o.integer_scale = 1; o.internal_scale = 4;
-    o.widescreen = 1; o.fps = 30;
+    o.widescreen = PS2_ASPECT_16_10; o.fps = 30; o.vsync = 0;
     char text[512];
     ps2_display_format(&o, text, sizeof text);
     Ps2DisplayOptions back;
@@ -156,7 +167,7 @@ static void parse(void) {
     CHECK_EQ(ps2_display_parse(&back, text, err, sizeof err), 1);
     CHECK_EQ(back.width, 1280); CHECK_EQ(back.height, 960); CHECK_EQ(back.fullscreen, 1);
     CHECK_EQ(back.filter, PS2_FILTER_LINEAR); CHECK_EQ(back.integer_scale, 1); CHECK_EQ(back.internal_scale, 4);
-    CHECK_EQ(back.widescreen, 1); CHECK_EQ(back.fps, 30);
+    CHECK_EQ(back.widescreen, PS2_ASPECT_16_10); CHECK_EQ(back.fps, 30); CHECK_EQ(back.vsync, 0);
     /* 16:9 rectangle */
     int x, y, w, h;
     ps2_window_fit_ratio(1920, 1080, 16, 9, &x, &y, &w, &h);

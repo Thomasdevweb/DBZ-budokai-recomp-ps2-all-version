@@ -9,9 +9,14 @@
  * in local memory; another palette makes another texture.
  *
  * Pack: a .zip whose entries "<name>.png" (in any folder) replace the
- * texture of that name. The PNG may be larger than the original (more
- * detail); its alpha is the usual 0..255 scale (exported textures are
- * written that way: GS alpha x 2, 0x80 and above -> 255).
+ * texture of that name. DEC-085: the file name may go on after the name
+ * ("<name>_goku face.png": '_', '-', ' ' or '.' then any words), and a
+ * "textures.txt" at the root may give any file to a texture, one
+ * "<name> = <path in the pack>.png" per line ('#': comment); it wins over
+ * file names. The PNG may have any size (more detail); it covers the
+ * original's rectangle, so it should keep the original's proportions. Its
+ * alpha is the usual 0..255 scale (exported textures are written that way:
+ * GS alpha x 2, 0x80 and above -> 255).
  *
  * Export: every texture drawn is written once as <dir>/<name>.png, to make
  * packs from. Nothing here runs game code. */
@@ -29,8 +34,8 @@ extern "C" {
 
 typedef struct Ps2TexPack Ps2TexPack;
 
-/* Pack in a .zip; NULL (message in err) if it cannot be read or holds no
- * "<16 hex>.png" entry. The file is read into memory once. */
+/* Pack in a .zip; NULL (message in err) if it cannot be read or names no
+ * texture. The file is read into memory once. */
 Ps2TexPack* ps2_texpack_open(const char* zip_path, char* err, size_t err_size);
 void ps2_texpack_close(Ps2TexPack* p);
 /* Entries ("<name>.png") of the pack. */

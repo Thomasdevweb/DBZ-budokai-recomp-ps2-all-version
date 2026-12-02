@@ -477,10 +477,13 @@ static uint64_t prim_source(const Ps2Gs* gs) {
 static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
     ++gs->prims;
     uint64_t pr = prim_source(gs);
+    uint64_t xyoffset;
     {
         unsigned ctx = (pr >> 9) & 1;
+        xyoffset = gs->reg[PS2_GS_XYOFFSET_1 + ctx];
+        if (!gs->keep_field_offset && (gs->priv[PS2_GSP_SMODE2 >> 4] & 3u) == 3u) xyoffset &= ~((uint64_t)1 << 35); /* DEC-084 */
         uint32_t fbp = (uint32_t)(gs->reg[PS2_GS_FRAME_1 + ctx] & 0x1ffu);
-        gs->fb_half[fbp] = (uint8_t)(2u | ((gs->reg[PS2_GS_XYOFFSET_1 + ctx] >> 35) & 1u));
+        gs->fb_half[fbp] = (uint8_t)(2u | ((xyoffset >> 35) & 1u));
     }
     if (!gs->prim) return;
     Ps2GsPrim p;
@@ -498,7 +501,7 @@ static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
     p.tex1 = gs->reg[PS2_GS_TEX1_1 + c2];
     p.clamp = gs->reg[PS2_GS_CLAMP_1 + c2];
     p.scissor = gs->reg[PS2_GS_SCISSOR_1 + c2];
-    p.xyoffset = gs->reg[PS2_GS_XYOFFSET_1 + c2];
+    p.xyoffset = xyoffset;
     p.fba = gs->reg[PS2_GS_FBA_1 + c2];
     p.texa = gs->reg[PS2_GS_TEXA];
     p.fogcol = gs->reg[PS2_GS_FOGCOL];
@@ -850,7 +853,9 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
      * pictures out of 20 003), and a picture shown for two fields (the game
      * late) must not move by a line between them */
     uint32_t drawn = gs->fb_half[(bp / 32u) & 0x1ffu];
-    uint32_t low = !halve ? 0u : (drawn & 2u) ? (drawn & 1u) : (~field & 1u);
+    /* DEC-084: by default both fields are drawn alike (OFY bit 3 dropped)
+     * and shown at the same height, whether drawn or written by transfers */
+    uint32_t low = !halve || !gs->keep_field_offset ? 0u : (drawn & 2u) ? (drawn & 1u) : (~field & 1u);
     if (gs->picture && !is16) {
         Ps2GsPicture pic = {psm, bp / 32u, bw, dbx, dby, w, h, halve, low};
         if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) return 1;

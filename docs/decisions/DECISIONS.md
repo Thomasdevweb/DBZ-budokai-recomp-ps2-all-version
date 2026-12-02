@@ -1349,3 +1349,35 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Vérifié (c16da56, 0.0.51) :** paquet Windows : Lancer.exe, ps2-game.exe, ps2-recomp.exe, ps2-vurecomp.exe ; DLL fournies SDL3.dll et vulkan-1.dll, libc++ liée en statique ; ps2-game.exe importe d3d11.dll et vulkan-1.dll. Zig (archive Linux, cible `x86_64-windows-gnu`, dans un conteneur) compile la bibliothèque de test de `--check-toolchain` et la lie contre `ps2-game.dll.a` : `game.dll` importe `ps2_fault` de `ps2-game.exe`, qui l'exporte.
 - **Release :** pré-version GitHub v0.0.51 (Linux .tar.gz/.deb/.rpm, Windows .zip, SHA256SUMS.txt), avec l'accord de l'utilisateur.
 - **Limites :** rien n'est exécuté sous Windows (`--check-toolchain`, page de code UTF-8, partie) ; compilateur différent de la CI (clang au lieu de GCC MSYS2) ; chargeur Vulkan sans les fonctions « inconnues » (pas d'assembleur MASM) : seules les extensions que le chargeur connaît passent, suffisant pour le rendu (Vulkan 1.3 cœur) ⚠ ; le test `ps2-launcher-tests.exe` est compilé mais pas lancé.
+
+## DEC-084 — Image stable, x2–x4 sans textures agrandies, 16:10, choix du rendu dans le jeu
+
+- **Date :** 2026-12-02. **Statut :** Implémentée, Testé (suite `ctest` complète, partie scriptée jusqu'à l'écran グラフィクス) ; VSync non vérifiée sur un vrai écran ⚠.
+- **Demande de l'utilisateur :** « x1 » renommé « NATIVE » ; x2, x3, x4 ne changent que la résolution, sans toucher aux textures (textures mélangées dans les cinématiques) ; image qui monte et descend (fatigue des yeux) : la stabiliser, avec la VSync ; 16:10 pour le Steam Deck ; choix OpenGL / Vulkan dans le menu du jeu, plus dans le lanceur.
+- **Image qui saute d'une ligne :**
+  - en mode trame (SMODE2 = 3), le jeu alterne OFY 0x7900 / 0x7908 d'une image à l'autre. DEC-057 / 070 décalaient d'une ligne la trame paire ; les sprites 2D ne suivent pas cette demi-ligne. L'écran titre fixe montait et descendait d'une ligne à chaque image (mesuré en NATIVE ; x2 stable) ;
+  - décision : le bit 3 de OFY est ignoré en mode trame, et la trame n'est plus décalée à l'affichage. Le comportement de la console reste disponible pour les tests (`Ps2Gs.keep_field_offset = 1`, tests de DEC-057 / 070 conservés) ;
+  - mesuré sur l'écran titre (`bob.py`) : décalage 0 en NATIVE et en x2.
+- **VSync :** `ps2_live_create` la coupait quand le moteur cadence lui-même les images. Elle est maintenant active par défaut, avec la nouvelle clé `vsync = 0|1` de `display.ini`.
+- **x2 à x4 :** la relecture des tampons affichés en haute résolution comme textures (DEC-069) cause le mélange de textures vu en cinématique. Elle est désactivée pour les joueurs (`Ps2GpuOptions.hd_textures = 0`) : la 3D est dessinée plus fine, toutes les textures viennent de la mémoire locale, à la résolution de la console. L'option reste activée par le test `gs-vulkan` de DEC-069.
+- **16:10 :** `aspect = 16:10` dans `display.ini` (`PS2_ASPECT_16_10`). Le champ de la caméra est élargi à 0,8333 (= (4/3) / (16/10), 0x3f555555), au lieu de 0,75 pour le 16:9. Nouvelle taille de fenêtre 1280 × 800, l'écran du Steam Deck.
+- **Écran グラフィクス (DEC-076) :**
+  - sept lignes : 画面タイプ (4:3, 16:9, 16:10), フレームレート, フルスクリーン, 画面サイズ (5 tailles), レンダリング (NATIVE, x2, x3, x4), nouvelle ligne レンダラー (AUTO, VULKAN, OPENGL, D3D11 sous Windows seulement, CPU), EXIT ;
+  - lettres latines A C D E G I K L N O P T U V dessinées par le moteur, avec le trait des chiffres déjà ajoutés. Elles ne viennent d'aucune police : le jeu n'en a pas ;
+  - chaque ligne de valeur a deux textures empruntées, redessinées à tour de rôle à chaque changement ; une texture n'arrive au GS qu'à la création de son sprite. Le libellé レンダラー est dans la texture 28, avec la palette grise de la texture 12 ;
+  - sprites des valeurs : 19 à 24 (lignes : 5 à 18). Ils sont supposés libres ⚠, et rien d'anormal n'est vu dans la partie scriptée ;
+  - le rendu choisi est écrit dans `display.ini` et pris au lancement suivant (vérifié : OPENGL choisi dans le menu, puis `render opengl` au démarrage suivant).
+- **Lanceur :** la ligne « Rendu » est retirée de l'accueil (6 entrées). `lc_renderer_next` et `lc_renderer_label` sont retirées avec leurs tests ; `lc_ini_get` et `lc_ini_set` restent (testées, sans appelant pour l'instant).
+- **Limites :**
+  - x3 / x4 restent plus lents que le temps réel sur la RTX 5060 (6 000 VBLANK sans cadence : 121 s et 181 s pour 100 s de jeu). Cause supposée : relecture de l'image agrandie par le processeur à chaque image ⚠ ;
+  - menus, HUD, écrans 2D et cinématiques restent étirés en 16:9 / 16:10 (ISSUE-099).
+
+## DEC-085 — Packs de textures : noms de fichiers libres
+
+- **Date :** 2026-12-02. **Statut :** Implémentée, Testé (`texpack`, aussi sous AddressSanitizer) ; aucun pack réel essayé ⚠.
+- **Demande de l'utilisateur :** ne pas devoir garder les mêmes noms de fichiers dans un pack.
+- **Décision :** le nom (empreinte de 16 chiffres, DEC-073) reste la clé, car c'est lui qui relie un fichier à une texture du jeu. Deux façons de nommer librement :
+  - `<nom><séparateur><mots libres>.png`, le séparateur étant `_`, `-`, espace ou `.`. Exemple : `0123456789abcdef_visage goku.png` ;
+  - un fichier `textures.txt` à la racine du pack, avec une ligne `<nom> = <chemin dans le pack>.png` par texture (`#` : commentaire). N'importe quel nom de fichier est alors possible, et un même fichier peut servir à plusieurs textures (utile pour ISSUE-102). Le fichier gagne sur les noms de fichiers ; une ligne fausse est signalée puis ignorée.
+- **Lanceur :** son contrôle des .zip (`lc_pack_textures`) suit la même règle et compte les lignes de `textures.txt` (copie de la règle, pas de lien avec `ps2texpack` qui dépend du runtime).
+- **Taille et proportions :** le PNG peut avoir n'importe quelle taille, sans lien avec la résolution de l'écran. Il recouvre le rectangle de la texture d'origine : un PNG de proportions différentes y est étiré. Pour ne rien aplatir, il faut garder les proportions de l'original (x2, x4… comme le fait Upscayl). L'étirement des écrans 2D en 16:9 / 16:10 vient de l'affichage (ISSUE-099), pas du pack.

@@ -13,18 +13,24 @@
 extern "C" {
 #endif
 
-/* Window sizes offered by 画面サイズ */
-#define DBZ_SIZE_COUNT 4
+/* Window sizes offered by 画面サイズ (1280 x 800: the Steam Deck's screen) */
+#define DBZ_SIZE_COUNT 5
 extern const int dbz_window_sizes[DBZ_SIZE_COUNT][2];
-/* レンダリング: x1 .. x4 */
+/* レンダリング: NATIVE (the console's resolution), x2 .. x4 */
 #define DBZ_SCALE_COUNT 4
+/* 画面タイプ: 4:3, 16:9, 16:10 (same order as PS2_ASPECT_*) */
+#define DBZ_ASPECT_COUNT 3
+/* レンダラー: AUTO, VULKAN, OPENGL, D3D11 (Windows), CPU (same order as
+ * PS2_RENDERER_*); used from the next start of the game */
+#define DBZ_RENDERER_COUNT 5
 
 typedef struct DbzSettings {
-    int widescreen; /* 0: 4:3, 1: 16:9  */
+    int aspect;     /* 0: 4:3, 1: 16:9, 2: 16:10 */
     int fps30;      /* 0: 60 pictures per second, 1: 30 */
     int fullscreen; /* 0: window, 1: full screen */
     int size;       /* index in dbz_window_sizes */
-    int scale;      /* 3D drawn 1..4 times larger (DEC-077), textures unchanged */
+    int scale;      /* 3D drawn 1..4 times larger (DEC-077), textures unchanged (DEC-084) */
+    int renderer;   /* graphics API, DEC-079 / DEC-084 */
 } DbzSettings;
 
 /* The host's display settings, read when the screen opens and written at
@@ -42,7 +48,7 @@ typedef struct DbzHost {
  * nothing outside the game). */
 int dbz_graft_install(Ps2Ctx* c, const DbzHost* host);
 
-/* At each VBLANK: in 16:9, widens the game's camera (ISSUE-099). */
+/* At each VBLANK: in 16:9 / 16:10, widens the game's camera (ISSUE-099). */
 void dbz_graft_vblank(Ps2Ctx* c);
 
 #ifdef __cplusplus

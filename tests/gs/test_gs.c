@@ -774,6 +774,26 @@ static void display(void) {
     /* interlaced, FFMD = 1: 32 picture lines from 16 framebuffer lines, each
      * twice; the even field (FIELD = 0) one picture line lower (DEC-057) */
     ps2_gs_priv_write(&gs, PS2_GSP_SMODE2, 3);
+    /* DEC-084 (default): no half line in field mode: both fields at the same
+     * height, OFY bit 3 dropped from what is drawn */
+    for (uint32_t field = 0; field <= 1; ++field) {
+        CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, field), 1);
+        bad = 0;
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 64; ++x) {
+                uint32_t p = pattern(x + 10, y / 2 + 5);
+                const uint8_t* o = img + 4 * (y * 64 + x);
+                if (o[0] != (uint8_t)p || o[1] != (uint8_t)(p >> 8) || o[2] != (uint8_t)(p >> 16)) bad = 1;
+            }
+        CHECK(!bad);
+    }
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, 64 | 2u << 16);
+    ps2_gs_write(&gs, PS2_GS_XYOFFSET_1, (uint64_t)0x7908u << 32 | 0x6c00u);
+    ps2_gs_write(&gs, PS2_GS_PRIM, 0);
+    ps2_gs_write(&gs, PS2_GS_XYZ2, 0x6c00u | 0x7900ull << 16);
+    CHECK_EQ(gs.fb_half[64], 2u);
+    memset(gs.fb_half, 0, sizeof gs.fb_half);
+    gs.keep_field_offset = 1; /* the console's behaviour (DEC-057, DEC-070) */
     for (uint32_t field = 0; field <= 3; ++field) { /* 2, 3: only bit 0 counts */
         CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, field), 1);
         CHECK_EQ(h, 32);
@@ -809,6 +829,7 @@ static void display(void) {
         }
     }
     memset(gs.fb_half, 0, sizeof gs.fb_half);
+    gs.keep_field_offset = 0;
     /* ps2_gs_display: the GS's own CSR FIELD */
     static uint8_t ref[64 * 32 * 4];
     for (uint32_t field = 0; field <= 1; ++field) {

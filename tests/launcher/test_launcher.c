@@ -118,10 +118,14 @@ static void packs(void) {
     CHECK(!lc_pack_file_name("/home/x/a:b.zip", n, sizeof n));
     CHECK(!lc_pack_file_name("/home/x/.zip", n, sizeof n));
     /* an archive with one texture name and other files (stored entries) */
-    static const char* const names[] = {"textures/0123456789abcdef.png", "readme.txt", "x/0123456789abcdeg.png"};
-    static uint8_t z[1024];
-    size_t o = 0, off[3], cd;
-    for (int i = 0; i < 3; ++i) {
+    /* DEC-085: words after the name; no separator is not a name; an empty
+     * textures.txt names nothing */
+    static const char* const names[] = {"textures/0123456789abcdef.png", "readme.txt", "x/0123456789abcdeg.png",
+                                        "a/0123456789abcdef_goku face.PNG", "0123456789abcdefx.png", "textures.txt"};
+    enum { N = 6 };
+    static uint8_t z[2048];
+    size_t o = 0, off[N], cd;
+    for (int i = 0; i < N; ++i) {
         size_t nl = strlen(names[i]);
         off[i] = o;
         static const uint8_t lh[30] = {0x50, 0x4b, 3, 4, 20};
@@ -132,22 +136,25 @@ static void packs(void) {
         o += nl;
     }
     cd = o;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < N; ++i) {
         size_t nl = strlen(names[i]);
         static const uint8_t ch[46] = {0x50, 0x4b, 1, 2, 20, 0, 20};
         memcpy(z + o, ch, 46);
         z[o + 28] = (uint8_t)nl;
         z[o + 42] = (uint8_t)off[i];
+        z[o + 43] = (uint8_t)(off[i] >> 8);
         o += 46;
         memcpy(z + o, names[i], nl);
         o += nl;
     }
-    static const uint8_t eo[22] = {0x50, 0x4b, 5, 6, 0, 0, 0, 0, 3, 0, 3, 0};
+    static const uint8_t eo[22] = {0x50, 0x4b, 5, 6, 0, 0, 0, 0, N, 0, N, 0};
     memcpy(z + o, eo, 22);
     z[o + 12] = (uint8_t)(o - cd);
+    z[o + 13] = (uint8_t)((o - cd) >> 8);
     z[o + 16] = (uint8_t)cd;
+    z[o + 17] = (uint8_t)(cd >> 8);
     o += 22;
-    CHECK(lc_pack_textures(z, o) == 1);
+    CHECK(lc_pack_textures(z, o) == 2);
     CHECK(lc_pack_textures(z, 10) == -1);
 }
 
@@ -281,15 +288,6 @@ static void display_ini(void) {
     CHECK(lc_ini_set(NULL, "renderer", "auto", out, sizeof out));
     CHECK_STR(out, "renderer = auto\n");
     CHECK(!lc_ini_set(t, "renderer", "vulkan", out, 20)); /* too small */
-    CHECK_STR(lc_renderer_next("auto", 0), "vulkan");
-    CHECK_STR(lc_renderer_next("vulkan", 0), "opengl");
-    CHECK_STR(lc_renderer_next("opengl", 0), "cpu");
-    CHECK_STR(lc_renderer_next("opengl", 1), "direct3d11");
-    CHECK_STR(lc_renderer_next("direct3d11", 1), "cpu");
-    CHECK_STR(lc_renderer_next("cpu", 1), "auto");
-    CHECK_STR(lc_renderer_next("d3d12", 1), "auto");
-    CHECK_STR(lc_renderer_label("direct3d11"), "Direct3D 11");
-    CHECK_STR(lc_renderer_label(NULL), "automatique");
 }
 
 int main(void) {
