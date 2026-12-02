@@ -1,3 +1,4 @@
+/* FR : DualShock 2 présentée au jeu (protocole de la manette). */
 /* DualShock 2 controller (DEC-025): see ps2_ds2.h. */
 #include "input/ps2_ds2.h"
 

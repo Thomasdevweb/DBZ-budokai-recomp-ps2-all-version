@@ -1,3 +1,4 @@
+// FR : Outil ps2-recomp : recompilation des fonctions EE en C.
 // ps2-recomp: static recompilation of EE functions to C (phase 3 subset).
 //
 //   ps2-recomp <image.iso | program.elf> --out module.c

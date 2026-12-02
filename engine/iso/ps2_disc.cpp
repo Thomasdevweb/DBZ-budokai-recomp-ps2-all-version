@@ -1,3 +1,4 @@
+// FR : Ouverture d'un disque PS2 (ISO) en lecture seule.
 #include "iso/ps2_disc.h"
 
 #include "iso/iso9660.hpp"

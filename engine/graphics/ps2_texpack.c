@@ -1,3 +1,4 @@
+/* FR : Packs de textures : .zip de .png nommés par empreinte (+ mots libres) ou par textures.txt (DEC-085). */
 /* See ps2_texpack.h. */
 #include "graphics/ps2_texpack.h"
 

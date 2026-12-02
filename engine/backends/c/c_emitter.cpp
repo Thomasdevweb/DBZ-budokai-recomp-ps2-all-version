@@ -1,3 +1,4 @@
+// FR : Traduit la représentation intermédiaire (IR) d'une fonction EE en code C.
 #include "backends/c/c_emitter.hpp"
 
 #include "ee/ee_isa.hpp"

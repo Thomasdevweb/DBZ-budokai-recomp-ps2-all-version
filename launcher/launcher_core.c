@@ -1,3 +1,4 @@
+/* FR : Logique du lanceur sans fenêtre (chemins, .ini, packs), testée par tests/launcher. */
 /* Launcher logic without any window (DEC-063). */
 #include "launcher_core.h"
 

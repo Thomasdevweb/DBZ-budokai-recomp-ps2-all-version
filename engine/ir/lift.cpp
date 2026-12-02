@@ -1,3 +1,4 @@
+// FR : Traduction des instructions R5900 vers l'IR.
 #include "ir/lift.hpp"
 
 #include <set>

@@ -1,3 +1,4 @@
+/* FR : Registres matériels : contrôleur DMA et GIF. */
 /* See ps2_hw.h. Register layouts: EE User's Manual (DMAC, GIF chapters). */
 #include "runtime/ps2_hw.h"
 

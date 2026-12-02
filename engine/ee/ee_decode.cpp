@@ -1,3 +1,4 @@
+// FR : Décodage des instructions du processeur R5900 (Emotion Engine).
 #include "ee/ee_isa.hpp"
 
 #include <array>

@@ -1,3 +1,4 @@
+// FR : Écriture de JSON valide (UTF-8 vérifié) pour les rapports.
 #include "core/json_writer.hpp"
 
 #include <cstdint>

@@ -1,3 +1,4 @@
+/* FR : Sortie son de l'hôte (SDL3). */
 /* Host sound output through SDL3 (DEC-041): see ps2_audio.h. */
 #include "platform/ps2_audio.h"
 

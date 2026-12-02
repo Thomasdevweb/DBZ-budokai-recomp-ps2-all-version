@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# FR : Lance la comparaison des désassembleurs (ctest).
 """ctest driver: cross-check ps2-disasm with llvm-objdump and, when
 available, GNU objdump -m mips:5900 (binutils-multiarch) on SLPS-25174.
 

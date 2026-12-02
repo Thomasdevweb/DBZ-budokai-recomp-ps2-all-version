@@ -1,3 +1,4 @@
+// FR : Analyse statique de l'exécutable : découverte des fonctions, branches et appels.
 #include "ee/analysis.hpp"
 
 #include <algorithm>

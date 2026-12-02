@@ -1,3 +1,4 @@
+/* FR : Noyau EE natif : threads, sémaphores, interruptions, appels système. */
 #include "runtime/ps2_kernel.h"
 
 #include "platform/ps2_fiber.h"

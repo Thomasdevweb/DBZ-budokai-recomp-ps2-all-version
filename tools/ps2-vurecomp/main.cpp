@@ -1,3 +1,4 @@
+// FR : Outil ps2-vurecomp : recompilation des microprogrammes VU1 en C.
 // ps2-vurecomp: static recompilation of VU1 microprograms to C (DEC-017).
 //
 //   ps2-vurecomp <image.iso | program.elf> --out vu1.c [--report out.json] [--list out.txt]

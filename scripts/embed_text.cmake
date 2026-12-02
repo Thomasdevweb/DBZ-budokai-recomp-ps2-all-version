@@ -1,3 +1,4 @@
+# FR : Intègre un fichier texte comme tableau C (source GLSL pour OpenGL).
 # Writes the text file IN as a C array of bytes named NAME (with a final
 # 0) into the header OUT. cmake -DIN=... -DOUT=... -DNAME=... -P embed_text.cmake
 # (DEC-079: the GLSL source compiled at run time by the OpenGL backend).

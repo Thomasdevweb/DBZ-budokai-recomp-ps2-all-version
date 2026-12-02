@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# FR : Recompile et lance le jeu depuis les sources (développeurs, Linux).
 """Builds and runs SLPS-25174 natively in a live window (Linux).
 
     python3 -I scripts/play_game.py --iso "/path/to/Dragon Ball Z (Japan).iso"

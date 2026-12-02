@@ -1,3 +1,4 @@
+/* FR : Synthétiseur natif des bruitages (MODHSYN), voix SPU2 et réverbération. */
 /* Native sound-effect synthesizer (DEC-065): see ps2_hsyn.h and
  * docs/technical/AMSOUND_PHASE5.md (jalon 5.40). Hex numbers in comments are
  * offsets of MODHSYN.IRX functions whose behaviour is reproduced. */

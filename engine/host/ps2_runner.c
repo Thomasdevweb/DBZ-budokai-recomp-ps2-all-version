@@ -1,3 +1,4 @@
+/* FR : Programme ps2-game : charge le jeu recompilé, fenêtre, fils EE / VU / GS, réglages du menu du jeu. */
 /* Runs a recompiled EE program natively.
  *
  * Usage: runner <image.bin> <entry-hex> [display.ppm]

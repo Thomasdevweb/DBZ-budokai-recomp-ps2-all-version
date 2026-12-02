@@ -1,3 +1,4 @@
+// FR : Traduction en C des microprogrammes VU1.
 // See vu_recomp.hpp. Semantics of the emitted code: runtime/ps2_vu1.h and
 // docs/technical/VU1_PHASE5.md.
 #include "vu/vu_recomp.hpp"

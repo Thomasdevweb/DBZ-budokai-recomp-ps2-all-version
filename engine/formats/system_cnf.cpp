@@ -1,3 +1,4 @@
+// FR : Lecture de SYSTEM.CNF : nom de l'exécutable de démarrage.
 #include "formats/system_cnf.hpp"
 
 #include "core/error.hpp"

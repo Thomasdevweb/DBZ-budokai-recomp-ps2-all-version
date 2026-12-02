@@ -1,3 +1,4 @@
+/* FR : Pilote son CRI ADX (musiques, voix) réécrit en natif. */
 /* Native IOP side of the CRI ADX sound driver (DEC-020): see ps2_iop_cri.h
  * and docs/technical/CRI_ADX_PHASE5.md. Function names in comments are the
  * symbols of CRI_ADXI.IRX whose behaviour is reproduced. */

@@ -1,3 +1,4 @@
+/* FR : Pilote SDR (accès à LIBSD) réécrit en natif. */
 /* Native IOP side of SDRDRV.IRX (DEC-022): see ps2_iop_sdr.h and
  * docs/technical/SDR_PHASE5.md. Offsets in comments are those of the
  * module's .text, whose behaviour is reproduced. */

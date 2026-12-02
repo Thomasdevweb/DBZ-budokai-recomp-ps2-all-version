@@ -1,3 +1,4 @@
+/* FR : Lanceur : choix de l'ISO, recompilation sur la machine, lancement, onglets Manette et Mods. */
 /* Launcher (DEC-063): asks for the user's ISO, recompiles the game on this
  * machine, then starts it. Made for the Steam Deck (gamepad only, 1280x800,
  * no compiler installed) and usable on any Linux PC.

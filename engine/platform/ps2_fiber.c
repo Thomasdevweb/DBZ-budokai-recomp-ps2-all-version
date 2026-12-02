@@ -1,3 +1,4 @@
+/* FR : Fibres (piles des threads du jeu) pour Windows et Linux. */
 #if defined(_WIN32)
 /* Windows: the Fibers API (compiled and run by the CI on Windows; DEC-055).
  * The stack's guard page is the system's own. A fiber cannot be re-armed in

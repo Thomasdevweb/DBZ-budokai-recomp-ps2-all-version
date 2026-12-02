@@ -1,3 +1,4 @@
+// FR : Cœur du rendu GPU des primitives du GS, sans API graphique ; images gardées sur le GPU et relues seulement si besoin (DEC-086).
 // See ps2_gpu.h. The core of the GPU renderer, without any graphics API
 // (DEC-079): what to draw, where, with which textures; the backend
 // (ps2_gpu_dev.hpp) holds the images and runs the shader. Register field

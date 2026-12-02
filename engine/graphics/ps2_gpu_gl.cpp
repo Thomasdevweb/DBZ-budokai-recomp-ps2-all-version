@@ -1,3 +1,4 @@
+// FR : Rendu OpenGL 4.3.
 // OpenGL 4.3 core backend of the GPU renderer (ps2_gpu_dev.hpp, DEC-079).
 // The context lives in a hidden SDL window of its own; functions are taken
 // from SDL_GL_GetProcAddress (no link to libGL / opengl32; the types of the

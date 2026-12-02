@@ -1,3 +1,4 @@
+/* FR : Lecture des images PNG des packs de textures. */
 /* See ps2_png.h. */
 #include "formats/ps2_png.h"
 

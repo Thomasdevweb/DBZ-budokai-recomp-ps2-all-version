@@ -1,3 +1,4 @@
+/* FR : Files entre les fils EE -> VIF1/VU1 -> GS. */
 /* See ps2_pipe.h. Two single-producer single-consumer byte rings:
  *   A: EE thread -> VIF1 worker (every record, in program order);
  *   B: VIF1 worker -> GS worker (GS-bound records relayed from A, PATH1

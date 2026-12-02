@@ -1,3 +1,4 @@
+// FR : Détection des boucles d'attente active (sautées sans changer ce que le jeu observe).
 #include "ir/idle.hpp"
 
 #include <algorithm>

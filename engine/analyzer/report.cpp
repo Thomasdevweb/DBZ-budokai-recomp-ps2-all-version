@@ -1,3 +1,4 @@
+// FR : Rapport JSON de l'analyse d'une ISO (fichiers, exécutable, empreintes).
 #include "analyzer/report.hpp"
 
 #include "core/json_writer.hpp"

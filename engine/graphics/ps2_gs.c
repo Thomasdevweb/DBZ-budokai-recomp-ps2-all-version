@@ -1,3 +1,4 @@
+/* FR : Graphics Synthesizer : flux GIF, registres, transferts mémoire, lecture de l'image affichée. */
 /* GS data path: GIF stream, register state, vertex queue, local memory
  * transfers, PCRTC read-out. See ps2_gs.h and docs/technical/GS_PHASE5.md.
  * Register layouts follow the GS User's Manual; points not confirmed are

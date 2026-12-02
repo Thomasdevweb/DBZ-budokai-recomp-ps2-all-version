@@ -1,3 +1,4 @@
+/* FR : Flottants de l'EE (COP1) reproduits exactement (arrondi vers zéro, pas de dénormaux). */
 /* EE FPU (COP1) semantics, implemented with integer arithmetic only.
  *
  * Model (EE Core User's Manual, FPU chapter; see docs/technical/EE_FPU.md):

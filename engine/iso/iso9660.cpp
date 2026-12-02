@@ -1,3 +1,4 @@
+// FR : Système de fichiers ISO 9660, chaque offset et taille vérifié (ISO traitée comme malformée).
 #include "iso/iso9660.hpp"
 
 #include "core/byte_reader.hpp"

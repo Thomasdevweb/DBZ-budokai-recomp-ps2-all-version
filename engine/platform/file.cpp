@@ -1,3 +1,4 @@
+// FR : Fichiers : différences Windows / Linux isolées ici.
 #include "platform/file.hpp"
 
 #include "core/error.hpp"

@@ -1,3 +1,4 @@
+/* FR : Séquenceur MIDI (MODMIDI) réécrit en C. */
 /* Native MODMIDI, Sony's MIDI sequencer (MODMIDI.IRX "Midi_Sequencer_Module",
  * PsIImodmidi 2400), MIDI path only, as AMSOUND uses it (DEC-054). The module
  * is never loaded or executed: its rules come from static analysis (no

@@ -1,3 +1,4 @@
+/* FR : Fichier de carte mémoire sur le disque (save/card0.ps2), écriture protégée. */
 /* See ps2_mcard_store.h. */
 #define _POSIX_C_SOURCE 200809L /* gmtime_r */
 #include "platform/ps2_mcard_store.h"

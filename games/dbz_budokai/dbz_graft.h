@@ -1,3 +1,4 @@
+/* FR : Greffes natives de DBZ Budokai : réglages partagés avec ps2_runner.c. */
 /* Native grafts for Dragon Ball Z (SLPS-25174) — DEC-076.
  *
  * Replaces a few recompiled functions of this game with native ones

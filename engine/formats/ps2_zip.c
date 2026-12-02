@@ -1,3 +1,4 @@
+/* FR : Lecture des archives .zip des packs de textures. */
 /* See ps2_zip.h. */
 #include "formats/ps2_zip.h"
 

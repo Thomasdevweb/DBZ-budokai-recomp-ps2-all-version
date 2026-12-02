@@ -1,3 +1,4 @@
+// FR : Extraction sûre des fichiers d'une ISO (jamais d'écrasement, chemins vérifiés).
 #include "extractor/extract.hpp"
 
 #include "core/json_writer.hpp"

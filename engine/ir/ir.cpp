@@ -1,3 +1,4 @@
+// FR : Représentation intermédiaire (IR) des instructions.
 #include "ir/ir.hpp"
 
 #include <cstdio>

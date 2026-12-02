@@ -1,3 +1,4 @@
+// FR : Rendu Direct3D 11 (Windows).
 // Direct3D 11 backend of the GPU renderer (Windows; ps2_gpu_dev.hpp,
 // DEC-079). The shader is the Vulkan one translated to HLSL by SPIRV-Cross
 // at build time (vertex stage with --flip-vert-y: Direct3D's y = +1 is the

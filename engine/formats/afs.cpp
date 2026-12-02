@@ -1,3 +1,4 @@
+// FR : Lecture des archives AFS du jeu.
 #include "formats/afs.hpp"
 
 #include "core/byte_reader.hpp"

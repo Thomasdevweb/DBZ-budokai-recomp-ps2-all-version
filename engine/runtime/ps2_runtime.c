@@ -1,3 +1,4 @@
+/* FR : État du processeur invité utilisé par le code recompilé. */
 #include "runtime/ps2_runtime.h"
 
 #include <stdio.h>

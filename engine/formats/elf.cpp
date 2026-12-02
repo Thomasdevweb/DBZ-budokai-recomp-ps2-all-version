@@ -1,3 +1,4 @@
+// FR : Lecture de l'exécutable ELF PS2 (segments, point d'entrée).
 #include "formats/elf.hpp"
 
 #include "core/byte_reader.hpp"

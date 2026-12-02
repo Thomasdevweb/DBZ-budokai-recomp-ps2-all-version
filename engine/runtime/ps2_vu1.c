@@ -1,3 +1,4 @@
+/* FR : Exécution des microprogrammes VU1 recompilés en C. */
 /* See ps2_vu1.h. */
 #include "runtime/ps2_vu1.h"
 

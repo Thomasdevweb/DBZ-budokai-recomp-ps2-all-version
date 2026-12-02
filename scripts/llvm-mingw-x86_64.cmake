@@ -1,3 +1,4 @@
+# FR : Compilation Windows x86-64 depuis Linux avec llvm-mingw.
 # Cross-compilation of the Windows x86-64 build from Linux (DEC-081), with
 # llvm-mingw (https://github.com/mstorsjo/llvm-mingw, UCRT, ubuntu x86_64
 # host) and the SDL3 MinGW development package (SDL3-devel-*-mingw):

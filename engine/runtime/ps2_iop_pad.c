@@ -1,3 +1,4 @@
+/* FR : Pilote manettes PADMAN réécrit en natif. */
 /* Native IOP side of PADMAN.IRX (DEC-024, DEC-025): see ps2_iop_pad.h and
  * docs/technical/PAD_PHASE5.md. Offsets in comments are those of the
  * module's .text, whose behaviour is reproduced; "+0x..." are offsets in a

@@ -1,3 +1,4 @@
+/* FR : Contenu d'une carte mémoire de 8 Mo (système de fichiers de la carte). */
 /* See ps2_mcard.h. Offsets in comments are those of the game's MCMAN.IRX. */
 #include "runtime/ps2_mcard.h"
 

@@ -1,3 +1,4 @@
+/* FR : Greffes natives de DBZ Budokai : page « グラフィクス » du menu, caméra 16:9 / 16:10, tailles de fenêtre. */
 /* See dbz_graft.h. Addresses, arguments and constants come from the static
  * analysis of SLPS_251.74 (DEC-076). Nothing of the game is stored here: the
  * pictures are composed at run time from the game's own glyphs, already in

@@ -1,3 +1,4 @@
+/* FR : Rendu CPU des primitives GS (aucun GPU nécessaire), même calcul que le shader. */
 /* CPU renderer of GS primitives (DEC-056). See ps2_gs_sw.h.
  * The per-pixel part is a line-by-line C transcription of
  * engine/graphics/shaders/gs_draw.frag; keep both in step (same tests). */

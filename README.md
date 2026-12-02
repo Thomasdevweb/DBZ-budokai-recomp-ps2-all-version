@@ -1,19 +1,36 @@
 # PS2 Native Reconstruction Engine
 
-Projet de recherche et développement visant à reconstruire des jeux PlayStation 2 pour une exécution native sur PC, sans émulateur PS2.
+Projet de recherche et développement visant à reconstruire des jeux PlayStation 2 pour une exécution **native** sur PC (Windows, Linux, Steam Deck), **sans émulateur PS2**. Premier jeu : *Dragon Ball Z Budokai* (SLPS-25174).
 
-## Démarrage
+📖 **Documentation complète en français : [`docs/GUIDE.md`](docs/GUIDE.md)** — rôle de chaque fichier, où modifier quoi (avec exemples), historique des mises à jour et pourquoi.
 
-1. Lire intégralement `CLAUDE.md`.
-2. Lire `docs/architecture/ARCHITECTURE.md`.
-3. Compléter l'étude technique avant de développer le moteur.
-4. Définir un prototype minimal et ses critères de validation.
+## Principe
 
-## Principe essentiel
+Le code du jeu est désassemblé puis **traduit en C** et compilé en code natif ; les services de la console (noyau, son, cartes mémoire, manettes, Graphics Synthesizer) sont **réécrits en natif**. Aucun jeu ni code dérivé du jeu n'est fourni : le lanceur demande **votre ISO** et recompile le jeu sur **votre** machine (c'est pourquoi le compilateur Zig est inclus dans les paquets).
 
-Aucune émulation PS2. Le projet vise la reconstruction du code et des services nécessaires, puis la génération et l'exécution de code natif. La faisabilité doit être démontrée par étapes.
+## Jouer
 
-## Compiler et tester (Linux)
+| Plateforme | Paquet |
+|---|---|
+| Steam Deck, Arch Linux, toute distribution récente | `DBZ-Budokai-Native-Linux-x86_64.AppImage` : `chmod +x` puis double-clic |
+| Linux (Debian/Ubuntu, Fedora…) | `.deb`, `.rpm` ou `.tar.gz` (lancer `Lancer.sh`) |
+| Windows 10/11 x86-64 | `.zip` : lancer `Lancer.exe` |
+
+Au premier lancement : choisir l'ISO, attendre la recompilation (quelques minutes), jouer. Les réglages (format 4:3 / 16:9 / 16:10, 30/60 i/s, plein écran, taille, résolution NATIVE / x2–x4, rendu Vulkan / OpenGL / Direct3D 11 / CPU) se font **dans le menu du jeu** : 画面設定 → グラフィクス.
+
+Configuration conseillée : processeur 4 cœurs (classe Steam Deck ou mieux), Vulkan 1.3 ou OpenGL 4.3. ⚠ Les performances sur Steam Deck n'ont pas encore été mesurées sur la machine ; en cas de lenteur, choisir NATIVE et le rendu OpenGL.
+
+## Dernières mises à jour
+
+- **Performances (DEC-086)** : les images de rendu restent sur le GPU au lieu d'être recopiées à chaque lot de dessin ; transferts d'image groupés. Vulkan −13 %, OpenGL −21 %, x3 −7 % de temps de calcul, image identique bit à bit.
+- **AppImage (DEC-087)** pour Arch Linux et le Steam Deck.
+- **Build GitHub (DEC-087)** : seulement les paquets joueurs (Windows, Linux, Steam Deck). Les tests se lancent localement.
+- **Packs de textures (DEC-085)** : noms de fichiers libres (`<empreinte>_mon_nom.png` ou fichier `textures.txt`).
+- **Affichage (DEC-084)** : image stable, x2–x4 ne changent que la résolution (plus de textures aplaties), 16:10, choix du rendu dans le jeu.
+
+Détails, raisons et fichiers concernés : [`docs/GUIDE.md`](docs/GUIDE.md) §4–6 et [`docs/decisions/DECISIONS.md`](docs/decisions/DECISIONS.md).
+
+## Compiler et tester (développeurs, Linux)
 
 ```bash
 cmake --preset debug-asan && cmake --build --preset debug-asan -j
@@ -22,20 +39,20 @@ PS2_TEST_ISO_SLPS25174="/chemin/vers/jeu.iso" ./build/debug-asan/ps2-tests real-
 ./build/debug-asan/ps2-analyze jeu.iso --sha256 --report rapport.json [--extract dossier]
 ./build/debug-asan/ps2-disasm jeu.iso --stats stats.json --listing listing.txt
 ./build/debug-asan/ps2-recomp jeu.iso --select leaf --out module.c --ir module.ir --report recomp.json
-./build/debug-asan/ps2-recomp-exec   # exécution du code recompilé contre la spécification
-(cd build/debug-asan && PS2_TEST_ISO_SLPS25174="/chemin/vers/jeu.iso" ctest --output-on-failure)
 ```
 
-Tout lancer et ouvrir le rapport dans une fenêtre du navigateur :
+Tout lancer et ouvrir le rapport dans le navigateur :
 
 ```bash
-PS2_TEST_ISO_SLPS25174="/chemin/vers/jeu.iso" python3 tools/run_tests.py
+PS2_TEST_ISO_SLPS25174="/chemin/vers/jeu.iso" python3 -I tools/run_tests.py
 ```
 
-Le code généré par `ps2-recomp` est dérivé du jeu : il ne doit être ni versionné ni distribué.
+Jouer depuis les sources : `python3 -I scripts/play_game.py --iso "/chemin/jeu.iso"`.
+Fabriquer les paquets sur sa machine (Podman, sans GitHub) : `scripts/package_local.sh ~/.cache/ps2-native-pkg linux windows`.
 
-L'ISO est ouverte en lecture seule ; l'extraction refuse un dossier non vide et n'écrase jamais de fichier.
+## Règles
 
-## Jouer (Linux, Steam Deck)
-- PC Linux, depuis les sources : `python3 -I scripts/play_game.py --iso "/chemin/jeu.iso"`, ou `build/<dir>/ps2-launcher` après un build CMake.
-- Steam Deck : l'archive `DBZ-Budokai-Native-Linux-x86_64.tar.gz` (artefact du job CI « Steam Deck package ») contient le lanceur, le compilateur Zig et un `LISEZMOI.txt`. Au premier lancement, le lanceur demande l'ISO, recompile le jeu pour la machine, puis le lance (DEC-063). Aucun jeu n'est fourni.
+- Aucune émulation PS2 ([`CLAUDE.md`](CLAUDE.md)).
+- Le code généré par `ps2-recomp` est dérivé du jeu : il ne doit être ni versionné ni distribué.
+- L'ISO est ouverte en lecture seule ; l'extraction refuse un dossier non vide et n'écrase jamais de fichier.
+- Utilisez uniquement des jeux que vous possédez légalement.

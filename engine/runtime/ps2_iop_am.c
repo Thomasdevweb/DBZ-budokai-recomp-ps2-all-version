@@ -1,3 +1,4 @@
+/* FR : Pilote son AMSOUND réécrit en natif. */
 /* Native IOP side of AMSOUND.IRX (DEC-021): see ps2_iop_am.h and
  * docs/technical/AMSOUND_PHASE5.md. Function names in comments are the
  * symbols of AMSOUND.IRX whose behaviour is reproduced. */

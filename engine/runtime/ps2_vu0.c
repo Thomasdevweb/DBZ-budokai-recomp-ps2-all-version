@@ -1,3 +1,4 @@
+/* FR : Instructions VU0 en mode macro (COP2). */
 /* VU0 macro mode (COP2) for recompiled EE code. Each instruction becomes one
  * call with constant register numbers chosen at recompilation; no VU code is
  * decoded or executed here (VU0/VU1 microprograms are not supported).

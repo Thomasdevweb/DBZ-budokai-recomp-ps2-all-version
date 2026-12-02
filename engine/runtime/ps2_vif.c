@@ -1,3 +1,4 @@
+/* FR : VIF1 : décodage des commandes qui alimentent le VU1. */
 /* See ps2_vif.h. VIF code layout: bits 0..15 IMMEDIATE, 16..23 NUM,
  * 24..30 CMD, 31 interrupt (ps2tek, VIF commands). */
 #include "runtime/ps2_vif.h"
@@ -44,8 +45,13 @@ static void unpack_setup(Ps2Vif1* f, uint32_t cmd, uint32_t num, uint32_t imm) {
 }
 
 static void unpack_word(Ps2Vif1* f, uint32_t w) {
-    f->up_acc |= (uint64_t)w << f->up_nacc;
-    f->up_nacc += 32u;
+    /* words past the last vector are never read: not accumulated (the shift
+     * would reach 64 bits). FR : les mots après le dernier vecteur ne sont
+     * jamais lus ; on ne les accumule pas (décalage de 64 bits interdit). */
+    if (f->up_count) {
+        f->up_acc |= (uint64_t)w << f->up_nacc;
+        f->up_nacc += 32u;
+    }
     const uint32_t b = f->up_bits;
     while (f->up_count && f->up_nacc >= b) {
         uint32_t x = (uint32_t)(f->up_acc & ((UINT64_C(1) << b) - 1u));

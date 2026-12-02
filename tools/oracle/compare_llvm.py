@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# FR : Compare notre désassembleur à llvm-objdump.
 """Cross-check ps2-disasm against llvm-objdump on standard MIPS III words.
 
 Usage: compare_llvm.py <program.elf> <ps2-disasm --linear output> [--code-only <listing>]

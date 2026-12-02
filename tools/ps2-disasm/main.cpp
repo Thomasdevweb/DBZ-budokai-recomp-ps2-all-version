@@ -1,3 +1,4 @@
+// FR : Outil ps2-disasm : désassemblage et analyse de l'exécutable.
 // ps2-disasm: R5900 disassembly and static analysis of an EE executable.
 //
 //   ps2-disasm <image.iso | program.elf> [--stats out.json] [--listing out.txt] [--linear out.txt]

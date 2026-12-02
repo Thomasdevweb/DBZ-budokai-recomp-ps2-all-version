@@ -1,3 +1,4 @@
+/* FR : Côté IOP natif : protocole SIF entre l'EE et les pilotes. */
 /* Native IOP side of the SIF protocol (DEC-019): see ps2_iop.h. */
 #include "runtime/ps2_iop.h"
 #include "runtime/ps2_iop_cri.h"

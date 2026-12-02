@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# FR : Assembleur VU pour les tests.
 """VU micro-mode assembler for the project's tests and homebrew (DEC-017).
 
 Usage: vuasm.py <defs-dir> <input.vsm> <output> [--base 0xADDR] [--c-array NAME | --vif-mpg NAME]

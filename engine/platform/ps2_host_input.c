@@ -1,3 +1,4 @@
+/* FR : Lecture des manettes et du clavier de l'hôte (SDL3). */
 /* See ps2_host_input.h. */
 #include "platform/ps2_host_input.h"
 

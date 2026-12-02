@@ -1,3 +1,4 @@
+/* FR : Fenêtre SDL3 et display.ini (format, taille, plein écran, VSync, résolution, rendu, filtre). */
 /* See ps2_window.h. */
 #include "platform/ps2_window.h"
 

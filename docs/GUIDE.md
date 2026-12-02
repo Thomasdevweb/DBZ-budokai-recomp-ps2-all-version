@@ -1,0 +1,291 @@
+# Guide complet du projet (français)
+
+Ce guide explique **ce que fait chaque fichier**, **comment les morceaux s'enchaînent**, **ce qui a été corrigé et pourquoi**, et **où modifier quoi** si vous voulez changer quelque chose vous-même. Les décisions détaillées sont dans [`docs/decisions/DECISIONS.md`](decisions/DECISIONS.md) (numéros DEC-xxx), les problèmes connus dans [`docs/technical/KNOWN_ISSUES.md`](technical/KNOWN_ISSUES.md) (ISSUE-xxx).
+
+> Les numéros de ligne indiqués (`fichier:ligne`) correspondent à l'état du dépôt au moment de la rédaction (décembre 2026). Si une ligne a bougé, cherchez le nom indiqué (`grep -n NOM fichier`).
+
+---
+
+## 1. L'idée en une minute
+
+Le jeu PS2 (ici *Dragon Ball Z Budokai*, SLPS-25174) n'est **pas émulé**. À la place :
+
+1. on **lit l'ISO** que l'utilisateur possède (jamais fournie par le projet) ;
+2. on **désassemble** l'exécutable MIPS (R5900) du jeu ;
+3. on **traduit chaque fonction en C** (recompilation statique) ;
+4. le **compilateur C** (Zig/clang, fourni dans les paquets) en fait une bibliothèque native `game.so` / `game.dll` ;
+5. un **runtime natif** remplace les services de la console : noyau, son, cartes mémoire, manettes, affichage (GS → Vulkan / OpenGL / Direct3D 11 / CPU).
+
+```text
+ ISO du joueur ──► ps2-analyze (ISO 9660, SYSTEM.CNF, ELF)
+                     │
+                     ▼
+               ps2-disasm (R5900 → fonctions, branches, appels)
+                     │
+                     ▼
+               ps2-recomp (IR → code C)   ps2-vurecomp (microcode VU1 → C)
+                     │                           │
+                     └──────────► compilateur C (Zig) ──► game.so / game.dll
+                                                             │
+                                                             ▼
+   ps2-launcher ──lance──► ps2-game (= engine/host/ps2_runner.c + runtime)
+                                │
+         ┌──────────────┬───────┴────────┬────────────────┬──────────────┐
+         ▼              ▼                ▼                ▼              ▼
+    noyau EE       IOP natif (son,   VIF1/VU1 (fil   GS (fil dédié)   fenêtre SDL3
+   ps2_kernel.c    cartes, manettes) dédié)          ps2_gs.c →       ps2_window.c
+                   ps2_iop_*.c       ps2_vif/vu1     ps2_gpu*.cpp     ps2_live.c
+```
+
+Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est **dérivé du jeu** : on n'a pas le droit de le distribuer. Le paquet contient donc le lanceur + un compilateur (Zig), et c'est le PC du joueur qui fabrique sa propre version native à partir de son ISO (DEC-063). C'est aussi pour cela que **Zig reste dans les paquets** même si le build GitHub ne compile plus le jeu.
+
+---
+
+## 2. Carte des fichiers : qui fait quoi
+
+### 2.1 Outils en ligne de commande (`tools/`)
+
+| Fichier | Rôle | Exemple |
+|---|---|---|
+| `tools/ps2-analyze/main.cpp` | Analyse une ISO en lecture seule, rapport JSON, extraction sûre | `ps2-analyze jeu.iso --sha256 --report r.json --extract out/` |
+| `tools/ps2-disasm/main.cpp` | Désassemble l'ELF du jeu, trouve les fonctions | `ps2-disasm jeu.iso --listing l.txt` |
+| `tools/ps2-recomp/main.cpp` | Traduit les fonctions EE en C | `ps2-recomp jeu.iso --select all --out module.c --image-out image.bin` |
+| `tools/ps2-vurecomp/main.cpp` | Traduit les microprogrammes VU1 en C | `ps2-vurecomp jeu.iso --out vu1.c` |
+| `tools/run_tests.py` | Lance tous les tests et ouvre un rapport HTML | `python3 -I tools/run_tests.py` |
+| `tools/oracle/*.py` | Compare notre désassembleur à `objdump` / `llvm-objdump` | via ctest |
+| `tools/vuasm/vuasm.py` | Petit assembleur VU pour les tests | — |
+
+### 2.2 Moteur : analyse et recompilation (`engine/`, en C++20)
+
+| Dossier / fichier | Rôle |
+|---|---|
+| `engine/core/` | Briques communes : lecture d'octets bornée (`byte_reader.hpp`), erreurs, JSON, SHA-256 |
+| `engine/iso/iso9660.cpp`, `ps2_disc.cpp` | Lecture du système de fichiers ISO 9660 ; vérifie chaque offset/taille (ISO traitée comme malformée) |
+| `engine/formats/elf.cpp` | Lecture de l'exécutable ELF PS2 |
+| `engine/formats/system_cnf.cpp` | `SYSTEM.CNF` : trouve le nom de l'exécutable (`SLPS_251.74`) |
+| `engine/formats/afs.cpp` | Archives AFS (données du jeu) |
+| `engine/formats/ps2_zip.c`, `ps2_inflate.c`, `ps2_png.c` | Lecture des packs de textures (.zip contenant des .png), sans dépendance externe |
+| `engine/extractor/extract.cpp` | Extraction : refuse un dossier non vide, n'écrase jamais, refuse `..` |
+| `engine/loader/executable.cpp` | Charge l'exécutable depuis une ISO ou un ELF |
+| `engine/ee/ee_decode.cpp`, `ee_isa.hpp`, `ee_ops.def` | Décodage des instructions R5900 (MIPS + MMI + COP1 + VU0) |
+| `engine/ee/ee_format.cpp` | Affichage texte des instructions |
+| `engine/ee/analysis.cpp` | Découverte des fonctions, branches, appels |
+| `engine/ir/ir.cpp`, `lift.cpp` | Représentation intermédiaire (IR) : chaque instruction → opérations simples |
+| `engine/ir/idle.cpp` | Détection des boucles d'attente active (sautées sans changer ce que le jeu observe, DEC-039) |
+| `engine/backends/c/c_emitter.cpp` | IR → code C |
+| `engine/vu/vu_isa.cpp`, `vu_recomp.cpp`, `*.def` | Décodage et traduction en C du microcode VU1 (DEC-017) |
+| `engine/analyzer/report.cpp` | Rapport JSON d'analyse |
+
+### 2.3 Moteur : runtime natif (ce qui remplace la console, en C)
+
+| Fichier | Rôle |
+|---|---|
+| `engine/host/ps2_runner.c` | **Le programme `ps2-game`** : charge `game.so`, crée la fenêtre, lance les fils EE / VU / GS, relie les réglages du menu du jeu (fonctions `graft_get` / `graft_set`) |
+| `engine/runtime/ps2_runtime.c` | État du processeur EE invité (registres) utilisé par le code recompilé |
+| `engine/runtime/ps2_fpu.c`, `ps2_float.h` | Flottants PS2 (arrondi vers zéro, pas de dénormaux) reproduits exactement |
+| `engine/runtime/ps2_vu0.c` | Instructions VU0 en mode macro (COP2) |
+| `engine/runtime/ps2_kernel.c` | Noyau EE natif : threads, sémaphores, interruptions (DEC-018) |
+| `engine/runtime/ps2_timer.c` | Minuteurs EE calculés depuis l'horloge invitée |
+| `engine/runtime/ps2_hw.c` | Registres matériels : DMA, GIF (DEC-014) |
+| `engine/runtime/ps2_vif.c`, `ps2_vu1.c` | VIF1 et exécution des microprogrammes VU1 recompilés |
+| `engine/runtime/ps2_pipe.c` | Files entre les fils EE → VIF1 → GS (DEC-046) |
+| `engine/runtime/ps2_iop.c` | Côté IOP natif, protocole SIF (DEC-019) |
+| `engine/runtime/ps2_iop_cri.c` | Pilote son CRI ADX (musiques, voix) |
+| `engine/runtime/ps2_iop_am.c`, `ps2_iop_sesq.c`, `ps2_iop_midi.c` | Pilote son AMSOUND et ses séquenceurs (effets, MIDI) |
+| `engine/runtime/ps2_hsyn.c` | Synthétiseur des bruitages + voix SPU2 + réverbération (DEC-065, DEC-066) |
+| `engine/runtime/ps2_iop_sdr.c` | Pilote SDR (accès à LIBSD) |
+| `engine/runtime/ps2_iop_mc.c`, `ps2_mcard.c` | Cartes mémoire (sauvegardes) |
+| `engine/runtime/ps2_iop_pad.c` | Pilote manettes PADMAN |
+| `engine/graphics/ps2_gs.c` | **Graphics Synthesizer** : flux GIF, registres, transferts mémoire, lecture de l'image (PCRTC) |
+| `engine/graphics/ps2_gpu.cpp` | Rendu GPU des primitives GS, indépendant de l'API (DEC-079, DEC-086) |
+| `engine/graphics/ps2_gpu_vk.cpp` / `_gl.cpp` / `_d3d11.cpp` | Les trois API : Vulkan 1.3, OpenGL 4.3, Direct3D 11 |
+| `engine/graphics/ps2_gs_sw.c` | Rendu CPU (aucun GPU requis), même calcul pixel que le shader |
+| `engine/graphics/shaders/gs_draw.frag/.vert` | Le shader : test Z, alpha, mélange, textures, comme le GS |
+| `engine/graphics/ps2_texpack.c` | Packs de textures (onglet Mods) |
+| `engine/input/ps2_ds2.c`, `ps2_input.c` | DualShock 2 présentée au jeu + correspondance clavier/manette |
+| `engine/platform/ps2_window.c` | Fenêtre SDL3, `display.ini`, mise à l'échelle, plein écran, VSync |
+| `engine/platform/ps2_live.c` | Boucle d'affichage, cadence 60/30 i/s **jamais plus vite que le temps réel** |
+| `engine/platform/ps2_audio.c` | Sortie son SDL3 |
+| `engine/platform/ps2_host_input.c` | Lecture des manettes de l'hôte (Xbox, PlayStation, Deck…) |
+| `engine/platform/ps2_mcard_store.c` | Fichier `save/card0.ps2` sur le disque, écriture protégée |
+| `engine/platform/ps2_fiber.c`, `ps2_thread.h`, `file.cpp` | Fibres, fils, fichiers : parties propres à Windows / Linux |
+
+### 2.4 Jeu, lanceur, scripts
+
+| Fichier | Rôle |
+|---|---|
+| `games/dbz_budokai/dbz_graft.c/.h` | **Greffes natives** propres à DBZ Budokai : page « グラフィクス » ajoutée au menu 画面設定 du jeu (format, 30/60 i/s, plein écran, taille, résolution, rendu), caméra 16:9 / 16:10 |
+| `launcher/ps2_launcher.c` | Le lanceur (fenêtre, manette, onglets Jouer / Manette / Mods) |
+| `launcher/launcher_core.c` | Logique du lanceur sans fenêtre (chemins, `.ini`, packs) — testée par `tests/launcher/` |
+| `scripts/play_game.py` | Recompiler + lancer depuis les sources (développeur) |
+| `scripts/package_steamdeck.py` | Fabrique le paquet Linux / Steam Deck (.tar.gz, .deb, .rpm, **AppImage**) |
+| `scripts/package_windows.py` | Fabrique le paquet Windows (.zip) |
+| `scripts/package_local.sh` | Fabrique les deux paquets sur votre machine avec Podman (sans GitHub) |
+| `scripts/llvm-mingw-x86_64.cmake` | Compilation Windows depuis Linux |
+| `.github/workflows/build.yml` | Build GitHub : **paquets joueurs uniquement** (DEC-087) |
+
+### 2.5 Tests (`tests/`)
+
+`ps2-tests` regroupe les tests unitaires (`tests/test_*.cpp`), les tests du GS (`tests/gs/`, comparés pixel par pixel entre Vulkan, OpenGL, CPU), du noyau (`tests/kernel/`), des manettes, du lanceur, du VU et des petits programmes « homebrew » écrits pour le projet. Les tests sur la vraie ISO ne tournent que si `PS2_TEST_ISO_SLPS25174` pointe vers votre ISO (jamais dans le dépôt ni sur GitHub).
+
+---
+
+## 3. Où modifier quoi (avec exemples)
+
+### 3.1 Ajouter une taille de fenêtre
+
+`games/dbz_budokai/dbz_graft.c:76`
+
+```c
+const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {{640, 480}, {960, 720}, {1280, 720}, {1280, 800}, {1920, 1080}};
+```
+
+Exemple : ajouter 2560×1440 → ajoutez `{2560, 1440}` à la fin **et** augmentez `DBZ_SIZE_COUNT` dans `dbz_graft.h` (de 5 à 6). Le libellé affiché se construit tout seul (`"%dx%d"`, ligne ~638).
+
+### 3.2 Changer l'élargissement de la caméra en 16:9 / 16:10
+
+`games/dbz_budokai/dbz_graft.c:67-68`
+
+```c
+#define CAM_16_9 0x3f400000u  /* 0.75 = (4/3) / (16/9) */
+#define CAM_16_10 0x3f555555u /* 0.8333 = (4/3) / (16/10) */
+```
+
+Ce sont des flottants IEEE écrits en hexadécimal : le facteur horizontal de la caméra du jeu. 0.75 = image 4:3 étirée à 16:9 sans déformation. Ne changez la valeur que pour un autre format d'écran (ex. 21:9 → (4/3)/(21/9) = 0.5714 = `0x3f124925`), sinon les personnages seraient déformés.
+
+### 3.3 Réglages d'affichage (`display.ini`)
+
+Le fichier est dans `~/.local/share/ps2-native/dbz-budokai/display.ini` (Linux) ou `%APPDATA%\ps2-native\dbz-budokai\display.ini` (Windows). Il est lu par `engine/platform/ps2_window.c:89-131`.
+
+```ini
+aspect = 16:9          # 4:3, 16:9, 16:10
+fps = 60               # 60 ou 30
+window = 1280x800      # taille de la fenêtre
+fullscreen = false
+vsync = true           # synchronisation verticale
+integer_scale = false  # agrandissement par multiples entiers (pixels nets)
+internal_scale = auto  # auto, 1 (NATIVE), 2, 3, 4
+renderer = auto        # auto, vulkan, opengl, direct3d11, cpu
+filter = linear        # nearest, linear, sharp
+```
+
+Pour ajouter une clé : ajoutez un `else if (!strcmp(key, "maclé"))` dans cette fonction, le champ correspondant dans `Ps2WindowOptions` (`ps2_window.h`), et son écriture côté lanceur (`launcher/launcher_core.c:282`, section « display.ini keys »).
+
+Les noms acceptés sont dans `engine/platform/ps2_window.c:34` (formats) et `:47` (rendus).
+
+### 3.4 Lignes de la page « グラフィクス » du menu du jeu
+
+`games/dbz_budokai/dbz_graft.c` :
+- `ROW_Y(r)` (ligne ~593) : position verticale de chaque ligne (`120 + 28 × r` sur la page de réglages) ;
+- `VALUE_SLOT` (ligne ~597) : numéros des sprites des valeurs ;
+- les « donneurs » : les libellés sont **composés à partir des glyphes du jeu lui-même**, déjà en mémoire (aucune image du jeu n'est stockée dans le dépôt). Chercher `donor` dans le fichier.
+
+Exemple : pour espacer davantage les lignes, passez `28.0f` à `30.0f` — vérifiez que 7 lignes tiennent encore dans l'écran (120 + 30 × 6 = 300 < 448).
+
+### 3.5 Touches clavier par défaut
+
+`engine/input/ps2_input.c:44` et suivantes : table `{bouton DualShock, touche clavier, bouton manette hôte, …}`.
+
+```c
+{PS2_DS2_CROSS, K_X, PS2_HOST_SOUTH, -1},   // Croix = touche X ou bouton bas (A sur Xbox)
+```
+
+Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi tout changer dans l'onglet **Manette** du lanceur, sans recompiler.
+
+### 3.6 Packs de textures
+
+`engine/graphics/ps2_texpack.c` :
+- `name_hash` (ligne ~53) : un fichier est reconnu si son nom **commence** par les 16 chiffres hexadécimaux de la texture, suivi éventuellement de `_`, `-`, espace ou `.` et de mots libres. Exemples valides : `0123456789abcdef.png`, `0123456789abcdef_goku_visage.png` ;
+- `read_list` (ligne ~66) : un fichier `textures.txt` dans le zip peut associer n'importe quel nom à une texture, il est prioritaire :
+  ```text
+  0123456789abcdef = goku/visage_hd.png
+  ```
+- `MAX_LIST` (ligne 14) : taille maximale de `textures.txt` (4 Mo).
+
+### 3.7 Mémoire GPU réservée aux images de rendu
+
+`engine/graphics/ps2_gpu.cpp:85` — `kTargetsMax = 6` : nombre de tampons (image / Z) gardés sur le GPU, 16 Mo chacun. Plus = moins de relectures, mais plus de mémoire vidéo. Sur le Steam Deck (mémoire partagée), 6 suffit pour le jeu (DEC-086).
+
+### 3.8 Cadence d'affichage
+
+`engine/platform/ps2_live.c` (vers la ligne 165, `SDL_DelayPrecise`) : attente entre deux images pour ne **jamais** aller plus vite que la console (60 images/s NTSC). Ne pas supprimer cette attente : le jeu tournerait en accéléré.
+
+### 3.9 Lanceur
+
+- `launcher/ps2_launcher.c` : écrans, onglets, boutons (`launcher.ini` lu ligne ~669) ;
+- `launcher/launcher_core.c` : fonctions pures (`lc_join`, `lc_ini_get`, `lc_pack_textures`…) testées par `tests/launcher/test_launcher.c`.
+
+---
+
+## 4. Historique des mises à jour : quoi, pourquoi, comment
+
+Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
+
+| DEC | Quoi | Pourquoi | Comment |
+|---|---|---|---|
+| 062 | Réglages d'affichage (`display.ini`) | Choisir taille, plein écran, filtre sans recompiler | Fichier texte lu au démarrage |
+| 063 | Lanceur + paquet Steam Deck | Le code généré ne peut pas être distribué | Le PC du joueur recompile le jeu depuis son ISO, avec Zig embarqué |
+| 065-066 | Bruitages, voix SPU2, réverbération en C | Sons manquants | Comportement des modules IOP réécrit d'après analyse statique |
+| 070 | Images qui sautent, latence, sauvegardes protégées | Jouabilité | Cadence corrigée, écriture atomique de `card0.ps2` |
+| 073 | Packs de textures (onglet Mods) | Textures de la communauté | `.zip` de `.png` nommés par empreinte |
+| 076-077 | Page « グラフィクス » dans le menu du jeu | Régler sans quitter le jeu | Greffe native qui réutilise les glyphes du jeu |
+| 079 | Choix de l'API : Vulkan, OpenGL, Direct3D 11 | Machines sans Vulkan | Cœur commun (`ps2_gpu.cpp`) + un fichier par API |
+| 081-083 | Paquets construits localement (Podman) | Quota de minutes GitHub épuisé | `scripts/package_local.sh` |
+| 084 | Image stable, x2–x4 sans textures agrandies, 16:10, rendu choisi dans le jeu | Textures « aplaties » et scintillement aux résolutions supérieures | x2–x4 changent seulement la résolution de rendu ; NATIVE = résolution console |
+| 085 | Noms libres dans les packs | Ne pas imposer un nom illisible | Préfixe hexadécimal + mots libres, ou `textures.txt` |
+| 086 | Performances (voir §5) | Lenteur en x3/x4 et sur Steam Deck | Tampons gardés sur le GPU, transferts groupés |
+| 087 | AppImage + build GitHub des paquets seulement | Arch Linux / Steam Deck ; économiser les minutes | Voir §6 |
+
+---
+
+## 5. Performances (DEC-086) : ce qui a été fait, ce qui reste
+
+**Problème.** À chaque fin de lot de dessin, l'image et le Z étaient recopiés du GPU vers la mémoire du GS puis redécoupés en blocs PS2 (« resolve »). En x3/x4, ces copies sont 9 à 16 fois plus grosses : c'est le lag constaté.
+
+**Solution.** Les images de rendu restent sur le GPU (« cibles paresseuses ») et ne sont relues **que** quand le jeu ou une texture en a vraiment besoin. Les transferts d'image (`IMAGE`) arrivent aussi en un seul appel au lieu de 16 octets par 16 octets.
+
+**Mesures** (Ryzen 5 5600 + RTX 5060, 6000 images sans limite de cadence, image identique bit à bit à avant) :
+
+| Rendu | Avant | Après |
+|---|---|---|
+| Vulkan x1 | 55 s | 48 s |
+| OpenGL x1 | 29 s | 23 s |
+| Vulkan x3 | 89 s | 83 s |
+
+Pour comparaison, 6000 images = 100 s de jeu réel : tout ce qui est sous 100 s tient les 60 i/s sur cette machine.
+
+**Limites honnêtes.**
+- ⚠ Le Steam Deck n'a **pas** été mesuré sur la vraie machine. Conseil : choisir `renderer = opengl` ou Vulkan avec `internal_scale = 1`.
+- Une config « équivalente PS2 » (300 MHz) ne peut pas faire tourner une traduction exacte : chaque instruction PS2 devient plusieurs instructions PC, et le GS est reproduit au pixel près. Minimum réaliste : un processeur 4 cœurs de la classe du Steam Deck et Vulkan ou OpenGL 4.3.
+- Ce qui coûte encore : la présentation de l'image en x3/x4 (copie de ~10 Mo par image vers SDL), le calcul flottant VU exact, le son.
+
+---
+
+## 6. AppImage et build GitHub (DEC-087)
+
+- **AppImage** : un seul fichier `DBZ-Budokai-Native-Linux-x86_64.AppImage` pour Arch Linux, le Steam Deck (mode Bureau, ou « Ajouter un jeu non-Steam ») et toute distribution récente. Rendez-le exécutable (`chmod +x`) et double-cliquez. Il contient le lanceur, Zig et les bibliothèques ; vos données restent dans `~/.local/share/ps2-native/`.
+- **Build GitHub** : le workflow ne lance plus la matrice de tests (Linux/Windows, x86/ARM64) ; il produit seulement les paquets joueurs : Linux (.tar.gz, .deb, .rpm, AppImage) et Windows (.zip). **Zig reste dans ces paquets** : c'est lui qui compile le jeu chez le joueur ; le build GitHub, lui, ne compile pas le jeu.
+- Les tests restent à lancer localement : `python3 -I tools/run_tests.py`.
+
+---
+
+## 7. Commandes utiles
+
+```bash
+# compiler et tester
+cmake --preset debug-asan && cmake --build --preset debug-asan -j
+./build/debug-asan/ps2-tests
+
+# jouer depuis les sources
+python3 -I scripts/play_game.py --iso "/chemin/jeu.iso"
+
+# fabriquer les paquets sur sa machine (Podman)
+scripts/package_local.sh ~/.cache/ps2-native-pkg linux windows
+```
+
+## 8. Règles du projet à retenir
+
+- Aucune émulation PS2 (voir `CLAUDE.md`).
+- Aucune ISO ni donnée du jeu dans le dépôt ou sur GitHub (textures exportées comprises).
+- Jamais de simulation plus rapide que le temps réel ; jamais de déformation des proportions.
+- Statuts : Non commencé, En développement, Implémenté, Testé, Validé (seulement avec tests), Bloqué.

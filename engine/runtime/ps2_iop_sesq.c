@@ -1,3 +1,4 @@
+/* FR : Séquenceur d'effets sonores (MODSESQ) réécrit en C. */
 /* Native MODSESQ, Sony's SE sequencer (MODSESQ.IRX "SE_Sequencer_Module",
  * PsIImodsesq 2420), as AMSOUND uses it (DEC-052). The module is never loaded
  * or executed: its behaviour was established by static analysis of the module

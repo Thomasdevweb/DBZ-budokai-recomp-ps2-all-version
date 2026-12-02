@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# FR : Lance tous les tests et ouvre le rapport dans le navigateur.
 """Run every test and open the results in a browser window.
 
 Usage: tools/run_tests.py [--build build/debug-asan] [--no-open]

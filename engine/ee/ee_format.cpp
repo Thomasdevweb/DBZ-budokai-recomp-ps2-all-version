@@ -1,3 +1,4 @@
+// FR : Affichage texte des instructions décodées (listing du désassembleur).
 // Text rendering of decoded R5900 instructions. Conventions:
 // registers with $ names, signed immediates in hex, branch/jump targets as
 // absolute addresses, VU0 fields as vfN.dest / viN / ACC / Q / I / R.

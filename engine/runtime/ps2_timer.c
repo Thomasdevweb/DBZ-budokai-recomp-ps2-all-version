@@ -1,3 +1,4 @@
+/* FR : Minuteurs EE calculés depuis l'horloge invitée. */
 /* See ps2_timer.h. */
 #include "runtime/ps2_timer.h"
 

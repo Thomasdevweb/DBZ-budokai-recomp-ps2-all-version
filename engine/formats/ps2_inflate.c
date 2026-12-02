@@ -1,3 +1,4 @@
+/* FR : Décompression DEFLATE (contenu des .zip et .png des packs de textures). */
 /* See ps2_inflate.h. Canonical Huffman codes decoded one bit at a time
  * against the per-length code counts (RFC 1951 3.2.2): simple to bound, fast
  * enough for texture packs read once per texture. */

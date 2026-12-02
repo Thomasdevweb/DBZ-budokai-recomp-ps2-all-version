@@ -1,3 +1,4 @@
+// FR : Rendu Vulkan 1.3.
 // Vulkan 1.3 backend of the GPU renderer (ps2_gpu_dev.hpp). Storage images
 // in the GENERAL layout, one command buffer recorded between begin() and
 // submit(), a memory barrier between two operations, dynamic rendering

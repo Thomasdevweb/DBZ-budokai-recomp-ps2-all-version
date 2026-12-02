@@ -1,3 +1,4 @@
+/* FR : Serveur de cartes mémoire (MCSERV / MCMAN) réécrit en natif. */
 /* Native IOP side of MCSERV.IRX / MCMAN.IRX (DEC-023): see ps2_iop_mc.h and
  * docs/technical/MC_PHASE5.md. Offsets in comments are those of the modules'
  * .text, whose behaviour is reproduced. */

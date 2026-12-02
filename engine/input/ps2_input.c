@@ -1,3 +1,4 @@
+/* FR : Correspondance touches clavier / boutons manette -> DualShock 2 (table par défaut). */
 /* See ps2_input.h. */
 #include "input/ps2_input.h"
 

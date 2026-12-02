@@ -1,3 +1,4 @@
+// FR : Outil ps2-analyze : analyse d'une ISO en lecture seule, extraction facultative.
 // ps2-analyze: read-only analysis of a PS2 disc image, optional extraction.
 //
 //   ps2-analyze <image.iso> [--report out.json] [--sha256] [--extract <dir>]

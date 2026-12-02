@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# FR : Fabrique le paquet Windows (.zip avec Lancer.exe).
 """Assembles the Windows x86-64 package (DEC-068), in an MSYS2 shell.
 
     python -I scripts/package_windows.py --build build/win --out dist --zig DIR

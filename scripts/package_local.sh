@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# FR : Fabrique les paquets Linux (dont AppImage) et Windows sur cette machine avec Podman.
 # The two player packages built on this machine with rootless Podman, in
 # place of the CI's "Linux package" and "Windows package" jobs (DEC-082,
 # DEC-083; the GitHub workflow is disabled while the minutes quota is out).

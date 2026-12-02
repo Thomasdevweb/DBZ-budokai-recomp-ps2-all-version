@@ -1,3 +1,4 @@
+/* FR : Boucle d'affichage en direct, cadence 60/30 i/s jamais plus rapide que la console. */
 /* See ps2_live.h. */
 #include "platform/ps2_live.h"
 

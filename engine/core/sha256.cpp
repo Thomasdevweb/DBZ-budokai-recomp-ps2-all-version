@@ -1,3 +1,4 @@
+// FR : Calcul SHA-256 (vérifier qu'une ISO est bien celle attendue).
 #include "core/sha256.hpp"
 
 #include <algorithm>

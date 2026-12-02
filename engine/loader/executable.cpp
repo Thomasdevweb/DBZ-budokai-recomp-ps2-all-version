@@ -1,3 +1,4 @@
+// FR : Chargement de l'exécutable depuis une ISO ou un fichier ELF.
 #include "loader/executable.hpp"
 
 #include "core/error.hpp"

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# FR : Compare notre désassembleur à GNU objdump.
 """Cross-check ps2-disasm against GNU objdump (-m mips:5900), an independent
 R5900 disassembler from binutils (package binutils-multiarch).
 
