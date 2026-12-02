@@ -70,7 +70,7 @@
 #define ROW_GFX 2
 #define ROW_EXIT 3
 
-const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {{640, 480}, {960, 720}, {1280, 720}, {1280, 800}, {1920, 1080}};
+const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {{640, 480}, {960, 720}, {1280, 720}, {1920, 1080}};
 
 static const struct {
     uint32_t lo, hi;
@@ -422,7 +422,7 @@ static int borrow_donors(Ps2Ctx* c) {
     int ok = donor[0].saved || (compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], render, 6) &&
              compose(c, base, &pic[P_ON], on, 2) && compose(c, base, &pic[P_OFF], off, 2) && compose(c, base, &pic[P_GFX], gfx, 6) && compose(c, base, &pic[P_ASPECT], aspect, 5) &&
              compose(c, base, &pic[P_FPS], fps, 7) && compose(c, base, &pic[P_SIZE], size, 5) &&
-             compose_value(c, base, &pic[P_4_3], "4:3") && compose_value(c, base, &pic[P_16_9], "16:9") && compose_value(c, base, &pic[P_16_10], "16:10") &&
+             compose_value(c, base, &pic[P_4_3], "4:3") && compose_value(c, base, &pic[P_16_9], "16:9") &&
              compose_value(c, base, &pic[P_60], "60") && compose_value(c, base, &pic[P_30], "30"));
     for (int k = 0; ok && !donor[0].saved && k < DBZ_SCALE_COUNT; ++k) {
         char s[8];
