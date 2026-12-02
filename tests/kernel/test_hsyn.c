@@ -459,7 +459,7 @@ static void envelope(void) {
     reset();
     entry(5, 2, 100, 0x40, 10);
     w16(ENTRY(5) + 0xe, 0x2c00 | 0xf);  /* linear attack, shift 11, step +7; sustain level 0xf */
-    w16(ENTRY(5) + 0x10, 0x0000 | 0x1f00 | 0x20 | 3); /* sustain up slow; release exponential, shift 12 */
+    w16(ENTRY(5) + 0x10, 0x0000 | 0x1f00 | 0x20 | 12); /* sustain up slow; release exponential, shift 12 */
     note(3, 0x90, 5, 100, 0x40, 0, 1);
     ps2_hsyn_tick(&h, 1000);
     ps2_hsyn_render_to(&h, 1100);
@@ -481,7 +481,7 @@ static void envelope(void) {
     ps2_hsyn_render_to(&h, 1400);
     Ps2HsynVoice* d = last();
     CHECK_EQ(d->env_phase, 2);
-    CHECK_EQ(d->env, 0x4000 - 1 + 7);   /* one decay step 0x7fff - 0x4000 (rounded down), then one sustain step +7 */
+    CHECK_EQ(d->env, 0x4000 - 1);       /* one decay step 0x7fff - 0x4000 (rounded down); sustain shift 31: no step before 0x8000 samples */
     /* release: exponential, shift 12 (slow), gets to 0 and frees the voice */
     ps2_hsyn_note_off_all(&h, 3, 1400);
     CHECK_EQ(d->env_phase, 3);
@@ -543,19 +543,20 @@ static void envelope2(void) {
     /* exponential attack, shift 11: +7 per sample, every 4 samples above 0x6000 */
     v = env_note(0xac0f, 0x1f00, t);
     int32_t e = 0, w = 0;
-    for (int i = 0; i < 4000; ++i) {
-        if (w > 1) { --w; continue; }
-        w = e > 0x6000 ? 4 : 1;
+    for (int i = 0; i < 4000; ++i) { /* counter of psx-spx: increment 0x8000, / 4 above 0x6000 */
+        w += e > 0x6000 ? 0x2000 : 0x8000;
+        if (!(w & 0x8000)) continue;
+        w = 0;
         e += 7;
     }
     ps2_hsyn_render_to(&h, t += 4000);
     CHECK_EQ(v->env, e);
     CHECK_EQ(v->env_phase, 0);
-    /* exponential decay, shift 1 x 4: -8 << 7 scaled by the level, each sample */
+    /* exponential decay, shift field 4 (used as it is, DEC-088): -8 << 7 scaled by the level, each sample */
     v = env_note(0x801f, 0x1f00, t);                    /* fast attack, decay 1, sustain level 0x8000 >> ... (0xf) */
-    w16(ENTRY(5) + 0xe, 0x8010);                        /* sustain level (0 + 1) x 0x800 */
-    v = env_note(0x8010, 0x1f00, t);
-    ps2_hsyn_render_to(&h, t += 3);                     /* attack: 3 steps to 0x7fff */
+    w16(ENTRY(5) + 0xe, 0x8040);                        /* sustain level (0 + 1) x 0x800 */
+    v = env_note(0x8040, 0x1f00, t);
+    ps2_hsyn_render_to(&h, t += 4);                     /* attack: 14336 x 2, then / 4 above 0x6000: 4 steps to 0x7fff */
     CHECK_EQ(v->env, 0x7fff);
     CHECK_EQ(v->env_phase, 1);
     e = 0x7fff;
@@ -571,13 +572,13 @@ static void envelope2(void) {
     CHECK_EQ(v->env, e + 60);
     /* sustain down, linear, step field 1: -7 per sample */
     v = env_note(0x80ff, 0x4b40, t);
-    ps2_hsyn_render_to(&h, t += 4);
+    ps2_hsyn_render_to(&h, t += 24);                    /* attack 4 samples, decay shift 15: first step after 16 */
     CHECK_EQ(v->env_phase, 2);
     e = v->env;
     ps2_hsyn_render_to(&h, t += 10);
     CHECK_EQ(v->env, e - 70);
-    /* release, exponential shift 12 (3 x 4): -8 scaled by the level every 2 samples */
-    v = env_note(0x80ff, 0x1f00 | 0x20 | 3, t);
+    /* release, exponential shift field 12: -8 scaled by the level every 2 samples */
+    v = env_note(0x80ff, 0x1f00 | 0x20 | 12, t);
     ps2_hsyn_render_to(&h, t += 10);
     ps2_hsyn_note_off_all(&h, 3, t);
     e = v->env;
@@ -585,7 +586,7 @@ static void envelope2(void) {
     ps2_hsyn_render_to(&h, t += 100);
     CHECK_EQ(v->env, e);
     /* the same from a low level (0x800): the exponential step is 1, not 8 */
-    v = env_note(0x8000, 0x1f00 | 0x20 | 3, t);
+    v = env_note(0x8000, 0x1f00 | 0x20 | 12, t);
     for (int i = 0; i < 20 && v->env_phase != 2; ++i) ps2_hsyn_render_to(&h, ++t);
     ps2_hsyn_note_off_all(&h, 3, t);
     e = v->env;
@@ -594,12 +595,57 @@ static void envelope2(void) {
     ps2_hsyn_render_to(&h, t += 100);
     CHECK_EQ(v->env, e);
     /* release, linear shift 12: -8 every 2 samples */
-    v = env_note(0x80ff, 0x1f00 | 3, t);
+    v = env_note(0x80ff, 0x1f00 | 12, t);
     ps2_hsyn_render_to(&h, t += 10);
     ps2_hsyn_note_off_all(&h, 3, t);
     e = v->env;
     ps2_hsyn_render_to(&h, t += 100);
     CHECK_EQ(v->env, e - 400);
+    /* ISSUE-108: release field 3 is shift 3 (not 12): -8 << 8 scaled by the level, each sample */
+    v = env_note(0x80ff, 0x1f00 | 0x20 | 3, t);
+    ps2_hsyn_render_to(&h, t += 10);
+    ps2_hsyn_note_off_all(&h, 3, t);
+    e = v->env;
+    for (int i = 0; i < 30; ++i) e += (int32_t)(((int64_t)-2048 * e) >> 15);
+    ps2_hsyn_render_to(&h, t += 30);
+    CHECK_EQ(v->env, e);
+    /* slowest decay (field 15 = shift 15): one step every 16 samples */
+    v = env_note(0x80f0, 0x1f00, t);
+    ps2_hsyn_render_to(&h, t += 4);
+    CHECK_EQ(v->env_phase, 1);
+    e = v->env;
+    for (int i = 0; i < 4; ++i) e += (int32_t)(((int64_t)-8 * e) >> 15);
+    ps2_hsyn_render_to(&h, t += 64);
+    CHECK_EQ(v->env, e);
+    /* slowest linear release (field 31 = shift 31): the increment 0x8000 >> 20 is 0, raised to 1,
+     * so one step after 0x8000 samples */
+    v = env_note(0x80ff, 0x1f00 | 31, t);
+    ps2_hsyn_render_to(&h, t += 10);
+    ps2_hsyn_note_off_all(&h, 3, t);
+    e = v->env;
+    ps2_hsyn_render_to(&h, t += 0x7fff);
+    CHECK_EQ(v->env, e);
+    ps2_hsyn_render_to(&h, t += 1);
+    CHECK_EQ(v->env, e - 8);
+    /* attack shift 31 with step field 3 (all ones): never steps */
+    v = env_note(0x7f00, 0x1f00, t);
+    ps2_hsyn_render_to(&h, t += 40000);
+    CHECK_EQ(v->env, 0);
+    CHECK_EQ(v->env_phase, 0);
+    /* exponential attack, shift 10: +7 << 1 each sample, then above 0x6000 step and increment halved */
+    v = env_note(0xa80f, 0x1f00, t);
+    e = 0; w = 0;
+    for (int i = 0; i < 3000; ++i) {
+        int32_t st = 7 << 1, inc = 0x8000;
+        if (e > 0x6000) { st /= 2; inc /= 2; }
+        w += inc;
+        if (!(w & 0x8000)) continue;
+        w = 0;
+        e += st;
+    }
+    CHECK(e > 0x6000 && e < 0x7fff);
+    ps2_hsyn_render_to(&h, t += 3000);
+    CHECK_EQ(v->env, e);
 }
 
 static void ring(void) {

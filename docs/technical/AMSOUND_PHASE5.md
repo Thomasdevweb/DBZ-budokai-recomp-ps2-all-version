@@ -453,7 +453,7 @@ Demande de l'utilisateur : les bruitages des combats et des effets spéciaux man
 **SPU2 réécrit à partir de psx-spx** (documentation) dans `engine/runtime/ps2_hsyn.c` :
 - ADPCM : décalages 13-15 traités comme 9, filtres 0-4 ;
 - drapeaux de boucle (début, fin, répétition ; fin sans répétition : arrêt immédiat) ;
-- enveloppe ADSR complète (attaque, décroissance, maintien, relâchement ; linéaire ou exponentielle ; cycles et pas selon le décalage) ;
+- enveloppe ADSR complète (attaque, décroissance, maintien, relâchement ; linéaire ou exponentielle), selon le compteur de psx-spx (incrément 0x8000 >> max(0, décalage − 11), pas << max(0, 11 − décalage)) ; décalages du decay et du release pris tels quels depuis DEC-088 (ils étaient multipliés par 4, ISSUE-108) ;
 - hauteur avec 12 bits de fraction, limitée à 0x3fff ; volumes fixes (registre × 2) ;
 - 48 voix (2 cœurs × 24) mixées à 48 kHz dans un anneau de 16 384 trames par cœur.
 

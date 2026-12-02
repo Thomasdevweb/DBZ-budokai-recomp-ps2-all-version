@@ -1416,3 +1416,18 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - **documentation** : `docs/GUIDE.md` (rôle de chaque fichier, flux de données, « où modifier quoi » avec exemples et numéros de ligne, historique et raisons des changements) et README réécrit. Une ligne `FR :` résumant le rôle du fichier en français est ajoutée en tête de 76 fichiers source ; les nouveaux commentaires sont bilingues.
 - **Correction trouvée en vérifiant :** `ps2_vif.c` accumulait les mots reçus après le dernier vecteur d'un UNPACK, jusqu'à un décalage de 64 bits (comportement indéfini signalé par UBSan, test `vu`). Ces mots n'étant jamais lus, ils ne sont plus accumulés : comportement inchangé (image identique au bit près sur 6 000 VBLANK).
 - **Limites :** AppImage jamais lancée sur Arch ni sur Steam Deck ⚠ (ISSUE-107) ; sur le Steam Deck en mode Jeu, il faut l'ajouter comme « jeu non-Steam » ; le test `hsyn` échoue sous UBSan (ISSUE-108, antérieur, non corrigé ici).
+
+## DEC-088 — Enveloppe ADSR des voix natives selon psx-spx (decay et release)
+
+- **Date :** 2026-12-02. **Statut :** Implémenté, Testé (test `hsyn` 1 061 vérifications, aussi sous UBSan ; suite `ctest` complète) ; écoute par l'utilisateur à faire ⚠.
+- **Problème (ISSUE-108) :** `env_step` (`ps2_hsyn.c`) multipliait par 4 les champs de décalage du decay et du release. Ces notes s'éteignaient beaucoup trop lentement, et un décalage au-delà de 31 bits (comportement indéfini) donnait sur x86 une durée arbitraire. Les tests avaient été écrits avec la même hypothèse.
+- **Référence :** psx-spx, « SPU Volume and ADSR Generator » et « Envelope Operation depending on Shift/Step/Mode/Direction » (documentation du matériel, même registre ADSR sur le SPU2). Le decay (bits 7-4 d'ADSR1) et le release (bits 4-0 d'ADSR2) sont des décalages utilisés tels quels, avec un pas de −8.
+- **Décision :** `env_step` suit le pseudo-code de psx-spx :
+  - compteur 16 bits : incrément `0x8000 >> max(0, décalage − 11)`, un pas quand le bit 15 est à 1, puis remise à zéro ;
+  - pas `(7 − champ)` (inversé par NOT en descente) `<< max(0, 11 − décalage)` ;
+  - montée exponentielle au-dessus de 0x6000 : pas / 4 si décalage < 10, pas et incrément / 2 si 10, incrément / 4 si ≥ 11 (avant : attente × 4 dans tous les cas) ;
+  - descente exponentielle : pas × niveau >> 15 ;
+  - incrément au moins 1, sauf décalage 31 et pas 3 (aucun pas).
+  `env_wait` devient `env_counter`.
+- **Mesure dans le jeu (partie scriptée jusqu'au combat contre Raditz, 22 000 VBLANK) :** mêmes 529 notes, 521 voix terminées au lieu de 514. Son identique à quelques unités près sauf vers 196 s, 203 s et 241 s (cinématique) : un son s'éteint plus vite. Extraits : `build/enveloppe_avant.wav`, `build/enveloppe_apres.wav` (hors dépôt).
+- **Limites ⚠ :** non comparé à une vraie console ; moment du passage decay → sustain vérifié seulement après un pas (comme avant) ; division par 0x8000 faite par décalage (arrondi vers −∞).

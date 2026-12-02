@@ -92,37 +92,56 @@ static int32_t voice_next(Ps2Hsyn* h, Ps2HsynVoice* v) {
     return v->dec[v->idx++];
 }
 
-/* one envelope step per sample (psx-spx: cycles = 1 << max(0, shift - 11),
- * step << max(0, 11 - shift); exponential: x4 slower above 0x6000 when
- * rising, step scaled by the level when falling) */
+/* one envelope tick per output sample, as psx-spx "Envelope Operation
+ * depending on Shift/Step/Mode/Direction" describes it:
+ *   step = 7 - step field (negated with NOT when decreasing: -8..-5),
+ *          << max(0, 11 - shift);
+ *   counter += 0x8000 >> max(0, shift - 11); one step when bit 15 is set;
+ *   exponential and rising above 0x6000: shift < 10 -> step / 4,
+ *          shift 10 -> step and increment / 2, shift >= 11 -> increment / 4;
+ *   exponential and falling: step x level / 0x8000;
+ *   increment at least 1, except shift 31 with step field 3 (never steps).
+ * The decay (4 bits) and release (5 bits) shift fields are used as they are,
+ * with the step field 0 (-8). ISSUE-108 / DEC-088: they were taken x 4 before
+ * (decay and release far too slow, and a shift past 31 bits).
+ * FR : un pas d'enveloppe ADSR par échantillon, règles de psx-spx. Les
+ * champs « shift » du decay et du release sont pris tels quels (ils étaient
+ * multipliés par 4 avant DEC-088 : fins de notes beaucoup trop longues). */
 static void env_step(Ps2HsynVoice* v) {
-    uint32_t exp, dec, shift;
-    int32_t step;
+    uint32_t exp, dec, shift, sv; /* sv: step field 0..3 */
     switch (v->env_phase) {
     case 0:
-        exp = v->adsr1 >> 15; dec = 0; shift = (v->adsr1 >> 10) & 0x1fu; step = 7 - (int32_t)((v->adsr1 >> 8) & 3u);
+        exp = v->adsr1 >> 15; dec = 0; shift = (v->adsr1 >> 10) & 0x1fu; sv = (v->adsr1 >> 8) & 3u;
         break;
     case 1:
-        exp = 1; dec = 1; shift = ((v->adsr1 >> 4) & 0xfu) * 4u; step = -8;
+        exp = 1; dec = 1; shift = (v->adsr1 >> 4) & 0xfu; sv = 0;
         break;
     case 2:
-        exp = v->adsr2 >> 15; dec = (v->adsr2 >> 14) & 1u; shift = (v->adsr2 >> 8) & 0x1fu;
-        step = dec ? -8 + (int32_t)((v->adsr2 >> 6) & 3u) : 7 - (int32_t)((v->adsr2 >> 6) & 3u);
+        exp = v->adsr2 >> 15; dec = (v->adsr2 >> 14) & 1u; shift = (v->adsr2 >> 8) & 0x1fu; sv = (v->adsr2 >> 6) & 3u;
         break;
     default:
-        exp = (v->adsr2 >> 5) & 1u; dec = 1; shift = (v->adsr2 & 0x1fu) * 4u; step = -8;
+        exp = (v->adsr2 >> 5) & 1u; dec = 1; shift = v->adsr2 & 0x1fu; sv = 0;
         break;
     }
-    if (v->env_wait > 1) { --v->env_wait; return; }
-    uint32_t cycles = 1u << (shift > 11 ? shift - 11 : 0);
-    step = shift < 11 ? step * (1 << (11 - shift)) : step;
-    if (exp && !dec && v->env > 0x6000) cycles *= 4;
-    if (exp && dec) step = (int32_t)(((int64_t)step * v->env) >> 15);
-    v->env_wait = cycles;
+    int32_t step = 7 - (int32_t)sv;
+    if (dec) step = ~step;
+    if (shift < 11) step *= 1 << (11 - shift);
+    uint32_t inc = 0x8000u >> (shift > 11 ? shift - 11 : 0); /* shift - 11 <= 20 */
+    if (exp && !dec && v->env > 0x6000) {
+        if (shift < 10) step /= 4;
+        else if (shift >= 11) inc /= 4;
+        else { step /= 2; inc /= 2; }
+    } else if (exp && dec) {
+        step = (int32_t)(((int64_t)step * v->env) >> 15);
+    }
+    if (inc == 0 && (sv | shift << 2) != 0x7fu) inc = 1;
+    v->env_counter += inc;
+    if (!(v->env_counter & 0x8000u)) return;
+    v->env_counter = 0;
     int32_t e = v->env + step;
     v->env = e > 0x7fff ? 0x7fff : e < 0 ? 0 : e;
-    if (v->env_phase == 0 && v->env >= 0x7fff) { v->env_phase = 1; v->env_wait = 0; }
-    else if (v->env_phase == 1 && v->env <= (int32_t)(((v->adsr1 & 0xfu) + 1u) * 0x800u)) { v->env_phase = 2; v->env_wait = 0; }
+    if (v->env_phase == 0 && v->env >= 0x7fff) { v->env_phase = 1; v->env_counter = 0; }
+    else if (v->env_phase == 1 && v->env <= (int32_t)(((v->adsr1 & 0xfu) + 1u) * 0x800u)) { v->env_phase = 2; v->env_counter = 0; }
     else if (v->env_phase == 3 && v->env == 0) v->on = 0;
 }
 
@@ -460,7 +479,7 @@ static void key_off(Ps2HsynVoice* v) {
     if (!v->on || v->released) return;
     v->released = 1;
     v->env_phase = 3;
-    v->env_wait = 0;
+    v->env_counter = 0;
 }
 
 /* 0x713c: key-off of the voices of the note (id 0xff: any id) */

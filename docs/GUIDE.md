@@ -235,6 +235,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 085 | Noms libres dans les packs | Ne pas imposer un nom illisible | Préfixe hexadécimal + mots libres, ou `textures.txt` |
 | 086 | Performances (voir §5) | Lenteur en x3/x4 et sur Steam Deck | Tampons gardés sur le GPU, transferts groupés |
 | 087 | AppImage + build GitHub des paquets seulement | Arch Linux / Steam Deck ; économiser les minutes | Voir §6 |
+| 088 | Enveloppe des bruitages (decay / release) | Fins de sons 4 fois trop lentes, calcul hors limites | Règles de psx-spx appliquées telles quelles dans `env_step` (`engine/runtime/ps2_hsyn.c`) |
 
 ---
 

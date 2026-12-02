@@ -84,7 +84,7 @@ typedef struct Ps2HsynVoice {
     uint16_t adsr1, adsr2;
     uint8_t env_phase;          /* 0 attack, 1 decay, 2 sustain, 3 release */
     int32_t env;                /* ENVX, 0-0x7fff */
-    uint32_t env_wait;          /* samples left before the next envelope step */
+    uint32_t env_counter;       /* envelope counter: one step when bit 15 is set (psx-spx) */
     /* MIDI port voices (Prog banks, DEC-071) */
     uint8_t midi;               /* 1: started by the MIDI port (ch = channel, d1 = note) */
     uint8_t pending;            /* key-on not given yet (flag 8 of v +0x10): a note-off frees it */
