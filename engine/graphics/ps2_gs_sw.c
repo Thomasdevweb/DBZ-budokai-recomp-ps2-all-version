@@ -400,7 +400,15 @@ static void on_prim(void* user, const Ps2GsPrim* g) {
     Ps2RenderStats* st = &sw->stats;
     uint32_t attr = g->attr;
     if (g->type == 0) { ++st->unsupported[PS2_RU_POINT]; return; }
-    if (g->type == 1) { ++st->unsupported[PS2_RU_LINE]; return; }
+    if (g->type == 1) { /* DEC-089: a line is drawn as two triangles (FR : ligne = deux triangles) */
+        Ps2GsPrim tri[2];
+        if (ps2_gs_line_triangles(g, tri)) {
+            ++st->lines;
+            on_prim(user, &tri[0]);
+            on_prim(user, &tri[1]);
+        }
+        return;
+    }
     int tme = (attr >> 4) & 1u, fst = (attr >> 8) & 1u;
     uint32_t tpsm = field(g->tex0, 20, 6), tw = field(g->tex0, 26, 4), th = field(g->tex0, 30, 4);
     if (tme && (!ps2_gs_psm_valid(tpsm) || tw > 10 || th > 10)) { ++st->unsupported[PS2_RU_TEXTURE]; return; }

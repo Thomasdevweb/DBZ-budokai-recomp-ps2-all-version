@@ -1433,8 +1433,8 @@ int main(int argc, char** argv) {
         if (rlabel) {
             uint64_t ru = 0;
             for (int i = 0; i < PS2_RU_COUNT; ++i) ru += rs.unsupported[i];
-            fprintf(stderr, "runner: render %s drawn=%llu groups=%llu flushes=%llu render_unsupported=%llu api_errors=%llu validation=%llu\n",
-                    rlabel, (unsigned long long)rs.prims_drawn, (unsigned long long)rs.groups, (unsigned long long)rs.flushes,
+            fprintf(stderr, "runner: render %s drawn=%llu lines=%llu groups=%llu flushes=%llu render_unsupported=%llu api_errors=%llu validation=%llu\n",
+                    rlabel, (unsigned long long)rs.prims_drawn, (unsigned long long)rs.lines, (unsigned long long)rs.groups, (unsigned long long)rs.flushes,
                     (unsigned long long)ru, (unsigned long long)rs.api_errors, (unsigned long long)rs.validation_messages);
             if (ru) {
                 fprintf(stderr, "runner: render unsupported by reason:");

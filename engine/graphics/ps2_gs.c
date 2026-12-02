@@ -150,6 +150,27 @@ static int locate(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y
 
 int ps2_gs_psm_valid(uint32_t psm) { Loc l; return locate(psm, 0, 1, 0, 0, &l); }
 
+int ps2_gs_line_triangles(const Ps2GsPrim* line, Ps2GsPrim out[2]) {
+    const Ps2GsVertex* a = &line->v[0];
+    const Ps2GsVertex* b = &line->v[1];
+    int32_t dx = (int32_t)b->x - (int32_t)a->x, dy = (int32_t)b->y - (int32_t)a->y;
+    if (dx == 0 && dy == 0) return 0;
+    int xmajor = (dx < 0 ? -dx : dx) >= (dy < 0 ? -dy : dy);
+    /* half a pixel (8 in 12.4) on each side of the line, across the major axis */
+    Ps2GsVertex am = *a, ap = *a, bm = *b, bp = *b;
+    if (xmajor) { am.y -= 8u; ap.y += 8u; bm.y -= 8u; bp.y += 8u; }
+    else { am.x -= 8u; ap.x += 8u; bm.x -= 8u; bp.x += 8u; }
+    for (int i = 0; i < 2; ++i) {
+        out[i] = *line;
+        out[i].type = 3;
+        out[i].nverts = 3;
+    }
+    /* the shared edge ap-bm belongs to one triangle only (top-left rule) */
+    out[0].v[0] = am; out[0].v[1] = ap; out[0].v[2] = bm;
+    out[1].v[0] = ap; out[1].v[1] = bp; out[1].v[2] = bm;
+    return 1;
+}
+
 uint32_t ps2_gs_word(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y) {
     Loc l;
     return locate(psm, bp, bw, x, y, &l) ? l.word : 0;

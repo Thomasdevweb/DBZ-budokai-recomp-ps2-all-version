@@ -516,7 +516,15 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     auto* gp = static_cast<Ps2Gpu*>(user);
     uint32_t attr = p->attr;
     if (p->type == 0) { ++gp->stats.unsupported[PS2_RU_POINT]; return; }
-    if (p->type == 1) { ++gp->stats.unsupported[PS2_RU_LINE]; return; }
+    if (p->type == 1) { // DEC-089: a line is drawn as two triangles (FR : ligne = deux triangles)
+        Ps2GsPrim tri[2];
+        if (ps2_gs_line_triangles(p, tri)) {
+            ++gp->stats.lines;
+            on_prim(user, &tri[0]);
+            on_prim(user, &tri[1]);
+        }
+        return;
+    }
     bool tme = (attr >> 4) & 1u, fst = (attr >> 8) & 1u;
     uint32_t tpsm = field(p->tex0, 20, 6), tw = field(p->tex0, 26, 4), th = field(p->tex0, 30, 4);
     if (tme && (!ps2_gs_psm_valid(tpsm) || tw > 10 || th > 10)) { ++gp->stats.unsupported[PS2_RU_TEXTURE]; return; }

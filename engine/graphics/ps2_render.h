@@ -17,7 +17,7 @@ extern "C" {
 enum {
     PS2_RU_TEXTURE = 0, /* TME = 1 with an undefined texture PSM or TW/TH > 10: primitive skipped */
     PS2_RU_POINT,       /* point primitive skipped */
-    PS2_RU_LINE,        /* line primitive skipped */
+    PS2_RU_LINE,        /* line primitive skipped (no longer counted: drawn since DEC-089) */
     PS2_RU_FOG,         /* FGE = 1: fog ignored */
     PS2_RU_AA1,         /* antialiasing ignored */
     PS2_RU_DITHER,      /* DTHE = 1: dithering ignored */
@@ -28,7 +28,8 @@ enum {
 };
 
 typedef struct Ps2RenderStats {
-    uint64_t prims_drawn;  /* primitives that could cover at least one pixel */
+    uint64_t prims_drawn;  /* primitives that could cover at least one pixel (a line counts as its two triangles) */
+    uint64_t lines;        /* line primitives drawn as two triangles (DEC-089) */
     uint64_t groups;       /* Vulkan: draw calls; CPU: 0 */
     uint64_t flushes;      /* Vulkan: submissions; CPU: 0 (drawn at once) */
     uint64_t api_errors;   /* graphics API calls that failed */

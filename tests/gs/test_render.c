@@ -511,16 +511,12 @@ static void ordering_and_flush(void) {
     sprite(1u << 4, 0, 0, 4, 4, 0xffffffffu, 0);            /* TME */
     ps2_gs_write(&gs, PS2_GS_PRIM, 0);
     xyz(16, 16, 0, 1);
-    ps2_gs_write(&gs, PS2_GS_PRIM, 1);
-    xyz(16, 16, 0, 1);
-    xyz(64, 64, 0, 1);
     ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16 | (uint64_t)2 << 24); /* PSMCT16 */
     sprite(0, 0, 0, 4, 4, 0xffffffffu, 0);
     flush();
     after = stats();
     CHECK_EQ(after.unsupported[PS2_RU_TEXTURE] - before.unsupported[PS2_RU_TEXTURE], 1);
     CHECK_EQ(after.unsupported[PS2_RU_POINT] - before.unsupported[PS2_RU_POINT], 1);
-    CHECK_EQ(after.unsupported[PS2_RU_LINE] - before.unsupported[PS2_RU_LINE], 1);
     CHECK_EQ(after.unsupported[PS2_RU_FRAME] - before.unsupported[PS2_RU_FRAME], 1);
     int any = 0;
     for (uint32_t i = 0; i < PS2_GS_VRAM_WORDS; ++i) any |= vram[i] != 0;
@@ -975,6 +971,65 @@ static void textures(void) {
     texture_pages();
 }
 
+/* ---- lines (DEC-089) ------------------------------------------------------
+ * One pixel per step of the major axis, the end point excluded, the row (or
+ * column) whose sample lies within half a pixel of the line (half up). */
+static void lines(void) {
+    Ps2RenderStats before = stats();
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_PRIM, 1);                     /* flat: colour of the kick vertex */
+    rgba(0x11111111u); xyz(10 * 16, 20 * 16, 0, 1);
+    rgba(0xff00ff00u); xyz(50 * 16, 20 * 16, 0, 1);
+    flush();
+    CHECK_EQ(*pix(10, 20), 0xff00ff00u);
+    CHECK_EQ(*pix(49, 20), 0xff00ff00u);
+    CHECK_EQ(*pix(50, 20), 0u);
+    CHECK_EQ(*pix(9, 20), 0u);
+    CHECK_EQ(*pix(30, 19), 0u);
+    CHECK_EQ(*pix(30, 21), 0u);
+    /* vertical */
+    rgba(0xff0000ffu); xyz(30 * 16, 40 * 16, 0, 1);
+    xyz(30 * 16, 80 * 16, 0, 1);
+    flush();
+    CHECK_EQ(*pix(30, 40), 0xff0000ffu);
+    CHECK_EQ(*pix(30, 79), 0xff0000ffu);
+    CHECK_EQ(*pix(30, 80), 0u);
+    CHECK_EQ(*pix(29, 60), 0u);
+    CHECK_EQ(*pix(31, 60), 0u);
+    /* slope 1/2, x-major: exactly one pixel in each column, row floor(y + 0.5) */
+    rgba(0xffffffffu); xyz(0, 100 * 16, 0, 1);
+    xyz(64 * 16, 132 * 16, 0, 1);
+    flush();
+    int bad = 0;
+    for (uint32_t x = 0; x < 64; ++x) {
+        uint32_t want = 100 + (2 * x + 2) / 4; /* floor(100 + x / 2 + 1 / 2) */
+        for (uint32_t y = 95; y < 140; ++y) bad += (*pix(x, y) != 0) != (y == want);
+    }
+    CHECK_EQ(bad, 0);
+    for (uint32_t y = 95; y < 140; ++y) CHECK_EQ(*pix(64, y), 0u);
+    /* Gouraud (IIP): red from 0 to 255 along the line */
+    ps2_gs_write(&gs, PS2_GS_PRIM, 1 | 1u << 3);
+    rgba(0xff000000u); xyz(0, 200 * 16, 0, 1);
+    rgba(0xff0000ffu); xyz(128 * 16, 200 * 16, 0, 1);
+    flush();
+    int maxdiff = 0;
+    for (uint32_t x = 0; x < 128; ++x) {
+        int r = (int)(*pix(x, 200) & 0xffu), want = (int)(255u * x / 128u), d = r > want ? r - want : want - r;
+        if (d > maxdiff) maxdiff = d;
+    }
+    CHECK(maxdiff <= 2);
+    /* zero length: nothing */
+    ps2_gs_write(&gs, PS2_GS_PRIM, 1);
+    rgba(0xffffffffu); xyz(220 * 16, 220 * 16, 0, 1);
+    xyz(220 * 16, 220 * 16, 0, 1);
+    flush();
+    CHECK_EQ(*pix(220, 220), 0u);
+    Ps2RenderStats after = stats();
+    CHECK_EQ(after.lines - before.lines, 4);
+    CHECK_EQ(after.unsupported[PS2_RU_LINE], before.unsupported[PS2_RU_LINE]);
+}
+
 static void run_all(int only_textures) {
     if (!only_textures) {
         coverage_sprites();
@@ -984,6 +1039,7 @@ static void run_all(int only_textures) {
         blending();
         tests_and_masks();
         ordering_and_flush();
+        lines();
     }
     textures();
 }

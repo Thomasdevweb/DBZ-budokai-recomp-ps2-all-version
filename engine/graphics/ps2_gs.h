@@ -264,6 +264,15 @@ uint32_t ps2_gs_addr32(uint32_t bp, uint32_t bw, uint32_t x, uint32_t y);
  * only that field (PSMCT24/Z24 keep bits 24..31, PSMT8H/4HL/4HH change only
  * their bits of a PSMCT32 word). Undefined PSM: read 0, write ignored. */
 int ps2_gs_psm_valid(uint32_t psm);
+/* Line primitive (type 1) as two triangles (type 3) covering a parallelogram
+ * one pixel thick along the minor axis, so that the triangle rules draw one
+ * pixel per step of the major axis, the end point excluded (to confirm against
+ * the console). Attributes are those of the end vertices; the last vertex of
+ * both triangles comes from the kick vertex (flat colour). Returns 0 for a
+ * line of zero length (nothing drawn). DEC-089.
+ * FR : une ligne GS devient deux triangles (parallélogramme d'un pixel
+ * d'épaisseur) ; les deux rendus (GPU et CPU) les dessinent comme les autres. */
+int ps2_gs_line_triangles(const Ps2GsPrim* line, Ps2GsPrim out[2]);
 uint32_t ps2_gs_psm_bits(uint32_t psm); /* bits per pixel in transfers: 32, 24, 16, 8, 4; 0 if undefined */
 /* Colour of CLUT entry `index` for a texture with TEX0 value tex0 (CPSM,
  * CSA): PSMCT32 entries as R,G,B,A 8 bits each; 16-bit entries returned
