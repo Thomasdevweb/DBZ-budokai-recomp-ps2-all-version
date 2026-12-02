@@ -20,7 +20,7 @@ extern const int dbz_window_sizes[DBZ_SIZE_COUNT][2];
 #define DBZ_SCALE_COUNT 4
 
 typedef struct DbzSettings {
-    int widescreen; /* 0: 4:3, 1: 16:9  2: 16x10 */
+    int widescreen; /* 0: 4:3, 1: 16:9  */
     int fps30;      /* 0: 60 pictures per second, 1: 30 */
     int fullscreen; /* 0: window, 1: full screen */
     int size;       /* index in dbz_window_sizes */
