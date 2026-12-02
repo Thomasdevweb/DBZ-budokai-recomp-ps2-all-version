@@ -1419,7 +1419,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-088 — Enveloppe ADSR des voix natives selon psx-spx (decay et release)
 
-- **Date :** 2026-12-02. **Statut :** Implémenté, Testé (test `hsyn` 1 061 vérifications, aussi sous UBSan ; suite `ctest` complète) ; écoute par l'utilisateur à faire ⚠.
+- **Date :** 2026-12-02. **Statut :** Validé (test `hsyn` 1 061 vérifications, aussi sous UBSan ; suite `ctest` complète ; extraits avant / après écoutés et approuvés par l'utilisateur le 2026-12-02).
 - **Problème (ISSUE-108) :** `env_step` (`ps2_hsyn.c`) multipliait par 4 les champs de décalage du decay et du release. Ces notes s'éteignaient beaucoup trop lentement, et un décalage au-delà de 31 bits (comportement indéfini) donnait sur x86 une durée arbitraire. Les tests avaient été écrits avec la même hypothèse.
 - **Référence :** psx-spx, « SPU Volume and ADSR Generator » et « Envelope Operation depending on Shift/Step/Mode/Direction » (documentation du matériel, même registre ADSR sur le SPU2). Le decay (bits 7-4 d'ADSR1) et le release (bits 4-0 d'ADSR2) sont des décalages utilisés tels quels, avec un pas de −8.
 - **Décision :** `env_step` suit le pseudo-code de psx-spx :
