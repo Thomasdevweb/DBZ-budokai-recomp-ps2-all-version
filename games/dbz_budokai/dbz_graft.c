@@ -367,7 +367,7 @@ enum {
     P_SIZE,   /* 画面サイズ     -> 14 VS時対戦時間 */
     P_RENDER, /* レンダリング   -> 23 EXIT of サウンド設定 */
     /* values (168 wide; all with the bright green palette of 24) */
-    P_4_3, P_16_9, P_16_10, P_60, P_30, P_ON, P_OFF, P_SIZE0,
+    P_4_3, P_16_9, P_60, P_30, P_ON, P_OFF, P_SIZE0,
     P_SCALE1 = P_SIZE0 + DBZ_SIZE_COUNT,
     P_COUNT = P_SCALE1 + DBZ_SCALE_COUNT
 };
