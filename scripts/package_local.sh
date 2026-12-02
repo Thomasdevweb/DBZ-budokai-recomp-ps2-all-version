@@ -6,7 +6,8 @@
 #   scripts/package_local.sh WORKDIR [linux] [windows]   (default: both)
 #
 # linux:   Ubuntu 20.04 (glibc 2.31), GCC 13, SDL3 / Vulkan headers /
-#          glslang from pinned sources: same steps and checks as the CI.
+#          glslang from pinned sources: same steps and checks as the CI;
+#          .tar.gz, .deb, .rpm and .AppImage (DEC-087).
 # windows: cross-compiled in Ubuntu 24.04 with llvm-mingw (UCRT), the SDL3
 #          MinGW development package, Vulkan-Headers + Vulkan-Loader built
 #          from Khronos sources and SPIRV-Cross (Direct3D 11 shaders). Not
@@ -46,6 +47,7 @@ PAD_DB_COMMIT=$(val PAD_DB_COMMIT); PAD_DB_SHA256=$(val PAD_DB_SHA256)
 PAD_DB_LICENSE_SHA256=$(val PAD_DB_LICENSE_SHA256)
 SDL_VERSION=$(val SDL_VERSION); SDL_SHA256=$(val SDL_SHA256)
 VULKAN_HEADERS=$(val VULKAN_HEADERS); GLSLANG=$(val GLSLANG)
+APPIMAGE_RUNTIME=$(val APPIMAGE_RUNTIME); APPIMAGE_RUNTIME_SHA256=$(val APPIMAGE_RUNTIME_SHA256)
 
 sha=$(git -C "$repo" rev-parse --short HEAD)
 version="0.0.$(git -C "$repo" rev-list --count HEAD)+git$sha"
@@ -59,6 +61,7 @@ git -C "$repo" diff --quiet HEAD -- || echo "   (uncommitted changes are not in 
 podman run --rm -v "$work/zig:/zig" -w /zig \
     -e ZIG_VERSION="$ZIG_VERSION" -e ZIG_PUBKEY="$ZIG_PUBKEY" -e PAD_DB_COMMIT="$PAD_DB_COMMIT" \
     -e PAD_DB_SHA256="$PAD_DB_SHA256" -e PAD_DB_LICENSE_SHA256="$PAD_DB_LICENSE_SHA256" \
+    -e APPIMAGE_RUNTIME="$APPIMAGE_RUNTIME" -e APPIMAGE_RUNTIME_SHA256="$APPIMAGE_RUNTIME_SHA256" \
     docker.io/library/ubuntu:24.04 bash -euc '
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends minisign curl ca-certificates >/dev/null
@@ -72,10 +75,13 @@ podman run --rm -v "$work/zig:/zig" -w /zig \
     [ -f padb/gamecontrollerdb.txt ] || curl -fsSLo padb/gamecontrollerdb.txt "$u/gamecontrollerdb.txt"
     [ -f padb/gamecontrollerdb.LICENSE.txt ] || curl -fsSLo padb/gamecontrollerdb.LICENSE.txt "$u/LICENSE"
     echo "${PAD_DB_SHA256}  padb/gamecontrollerdb.txt" | sha256sum -c
-    echo "${PAD_DB_LICENSE_SHA256}  padb/gamecontrollerdb.LICENSE.txt" | sha256sum -c'
+    echo "${PAD_DB_LICENSE_SHA256}  padb/gamecontrollerdb.LICENSE.txt" | sha256sum -c
+    [ -f appimage-runtime-x86_64 ] || curl -fsSLo appimage-runtime-x86_64 \
+        "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME}/runtime-x86_64"
+    echo "${APPIMAGE_RUNTIME_SHA256}  appimage-runtime-x86_64" | sha256sum -c'
 
 linux() {
-    local image="ps2native-deck:sdl$SDL_VERSION-vk$VULKAN_HEADERS-gl$GLSLANG"
+    local image="ps2native-deck:sdl$SDL_VERSION-vk$VULKAN_HEADERS-gl$GLSLANG-sq"
     podman build -t "$image" -f - "$work/zig" <<EOF
 FROM docker.io/library/ubuntu:20.04
 RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries && apt-get update && \
@@ -86,7 +92,7 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries && apt-get upd
       libvulkan-dev binutils dpkg-dev rpm file pkg-config \
       libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
       libwayland-dev wayland-protocols libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
-      libpulse-dev libasound2-dev libudev-dev libdbus-1-dev && \
+      libpulse-dev libasound2-dev libudev-dev libdbus-1-dev squashfs-tools && \
     python3 -m pip install --no-cache-dir "cmake==3.31.6"
 RUN git clone --depth 1 --branch "$VULKAN_HEADERS" https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vkh-src && \
     cmake -S /tmp/vkh-src -B /tmp/vkh-build -G Ninja -DCMAKE_INSTALL_PREFIX=/opt/vkh && cmake --install /tmp/vkh-build
@@ -112,7 +118,7 @@ EOF
         cmake --build build/deck --parallel
         mkdir -p /tmp/zig && tar -xJf /zig/zig-x86_64-linux-*.tar.xz -C /tmp/zig --strip-components=1
         python3.9 -I scripts/package_steamdeck.py --build build/deck --out /tmp/dist --zig /tmp/zig --pad-db /zig/padb \
-          --deb --rpm --version "$VERSION" | tee /tmp/package.txt
+          --deb --rpm --appimage /zig/appimage-runtime-x86_64 --version "$VERSION" | tee /tmp/package.txt
         grep -q "highest glibc symbol needed: 2\.\(2[0-9]\|3[01]\)$" /tmp/package.txt
         grep -q "libstdc++ needed: no" /tmp/package.txt
         XDG_DATA_HOME=/tmp/deck-data /tmp/dist/DBZ-Budokai-Native-Linux-x86_64/Lancer.sh --check-toolchain | tee /tmp/check.txt
@@ -121,9 +127,13 @@ EOF
         XDG_DATA_HOME=/tmp/deb-data dbz-budokai-native --check-toolchain | tee /tmp/deb-check.txt
         grep -q "compilateur: .*toolchain/zig/zig cc" /tmp/deb-check.txt
         rpm -qip /tmp/dist/dbz-budokai-native.rpm >/dev/null
+        # no FUSE in the container: the AppImage runtime unpacks itself
+        APPIMAGE_EXTRACT_AND_RUN=1 XDG_DATA_HOME=/tmp/ai-data /tmp/dist/DBZ-Budokai-Native-Linux-x86_64.AppImage --check-toolchain \
+          | tee /tmp/ai-check.txt
+        grep -q "compilateur: .*toolchain/zig/zig cc" /tmp/ai-check.txt
         ctest --test-dir build/deck -R "^launcher$|^unit$" --output-on-failure
         cp /tmp/dist/DBZ-Budokai-Native-Linux-x86_64.tar.gz /tmp/dist/dbz-budokai-native.deb \
-           /tmp/dist/dbz-budokai-native.rpm /tmp/package.txt /dist/'
+           /tmp/dist/dbz-budokai-native.rpm /tmp/dist/DBZ-Budokai-Native-Linux-x86_64.AppImage /tmp/package.txt /dist/'
 }
 
 windows() {

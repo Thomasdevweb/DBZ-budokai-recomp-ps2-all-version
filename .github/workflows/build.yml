@@ -1,124 +1,35 @@
-# Build of the engine with CMake (DEC-055). The repository is private and
-# GitHub's monthly minutes are limited (DEC-080), so:
-#   every push / pull request that changes more than the documentation:
-#     Debian x86-64 and Windows x86-64 (MinGW GCC) only
-#   full run (all targets and both packages): every Monday, by hand
-#   (workflow_dispatch), or with "[ci full]" in the commit message
-#   Linux:   Arch Linux x86-64, Debian x86-64, Debian x86 (32-bit), Debian ARM64
-#   Windows: x86-64 (MinGW GCC), x86 (MinGW GCC, 32-bit), ARM64 (Clang)
-#   Linux package: x86-64 launcher with the Zig compiler, built on Ubuntu
-#   20.04 for older distributions, as .tar.gz, .deb and .rpm (DEC-063, DEC-067)
-#   Windows package: x86-64 launcher (Lancer.exe) with its libraries and the
-#   Zig compiler, as .zip (DEC-068)
-# Only the two packages are published as artifacts: the test programs are
-# built and run here but not distributed.
-# A job fails when the build fails. The tests run after the build for
-# information only (continue-on-error): their result is shown on the step.
-# No ISO is available here: the tests that need the game report "skipped".
+# Player packages built on GitHub (DEC-055, DEC-080, DEC-087). At the
+# user's request (2026-12-02) only the packages are built here, no test
+# matrix (Arch, 32-bit, ARM64, Windows ARM64): the tests run on the
+# developer's machine. Three jobs:
+#   downloads: Zig (minisign key checked), the controller database and the
+#     AppImage runtime (sha256 pinned). Zig goes INTO the packages: the
+#     launcher uses it on the player's PC to compile the game from the
+#     player's own ISO (a Steam Deck has no compiler). Without it, the
+#     packages cannot make the game.
+#   Linux package: launcher for Linux and the Steam Deck, built on Ubuntu
+#     20.04 for older distributions, as .tar.gz, .deb, .rpm and .AppImage
+#     (Arch Linux, SteamOS) (DEC-063, DEC-067, DEC-087)
+#   Windows package: Lancer.exe with its libraries, as .zip (DEC-068)
+# Started by a push to main that changes more than the documentation, or by
+# hand (workflow_dispatch). A tag starts nothing (local releases, DEC-082).
+# FR : le workflow ne construit plus que les paquets à télécharger (Linux,
+# Steam Deck / AppImage, Windows). Les tests tournent sur la machine.
 name: build
 
 on:
   push:
-    # branches only: a tag (local release, DEC-082) starts nothing
-    branches: ["**"]
-    paths-ignore: ["docs/**", "**/*.md"]
-  pull_request:
+    branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
-  schedule:
-    - cron: "0 3 * * 1"
 
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  linux:
-    name: ${{ matrix.name }}
-    timeout-minutes: 40
-    runs-on: ${{ matrix.runner }}
-    container: ${{ matrix.image }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Debian x86-64 always; the other targets on a full run only
-        include: ${{ fromJSON(format('[{0}{1}]',
-          '{"name":"Debian x86-64","runner":"ubuntu-24.04","image":"debian:trixie","distro":"debian","arch":"x86_64","flags":""}',
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Arch Linux x86-64","runner":"ubuntu-24.04","image":"archlinux:latest","distro":"arch","arch":"x86_64","flags":""},{"name":"Debian x86 (32-bit)","runner":"ubuntu-24.04","image":"debian:trixie","distro":"debian32","arch":"x86","flags":"-m32"},{"name":"Debian ARM64","runner":"ubuntu-24.04-arm","image":"debian:trixie","distro":"debian","arch":"arm64","flags":""}' || '')) }}
-    steps:
-      - name: Install dependencies (Debian)
-        if: matrix.distro == 'debian'
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates git build-essential cmake ninja-build python3 \
-            libsdl3-dev libvulkan-dev glslang-tools mesa-vulkan-drivers clang lld \
-            libegl1 libegl-mesa0 libgl1-mesa-dri
-      - name: Install dependencies (Debian, 32-bit multilib)
-        if: matrix.distro == 'debian32'
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates git build-essential gcc-multilib g++-multilib cmake ninja-build python3
-      - name: Install dependencies (Arch Linux)
-        if: matrix.distro == 'arch'
-        run: |
-          pacman -Syu --noconfirm --needed git base-devel cmake ninja python \
-            sdl3 vulkan-headers vulkan-icd-loader glslang vulkan-swrast mesa clang lld
-      - uses: actions/checkout@v4
-      - name: Configure
-        run: >-
-          cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
-          "-DCMAKE_C_FLAGS=${{ matrix.flags }}" "-DCMAKE_CXX_FLAGS=${{ matrix.flags }}"
-      - name: Build
-        run: cmake --build build/ci --parallel
-      - name: Test (information)
-        continue-on-error: true
-        env:
-          SDL_VIDEO_DRIVER: offscreen
-          SDL_AUDIO_DRIVER: dummy
-        run: ctest --test-dir build/ci --output-on-failure --timeout 1200 -j2
-
-  windows:
-    name: ${{ matrix.name }}
-    timeout-minutes: 40
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # x86-64 always (spirv-cross: Direct3D 11 renderer and gs-d3d11,
-        # DEC-079); 32-bit and ARM64 on a full run only
-        include: ${{ fromJSON(format('[{0}{1}]',
-          '{"name":"Windows x86-64 (MinGW GCC)","runner":"windows-latest","msys":"UCRT64","arch":"x86_64","extra":"sdl3:p vulkan-headers:p vulkan-loader:p glslang:p spirv-cross:p"}',
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci full]')) && ',{"name":"Windows x86 (MinGW GCC, 32-bit)","runner":"windows-latest","msys":"MINGW32","arch":"x86","extra":""},{"name":"Windows ARM64 (Clang)","runner":"windows-11-arm","msys":"CLANGARM64","arch":"arm64","extra":"sdl3:p vulkan-headers:p vulkan-loader:p glslang:p"}' || '')) }}
-    defaults:
-      run:
-        shell: msys2 {0}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: ${{ matrix.msys }}
-          update: true
-          pacboy: >-
-            toolchain:p cmake:p ninja:p python:p ${{ matrix.extra }}
-      - name: Configure
-        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
-      - name: Build
-        run: cmake --build build/ci --parallel
-      - name: Test (information)
-        continue-on-error: true
-        env:
-          SDL_VIDEO_DRIVER: offscreen
-          SDL_AUDIO_DRIVER: dummy
-        run: ctest --test-dir build/ci --output-on-failure --timeout 1200 -j2
-
-  # Official Zig compiler for the package, checked with the Zig Software
-  # Foundation's minisign key (on the runner: the package job's old base
-  # has no minisign).
   zig:
-    name: Zig compiler for the package
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[ci full]')
+    name: Downloads for the packages (Zig, controllers, AppImage runtime)
     runs-on: ubuntu-24.04
     env:
       ZIG_VERSION: "0.14.1"
@@ -127,6 +38,9 @@ jobs:
       PAD_DB_COMMIT: "01af257a606ebec9b932f274129c383873bbda67"
       PAD_DB_SHA256: "70215ee73f266b91e863fe42bd798bd5a1cee471932748c6660d9c9b97b96c7c"
       PAD_DB_LICENSE_SHA256: "97f35b302b361680ec1e891e95d2d52097bb95abff361434916d99dc1305f127"
+      # DEC-087: AppImage type 2 runtime (static, no libfuse2 needed), pinned release and sha256
+      APPIMAGE_RUNTIME: "20251108"
+      APPIMAGE_RUNTIME_SHA256: "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
     steps:
       - name: Download and verify Zig
         run: |
@@ -150,6 +64,11 @@ jobs:
           curl -fsSLo zig/padb/gamecontrollerdb.LICENSE.txt "$u/LICENSE"
           echo "${PAD_DB_SHA256}  zig/padb/gamecontrollerdb.txt" | sha256sum -c
           echo "${PAD_DB_LICENSE_SHA256}  zig/padb/gamecontrollerdb.LICENSE.txt" | sha256sum -c
+      - name: Download and verify the AppImage runtime
+        run: |
+          curl -fsSLo zig/appimage-runtime-x86_64 \
+            "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME}/runtime-x86_64"
+          echo "${APPIMAGE_RUNTIME_SHA256}  zig/appimage-runtime-x86_64" | sha256sum -c
       - uses: actions/upload-artifact@v4
         with:
           name: zig-verified
@@ -165,7 +84,7 @@ jobs:
   # The package's own --check-toolchain then compiles and loads a library
   # with the bundled Zig.
   steamdeck:
-    name: Linux package (.tar.gz, .deb, .rpm; x86-64, glibc 2.31)
+    name: Linux / Steam Deck package (.tar.gz, .deb, .rpm, .AppImage; x86-64, glibc 2.31)
     timeout-minutes: 40
     runs-on: ubuntu-24.04
     needs: zig
@@ -192,7 +111,7 @@ jobs:
             libvulkan-dev binutils dpkg-dev rpm file pkg-config \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxkbcommon-dev \
             libwayland-dev wayland-protocols libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
-            libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+            libpulse-dev libasound2-dev libudev-dev libdbus-1-dev squashfs-tools
           python3 -m pip install --no-cache-dir "cmake==3.31.6"
           cmake --version
       - uses: actions/checkout@v4
@@ -238,7 +157,8 @@ jobs:
           mkdir zig-unpacked
           tar -xJf zig-dl/zig-x86_64-linux-*.tar.xz -C zig-unpacked --strip-components=1
           v="0.0.$(git rev-list --count HEAD)+git$(git rev-parse --short HEAD)"
-          python3.9 -I scripts/package_steamdeck.py --build build/deck --out dist --zig zig-unpacked --pad-db zig-dl/padb --deb --rpm --version "$v" | tee package.txt
+          python3.9 -I scripts/package_steamdeck.py --build build/deck --out dist --zig zig-unpacked --pad-db zig-dl/padb --deb --rpm \
+            --appimage zig-dl/appimage-runtime-x86_64 --version "$v" | tee package.txt
           grep -q "highest glibc symbol needed: 2\.\(2[0-9]\|3[01]\)$" package.txt
           grep -q "libstdc++ needed: no" package.txt
       - name: Self-test of the package with Zig
@@ -251,6 +171,10 @@ jobs:
           XDG_DATA_HOME="$PWD/deb-data" dbz-budokai-native --check-toolchain | tee deb-check.txt
           grep -q "compilateur: .*toolchain/zig/zig cc" deb-check.txt
           rpm -qip dist/dbz-budokai-native.rpm
+      - name: Self-test of the AppImage (no FUSE in the container, it unpacks itself)
+        run: |
+          APPIMAGE_EXTRACT_AND_RUN=1 XDG_DATA_HOME="$PWD/ai-data" dist/DBZ-Budokai-Native-Linux-x86_64.AppImage --check-toolchain | tee ai-check.txt
+          grep -q "compilateur: .*toolchain/zig/zig cc" ai-check.txt
       - name: Launcher unit tests
         run: ctest --test-dir build/deck -R "^launcher$|^unit$" --output-on-failure
       - name: Upload package
@@ -261,6 +185,7 @@ jobs:
             dist/DBZ-Budokai-Native-Linux-x86_64.tar.gz
             dist/dbz-budokai-native.deb
             dist/dbz-budokai-native.rpm
+            dist/DBZ-Budokai-Native-Linux-x86_64.AppImage
           if-no-files-found: error
 
   # DEC-068: Windows x86-64 package. One program to double-click (Lancer.exe)

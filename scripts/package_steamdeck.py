@@ -22,6 +22,14 @@ need is printed and written to LISEZMOI.txt (the system's glibc must be at
 least that one); a dependency on libstdc++ (GLIBCXX) is printed too (none
 when built with PS2_STATIC_CXX_RUNTIME, DEC-067).
 
+--appimage RUNTIME also writes <name>.AppImage (DEC-087): the same folder
+as a squashfs image (mksquashfs, zstd) after the AppImage type 2 runtime
+(the file RUNTIME, an official static build: no libfuse2 needed, works on
+SteamOS and Arch Linux). The data stays in the user's folders, as with the
+folder package.
+FR : --appimage écrit aussi un fichier .AppImage unique (un seul fichier à
+lancer, pour Arch Linux et le Steam Deck).
+
 --deb / --rpm also write <name>.deb / .rpm (dpkg-deb, rpmbuild): the same
 folder installed in /opt/dbz-budokai-native, a command
 /usr/bin/dbz-budokai-native and a menu entry. They install nothing else:
@@ -100,6 +108,64 @@ Categories=Game;
 """
 
 WRAPPER = "#!/bin/sh\nexec /opt/dbz-budokai-native/Lancer.sh \"$@\"\n"
+
+APPRUN = """#!/bin/sh
+# AppImage entry (DEC-087): the launcher with the bundled libraries first
+here="$(dirname "$(readlink -f "$0")")"
+export LD_LIBRARY_PATH="$here/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$here/ps2-launcher" "$@"
+"""
+
+
+def icon_png(size=256):
+    """An original, generic icon (no game artwork): an orange disc with a
+    light ring on a dark blue square, as an 8-bit RGBA PNG (stdlib only)"""
+    import struct
+    import zlib
+    rows = []
+    c = (size - 1) / 2.0
+    for y in range(size):
+        row = bytearray([0])
+        for x in range(size):
+            d = ((x - c) ** 2 + (y - c) ** 2) ** 0.5 / (size / 2.0)
+            if d < 0.62:
+                px = (245, 140, 30, 255)
+            elif d < 0.70:
+                px = (250, 245, 235, 255)
+            else:
+                px = (22, 32, 64, 255)
+            row += bytes(px)
+        rows.append(bytes(row))
+    raw = zlib.compress(b"".join(rows), 9)
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)) +
+            chunk(b"IDAT", raw) + chunk(b"IEND", b""))
+
+
+def write_appimage(pkg, out, runtime):
+    """<out>/NAME.AppImage: AppImage type 2 runtime + squashfs of the folder"""
+    with tempfile.TemporaryDirectory(dir=out) as top:
+        appdir = os.path.join(top, "AppDir")
+        shutil.copytree(pkg, appdir, symlinks=True)
+        with open(os.path.join(appdir, "AppRun"), "w", encoding="utf-8") as f:
+            f.write(APPRUN)
+        os.chmod(os.path.join(appdir, "AppRun"), 0o755)
+        with open(os.path.join(appdir, PKG + ".desktop"), "w", encoding="utf-8") as f:
+            f.write(DESKTOP.replace("Exec=" + PKG, "Exec=AppRun").replace("Icon=applications-games", "Icon=" + PKG))
+        with open(os.path.join(appdir, PKG + ".png"), "wb") as f:
+            f.write(icon_png())
+        os.symlink(PKG + ".png", os.path.join(appdir, ".DirIcon"))
+        sq = os.path.join(top, "image.squashfs")
+        run(["mksquashfs", appdir, sq, "-root-owned", "-noappend", "-comp", "zstd", "-quiet"])
+        img = os.path.join(out, NAME + ".AppImage")
+        with open(img, "wb") as o:
+            for part in (runtime, sq):
+                with open(part, "rb") as i:
+                    shutil.copyfileobj(i, o)
+        os.chmod(img, 0o755)
+    return img
 
 
 
@@ -228,6 +294,7 @@ def main():
     ap.add_argument("--pad-db", help="folder with gamecontrollerdb.txt and its licence (put in bin/)")
     ap.add_argument("--deb", action="store_true", help="also write a .deb")
     ap.add_argument("--rpm", action="store_true", help="also write a .rpm")
+    ap.add_argument("--appimage", metavar="RUNTIME", help="also write a .AppImage with this AppImage type 2 runtime file")
     ap.add_argument("--version", default="0.0.0", help="package version (.deb / .rpm)")
     a = ap.parse_args()
     b = os.path.abspath(a.build)
@@ -287,6 +354,8 @@ def main():
         print("deb:", write_deb(pkg, out, a.version, glibc))
     if a.rpm:
         print("rpm:", write_rpm(pkg, out, a.version, glibc))
+    if a.appimage:
+        print("appimage:", write_appimage(pkg, out, os.path.abspath(a.appimage)))
     return 0
 
 
