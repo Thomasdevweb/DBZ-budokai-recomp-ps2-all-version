@@ -71,6 +71,12 @@ void ps2_gpu_destroy(Ps2Gpu* g);
 void ps2_gpu_attach(Ps2Gpu* g, Ps2Gs* gs);
 /* Draws all pending primitives and writes the result into local memory. */
 void ps2_gpu_flush(Ps2Gpu* g);
+/* DEC-086: frame and Z buffers stay on the GPU between flushes; local
+ * memory gets them back when the GS reads it (display, textures, transfers,
+ * CLUT) and at ps2_gpu_flush. Local memory changed without the GS (tests
+ * writing it directly): the GPU copies are dropped here, after a flush.
+ * FR : à appeler si la mémoire locale est modifiée sans passer par le GS. */
+void ps2_gpu_forget(Ps2Gpu* g);
 const char* ps2_gpu_device_name(const Ps2Gpu* g);
 Ps2GpuApi ps2_gpu_api(const Ps2Gpu* g);
 /* 1: overlapping primitives are ordered by the ordered pixel interlock (one draw per flush) */

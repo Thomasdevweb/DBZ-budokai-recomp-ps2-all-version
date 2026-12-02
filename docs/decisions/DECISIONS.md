@@ -1381,3 +1381,25 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - un fichier `textures.txt` à la racine du pack, avec une ligne `<nom> = <chemin dans le pack>.png` par texture (`#` : commentaire). N'importe quel nom de fichier est alors possible, et un même fichier peut servir à plusieurs textures (utile pour ISSUE-102). Le fichier gagne sur les noms de fichiers ; une ligne fausse est signalée puis ignorée.
 - **Lanceur :** son contrôle des .zip (`lc_pack_textures`) suit la même règle et compte les lignes de `textures.txt` (copie de la règle, pas de lien avec `ps2texpack` qui dépend du runtime).
 - **Taille et proportions :** le PNG peut avoir n'importe quelle taille, sans lien avec la résolution de l'écran. Il recouvre le rectangle de la texture d'origine : un PNG de proportions différentes y est étiré. Pour ne rien aplatir, il faut garder les proportions de l'original (x2, x4… comme le fait Upscayl). L'étirement des écrans 2D en 16:9 / 16:10 vient de l'affichage (ISSUE-099), pas du pack.
+
+## DEC-086 — Performances : tampons gardés sur le GPU, transferts d'image par paquets
+
+- **Date :** 2026-12-02. **Statut :** Implémentée, Testé (suite `ctest` complète ; parties de 6 000 VBLANK en Vulkan et 4 000 en OpenGL, image identique au bit près à celle d'avant sur chaque VBLANK, `PS2_RUNNER_FRAME_SUMS`) ; jamais mesuré sur un Steam Deck ⚠.
+- **Demande de l'utilisateur :** le jeu tourne mal sur Steam Deck (ni 60 ni 30 images/s) ; il doit tourner sur une petite configuration comme sur une grosse ; corriger le lag en x3 / x4.
+- **Mesure (profileur par échantillonnage chargé dans le jeu, Ryzen 5 5600 + RTX 5060, 6 000 VBLANK sans cadence, NATIVE) :**
+  - le thread du GS passait 36 % de son temps à recopier les tampons d'image et de profondeur entre la mémoire locale et le GPU, à chaque lot de dessins (environ 5 par image) : envoi avant de dessiner, relecture après ;
+  - 24 % à écrire les textures envoyées par le jeu, appelé 16 octets par 16 octets ;
+  - les trois threads (EE, VU1, GS) se suivent plus qu'ils ne se chevauchent : environ 7,5 ms par image ici, soit la somme de leurs temps.
+- **Décisions :**
+  - **tampons gardés sur le GPU** (`Target` dans `ps2_gpu.cpp`) : jusqu'à 6 tampons (image ou profondeur) restent sur le GPU entre deux lots. La mémoire locale ne les reçoit que lorsque quelque chose la lit : affichage, texture lue dans une zone dessinée, transfert, chargement de CLUT, `ps2_gpu_flush`. Un transfert vers la mémoire locale fait oublier les copies GPU de la zone. Deux tampons qui partagent de la mémoire locale : l'ancien revient d'abord en mémoire locale. Les images agrandies (DEC-064) se resynchronisent au même moment ;
+  - **transferts IMAGE par paquets** : tous les quadwords présents d'un paquet IMAGE sont écrits en un appel (`ps2_gs.c`). Les compteurs de données ignorées restent les mêmes ;
+  - `ps2_gpu_forget` : pour les tests qui écrivent directement dans la mémoire locale.
+- **Résultats (même partie, temps total) :** Vulkan NATIVE 55 s → 48 s ; OpenGL 29 s → 23 s (deux mesures) ; Vulkan x3 89 s → 83 s. Thread GS : 31 s → 20 s de calcul.
+- **Essayés puis retirés, sans gain mesuré :**
+  - envoi au GPU sans attente (Vulkan) ;
+  - écriture de l'image dans la texture verrouillée de SDL au lieu de `SDL_UpdateTexture`.
+- **Limites et suite :**
+  - x3 / x4 restent lents. L'image agrandie est relue par le processeur (10 Mo par image en x3) puis renvoyée à SDL sur le thread du jeu, et SDL alloue un tampon de cette taille à chaque fois. La fenêtre hors écran des tests ne mesure pas ce coût comme un vrai écran ⚠. Pistes : réduire l'image sur le GPU à la taille de la fenêtre avant de la relire, ou présenter depuis un autre thread ;
+  - le thread VU1 passe 44 % de son temps dans les opérations flottantes exactes (`ps2fi_op4`, déjà en SSE2) ;
+  - la configuration minimale réaliste est un processeur 4 cœurs récent (classe Steam Deck) avec Vulkan ou OpenGL 4.3. Un PC « équivalent PS2 » ne peut pas faire tourner une traduction exacte du jeu : chaque opération de la console demande plusieurs opérations au PC ;
+  - le profileur (`LD_PRELOAD`, `SIGPROF`) n'est pas dans le dépôt.

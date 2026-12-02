@@ -43,7 +43,9 @@ static int interlock(void) { return 1; }
 #else
 static Ps2Gpu* vk;
 enum { kVulkan = 1 }; /* the GPU renderer, whatever its API */
-static void flush(void) { ps2_gpu_flush(vk); }
+/* DEC-086: the tests write local memory directly, so the GPU copies of the
+ * buffers are dropped at each flush */
+static void flush(void) { ps2_gpu_flush(vk); ps2_gpu_forget(vk); }
 static Ps2RenderStats stats(void) { return ps2_gpu_stats(vk); }
 static int interlock(void) { return ps2_gpu_interlock(vk); }
 #endif

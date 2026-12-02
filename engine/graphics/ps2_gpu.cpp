@@ -31,6 +31,7 @@ struct Rect {
     int x0 = 0, y0 = 0, x1 = -1, y1 = -1; // inclusive
     bool empty() const { return x1 < x0 || y1 < y0; }
     bool overlaps(const Rect& o) const { return !(o.x0 > x1 || o.x1 < x0 || o.y0 > y1 || o.y1 < y0); }
+    bool contains(const Rect& o) const { return !empty() && o.x0 >= x0 && o.x1 <= x1 && o.y0 >= y0 && o.y1 <= y1; }
     void add(const Rect& o) {
         if (empty()) { *this = o; return; }
         x0 = std::min(x0, o.x0); y0 = std::min(y0, o.y0); x1 = std::max(x1, o.x1); y1 = std::max(y1, o.y1);
@@ -64,6 +65,24 @@ struct HdTarget {
     uint32_t rows() const { return h1 / 32u; }
 };
 
+// DEC-086: a frame or Z buffer kept on the GPU between flushes. `valid`: the
+// image holds the buffer's contents there (bounding box); `dirty` (inside
+// valid): drawn since local memory last received it, so local memory is
+// out of date there until resolve() copies it back. Local memory is read
+// only when something needs it (display, textures, transfers, CLUT loads),
+// instead of after every flush.
+// FR : un tampon d'image ou de profondeur gardé sur la carte graphique entre
+// deux lots de dessins ; il n'est recopié dans la mémoire locale du GS que
+// lorsque quelque chose la lit (affichage, texture, transfert, CLUT).
+struct Target {
+    uint32_t bp = 0, bw = 0; // FBP / ZBP (2048-word pages) and width (64 pixels)
+    bool z = false;
+    Image* img = nullptr;
+    Rect valid, dirty;
+    uint64_t used = 0;
+};
+constexpr size_t kTargetsMax = 6; // 16 MiB each
+
 } // namespace
 
 struct Ps2Gpu {
@@ -74,7 +93,10 @@ struct Ps2Gpu {
     bool interlock = false;
     bool hd_textures = false; // Ps2GpuOptions.hd_textures (DEC-069, off since DEC-084)
 
-    Image *fb = nullptr, *zb = nullptr; // GS-resolution images (kDim x kDim)
+    Image* zb = nullptr; // Z image of flushes without Z test (contents unused)
+    std::vector<std::unique_ptr<Target>> targets; // DEC-086
+    uint64_t target_tick = 0;
+    uint64_t stats_resolves = 0;
 
     Ps2Gs* gs = nullptr;
     // pending work, all for one target (frame + Z buffer)
@@ -172,6 +194,9 @@ void on_flush(void* user) { ps2_gpu_flush(static_cast<Ps2Gpu*>(user)); }
 int on_writes(void* user, uint32_t lo, uint32_t hi);
 int on_touches(void* user, uint32_t lo, uint32_t hi);
 void on_changed(void* user, uint32_t lo, uint32_t hi);
+bool targets_dirty_in(const Ps2Gpu* gp, uint32_t lo, uint32_t hi); // DEC-086
+void draw_pending(Ps2Gpu* gp);
+void targets_forget(Ps2Gpu* gp, uint32_t lo, uint32_t hi);
 
 void push_vertex(Ps2Gpu* gp, float px, float py, const Ps2GsVertex& v, uint32_t pid, const float* stq) {
     Vertex o;
@@ -247,8 +272,10 @@ BlockRange target_blocks(uint32_t bp_blocks, uint32_t bw, const Rect& r) {
 }
 
 // Pending primitives write the frame (and Z) buffer rows of their area.
+// DEC-086: or drawn primitives whose result is still only on the GPU
 int on_writes(void* user, uint32_t lo, uint32_t hi) {
     auto* gp = static_cast<Ps2Gpu*>(user);
+    if (targets_dirty_in(gp, lo, hi)) return 1;
     if (gp->prims.empty()) return 0;
     return overlaps(target_blocks(gp->fbp * 32u, gp->fbw, gp->area), {lo, hi}) ||
            (gp->uses_z && overlaps(target_blocks(gp->zbp * 32u, gp->fbw, gp->area), {lo, hi}));
@@ -258,8 +285,8 @@ int on_writes(void* user, uint32_t lo, uint32_t hi) {
 // primitives still pending.
 int on_touches(void* user, uint32_t lo, uint32_t hi) {
     auto* gp = static_cast<Ps2Gpu*>(user);
-    if (gp->prims.empty()) return 0;
     if (on_writes(user, lo, hi)) return 1;
+    if (gp->prims.empty()) return 0;
     if (hi - lo >= kBlocks) return !gp->tex_pages.empty();
     for (uint32_t pg = lo / 32u; pg <= (hi - 1u) / 32u; ++pg)
         if (gp->tex_page[pg % kPages]) return 1;
@@ -288,6 +315,7 @@ void on_changed(void* user, uint32_t lo, uint32_t hi) {
     // from the host: a texture now (no longer a render target); local copy
     // (all memory announced): what it copies is unknown, flags kept
     mark_pages(gp, lo, hi, hi - lo >= kBlocks ? -1 : 0);
+    targets_forget(gp, lo, hi); // DEC-086: local memory changes there
 }
 
 uint64_t fnv(const void* d, size_t n, uint64_t x = 14695981039346656037ull) {
@@ -803,6 +831,78 @@ void mirror_pages(Ps2Gpu* gp, HdTarget& t, const Rect& r) {
         }
 }
 
+// ---- buffers kept on the GPU (DEC-086) -----------------------------------
+
+BlockRange target_range(const Target& t, const Rect& r) { return target_blocks(t.bp * 32u, t.bw, r); }
+
+// local memory receives what t drew since its last resolve (waits for the GPU)
+void resolve(Ps2Gpu* gp, Target& t) {
+    if (t.dirty.empty()) return;
+    Dev* d = gp->dev;
+    const Rect r = t.dirty;
+    const Stage st = t.z ? ST_ZB : ST_FB;
+    uint32_t* stage = d->stage(st, size_t{kDim} * kDim);
+    t.dirty = Rect{};
+    if (!stage) { t.valid = Rect{}; return; }
+    d->begin();
+    d->image_to_stage(t.img, r.x0, r.y0, r.w(), r.h(), st, 0, r.w());
+    if (!d->submit()) { // contents unknown: read again from local memory
+        t.valid = Rect{};
+        return;
+    }
+    ++gp->stats_resolves;
+    scatter(gp->gs, t.z ? PS2_PSMZ32 : PS2_PSMCT32, t.bp * 32u, t.bw, r, stage);
+    // the larger image of this buffer (DEC-064) matches local memory again
+    if (HdTarget* h = hd_find(gp, t.bp, t.bw, t.z)) mirror_pages(gp, *h, r);
+}
+
+void resolve_all(Ps2Gpu* gp) {
+    for (auto& t : gp->targets) resolve(gp, *t);
+}
+
+bool targets_dirty_in(const Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
+    for (const auto& t : gp->targets)
+        if (!t->dirty.empty() && overlaps(target_range(*t, t->dirty), {lo, hi})) return true;
+    return false;
+}
+
+// local memory of blocks [lo, hi) changes (transfer): the GPU copies of it
+// are forgotten (their drawing reached local memory first: the GS flushes
+// before a transfer that touches them)
+void targets_forget(Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
+    for (auto& t : gp->targets)
+        if (!t->valid.empty() && overlaps(target_range(*t, t->valid), {lo, hi})) {
+            resolve(gp, *t);
+            t->valid = Rect{};
+        }
+}
+
+// the GPU image of buffer (bp, bw, z), made if needed; the least recently
+// used other buffer (not keep) goes back to local memory when there are too many
+Target* get_target(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, const Target* keep) {
+    for (auto& t : gp->targets)
+        if (t->bp == bp && t->bw == bw && t->z == z) { t->used = ++gp->target_tick; return t.get(); }
+    if (gp->targets.size() >= kTargetsMax) {
+        auto old = gp->targets.end();
+        for (auto it = gp->targets.begin(); it != gp->targets.end(); ++it)
+            if (it->get() != keep && (old == gp->targets.end() || (*it)->used < (*old)->used)) old = it;
+        if (old != gp->targets.end()) {
+            resolve(gp, **old);
+            gp->dev->free_image((*old)->img);
+            gp->targets.erase(old);
+        }
+    }
+    auto t = std::make_unique<Target>();
+    t->bp = bp;
+    t->bw = bw;
+    t->z = z;
+    t->img = gp->dev->make_image(kDim, kDim);
+    if (!t->img) return nullptr;
+    t->used = ++gp->target_tick;
+    gp->targets.push_back(std::move(t));
+    return gp->targets.back().get();
+}
+
 // Internal resolution (DEC-069): primitives of the larger pass whose texture
 // is a shown frame buffer (the game reading back what it drew: glow, blur,
 // copies) read the larger image of that buffer instead of local memory, as
@@ -982,10 +1082,9 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->interlock = d->interlock();
     gp->max_dim = d->max_dim();
     gp->max_viewport = d->max_viewport();
-    gp->fb = d->make_image(kDim, kDim);
     gp->zb = d->make_image(kDim, kDim);
     // every binding holds a buffer from the start
-    bool ok = gp->fb && gp->zb && d->ensure(B_VERT, 64 * 1024) && d->ensure(B_PRIM, 64 * 1024) &&
+    bool ok = gp->zb && d->ensure(B_VERT, 64 * 1024) && d->ensure(B_PRIM, 64 * 1024) &&
               d->ensure(B_VRAM, PS2_GS_VRAM_BYTES) && d->ensure(B_CLUT, sizeof(uint16_t) * 512) && d->ensure(B_REP, 16) &&
               d->stage(ST_FB, size_t{kDim} * kDim) && d->stage(ST_ZB, size_t{kDim} * kDim) &&
               d->stage(ST_REFRESH, size_t{kPages} * 2048u);
@@ -999,7 +1098,7 @@ void ps2_gpu_destroy(Ps2Gpu* gp) {
         gp->dev->acquire();
         for (auto& h : gp->hd) gp->dev->free_image(h->img);
         gp->dev->free_image(gp->hd_src);
-        gp->dev->free_image(gp->fb);
+        for (auto& t : gp->targets) gp->dev->free_image(t->img);
         gp->dev->free_image(gp->zb);
         gp->dev->release();
         delete gp->dev;
@@ -1018,9 +1117,14 @@ void ps2_gpu_attach(Ps2Gpu* gp, Ps2Gs* gs) {
     gs->user = gp;
 }
 
-void ps2_gpu_flush(Ps2Gpu* gp) {
+} // extern "C"
+
+namespace {
+
+// Draws the pending primitives into the GPU images of their buffers
+// (DEC-086: local memory is not updated here, see resolve).
+void draw_pending(Ps2Gpu* gp) {
     if (gp->prims.empty() || !gp->gs) { reset_pending(gp); return; }
-    Ctx ctx(gp);
     Dev* d = gp->dev;
     ++gp->stats.flushes;
     const Rect r = gp->area;
@@ -1028,8 +1132,41 @@ void ps2_gpu_flush(Ps2Gpu* gp) {
     uint32_t* fb_stage = d->stage(ST_FB, size_t{kDim} * kDim);
     uint32_t* zb_stage = d->stage(ST_ZB, size_t{kDim} * kDim);
     if (!fb_stage || !zb_stage) { reset_pending(gp); return; }
-    gather(gp->gs, PS2_PSMCT32, fbp, gp->fbw, r, fb_stage);
-    if (gp->uses_z) gather(gp->gs, PS2_PSMZ32, zbp, gp->fbw, r, zb_stage); // Z width = FBW (to confirm)
+    Target* ft = get_target(gp, gp->fbp, gp->fbw, false, nullptr);
+    Target* zt = gp->uses_z ? get_target(gp, gp->zbp, gp->fbw, true, ft) : nullptr;
+    if (!ft || (gp->uses_z && !zt)) { reset_pending(gp); return; }
+    // another buffer kept on the GPU over the same local memory (aliasing):
+    // back to local memory and forgotten, then read again from there
+    const BlockRange fblk = target_blocks(fbp, gp->fbw, r), zblk = target_blocks(zbp, gp->fbw, r);
+    for (auto& u : gp->targets) {
+        if (u.get() == ft || u.get() == zt || u->valid.empty()) continue;
+        BlockRange ur = target_range(*u, u->valid);
+        if (overlaps(ur, fblk) || (zt && overlaps(ur, zblk))) {
+            resolve(gp, *u);
+            u->valid = Rect{};
+        }
+    }
+    // textures read local memory: what was drawn there must be in it first
+    if (gp->uses_tex)
+        for (auto& u : gp->targets) {
+            if (u->dirty.empty()) continue;
+            BlockRange ur = target_range(*u, u->dirty);
+            for (uint32_t q : gp->tex_pages)
+                if (overlaps(ur, {q * 32u, q * 32u + 32u})) { resolve(gp, *u); break; }
+        }
+    // the area must be in the images: what they do not hold yet comes from
+    // local memory (after their own drawing went back there)
+    Rect fg, zg;
+    auto prepare = [&](Target* tg, uint32_t psm, uint32_t* stage, Rect& g) {
+        if (tg->valid.contains(r)) return;
+        resolve(gp, *tg);
+        g = r;
+        if (!tg->valid.empty()) g.add(tg->valid);
+        gather(gp->gs, psm, tg->bp * 32u, tg->bw, g, stage);
+        tg->valid = g;
+    };
+    prepare(ft, PS2_PSMCT32, fb_stage, fg);
+    if (zt) prepare(zt, PS2_PSMZ32, zb_stage, zg); // Z width = FBW (to confirm)
 
     bool ok = d->ensure(B_VERT, gp->verts.size() * sizeof(Vertex)) && d->ensure(B_PRIM, gp->prims.size() * sizeof(PrimRec)) &&
               d->ensure(B_CLUT, std::max<size_t>(gp->cluts.size(), 512) * sizeof(uint16_t));
@@ -1105,8 +1242,9 @@ void ps2_gpu_flush(Ps2Gpu* gp) {
         record_refresh(gp, *hf, r, staged);
         if (hz) record_refresh(gp, *hz, r, staged);
     }
-    d->stage_to_image(ST_FB, 0, r.w(), gp->fb, r.x0, r.y0, r.w(), r.h());
-    if (gp->uses_z) d->stage_to_image(ST_ZB, 0, r.w(), gp->zb, r.x0, r.y0, r.w(), r.h());
+    if (!fg.empty()) d->stage_to_image(ST_FB, 0, fg.w(), ft->img, fg.x0, fg.y0, fg.w(), fg.h());
+    if (!zg.empty()) d->stage_to_image(ST_ZB, 0, zg.w(), zt->img, zg.x0, zg.y0, zg.w(), zg.h());
+    Image* zimg = zt ? zt->img : gp->zb;
     // vertices are in GS pixels + 0.5; the viewport is a power of two in
     // pixels of the target image, so in_pos * ndc - 1 then the viewport
     // transform give in_pos * scale exactly
@@ -1124,26 +1262,48 @@ void ps2_gpu_flush(Ps2Gpu* gp) {
         else { p.sc_x = r.x0 * static_cast<int>(sx); p.sc_y = r.y0 * static_cast<int>(sy); p.sc_w = r.w() * sx; p.sc_h = r.h() * sy; }
         d->draw(p, gp->groups.data(), gp->groups.size());
     };
-    draw_pass(gp->fb, gp->zb, nullptr, 1, 1, kDim, kDim, nullptr);
-    if (hf) draw_pass(hf->img, hz ? hz->img : gp->zb, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->w1 * hf->sx, hf->h1 * hf->sy, hs);
+    draw_pass(ft->img, zimg, nullptr, 1, 1, kDim, kDim, nullptr);
+    if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->w1 * hf->sx, hf->h1 * hf->sy, hs);
     gp->stats.groups += gp->groups.size();
-    d->image_to_stage(gp->fb, r.x0, r.y0, r.w(), r.h(), ST_FB, 0, r.w());
-    if (gp->uses_z) d->image_to_stage(gp->zb, r.x0, r.y0, r.w(), r.h(), ST_ZB, 0, r.w());
     if (!gp->page_gen.empty()) { // drawn pages: render targets (DEC-073)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);
         mark_pages(gp, fr.lo, fr.hi, 1);
         if (gp->uses_z) { BlockRange zr = target_blocks(zbp, gp->fbw, r); mark_pages(gp, zr.lo, zr.hi, 1); }
     }
     if (d->submit()) {
-        scatter(gp->gs, PS2_PSMCT32, fbp, gp->fbw, r, fb_stage);
-        if (gp->uses_z) scatter(gp->gs, PS2_PSMZ32, zbp, gp->fbw, r, zb_stage);
-        if (hf) mirror_pages(gp, *hf, r);
-        if (hz) mirror_pages(gp, *hz, r);
+        // local memory receives it later (resolve), the larger images match
+        // it from then on
+        ft->dirty.add(r);
+        if (zt) zt->dirty.add(r);
     } else {
-        for (HdTarget* t : {hf, hz}) // contents unknown: enlarged again before use
+        // contents unknown: read again from local memory, enlarged again
+        ft->valid = ft->dirty = Rect{};
+        if (zt) zt->valid = zt->dirty = Rect{};
+        for (HdTarget* t : {hf, hz})
             if (t) std::fill(t->valid.begin(), t->valid.end(), 0);
     }
     reset_pending(gp);
+}
+
+} // namespace
+
+extern "C" {
+
+void ps2_gpu_forget(Ps2Gpu* gp) {
+    Ctx ctx(gp);
+    draw_pending(gp);
+    for (auto& t : gp->targets) {
+        resolve(gp, *t);
+        t->valid = Rect{};
+    }
+}
+
+// the pending primitives drawn, and local memory up to date (DEC-086)
+void ps2_gpu_flush(Ps2Gpu* gp) {
+    if (!gp->gs) { reset_pending(gp); return; }
+    Ctx ctx(gp);
+    draw_pending(gp);
+    resolve_all(gp);
 }
 
 const char* ps2_gpu_device_name(const Ps2Gpu* gp) { return gp->dev->name(); }

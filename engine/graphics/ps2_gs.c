@@ -287,19 +287,22 @@ static size_t trx_fast(Ps2Gs* gs, const TrxTable* t, uint32_t bpp, const uint8_t
 
 /* Host data is a little-endian bit stream: pixels of n bits are taken from
  * the low end (PSMT4: low nibble of each byte first, to confirm). */
-static void trx_host_data(Ps2Gs* gs, const uint8_t* d, size_t n) {
+/* returns the bytes taken (the transfer may end before n) */
+static size_t trx_host_data(Ps2Gs* gs, const uint8_t* d, size_t n) {
     if (!gs->trx_active) {
         ++gs->unsupported[PS2_GSU_IMAGE_IDLE];
-        return;
+        return 0;
     }
+    size_t taken = 0;
     uint32_t bpp = ps2_gs_psm_bits(bits(gs->reg[PS2_GS_BITBLTBUF], 56, 6));
     const TrxTable* t = gs->trx_nbits == 0 ? trx_table(bits(gs->reg[PS2_GS_BITBLTBUF], 56, 6)) : NULL;
     if (t) {
         size_t used = trx_fast(gs, t, bpp, d, n);
         d += used;
         n -= used;
+        taken = used;
     }
-    for (size_t i = 0; i < n && gs->trx_active; ++i) {
+    for (size_t i = 0; i < n && gs->trx_active; ++i, ++taken) {
         gs->trx_bits |= (uint64_t)d[i] << gs->trx_nbits;
         gs->trx_nbits += 8;
         while (gs->trx_nbits >= bpp && gs->trx_active) {
@@ -308,6 +311,7 @@ static void trx_host_data(Ps2Gs* gs, const uint8_t* d, size_t n) {
             gs->trx_nbits -= bpp;
         }
     }
+    return taken;
 }
 
 /* Blocks a host -> local transfer may write (DEC-059): whole page rows of
@@ -736,10 +740,19 @@ size_t ps2_gs_gif(Ps2Gs* gs, const uint8_t* qw, size_t n) {
                 --gs->regs_left;
             }
             if (gs->regs_left == 0) gs->tag_active = 0; /* odd count: the last half is padding */
-        } else { /* IMAGE */
-            ++gs->image_qwords;
-            trx_host_data(gs, q, 16);
-            if (--gs->loops_left == 0) gs->tag_active = 0;
+        } else { /* IMAGE: every quadword of the packet held here at once
+                  * (DEC-086: one call per quadword cost a quarter of the GS
+                  * thread's time) */
+            size_t k = n - (i - 1);
+            if (k > gs->loops_left) k = gs->loops_left;
+            gs->image_qwords += k;
+            /* quadwords after the end of the transfer: one IMAGE_IDLE each,
+             * as when they came one by one */
+            size_t took = gs->trx_active ? trx_host_data(gs, q, 16 * k) : 0;
+            gs->unsupported[PS2_GSU_IMAGE_IDLE] += k - (took + 15u) / 16u;
+            i += k - 1;
+            gs->loops_left -= (uint32_t)k;
+            if (gs->loops_left == 0) gs->tag_active = 0;
         }
         if (!gs->tag_active && gs->tag_eop) { ++gs->packets; return i; }
     }
