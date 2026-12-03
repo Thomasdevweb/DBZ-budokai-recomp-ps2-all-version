@@ -120,7 +120,17 @@ int main(void) {
         CHECK_EQ(ps2_live_stats(l).scale, 1); /* auto: decided at the first frame */
         static uint8_t pic[640 * 448 * 4];
         CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
-        CHECK_EQ(ps2_live_stats(l).scale, 2);  /* 960x720 window: 2 x 448 >= 720 */
+        CHECK_EQ(ps2_live_stats(l).scale, 1);  /* DEC-099: 960x720 window: 2 x 448 > 720 */
+        CHECK_EQ(ps2_live_stats(l).scale_changes, 0);
+        {   /* a larger window: 1280x960, 2 x 448 <= 960 */
+            Ps2DisplayOptions big;
+            ps2_live_options(l, &big);
+            big.width = 1280;
+            big.height = 960;
+            ps2_live_display(l, &big);
+        }
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(ps2_live_stats(l).scale, 2);
         CHECK_EQ(ps2_live_stats(l).scale_changes, 1);
         /* the next picture is drawn at 2x (as the renderer does after set_scale) */
         uint8_t* pic2 = calloc((size_t)1280 * 896, 4);
@@ -144,8 +154,8 @@ int main(void) {
         o.internal_scale = 3;
         CHECK_EQ(ps2_display_parse(&o, text, err, sizeof err), 1);
         CHECK_EQ(o.internal_scale, PS2_SCALE_AUTO);
-        CHECK_EQ(o.width, 960);
-        CHECK_EQ(o.height, 720);
+        CHECK_EQ(o.width, 1280);
+        CHECK_EQ(o.height, 960);
         CHECK_EQ(o.fullscreen, 1);
         /* DEC-077: a scale chosen while running is applied at once and kept */
         ps2_live_options(l, &o);

@@ -20,9 +20,9 @@ extern "C" {
  * screen); sizes larger than the desktop are skipped */
 #define DBZ_SIZE_COUNT 24
 extern const int dbz_window_sizes[DBZ_SIZE_COUNT][2];
-/* レンダリング: AUTO (DEC-095: follows the resolution), NATIVE (the
- * console's resolution), x2 .. x4 */
-#define DBZ_SCALE_COUNT 5
+/* レンダリング: AUTO (DEC-095: follows the resolution; the console's
+ * resolution up to 895 lines, DEC-099), x2 .. x4 (NATIVE removed, DEC-099) */
+#define DBZ_SCALE_COUNT 4
 /* フィルター: NEAREST, BILINEAR, SHARP (same order as PS2_FILTER_*) */
 #define DBZ_FILTER_COUNT 3
 /* 画面タイプ: 4:3, 16:9, 16:10 (same order as PS2_ASPECT_*) */

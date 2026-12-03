@@ -1531,3 +1531,17 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - **grandes images** (`ps2_gpu.cpp`) : avant de remplir une grande image qui n'a pas encore une page de la zone dessinée, le tampon GPU correspondant (image ou Z) est d'abord recopié dans la mémoire locale (`hd_missing`, `resolve`) ; `mirror_pages` ne marque plus comme à jour une page que la grande image n'a jamais reçue ;
   - **outil de test** : `PS2_RUNNER_SCALE_AT=V:N,...` change l'échelle interne à la VBLANK V (comme l'échelle adaptative), avec les threads de travail.
 - **Limites ⚠ :** interpolation de F sur un triangle sans ombrage de Gouraud (IIP = 0) et F du dernier sommet pour un sprite : choix non confirmés sur console ; avec F = 255 la formule assombrit d'un niveau (255 · C >> 8), comme le manuel l'écrit ; les deux défauts signalés ne sont pas reproduits ici : l'un des deux correctifs peut les expliquer (brouillard absent, profondeurs périmées après un changement d'échelle), sans preuve (ISSUE-114).
+
+## DEC-099 — Rendu AUTO : jamais plus de lignes que l'écran ; NATIVE retiré du menu
+
+- **Date :** 2026-12-03. **Statut :** Testé (test `window` : nouvelles valeurs de `ps2_window_auto_scale` ; test `live` : fenêtre 960 × 720 → x1, puis 1280 × 960 → x2 ; suite `ctest` complète sauf `vu-game` et `game-boot` (ISSUE-111) ; parties scriptées : 640 × 480 → x1, 1280 × 800 → x1, 1920 × 1080 → x2, ligne レンダリング AUTO → x2 → x3 → x4 → AUTO appliquée aussitôt, ancien `internal_scale = 1` lu comme AUTO). ⚠ Cadence sur le Steam Deck non mesurée ici.
+- **Demande de l'utilisateur :** la mise à l'échelle des graphismes ne suit pas la résolution choisie ; retirer NATIVE, la résolution native de la PS2 s'appliquant en 640 × 480 ; encore des chutes d'images par seconde pendant les combats sur le Steam Deck.
+- **Analyse :**
+  - AUTO (DEC-095) prenait le plus petit N avec N × 448 ≥ hauteur de l'image : x2 dès 449 lignes (640 × 480, 1280 × 720, Steam Deck 1280 × 800), x3 en 1080p. Sur le Steam Deck, le jeu était donc dessiné en x2 (896 lignes pour un écran de 800), puis réduit ;
+  - après une baisse de l'échelle adaptative (DEC-070), la limite restait en place même quand la résolution changeait dans le menu (le commentaire de DEC-070 disait le contraire) : un passage en plus grand écran gardait l'ancienne échelle.
+- **Décision :**
+  - `ps2_window_auto_scale` (`engine/platform/ps2_window.c`) : le plus grand N (1 à 4) avec N × hauteur de la console ≤ hauteur de l'image à l'écran. Jamais plus de lignes dessinées que montrées : x1 jusqu'à 895 lignes (640 × 480, 1280 × 720, Steam Deck), x2 en 1080p, x3 en 1440p, x4 en 2160p ;
+  - `ps2_live_display` (`engine/platform/ps2_live.c`) : un changement de taille ou de plein écran remet la limite adaptative à 4x ;
+  - ligne レンダリング du jeu : AUTO, x2, x3, x4 (NATIVE retiré : c'est AUTO aux petites résolutions). `internal_scale = 1` écrit avant dans `display.ini` est lu comme AUTO par le jeu ; la valeur reste acceptée par le moteur (tests, `PS2_RUNNER_SCALE`).
+- **Limites ⚠ :** en 1080p, x2 (896 lignes) est agrandi par le filtre de présentation au lieu de x3 réduit : image un peu moins fine, moitié moins de pixels à dessiner ; x3 reste au choix dans le menu. Les chutes d'i/s sur le Steam Deck viennent peut-être aussi d'autre chose (ISSUE-106) : à mesurer avec le `game.log` du Steam Deck.
+

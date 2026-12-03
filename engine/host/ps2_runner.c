@@ -478,7 +478,7 @@ static void graft_get(void* user, DbzSettings* s) {
     s->fps30 = o.fps == 30;
     s->fullscreen = o.fullscreen;
     /* DEC-095: 0 = AUTO (follows the resolution) */
-    s->scale = o.internal_scale >= 1 && o.internal_scale <= DBZ_SCALE_COUNT - 1 ? o.internal_scale : 0;
+    s->scale = o.internal_scale >= 2 && o.internal_scale <= 4 ? o.internal_scale - 1 : 0; /* DEC-099: x2..x4 = 1..3 */
     s->filter = o.filter >= 0 && o.filter < DBZ_FILTER_COUNT ? o.filter : 0;
     s->vsync = o.vsync != 0;
     s->hdr = o.hdr != 0;
@@ -504,7 +504,7 @@ static void graft_set(void* user, const DbzSettings* s) {
     o.renderer = s->renderer; /* DEC-084: read by the next start of the game */
     o.fps = s->fps30 ? 30 : 60;
     o.fullscreen = s->fullscreen;
-    o.internal_scale = s->scale; /* DEC-077: the 3D drawn larger; textures unchanged (DEC-084); 0 = AUTO (DEC-095) */
+    o.internal_scale = s->scale ? s->scale + 1 : PS2_SCALE_AUTO; /* DEC-099: AUTO, x2..x4; DEC-077: the 3D drawn larger; textures unchanged (DEC-084); 0 = AUTO (DEC-095) */
     o.filter = s->filter;        /* PS2_FILTER_* */
     o.vsync = s->vsync;
     o.hdr = s->hdr;
@@ -998,7 +998,9 @@ int main(int argc, char** argv) {
 #ifdef PS2_RUNNER_GRAFTS
         /* DEC-077: レンダリング of the game's グラフィクス screen (display.ini
          * internal_scale 1..4, or auto: DEC-095, follows the resolution) */
-        if (!(sc && *sc)) want = runner_display_scale >= 1 && runner_display_scale <= 4 ? runner_display_scale : 0 /* PS2_SCALE_AUTO */;
+        /* DEC-099: NATIVE is no longer offered there; an internal_scale = 1
+         * written before is AUTO (the console's resolution up to 895 lines) */
+        if (!(sc && *sc)) want = runner_display_scale >= 2 && runner_display_scale <= 4 ? runner_display_scale : 0 /* PS2_SCALE_AUTO */;
 #endif
 #ifdef PS2_RUNNER_VK
         if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_gpu_set_scale(vk, want));

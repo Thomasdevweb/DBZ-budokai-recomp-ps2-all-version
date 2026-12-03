@@ -114,10 +114,10 @@ void ps2_window_fit_ratio(int ww, int wh, int rw, int rh, int* x, int* y, int* w
  * the largest multiple of src_h that fits (when at least 1), the width 4/3 of
  * it. Exposed for tests. */
 void ps2_window_fit_integer(int ww, int wh, uint32_t src_h, int* x, int* y, int* w, int* h);
-/* Automatic internal scale (DEC-069): the smallest N (1..4) for which a
- * picture of N * src_h lines is at least as high as the 4:3 rectangle of a
- * window of size (ww, wh); 4 if none is. The picture is then never enlarged
- * by the presentation, only reduced (1080 lines: N = 3 for 448 lines). */
+/* Automatic internal scale (DEC-069, DEC-099): the largest N (1..4) for
+ * which a picture of N * src_h lines is not higher than the 4:3 rectangle
+ * of a window of size (ww, wh): never more lines drawn than shown (448
+ * lines: N = 1 up to 895 lines, 2 for 1080, 3 for 1440, 4 for 2160). */
 int ps2_window_auto_scale(int ww, int wh, uint32_t src_h);
 /* Size in pixels the pictures are presented at (window or screen). */
 void ps2_window_output_size(Ps2Window* w, int* ww, int* wh);

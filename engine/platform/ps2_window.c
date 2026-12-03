@@ -179,9 +179,11 @@ int ps2_window_auto_scale(int ww, int wh, uint32_t src_h) {
     int x, y, w, h;
     if (!src_h || ww <= 0 || wh <= 0) return 1;
     ps2_window_fit(ww, wh, &x, &y, &w, &h);
-    for (int n = 1; n < 4; ++n)
-        if ((uint64_t)n * src_h >= (uint64_t)h) return n;
-    return 4;
+    /* DEC-099: the largest N with N x src_h <= the picture's height (never
+     * more lines drawn than shown; console resolution at 640 x 480, 1280 x 720
+     * and on the Steam Deck's 1280 x 800), 1 to 4 */
+    uint64_t n = (uint64_t)h / src_h;
+    return n < 1 ? 1 : n > 4 ? 4 : (int)n;
 }
 
 void ps2_window_output_size(Ps2Window* w, int* ww, int* wh) {

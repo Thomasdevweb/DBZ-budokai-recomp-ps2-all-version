@@ -712,8 +712,7 @@ static const char* value_text(int row, int v, char* s, size_t n) {
     case G_SIZE: snprintf(s, n, "%dx%d", dbz_window_sizes[v][0], dbz_window_sizes[v][1]); return s;
     case G_RENDER:
         if (!v) return "AUTO";
-        if (v == 1) return "NATIVE";
-        snprintf(s, n, "x%d", v);
+        snprintf(s, n, "x%d", v + 1); /* DEC-099: x2 .. x4 */
         return s;
     case G_FILTER: return filters[v];
     default: return renderers[v];
@@ -837,7 +836,7 @@ static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     case G_FPS: set.fps30 = v; break;
     case G_FULL: set.fullscreen = v; break;
     case G_SIZE: set.size = v; break;
-    case G_RENDER: set.scale = v; break; /* 0: AUTO */
+    case G_RENDER: set.scale = v; break; /* 0: AUTO, 1..3: x2..x4 */
     case G_FILTER: set.filter = v; break;
     case G_VSYNC: set.vsync = v; break;
     case G_HDR: set.hdr = v; break;
@@ -1344,7 +1343,7 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
         aspect = set.aspect;
     } else {
         set.size = 1;
-        set.scale = 1;
+        set.scale = 0;
     }
     fprintf(stderr, "dbz graft: screen settings menu with グラフィクス (DEC-076)%s\n", host_quit ? ", EXIT on the title menu (DEC-097)" : "");
     return 1;

@@ -94,16 +94,18 @@ static void parse(void) {
         CHECK_EQ(strcmp(ps2_renderer_name(99), "auto"), 0);
     }
     /* auto scale: smallest N with N * 448 >= height of the 4:3 rectangle */
-    CHECK_EQ(ps2_window_auto_scale(1920, 1080, 448), 3); /* 1344 >= 1080 > 896 */
-    CHECK_EQ(ps2_window_auto_scale(1280, 720, 448), 2);  /* 896 >= 720 */
-    CHECK_EQ(ps2_window_auto_scale(1280, 800, 448), 2);  /* Steam Deck */
-    CHECK_EQ(ps2_window_auto_scale(960, 720, 448), 2);
-    CHECK_EQ(ps2_window_auto_scale(640, 448, 448), 1);   /* exactly the console's size */
-    CHECK_EQ(ps2_window_auto_scale(640, 449, 448), 2);   /* one line more: 2 */
-    CHECK_EQ(ps2_window_auto_scale(800, 600, 448), 2);
-    CHECK_EQ(ps2_window_auto_scale(2560, 1440, 448), 4); /* 1792 >= 1440 > 1344 */
+    /* DEC-099: the largest scale not higher than the screen */
+    CHECK_EQ(ps2_window_auto_scale(1920, 1080, 448), 2); /* 896 <= 1080 < 1344 */
+    CHECK_EQ(ps2_window_auto_scale(1280, 720, 448), 1);  /* 448 <= 720 < 896 */
+    CHECK_EQ(ps2_window_auto_scale(1280, 800, 448), 1);  /* Steam Deck */
+    CHECK_EQ(ps2_window_auto_scale(640, 480, 448), 1);   /* the console's resolution */
+    CHECK_EQ(ps2_window_auto_scale(640, 448, 448), 1);
+    CHECK_EQ(ps2_window_auto_scale(640, 447, 448), 1);   /* smaller: still 1 */
+    CHECK_EQ(ps2_window_auto_scale(1200, 896, 448), 2);  /* exactly 2 x 448 lines */
+    CHECK_EQ(ps2_window_auto_scale(1200, 895, 448), 1);
+    CHECK_EQ(ps2_window_auto_scale(2560, 1440, 448), 3); /* 1344 <= 1440 */
     CHECK_EQ(ps2_window_auto_scale(3840, 2160, 448), 4); /* beyond 4: 4 */
-    CHECK_EQ(ps2_window_auto_scale(1080, 1920, 448), 2); /* portrait: 1080 wide -> 810 high */
+    CHECK_EQ(ps2_window_auto_scale(1080, 1920, 448), 1); /* portrait: 1080 wide -> 810 high */
     CHECK_EQ(ps2_window_auto_scale(1920, 1080, 224), 4); /* a 224-line picture */
     CHECK_EQ(ps2_window_auto_scale(1920, 1080, 0), 1);
     CHECK_EQ(ps2_window_auto_scale(0, 0, 448), 1);

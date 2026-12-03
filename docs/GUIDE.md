@@ -166,7 +166,7 @@ window = 1280x800      # taille de la fenêtre
 fullscreen = false
 vsync = true           # synchronisation verticale
 integer_scale = false  # agrandissement par multiples entiers (pixels nets)
-internal_scale = auto  # auto, 1 (NATIVE), 2, 3, 4
+internal_scale = auto  # auto, 2, 3, 4 (1 = résolution de la console, lu comme auto par le jeu depuis DEC-099)
 renderer = auto        # auto, vulkan, opengl, direct3d11, cpu
 filter = linear        # nearest, linear (BILINEAR dans le jeu), sharp
 hdr = 0                # 1 : HDR si l'écran l'est (DEC-095), sinon SDR
@@ -265,6 +265,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 097 | EXIT dans le menu de l'écran titre | Demande de l'utilisateur | La 3ᵉ entrée cachée du jeu (コンティニュー) est réutilisée et redessinée en EXIT ; rond → fermeture propre (`dbz_graft.c`, `graft_quit`) |
 | 097 bis | EXIT en 4ᵉ entrée après コンティニュー | Demande de l'utilisateur : EXIT absent quand le jeu affiche コンティニュー | Tâches d'entrée créées par les fonctions du jeu, texture et cadres écrits dans le remplissage du fichier de l'écran titre (`item4_*`, `title_moved` dans `dbz_graft.c`) |
 | 098 | Brouillard du GS ; grandes images remplies après recopie du GPU | Signalement de l'utilisateur : trait noir dans l'intro, ciel noir contre Raditz (non reproduits) ; journal : 38 millions de primitives avec brouillard ignorées | Formule du manuel dans `gs_draw.frag` et `ps2_gs_sw.c`, F par sommet dans `Vertex.f` ; `hd_missing` + `resolve` avant de remplir une grande image (`ps2_gpu.cpp`) ; `PS2_RUNNER_SCALE_AT` pour les tests |
+| 099 | Rendu AUTO : jamais plus de lignes que l'écran ; NATIVE retiré | Demande de l'utilisateur : console native en 640 × 480, échelle qui ne suit pas la résolution choisie, chutes d'i/s sur le Steam Deck | `ps2_window_auto_scale` (`engine/platform/ps2_window.c:178`) : plus grand N avec N × 448 ≤ hauteur ; `ps2_live_display` (`engine/platform/ps2_live.c:80`) repart de 4x quand la résolution change ; ligne レンダリング : AUTO, x2, x3, x4 (`dbz_graft.c`, `graft_get` / `graft_set` de `ps2_runner.c`) |
 
 ---
 
