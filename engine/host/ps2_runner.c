@@ -43,6 +43,8 @@
  * PS2_RUNNER_TEXTURE_PACK=file.zip: textures replaced by a community pack,
  * PS2_RUNNER_TEXTURE_EXPORT=dir: textures written to dir as <name>.png to
  * make packs (DEC-073, Vulkan renderer only; set by the launcher).
+ * PS2_RUNNER_SCALE_AT=V:N,...: internal scale N from VBLANK V (tests of
+ * the adaptive scale changes, DEC-070; worker threads only).
  * PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital]: HD textures, the game's
  * textures upscaled N times (2..8) on the host (DEC-096, GPU renderers).
  * Built with -DPS2_RUNNER_GAMELIB (Linux), the module and the VU1 images are
@@ -245,6 +247,9 @@ typedef struct RunnerFrames {
     const char* snap_dir;     /* PS2_RUNNER_SNAP_DIR */
     uint64_t snap_every;
     uint64_t snap_from;       /* PS2_RUNNER_SNAP_FROM: first VBLANK written */
+    void* scale_gpu;          /* PS2_RUNNER_SCALE_AT (tests): renderer whose scale changes */
+    uint64_t scale_at[8];
+    int scale_to[8], scale_n;
 #ifdef PS2_RUNNER_WINDOW
     Ps2Live* live;
     int closed;
@@ -412,6 +417,10 @@ static void frame_sum(RunnerFrames* f, uint64_t n) {
 /* GS worker, at the mark of VBLANK n */
 static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
     RunnerFrames* f = (RunnerFrames*)user;
+#ifdef PS2_RUNNER_VK
+    for (int i = 0; i < f->scale_n; ++i)
+        if (f->scale_at[i] == n) ps2_gpu_set_scale((Ps2Gpu*)f->scale_gpu, f->scale_to[i]);
+#endif
     capture(gs, &f->buf, &f->cap, &f->w, &f->h, (uint32_t)(n & 1u));
     frame_sum(f, n);
     ps2_mutex_lock(&f->m);
@@ -993,6 +1002,19 @@ int main(int argc, char** argv) {
 #endif
 #ifdef PS2_RUNNER_VK
         if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_gpu_set_scale(vk, want));
+        /* tests: PS2_RUNNER_SCALE_AT=V:N,... sets scale N at VBLANK V (as the
+         * adaptive scale of DEC-070 does while playing) */
+        const char* sat = getenv("PS2_RUNNER_SCALE_AT");
+        for (const char* q = sat; vk && q && *q && frames.scale_n < 8;) {
+            char* e;
+            unsigned long long v = strtoull(q, &e, 10);
+            if (*e != ':') break;
+            long to = strtol(e + 1, &e, 10);
+            frames.scale_gpu = vk;
+            frames.scale_at[frames.scale_n] = v;
+            frames.scale_to[frames.scale_n++] = (int)to;
+            q = *e == ',' ? e + 1 : e;
+        }
 #endif
 #ifdef PS2_RUNNER_WINDOW
         if (frames.live) {

@@ -364,7 +364,7 @@ bool DxDev::init(const DevOptions& opt, char* err, size_t err_size) {
         {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, r), D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 0, offsetof(Vertex, z), D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 3, DXGI_FORMAT_R32_UINT, 0, offsetof(Vertex, pid), D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 4, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, s), D3D11_INPUT_PER_VERTEX_DATA, 0}};
+        {"TEXCOORD", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, s), D3D11_INPUT_PER_VERTEX_DATA, 0}};
     if (SUCCEEDED(hr)) hr = dev_->CreateInputLayout(ie, 5, vsb->GetBufferPointer(), vsb->GetBufferSize(), &layout_);
     vsb->Release();
     if (failed(hr, "vertex shader / input layout")) return set_err("vertex shader rejected by the device");

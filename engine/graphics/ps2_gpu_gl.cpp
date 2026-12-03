@@ -411,7 +411,7 @@ bool GlDev::init(const DevOptions& opt, char* err, size_t err_size) {
     gl_.VertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, r)));
     gl_.VertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, z)));
     gl_.VertexAttribIPointer(3, 1, GL_UNSIGNED_INT, sizeof(Vertex), at(offsetof(Vertex, pid)));
-    gl_.VertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, s)));
+    gl_.VertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex), at(offsetof(Vertex, s)));
     gl_.BindVertexArray(0);
     gl_.BindBuffer(GL_ARRAY_BUFFER, 0);
     if (!check("at creation")) return set_err("OpenGL errors at creation");

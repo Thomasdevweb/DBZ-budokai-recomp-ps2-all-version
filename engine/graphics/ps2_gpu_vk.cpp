@@ -474,7 +474,7 @@ bool VkDev::make_pipeline() {
                                                {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, r)},
                                                {2, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, z)},
                                                {3, 0, VK_FORMAT_R32_UINT, offsetof(Vertex, pid)},
-                                               {4, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, s)}};
+                                               {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, s)}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = 1;
     vi.pVertexBindingDescriptions = &vb;

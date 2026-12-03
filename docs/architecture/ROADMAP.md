@@ -62,3 +62,5 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-03 : page グラフィクス du jeu : 24 tailles d'écran (dont celles demandées par l'utilisateur), rendu AUTO selon la résolution, filtre NEAREST / BILINEAR / SHARP, V-sync et HDR activables (DEC-095). Testé ; HDR réel, plein écran exclusif, Windows et Steam Deck non vérifiés (ISSUE-112). 120 / 240 i/s non faits : le jeu calcule 60 images par seconde, il faudrait une interpolation d'images.
 - 2026-12-03 : textures haute définition agrandies par le moteur, x2 à x8, styles « art numérique » et « art standard », choisies dans l'onglet Mods du lanceur (DEC-096). Testé.
 - 2026-12-03 : entrée EXIT dans le menu de l'écran titre, qui ferme le jeu proprement (DEC-097). Testé.
+- 2026-12-03 : EXIT aussi en 4ᵉ entrée quand le jeu affiche コンティニュー (complément de DEC-097, ISSUE-113 résolu). Testé.
+- 2026-12-03 : brouillard du GS rendu (GPU et CPU) ; grandes images d'une échelle interne remplies après recopie des tampons gardés sur le GPU (DEC-098). Testé. Trait noir de l'intro et ciel noir contre Raditz non reproduits (ISSUE-114).

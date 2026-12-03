@@ -12,7 +12,8 @@ enum { kDim = 2048 }; /* GS coordinate space */
 
 enum {
     F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
-    F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u
+    F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u,
+    F_FOG = 4096u, F_FOG_INTERP = 8192u /* DEC-098 */
 };
 
 struct Ps2Sw {
@@ -32,11 +33,13 @@ typedef struct Prim {
     uint32_t wms, wmt, minu, maxu, minv, maxv;
     uint32_t texa;              /* TA0 0..7 | AEM 15 | TA1 16..23 */
     int spx0, spx1, spu0, spu1, spy0, spy1, spv0, spv1;
+    uint32_t fog;               /* DEC-098: FOGCOL 0..23 | F of the last vertex 24..31 */
 } Prim;
 
 /* Interpolated inputs of one sample (the shader's v_col, v_z, v_stq). */
 typedef struct Frag {
     double col[4], z, s, t, q;
+    double f; /* fog coefficient (DEC-098) */
 } Frag;
 
 static uint32_t field(uint64_t v, unsigned lo, unsigned n) { return (uint32_t)((v >> lo) & ((1ull << n) - 1)); }
@@ -181,6 +184,14 @@ static void draw_pixel(Ps2Gs* gs, const Prim* p, const Frag* f, int x, int y) {
         uint32_t t[4];
         sample_texture(gs, p, f, x, y, t);
         texture_function(p, c, t);
+    }
+    if (p->flags & F_FOG) { /* DEC-098: C = (F * C + (255 - F) * FOGCOL) >> 8, alpha unchanged */
+        uint32_t fo = p->fog >> 24;
+        if (p->flags & F_FOG_INTERP) {
+            double v = floor(f->f + 0.5);
+            fo = (uint32_t)(v < 0.0 ? 0.0 : v > 255.0 ? 255.0 : v);
+        }
+        for (int i = 0; i < 3; ++i) c[i] = (fo * c[i] + (255u - fo) * (p->fog >> (8 * i) & 255u)) >> 8;
     }
     uint32_t z = p->z;
     if (p->flags & F_ZINTERP) {
@@ -345,11 +356,12 @@ static void draw_triangle(Ps2Gs* gs, const Prim* p, const Ps2GsPrim* g, const in
     int64_t area = (vx[1] - vx[0]) * (vy[2] - vy[0]) - (vy[1] - vy[0]) * (vx[2] - vx[0]);
     if (area == 0) return;
     /* per-vertex attributes */
-    double col[3][4], zz[3], s[3], t[3], q[3];
+    double col[3][4], zz[3], s[3], t[3], q[3], fg[3];
     for (int i = 0; i < 3; ++i) {
         const Ps2GsVertex* v = &g->v[i];
         for (int k = 0; k < 4; ++k) col[i][k] = (double)(v->rgbaq_lo >> (8 * k) & 255u);
         zz[i] = (double)v->z;
+        fg[i] = (double)(v->f & 255u);
         if (fst) {
             s[i] = (double)(v->uv & 0x3fffu) / 16.0;
             t[i] = (double)(v->uv >> 16 & 0x3fffu) / 16.0;
@@ -390,6 +402,7 @@ static void draw_triangle(Ps2Gs* gs, const Prim* p, const Ps2GsPrim* g, const in
             f.s = w[0] * s[0] + w[1] * s[1] + w[2] * s[2];
             f.t = w[0] * t[0] + w[1] * t[1] + w[2] * t[2];
             f.q = w[0] * q[0] + w[1] * q[1] + w[2] * q[2];
+            f.f = w[0] * fg[0] + w[1] * fg[1] + w[2] * fg[2];
             draw_pixel(gs, p, &f, x, y);
         }
     }
@@ -413,7 +426,6 @@ static void on_prim(void* user, const Ps2GsPrim* g) {
     uint32_t tpsm = field(g->tex0, 20, 6), tw = field(g->tex0, 26, 4), th = field(g->tex0, 30, 4);
     if (tme && (!ps2_gs_psm_valid(tpsm) || tw > 10 || th > 10)) { ++st->unsupported[PS2_RU_TEXTURE]; return; }
     if (tme && field(g->tex1, 2, 3) > 0 && field(g->tex1, 6, 3) >= 2) ++st->unsupported[PS2_RU_MIPMAP];
-    if (attr & (1u << 5)) ++st->unsupported[PS2_RU_FOG];
     if (attr & (1u << 7)) ++st->unsupported[PS2_RU_AA1];
     if (g->dthe & 1) ++st->unsupported[PS2_RU_DITHER];
     uint32_t fbp = field(g->frame, 0, 9), fbw = field(g->frame, 16, 6), fpsm = field(g->frame, 24, 6);
@@ -460,6 +472,10 @@ static void on_prim(void* user, const Ps2GsPrim* g) {
               (fpsm == PS2_PSMCT24 ? F_FB24 : 0u) | (zpsm == 1 ? F_Z24 : 0u) | (field(g->zbuf, 32, 1) ? F_ZMSK : 0u);
     p.rgba = last->rgbaq_lo;
     p.z = last->z;
+    if (attr & (1u << 5)) { /* DEC-098: as the GPU renderer */
+        p.flags |= F_FOG | (g->type == 3 ? F_FOG_INTERP : 0u);
+        p.fog = (uint32_t)(g->fogcol & 0xffffffu) | (last->f & 255u) << 24;
+    }
     p.fbmsk = field(g->frame, 32, 32);
     p.test = (uint32_t)g->test;
     p.alpha = (uint32_t)g->alpha;

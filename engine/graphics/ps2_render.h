@@ -18,7 +18,7 @@ enum {
     PS2_RU_TEXTURE = 0, /* TME = 1 with an undefined texture PSM or TW/TH > 10: primitive skipped */
     PS2_RU_POINT,       /* point primitive skipped */
     PS2_RU_LINE,        /* line primitive skipped (no longer counted: drawn since DEC-089) */
-    PS2_RU_FOG,         /* FGE = 1: fog ignored */
+    PS2_RU_FOG,         /* FGE = 1: fog ignored (no longer counted: drawn since DEC-098) */
     PS2_RU_AA1,         /* antialiasing ignored */
     PS2_RU_DITHER,      /* DTHE = 1: dithering ignored */
     PS2_RU_FRAME,       /* frame PSM other than CT32/CT24, or FBW = 0: primitive skipped */

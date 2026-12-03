@@ -90,10 +90,11 @@ static const struct {
     {0x001526b0u, 0x001526f0u, 0x178f25a4ecac7253ull}, {0x001524e0u, 0x00152520u, 0x3912a6706a828607ull},
     /* the title menu (DEC-097) */
     {0x0021fd50u, 0x0021fdc8u, 0x8d2d5cf5eec36a64ull}, {0x0021fe90u, 0x00220480u, 0x8489ad7a4b8974c7ull},
-    {0x00220480u, 0x00220900u, 0x4e6dce3176987b42ull},
+    {0x00220480u, 0x00220900u, 0x4e6dce3176987b42ull}, {0x00220ab0u, 0x00220c40u, 0x67862328e4a59ee0ull},
+    {0x00221470u, 0x00221650u, 0x226a3f6c0399f5a9ull}, {0x001535d0u, 0x00153720u, 0x13b9c91157de84beull},
 };
 
-enum { O_SETUP, O_MENU, O_TITLE_SETUP, O_TITLE_MENU, O_COUNT };
+enum { O_SETUP, O_MENU, O_TITLE_SETUP, O_TITLE_MENU, O_TITLE_MOVED, O_COUNT };
 static Ps2Fn orig[O_COUNT];
 static Ps2FuncEntry* table;
 static DbzHost host;
@@ -986,31 +987,218 @@ static void write_text(Ps2Ctx* c, const Patch* p, const Tex* t) {
         }
 }
 
-/* 1: the two textures now say EXIT (0: left as they are) */
-static int exit_textures(Ps2Ctx* c, int on) {
-    Tex t[2];
-    for (int i = 0; i < 2; ++i)
-        if (!patch_tex(c, &patches[i], &t[i])) return 0;
-    for (int i = 0; i < 2; ++i) {
-        Patch* p = &patches[i];
-        size_t n = t[i].w * t[i].h / 2;
-        if (on) {
-            /* the archives are loaded again with the title: save each time
-             * the pixels are not the ones written here */
-            static uint8_t mine[2][0xcc0];
-            static int have_mine[2];
-            if (!have_mine[i] || memcmp(mem(c, t[i].data), mine[i], n) != 0) {
-                memcpy(p->orig, mem(c, t[i].data), n);
-                p->saved = 1;
-            }
-            write_text(c, p, &t[i]);
-            memcpy(mine[i], mem(c, t[i].data), n);
-            have_mine[i] = 1;
-        } else if (p->saved) {
-            memcpy(mem(c, t[i].data), p->orig, n);
+/* texture i of patches: EXIT written (on) or its original pixels back; 0
+ * when the archive is not the analysed one */
+static int exit_texture(Ps2Ctx* c, int i, int on) {
+    static uint8_t mine[2][0xcc0];
+    static int have_mine[2];
+    Patch* p = &patches[i];
+    Tex t;
+    if (!patch_tex(c, p, &t)) return 0;
+    size_t n = t.w * t.h / 2;
+    if (on) {
+        /* the archives are loaded again with the title: save each time the
+         * pixels are not the ones written here */
+        if (!have_mine[i] || memcmp(mem(c, t.data), mine[i], n) != 0) {
+            memcpy(p->orig, mem(c, t.data), n);
+            p->saved = 1;
         }
+        write_text(c, p, &t);
+        memcpy(mine[i], mem(c, t.data), n);
+        have_mine[i] = 1;
+    } else if (p->saved && have_mine[i] && memcmp(mem(c, t.data), mine[i], n) == 0) {
+        memcpy(mem(c, t.data), p->orig, n);
     }
     return 1;
+}
+
+/* 1: the two textures now say EXIT (0: left as they are) */
+static int exit_textures(Ps2Ctx* c, int on) {
+    Tex t;
+    for (int i = 0; i < 2; ++i)
+        if (!patch_tex(c, &patches[i], &t)) return 0;
+    for (int i = 0; i < 2; ++i) (void)exit_texture(c, i, on);
+    return 1;
+}
+
+/* ---- EXIT as a fourth entry, after the game's own コンティニュー (DEC-097)
+ *
+ * The title's file (!AMA sprites at 0x795000, #AMT textures at 0x797840) is
+ * read into a buffer that ends at 0x814800; its last texture ends at
+ * 0x814060: the 1952 bytes between are the file's padding, zero, used by
+ * nothing. They receive a fourth entry: the EXIT texture (144 x 20 after
+ * its 0x20-byte VIF / GIF header, palette of コンティニュー), its #AMT header (index 11: the slot after the 11
+ * offsets of the table is free), an !AMA entry copied from コンティニュー's
+ * with its own two frame records (texture 11, 38 lines lower: 303). The two
+ * tasks of the entry are made as the game's setup makes them (0x220104 ..
+ * 0x220334: # DISP # task 0x222040, # CTRL # task 0x221e20) and the item
+ * count becomes 4: the game's code then moves the cursor over 4 entries.
+ * After a move onto EXIT (0x221470) the bar is put at the new entry
+ * (0x155200, as the game does with the entries' frames) and the
+ * description shows texture 2 redrawn as EXIT THE GAME. The two tasks are
+ * ended (task + 0x1c = -1, as 0x153720 does; no destructor) when the game
+ * ends コンティニュー's. */
+#define AMA_TITLE 0x00795000u
+#define AMT_TITLE 0x00797840u
+#define PAD_LO 0x00814060u   /* end of the last texture */
+#define PAD_HI 0x00814800u   /* end of the file's buffer */
+#define X_H 20u               /* 144 x 20: the text's 15 lines, and it fits */
+#define X_SIZE (144u * X_H / 2u)
+#define X_DMA PAD_LO          /* VIF DIRECT + GIFtag IMAGE before the pixels, as each texture */
+#define X_TEX (X_DMA + 0x20u)
+#define X_AMT (X_TEX + X_SIZE) /* #AMT header, 0x30 */
+#define X_AMA (X_AMT + 0x30u)  /* !AMA entry, 0x40 */
+#define X_FRA (X_AMA + 0x40u)  /* frame record: position, 0x20 */
+#define X_FRB (X_FRA + 0x20u)  /* frame record: texture, 0x30 */
+/* Puar, the cursor's character (task 0x221d40), goes to the frame of
+ * entry 13 + its index (+0x3c, the cursor): for EXIT, an index whose
+ * "entry" lies here, only its word +0x34 read (entries are 0x40 apart from
+ * 0x795010) */
+#define X_PUAR_E 0x00814710u
+#define X_PUAR_K ((X_PUAR_E - (AMA_TITLE + 0x10u)) / 0x40u - 13u)
+#define X_PUAR_FR (X_PUAR_E + 0x50u) /* its frame record, 0x20 */
+#define X_END (X_PUAR_FR + 0x20u)
+_Static_assert(X_FRB + 0x30u <= X_PUAR_E && (X_PUAR_E - (AMA_TITLE + 0x10u)) % 0x40u == 0, "Puar's entry after the others, aligned");
+_Static_assert(X_END <= PAD_HI, "the fourth entry fits in the padding");
+#define X_INDEX 11u
+#define F_OBJ_CREATE 0x001535d0u /* (task fn, destructor, id, 2, 0x20000, name) */
+#define F_OBJ_OFFSET 0x00155200u /* (dst, position, origin): the bar's place */
+#define F_TITLE_MOVED 0x00221470u /* task function: end of a cursor move */
+#define F_ITEM_DISP 0x00222040u
+#define F_ITEM_CTRL 0x00221e20u
+#define SLOT(i) (0x005ea480u + 4u * (i))
+#define HELP_OBJ 0x005ea4b8u
+
+static struct {
+    uint32_t a, b, follow, follow_fn; /* our two tasks; コンティニュー's # CTRL # and its function */
+    int alive;
+} item4;
+static uint8_t x_image[X_END - PAD_LO];
+static int x_image_ok;
+
+static int x_free(Ps2Ctx* c) {
+    if (x_image_ok && memcmp(mem(c, PAD_LO), x_image, sizeof x_image) == 0) return 1;
+    for (uint32_t a = PAD_LO; a < PAD_HI; ++a)
+        if (*mem(c, a)) return 0;
+    return 1;
+}
+
+/* the title's file as analysed, and its padding free: the fourth entry's
+ * data written there */
+static int item4_data(Ps2Ctx* c) {
+    if (memcmp(mem(c, AMA_TITLE), "!AMA", 4) != 0 || rd32(c, AMA_TITLE + 8) != 0x18 || rd32(c, TITLE_ITEMS) != AMT_TITLE ||
+        rd32(c, 0x005ea454u) != AMA_TITLE || memcmp(mem(c, AMT_TITLE), "#AMT", 4) != 0 || rd32(c, AMT_TITLE + 0x10) != 11 ||
+        (rd32(c, AMT_TITLE + 0x20 + 4 * X_INDEX) != 0 && rd32(c, AMT_TITLE + 0x20 + 4 * X_INDEX) != X_AMT - AMT_TITLE))
+        return 0; /* slot 11: free, or ours (the file still loaded) */
+    uint32_t last = AMT_TITLE + rd32(c, AMT_TITLE + 0x20 + 4 * 10);
+    if (AMT_TITLE + rd32(c, last + 0x24) + 0x20u + rd32(c, last + 0x28) != PAD_LO || !x_free(c)) return 0;
+    uint32_t e2 = AMT_TITLE + rd32(c, AMT_TITLE + 0x20 + 4 * EXIT_ITEM); /* コンティニュー */
+    uint32_t a2 = AMA_TITLE + 0x10u + EXIT_ITEM * 0x40u;
+    if (rd32(c, e2) != EXIT_ITEM || rd32(c, e2 + 0x10) != (24u << 16 | 144u) || rd32(c, a2 + 0x30) != 1 || rd32(c, a2 + 0x38) != 1)
+        return 0;
+    uint32_t fa = rd32(c, a2 + 0x34), fb = rd32(c, a2 + 0x3c);
+    if (rd32(c, fb + 4) != EXIT_ITEM || rd32(c, fa + 0x14) != 0x43848000u) return 0; /* texture 2, line 265 */
+    /* VIF DIRECT and GIFtag (IMAGE, EOP) of コンティニュー, for X_SIZE bytes */
+    uint32_t hdr = AMT_TITLE + rd32(c, e2 + 0x14);
+    if (rd32(c, hdr + 0xc) != 0x5000006du || (rd32(c, hdr + 0x10) & 0xffffu) != 0x806cu) return 0;
+    memcpy(mem(c, X_DMA), mem(c, hdr), 0x20);
+    wr32(c, X_DMA + 0xc, 0x50000000u | (X_SIZE / 16u + 1u));
+    wr32(c, X_DMA + 0x10, (rd32(c, hdr + 0x10) & ~0x7fffu) | (X_SIZE / 16u));
+    /* pixels */
+    Patch p = patches[0];
+    Tex t = {X_TEX, 0, 144, X_H};
+    write_text(c, &p, &t);
+    /* #AMT header: コンティニュー's, index 11, own pixels, same palette */
+    memcpy(mem(c, X_AMT), mem(c, e2), 0x30);
+    wr32(c, X_AMT, X_INDEX);
+    wr32(c, X_AMT + 0x10, X_H << 16 | 144u);
+    wr32(c, X_AMT + 0x14, X_DMA - AMT_TITLE);
+    wr32(c, X_AMT + 0x18, X_SIZE);
+    /* the palette's offset is from the archive's start: コンティニュー's, unchanged */
+    /* frames and entry */
+    memcpy(mem(c, X_FRA), mem(c, fa), 0x20);
+    wr32(c, X_FRA + 0x14, 0x43978000u); /* 303.0: 189, 227, 265, 303 */
+    memcpy(mem(c, X_FRB), mem(c, fb), 0x30);
+    wr32(c, X_FRB + 4, X_INDEX);
+    wr32(c, X_FRB + 0x2c, u32f((float)(X_H - 1u))); /* last texel line */
+    memcpy(mem(c, X_AMA), mem(c, a2), 0x40);
+    wr32(c, X_AMA + 0x04, u32f(-(float)X_H / 2.0f)); /* the quad: 20 lines, not 24 */
+    wr32(c, X_AMA + 0x14, u32f((float)X_H / 2.0f - 1.0f));
+    wr32(c, X_AMA + 0x34, X_FRA);
+    wr32(c, X_AMA + 0x3c, X_FRB);
+    /* Puar beside EXIT: entry 15's position (line 260), 38 lower */
+    uint32_t entries = rd32(c, AMA_TITLE + 0xc);
+    uint32_t pf = entries == AMA_TITLE + 0x10u ? rd32(c, entries + 15u * 0x40u + 0x34u) : 0;
+    if (!pf || pf >= PS2_RAM_SIZE - 0x20u || rd32(c, pf + 0x14) != 0x43820000u) return 0;
+    memcpy(mem(c, X_PUAR_FR), mem(c, pf), 0x20);
+    wr32(c, X_PUAR_FR + 0x14, 0x43950000u); /* 298.0 */
+    wr32(c, X_PUAR_E + 0x34, X_PUAR_FR);
+    memcpy(x_image, mem(c, PAD_LO), sizeof x_image);
+    x_image_ok = 1;
+    wr32(c, AMT_TITLE + 0x20 + 4 * X_INDEX, X_AMT - AMT_TITLE);
+    return 1;
+}
+
+static uint32_t f2u(int32_t i) { return u32f((float)i); }
+
+/* the two tasks of the fourth entry, as 0x220104 .. 0x220334 make an entry */
+static int item4_create(Ps2Ctx* c) {
+    const int32_t sd[6] = {(int32_t)F_ITEM_DISP, 0, 0x8600 + 9, 2, 0x20000, 0x0035d700};
+    uint32_t a = ps2_guest_call(c, F_OBJ_CREATE, F_OBJ_CREATE, 6, sd);
+    if (!a || a >= PS2_RAM_SIZE - 0x100u) return 0;
+    wr32(c, a + 0x30, rd32(c, TITLE_ITEMS));
+    wr32(c, a + 0x34, 0x20000u);
+    wr32(c, a + 0x60, 0);
+    wr32(c, a + 0x64, 0);
+    wr32(c, a + 0x68, 0);
+    wr32(c, a + 0x6c, 0x3f800000u);
+    wr32(c, a + 0x38, X_AMA);
+    wr32(c, a + 0x3c, X_FRA);
+    wr32(c, a + 0x40, 0);
+    wr32(c, a + 0x44, f2u((int32_t)rd32(c, X_AMA + 0x20)));
+    wr32(c, a + 0x48, X_FRB);
+    wr32(c, a + 0x4c, 0);
+    wr32(c, a + 0x50, f2u((int32_t)rd32(c, X_AMA + 0x24)));
+    const int32_t sc[6] = {(int32_t)F_ITEM_CTRL, 0, 0x8500 + 9, 2, 0x20000, 0x0035d710};
+    uint32_t b = ps2_guest_call(c, F_OBJ_CREATE, F_OBJ_CREATE, 6, sc);
+    if (!b || b >= PS2_RAM_SIZE - 0x100u) {
+        wr32(c, a + 0x1c, 0xffffffffu);
+        return 0;
+    }
+    for (uint32_t o = 0x30; o < 0x44; o += 4) wr32(c, b + o, 0);
+    wr32(c, b + 0x44, X_AMA);
+    wr32(c, b + 0x48, f2u((int32_t)rd32(c, X_AMA + 0x20)));
+    wr32(c, b + 0x4c, 0);
+    wr32(c, b + 0x50, 0x3f800000u);
+    wr32(c, b + 0x54, f2u((int32_t)rd32(c, X_AMA + 0x24)));
+    wr32(c, b + 0x58, 0);
+    wr32(c, b + 0x5c, 0x3f800000u);
+    wr32(c, b + 0x60, a);
+    item4.a = a;
+    item4.b = b;
+    item4.follow = rd32(c, SLOT(3));
+    item4.follow_fn = item4.follow ? rd32(c, item4.follow + 0x1c) : 0;
+    item4.alive = 1;
+    return 1;
+}
+
+static int item4_ours(Ps2Ctx* c) {
+    return item4.alive && rd32(c, item4.b + 0x1c) == F_ITEM_CTRL && rd32(c, item4.b + 0x60) == item4.a &&
+           rd32(c, item4.b + 0x44) == X_AMA && rd32(c, item4.a + 0x1c) == F_ITEM_DISP && rd32(c, item4.a + 0x38) == X_AMA;
+}
+
+/* at each VBLANK: the entry ends with コンティニュー */
+static void item4_watch(Ps2Ctx* c) {
+    if (!item4.alive) return;
+    if (!item4_ours(c)) { /* ended with the others */
+        item4.alive = 0;
+        return;
+    }
+    if (rd32(c, SLOT(3)) != item4.follow || !item4.follow || rd32(c, item4.follow + 0x1c) != item4.follow_fn) {
+        wr32(c, item4.a + 0x1c, 0xffffffffu);
+        wr32(c, item4.b + 0x1c, 0xffffffffu);
+        item4.alive = 0;
+    }
 }
 
 static void title_setup(Ps2Ctx* c) {
@@ -1023,14 +1211,42 @@ static void title_setup(Ps2Ctx* c) {
             title_exit = 1;
         } else if (n == 3) {
             (void)exit_textures(c, 0); /* the game's own コンティニュー */
+            if (host_quit && item4_data(c)) {
+                orig[O_TITLE_SETUP](c);
+                if (rd32(c, task + T_COUNT) == 3 && rd32(c, SLOT(3)) && item4_create(c)) {
+                    wr32(c, task + T_COUNT, 4);
+                    title_exit = 2;
+                }
+                return;
+            }
         }
     }
     orig[O_TITLE_SETUP](c);
 }
 
+/* the end of a cursor move: on the fourth entry, the bar and the
+ * description of EXIT */
+static void title_moved(Ps2Ctx* c) {
+    uint32_t task = (uint32_t)c->gpr[4][0];
+    orig[O_TITLE_MOVED](c);
+    if (title_exit != 2 || rd32(c, task + 0x1c) != F_TITLE_MENU || !item4_ours(c)) return;
+    uint32_t bar = rd32(c, SLOT(4)), help = rd32(c, HELP_OBJ);
+    if (rd32(c, task + T_CURSOR) == 3) {
+        uint32_t entries = rd32(c, rd32(c, 0x005ea454u) + 0xc);
+        const int32_t a[3] = {(int32_t)(rd32(c, bar + 0x60) + 0x60), (int32_t)(X_FRA + 0x10), (int32_t)(rd32(c, entries + 0x34) + 0x10)};
+        if (bar && entries) call(c, F_OBJ_OFFSET, 3, a);
+        if (help && exit_texture(c, 1, 1)) wr32(c, help + 0x38, EXIT_ITEM);
+        uint32_t puar = rd32(c, SLOT(10));
+        if (puar && rd32(c, puar + 0x3c) == 3) wr32(c, puar + 0x3c, X_PUAR_K);
+    } else {
+        (void)exit_texture(c, 1, 0);
+    }
+}
+
 static void title_menu(Ps2Ctx* c) {
     uint32_t task = (uint32_t)c->gpr[4][0];
-    if (title_exit && rd32(c, task + T_CURSOR) == EXIT_ITEM && rd32(c, task + T_COUNT) == 3) {
+    uint32_t at = title_exit == 2 ? 3u : EXIT_ITEM;
+    if (title_exit && rd32(c, task + T_CURSOR) == at && rd32(c, task + T_COUNT) == at + 1) {
         unsigned edge = (rd16(c, PAD_EDGE_A) | rd16(c, PAD_EDGE_B)) & 0xffffu;
         if ((edge & BTN_CIRCLE) && !(edge & BTN_CROSS)) {
             fprintf(stderr, "dbz graft: EXIT chosen on the title menu (DEC-097)\n");
@@ -1075,6 +1291,7 @@ static void fight_aid(Ps2Ctx* c) {
 void dbz_graft_vblank(Ps2Ctx* c) {
     if (!table) return;
     fight_aid(c);
+    item4_watch(c);
     if (have_host) { /* display.ini is read after the install */
         DbzSettings now;
         host.get(host.user, &now);
@@ -1106,7 +1323,8 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
     for (size_t i = 0; i < sizeof expected / sizeof expected[0]; ++i)
         if (fnv(c->ram + expected[i].lo, expected[i].hi - expected[i].lo) != expected[i].fnv) return 0;
     const Ps2Override ov[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu},
-                                     {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu}};
+                                     {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu},
+                                     {F_TITLE_MOVED, title_moved}};
     Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, O_COUNT, orig);
     if (!t) return 0;
     for (int i = 0; i < O_COUNT; ++i)

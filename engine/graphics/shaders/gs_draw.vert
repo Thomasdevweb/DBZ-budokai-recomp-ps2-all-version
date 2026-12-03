@@ -14,11 +14,12 @@ layout(location = 0) in vec2 in_pos;
 layout(location = 1) in vec4 in_col;
 layout(location = 2) in float in_z;
 layout(location = 3) in uint in_pid;
-layout(location = 4) in vec3 in_stq;
+layout(location = 4) in vec4 in_stqf; // S, T, Q and the fog coefficient F (DEC-098)
 layout(location = 0) out vec4 v_col;
 layout(location = 1) out float v_z;
 layout(location = 2) flat out uint v_pid;
 layout(location = 3) out vec3 v_stq;
+layout(location = 4) out float v_f;
 void main() {
     // A GS pixel x samples at x (its top-left corner): the image pixel i of
     // the N-times pass samples at i / N, so a vertex at GS x lands at x * N
@@ -27,5 +28,6 @@ void main() {
     v_col = in_col;
     v_z = in_z;
     v_pid = in_pid;
-    v_stq = in_stq;
+    v_stq = in_stqf.xyz;
+    v_f = in_stqf.w;
 }

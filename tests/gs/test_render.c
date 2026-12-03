@@ -243,6 +243,70 @@ static void gouraud(void) {
     CHECK(maxdiff <= (kVulkan ? 1 : 0)); /* the CPU renderer interpolates in double, as this reference */
 }
 
+/* DEC-098: fog (PRIM.FGE), GS User's Manual formula
+ * C = (F * C + (255 - F) * FOGCOL) >> 8 on R, G, B; alpha unchanged */
+static uint32_t fogged(uint32_t c, uint32_t f, uint32_t col) {
+    uint32_t o = c & 0xff000000u;
+    for (int i = 0; i < 3; ++i) o |= ((f * (c >> (8 * i) & 255u) + (255u - f) * (col >> (8 * i) & 255u)) >> 8) << (8 * i);
+    return o;
+}
+static void xyzf(uint32_t x16, uint32_t y16, uint32_t z, uint32_t f) {
+    ps2_gs_write(&gs, PS2_GS_XYZF2,
+                 (uint64_t)((x16 + (1000 << 4)) & 0xffff) | (uint64_t)((y16 + (1000 << 4)) & 0xffff) << 16 | (uint64_t)z << 32 |
+                     (uint64_t)f << 56);
+}
+static void fog(void) {
+    const uint32_t col = 0x00bda5afu, c = 0x80406090u;
+    /* sprite: F of the last vertex, set by XYZF2 */
+    for (uint32_t f = 0; f < 256; f += 85) {
+        clear();
+        env();
+        ps2_gs_write(&gs, PS2_GS_FOGCOL, col);
+        ps2_gs_write(&gs, PS2_GS_PRIM, 6 | 1u << 5);
+        rgba(c);
+        xyzf(0, 0, 0, 255);
+        xyzf(8 * 16, 8 * 16, 0, f);
+        flush();
+        CHECK_EQ(*pix(3, 3), fogged(c, f, col));
+    }
+    /* FOG register then XYZ2; FGE = 0: unchanged */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_FOGCOL, col);
+    ps2_gs_write(&gs, PS2_GS_FOG, (uint64_t)40 << 56);
+    sprite(1u << 5, 0, 0, 8, 8, c, 0);
+    sprite(0, 10, 0, 18, 8, c, 0);
+    flush();
+    CHECK_EQ(*pix(3, 3), fogged(c, 40, col));
+    CHECK_EQ(*pix(13, 3), c);
+    /* triangle: F interpolated between the vertices (as the colour of Gouraud shading) */
+    clear();
+    env();
+    ps2_gs_write(&gs, PS2_GS_FOGCOL, col);
+    ps2_gs_write(&gs, PS2_GS_PRIM, 3 | 1u << 5);
+    rgba(c);
+    const int64_t vx[3] = {0, 200 * 16, 0}, vy[3] = {0, 0, 200 * 16};
+    const uint32_t fv[3] = {255, 0, 128};
+    for (int i = 0; i < 3; ++i) xyzf((uint32_t)vx[i], (uint32_t)vy[i], 0, fv[i]);
+    flush();
+    int maxdiff = 0, n = 0;
+    for (int y = 0; y < 200; y += 3)
+        for (int x = 0; x < 200; x += 3) {
+            if (!covered(vx, vy, x * 16, y * 16)) continue;
+            double w1 = x / 200.0, w2 = y / 200.0, w0 = 1 - w1 - w2;
+            uint32_t f = (uint32_t)floor(w0 * fv[0] + w1 * fv[1] + w2 * fv[2] + 0.5);
+            uint32_t want = fogged(c, f, col), got = *pix((uint32_t)x, (uint32_t)y);
+            for (int ch = 0; ch < 4; ++ch) {
+                int d = abs((int)(got >> (8 * ch) & 255) - (int)(want >> (8 * ch) & 255));
+                if (d > maxdiff) maxdiff = d;
+            }
+            ++n;
+        }
+    printf("  fog: %d triangle pixels, max difference = %d\n", n, maxdiff);
+    CHECK(n > 1000);
+    CHECK(maxdiff <= 1);
+}
+
 /* ---- per-pixel operations ------------------------------------------------- */
 static int floor_shr7(int v) { return v >= 0 ? v >> 7 : -((-v + 127) >> 7); }
 
@@ -1036,6 +1100,7 @@ static void run_all(int only_textures) {
         coverage_triangles();
         flat_shading();
         gouraud();
+        fog();
         blending();
         tests_and_masks();
         ordering_and_flush();
@@ -1197,6 +1262,41 @@ static void hd_scale(void) {
             same &= is_rgb(hd_px(hd_ref, 64, x, y), (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16));
         }
     CHECK(same);
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
+}
+
+/* DEC-098: the scale changes while the Z buffer is kept on the GPU (DEC-086,
+ * not yet in local memory): the new larger Z image must get those depths,
+ * not the old ones of local memory. Z = 1000 drawn at scale 1, then scale 2
+ * and a sprite at Z = 500 with ZTST = GEQUAL: hidden in both pictures. */
+static void hd_scale_change(void) {
+    clear();
+    env();
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+    uint32_t w = 0, h = 0;
+    CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | 1u << 17);        /* ZTE, ZTST = ALWAYS */
+    sprite(0, 0, 0, 32, 16, 0x000000ffu, 1000);                  /* red, Z 1000 */
+    /* the picture draws it and reads the frame back, not the Z buffer (DEC-094) */
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_ref, 64 * 32, &w, &h, 0), 1);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 2), 2);
+    CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1);  /* the larger frame image is made */
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | 2u << 17);        /* ZTE, ZTST = GEQUAL */
+    sprite(0, 0, 0, 32, 16, 0x0000ff00u, 500);                   /* green, Z 500: behind */
+    ps2_gpu_flush(vk);
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    CHECK_EQ(w, 128);
+    int red = 1;
+    for (uint32_t y = 0; y < 32; ++y)
+        for (uint32_t x = 0; x < 64; ++x) red &= is_rgb(hd_px(hd_img, 128, x, y), 255, 0, 0);
+    CHECK(red);
+    flush();
+    CHECK_EQ(*pix(10, 5) & 0xffffffu, 0x0000ffu);
+    CHECK_EQ(*zpix(10, 5), 1000u);
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 0);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
     ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
 }
 #endif
@@ -1369,6 +1469,7 @@ int main(int argc, char** argv) {
         ps2_gpu_attach(vk, &gs);
         run_all(only_textures);
         hd_scale();
+        hd_scale_change();
         texture_pack();
         texture_pack_zone();
         Ps2RenderStats st = stats();

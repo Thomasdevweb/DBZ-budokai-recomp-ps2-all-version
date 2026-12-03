@@ -247,7 +247,7 @@ void push_vertex(Ps2Gpu* gp, float px, float py, const Ps2GsVertex& v, uint32_t 
     o.s = stq[0];
     o.t = stq[1];
     o.q = stq[2];
-    o.pad = 0;
+    o.f = static_cast<float>(v.f & 255u);
     gp->verts.push_back(o);
 }
 
@@ -706,7 +706,6 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     uint32_t tpsm = field(p->tex0, 20, 6), tw = field(p->tex0, 26, 4), th = field(p->tex0, 30, 4);
     if (tme && (!ps2_gs_psm_valid(tpsm) || tw > 10 || th > 10)) { ++gp->stats.unsupported[PS2_RU_TEXTURE]; return; }
     if (tme && field(p->tex1, 2, 3) > 0 && field(p->tex1, 6, 3) >= 2) ++gp->stats.unsupported[PS2_RU_MIPMAP];
-    if (attr & (1u << 5)) ++gp->stats.unsupported[PS2_RU_FOG];
     if (attr & (1u << 7)) ++gp->stats.unsupported[PS2_RU_AA1];
     if (p->dthe & 1) ++gp->stats.unsupported[PS2_RU_DITHER];
 
@@ -770,6 +769,12 @@ void on_prim(void* user, const Ps2GsPrim* p) {
               (fpsm == PS2_PSMCT24 ? F_FB24 : 0) | (zpsm == 1 ? F_Z24 : 0) | (field(p->zbuf, 32, 1) ? F_ZMSK : 0);
     r.rgba = last.rgbaq_lo;
     r.z = last.z;
+    // DEC-098: fog, after the texture function: F of each vertex
+    // interpolated over a triangle, of the last vertex for a sprite (to confirm)
+    if (attr & (1u << 5)) {
+        r.flags |= F_FOG | (p->type == 3 ? F_FOG_INTERP : 0);
+        r.fog = static_cast<uint32_t>(p->fogcol & 0xffffffu) | (last.f & 255u) << 24;
+    }
     r.fbmsk = field(p->frame, 32, 32);
     r.test = static_cast<uint32_t>(p->test);
     r.alpha = static_cast<uint32_t>(p->alpha);
@@ -1007,14 +1012,24 @@ void record_refresh(Ps2Gpu* gp, HdTarget& t, const Rect& r, uint32_t& staged) {
         }
 }
 
-// after drawing: t matches the local memory of the pages of r again
+// after drawing: t matches the local memory of the pages of r again. A
+// page t does not hold yet (made or remade since, DEC-098) stays to be read
+// from local memory: the larger image has only the new drawing there.
 void mirror_pages(Ps2Gpu* gp, HdTarget& t, const Rect& r) {
     for (uint32_t row = static_cast<uint32_t>(r.y0) / 32u; row <= static_cast<uint32_t>(r.y1) / 32u && row < t.rows(); ++row)
         for (uint32_t col = static_cast<uint32_t>(r.x0) / 64u; col <= static_cast<uint32_t>(r.x1) / 64u && col < t.cols(); ++col) {
             size_t i = size_t{row} * t.cols() + col;
+            if (!t.valid[i]) continue;
             std::memcpy(t.mirror.data() + i * 2048u, vram_page(gp, t, col, row), 8192u);
-            t.valid[i] = 1;
         }
+}
+
+// some page of t over GS rectangle r is not held by the larger image yet
+bool hd_missing(const HdTarget& t, const Rect& r) {
+    for (uint32_t row = static_cast<uint32_t>(r.y0) / 32u; row <= static_cast<uint32_t>(r.y1) / 32u && row < t.rows(); ++row)
+        for (uint32_t col = static_cast<uint32_t>(r.x0) / 64u; col <= static_cast<uint32_t>(r.x1) / 64u && col < t.cols(); ++col)
+            if (!t.valid[size_t{row} * t.cols() + col]) return true;
+    return false;
 }
 
 // ---- buffers kept on the GPU (DEC-086) -----------------------------------
@@ -1425,6 +1440,14 @@ void draw_pending(Ps2Gpu* gp) {
         if (hs) ++gp->hd_stats.hd_tex_flushes;
     }
     if (hf) ++gp->hd_stats.hd_flushes;
+    // DEC-098: a larger image made or remade (scale changed, first use,
+    // least recently used dropped) is filled from local memory: what the
+    // GPU copy of the buffer drew must be there first. The Z buffer above
+    // all stays on the GPU (DEC-086, DEC-094), so without this the new
+    // larger Z image got old depths (parts of the picture no longer drawn).
+    // (fg / zg not empty: prepare() already resolved that buffer.)
+    if (hf && fg.empty() && !ft->dirty.empty() && hd_missing(*hf, r)) resolve(gp, *ft);
+    if (hz && zg.empty() && zt && !zt->dirty.empty() && hd_missing(*hz, r)) resolve(gp, *zt);
     d->upload(B_VERT, 0, gp->verts.data(), gp->verts.size() * sizeof(Vertex));
     d->upload(B_PRIM, 0, gp->prims.data(), gp->prims.size() * sizeof(PrimRec));
     if (gp->uses_tex) { // textures read local memory as it is before this flush's primitives

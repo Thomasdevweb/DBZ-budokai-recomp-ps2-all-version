@@ -58,6 +58,7 @@ struct Prim {
     uint rep_wh;  // rep_wh = width | height << 16 (0: none)
     uint rep_zo;  // DEC-078: texel area of the original it covers: u0 | v0 << 16,
     uint rep_zs;  // width | height << 16
+    uint fog;     // DEC-098: FOGCOL 0..23 | F of the last vertex 24..31
 };
 layout(std430, BIND(2)) readonly buffer Prims { Prim prims[]; };
 layout(std430, BIND(3)) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
@@ -69,12 +70,14 @@ layout(BIND(5), r32ui) uniform readonly uimage2D hdtex;
 layout(std430, BIND(6)) readonly buffer Rep { uint rep[]; };
 
 const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
-           F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u;
+           F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u,
+           F_FOG = 4096u, F_FOG_INTERP = 8192u;
 
 layout(location = 0) in vec4 v_col;
 layout(location = 1) in float v_z;
 layout(location = 2) flat in uint v_pid;
 layout(location = 3) in vec3 v_stq; // UV mode: texels (U/16, V/16, 1); STQ mode: S, T, Q
+layout(location = 4) in float v_f;  // DEC-098: fog coefficient F
 
 // ---- local memory layouts: same tables as ps2_gs.c (generated from it) ----
 const uint block32[32] = uint[](
@@ -371,6 +374,11 @@ void draw() {
     uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
                                           : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
     if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, xy));
+    if ((p.flags & F_FOG) != 0u) { // DEC-098: C = (F * C + (255 - F) * FOGCOL) >> 8, alpha unchanged
+        uint f = (p.flags & F_FOG_INTERP) != 0u ? uint(clamp(floor(v_f + 0.5), 0.0, 255.0)) : p.fog >> 24;
+        uvec3 fc = uvec3(p.fog & 255u, (p.fog >> 8) & 255u, (p.fog >> 16) & 255u);
+        c.rgb = (f * c.rgb + (255u - f) * fc) >> 8;
+    }
     uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
     if ((p.flags & F_Z24) != 0u) z &= 0xffffffu; // to confirm: low 24 bits used
 

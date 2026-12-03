@@ -187,12 +187,18 @@ Exemple : pour espacer davantage les lignes, passez `24.0f` à `25.0f` — véri
 
 ### 3.4 bis Entrée EXIT de l'écran titre (DEC-097)
 
-`games/dbz_budokai/dbz_graft.c` : `patches` (ligne ~942) donne le texte, la hauteur des capitales et l'épaisseur du trait de « EXIT » et de sa description « EXIT THE GAME » ; `title_setup` (ligne ~1016) ajoute l'entrée, `title_menu` (ligne ~1031) ferme le jeu par le rappel `graft_quit` de `engine/host/ps2_runner.c:515`. Exemple : pour « QUIT », remplacez `"EXIT"` par `"QUIT"` et ajoutez la lettre Q dans `letter_hit` (traits en coordonnées d'une case de 18 lignes).
+`games/dbz_budokai/dbz_graft.c` : `patches` (ligne ~943) donne le texte, la hauteur des capitales et l'épaisseur du trait de « EXIT » et de sa description « EXIT THE GAME » ; `title_setup` (ligne ~1204) ajoute l'entrée, `title_menu` (ligne ~1246) ferme le jeu par le rappel `graft_quit` de `engine/host/ps2_runner.c:524`. Exemple : pour « QUIT », remplacez `"EXIT"` par `"QUIT"` et ajoutez la lettre Q dans `letter_hit` (traits en coordonnées d'une case de 18 lignes).
+
+Quand le jeu affiche lui-même コンティニュー, EXIT devient la 4e entrée : `item4_data` (ligne ~1088) écrit texture et cadres dans le remplissage du fichier de l'écran titre (constantes `X_*` juste au-dessus : `X_H` = hauteur de la texture, position y 303 de l'entrée et 298 de Puar), `item4_create` (ligne ~1145) crée les deux tâches, `title_moved` (ligne ~1229) place barre, Puar et description, `item4_watch` (ligne ~1191) les retire quand le jeu change d'écran. Essai : `PS2_RUNNER_POKE=005e7c30=1` force le cas コンティニュー.
+
+### 3.4 quater Brouillard du GS (DEC-098)
+
+`engine/graphics/shaders/gs_draw.frag:378` : la formule du brouillard (après la fonction de texture) ; `engine/graphics/ps2_gpu.cpp:775` et `engine/graphics/ps2_gs_sw.c:476` : F interpolé sur un triangle, F du dernier sommet pour un sprite. Exemple : pour ne jamais interpoler F, retirer `F_FOG_INTERP` aux deux endroits, puis `ctest -R gs-` (la série `fog` vérifie l'interpolation). Les grandes images d'une échelle interne sont remplies à partir des tampons GPU recopiés d'abord (`ps2_gpu.cpp:1449`). Pour tester un changement d'échelle en cours de partie : `PS2_RUNNER_SCALE_AT=19010:2` (échelle 2 à la VBLANK 19010).
 
 ### 3.4 ter Textures HD (DEC-096)
 
 - `engine/graphics/ps2_upscale.c` : l'algorithme. Dans le style « art numérique », `0.75f / n` (largeur de la transition d'un contour) et le seuil `con - 20.0f` (contraste à partir duquel un contour est rendu net) sont les deux réglages ; vérifier avec `ctest -R upscale` ;
-- `engine/graphics/ps2_gpu.cpp:370` : `kRepMaxWords`, 256 Mio de textures agrandies au plus ; `ps2_gpu_set_upscale` (ligne ~1558) ;
+- `engine/graphics/ps2_gpu.cpp:370` : `kRepMaxWords`, 256 Mio de textures agrandies au plus ; `ps2_gpu_set_upscale` (ligne ~1581) ;
 - lanceur : onglet Mods, clés `upscale` et `upscale_style` de `launcher.ini` (`launcher/launcher_core.c:126-148`).
 
 ### 3.5 Touches clavier par défaut
@@ -257,6 +263,8 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 095 | Affichage : 24 tailles, rendu AUTO, filtre BILINEAR, V-sync, HDR dans la page グラフィクス | Demande de l'utilisateur (tailles de ses captures, HDR, filtres) | Listes `kSizes` / `dbz_window_sizes`, `make_renderer` et `ps2_window_hdr_curve` (`engine/platform/ps2_window.c`), lignes ajoutées dans `dbz_graft.c`. 120 / 240 i/s non faits : le jeu calcule 60 images par seconde (il faudrait interpoler des images) |
 | 096 | Textures HD x2 à x8 (onglet Mods) | Demande de l'utilisateur : « mode texture haute définition », art numérique ou standard | `engine/graphics/ps2_upscale.c` (Lanczos-3 sans halo, contours nets à deux tons), thread de travail dans `ps2_gpu.cpp`, variable `PS2_RUNNER_TEXTURE_UPSCALE` |
 | 097 | EXIT dans le menu de l'écran titre | Demande de l'utilisateur | La 3ᵉ entrée cachée du jeu (コンティニュー) est réutilisée et redessinée en EXIT ; rond → fermeture propre (`dbz_graft.c`, `graft_quit`) |
+| 097 bis | EXIT en 4ᵉ entrée après コンティニュー | Demande de l'utilisateur : EXIT absent quand le jeu affiche コンティニュー | Tâches d'entrée créées par les fonctions du jeu, texture et cadres écrits dans le remplissage du fichier de l'écran titre (`item4_*`, `title_moved` dans `dbz_graft.c`) |
+| 098 | Brouillard du GS ; grandes images remplies après recopie du GPU | Signalement de l'utilisateur : trait noir dans l'intro, ciel noir contre Raditz (non reproduits) ; journal : 38 millions de primitives avec brouillard ignorées | Formule du manuel dans `gs_draw.frag` et `ps2_gs_sw.c`, F par sommet dans `Vertex.f` ; `hd_missing` + `resolve` avant de remplir une grande image (`ps2_gpu.cpp`) ; `PS2_RUNNER_SCALE_AT` pour les tests |
 
 ---
 

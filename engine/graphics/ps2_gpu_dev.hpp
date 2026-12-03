@@ -21,7 +21,8 @@ constexpr uint32_t kDim = 2048; // GS coordinate space and size of the GS-resolu
 
 // keep in sync with gs_draw.frag
 constexpr uint32_t F_GOURAUD = 1, F_ZINTERP = 2, F_ABE = 4, F_PABE = 8, F_FBA = 16, F_COLCLAMP = 32, F_FB24 = 64,
-                   F_Z24 = 128, F_ZMSK = 256, F_TEX = 512, F_FST = 1024, F_SPRITE_UV = 2048;
+                   F_Z24 = 128, F_ZMSK = 256, F_TEX = 512, F_FST = 1024, F_SPRITE_UV = 2048,
+                   F_FOG = 4096, F_FOG_INTERP = 8192; // DEC-098
 struct PrimRec {
     uint32_t flags, rgba, z, fbmsk, test, alpha, fix, sx, sy;
     uint32_t t0, t1;
@@ -39,12 +40,15 @@ struct PrimRec {
     // DEC-078: texel area of the original texture the replacement covers,
     // u0 | v0 << 16 and width | height << 16
     uint32_t rep_zo, rep_zs;
+    // DEC-098: fog (PRIM.FGE): FOGCOL (bits 0-23) | F of the last vertex << 24
+    uint32_t fog;
 };
-static_assert(sizeof(PrimRec) == 116, "std430 layout of struct Prim");
+static_assert(sizeof(PrimRec) == 120, "std430 layout of struct Prim");
 struct Vertex {
     float x, y, r, g, b, a, z;
     uint32_t pid;
-    float s, t, q, pad;
+    float s, t, q;
+    float f; // DEC-098: fog coefficient F (0..255)
 };
 static_assert(sizeof(Vertex) == 48, "vertex layout");
 
