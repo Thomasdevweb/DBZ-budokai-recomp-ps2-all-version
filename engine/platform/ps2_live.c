@@ -29,6 +29,10 @@ struct Ps2Live {
     uint32_t win_frames, win_late; /* frames / late frames of the current window */
     int bad_windows;  /* windows in a row with too many late frames */
     int waited;       /* ps2_live_wait_due done for the next picture (DEC-070) */
+    /* DEC-091: one game.log line per minute of play (the final statistics
+     * are lost when the player's system kills the process, as on SteamOS) */
+    uint32_t min_frames, min_late, min_big;
+    uint64_t min_worst_ns, min_wait_ns, minutes;
 };
 
 /* NTSC field rate 60000/1001 Hz ⚠ (nominal; the console's exact rate comes
@@ -146,6 +150,17 @@ static void pace(Ps2Live* l, int pal) {
          * back up by itself (no oscillation); changing the setting or the
          * window size starts again from 4x */
         l->win_late += now > due + 2000000u && now < due + 50000000u;
+        l->min_late += now > due + 2000000u && now < due + 50000000u;
+        l->min_big += now > due + 50000000u;
+        if (now > due && now - due > l->min_worst_ns) l->min_worst_ns = now - due;
+        if (++l->min_frames >= 3600u) {
+            fprintf(stderr, "live: minute %llu: frames=%u late_2_50ms=%u stalls=%u worst_ms=%.1f waited_ms=%llu scale=%d\n",
+                    (unsigned long long)++l->minutes, l->min_frames, l->min_late, l->min_big, (double)l->min_worst_ns / 1e6,
+                    (unsigned long long)(l->min_wait_ns / 1000000u), l->scale);
+            fflush(stderr);
+            l->min_frames = l->min_late = l->min_big = 0;
+            l->min_worst_ns = l->min_wait_ns = 0;
+        }
         if (++l->win_frames >= 120) {
             int bad = l->win_late * 10u > l->win_frames;
             if (bad && l->bad_windows >= 1 && l->scale > 1 && l->menu.set_scale) {
@@ -162,7 +177,7 @@ static void pace(Ps2Live* l, int pal) {
         }
         uint64_t wait = ps2_live_wait_ns(&l->start, now, l->n, pal, &resynced);
         l->st.resyncs += (uint64_t)resynced;
-        if (wait) { SDL_DelayPrecise(wait); l->st.waited_ns += wait; }
+        if (wait) { SDL_DelayPrecise(wait); l->st.waited_ns += wait; l->min_wait_ns += wait; }
     }
 }
 

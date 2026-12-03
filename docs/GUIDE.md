@@ -238,6 +238,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 088 | Enveloppe des bruitages (decay / release) | Fins de sons 4 fois trop lentes, calcul hors limites | Règles de psx-spx appliquées telles quelles dans `env_step` (`engine/runtime/ps2_hsyn.c`) |
 | 089 | Lignes GS dessinées | Transition « Z » sans ses lignes blanches (lignes ignorées) | Ligne = deux triangles d'un pixel (`ps2_gs_line_triangles`, `engine/graphics/ps2_gs.c`) |
 | 090 | Jeu compilé pour votre processeur | Steam Deck pas à 60 i/s constants ; le calcul flottant VU (3D) est le plus lourd en combat | `-march=native` dans `launcher/launcher_core.c` (`lc_compile_args`), variante AVX de `ps2fi_op4` (`engine/runtime/ps2_float.h`), processeur dans `build.stamp` (recompilation automatique une fois) |
+| 091 | Cadence dans game.log chaque minute | Le bilan final manquait (SteamOS tue le jeu à la fermeture) | Ligne `live: minute N: …` écrite par `pace` (`engine/platform/ps2_live.c`) |
 
 ---
 

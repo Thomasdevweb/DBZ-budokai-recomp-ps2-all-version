@@ -1450,3 +1450,11 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Mesures (Ryzen 5 5600, trois parties scriptées en parallèle sans limite de cadence, 22 000 VBLANK, échantillons du thread VU1) :** module actuel 98 400 ; intégration seule (x86-64 de base) 101 800, aucun gain ; `-march=native` sans intégration 86 600 (−12 %) ; `-march=native` + intégration 79 800 (−19 %) ; durée totale 232 s → 218 s. Images identiques au bit près dans les quatre cas.
 - **Rejeté :** arrondi vers zéro du processeur (MXCSR) pour calculer directement en simple précision : l'addition PS2 ne correspond pas à l'arrondi IEEE quand les exposants sont éloignés, et le mode s'appliquerait à tout le thread.
 - **Limites ⚠ :** non mesuré sur le Steam Deck ; le thread GS (`trx_host_data`, `resolve`, `on_prim`) est presque aussi chargé que le thread VU1 et n'est pas touché ici ; `ps2-game` lui-même (rendu, son) reste compilé pour le x86-64 de base dans les paquets ; `zig cc -march=native` vérifié dans un conteneur (Linux et Windows) sur un fichier, pas sur le jeu entier.
+
+## DEC-091 — Une ligne de cadence par minute dans game.log
+
+- **Date :** 2026-12-03. **Statut :** Testé (partie à vitesse réelle, 7 300 VBLANK, threads de travail comme le lanceur : deux lignes écrites ; suite `ctest` complète).
+- **Problème :** le `game.log` envoyé depuis le Steam Deck n'a pas la ligne `runner: live frames=… late=…`. Elle n'est écrite qu'à la fermeture normale ; sous SteamOS (Gamescope), le processus est tué juste après « stopped by the user » (même la ligne `runner: pipe` manque). Le journal dit seulement : Vulkan RADV VANGOGH, plein écran 1280x800, **échelle interne x2**, swapchain Gamescope de 5 images à 16,67 ms.
+- **Décision :** `pace` (`ps2_live.c`) écrit toutes les 3 600 images (une minute) : `live: minute N: frames= late_2_50ms= stalls= worst_ms= waited_ms= scale=`, puis vide le tampon de stderr. `late_2_50ms` : images en retard de 2 à 50 ms (saccades) ; `stalls` : plus de 50 ms (chargements) ; `waited_ms` : temps d'avance perdu à attendre (0 = machine à la limite).
+- **Mesure de référence (Ryzen 5 5600 + RTX 5060, x1, intro et menu) :** minute 1 : 7 images en retard, 4 arrêts (chargement) ; minute 2 : 0.
+- **Limites :** rien n'est mesuré dans une minute incomplète ; aucune donnée du Deck pour l'instant.
