@@ -1,0 +1,119 @@
+// FR : Fenêtre principale : navigation, enchaînement ISO -> DÉCOMPILER -> JOUER, travaux lourds hors du thread de l'interface.
+#pragma once
+
+#include "core/DecompilePipeline.hpp"
+#include "core/IsoManager.hpp"
+#include "ui/AppContext.hpp"
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QMainWindow>
+
+#include <atomic>
+#include <memory>
+
+class QLabel;
+class QLockFile;
+class QProcess;
+class QPushButton;
+class QStackedWidget;
+class QThread;
+class UiTests; // tests/test_ui.cpp drives the real flows
+
+namespace dbzl::ui {
+
+class GamePage;
+class GamepadNavigator;
+class HomePage;
+class IsoPage;
+class LibraryPage;
+class ProgressPage;
+class SecretShortcut;
+class SettingsPage;
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* secret, QWidget* parent = nullptr);
+    ~MainWindow() override;
+
+protected:
+    void closeEvent(QCloseEvent* e) override;
+    void keyPressEvent(QKeyEvent* e) override;
+
+private:
+    friend class ::UiTests;
+    enum class Job { None, Inspect, Decompile, Rebuild };
+
+    // navigation
+    void showPage(QWidget* page);
+    void showHome();
+    void showGame();
+    void showLibrary();
+    void showSettings();
+    void refreshAll();
+    std::optional<Project> currentProject() const;
+    void selectProject(const QString& id);
+    void step(int delta);
+    void selectGame(const QString& gameId);
+    std::optional<Project> homeProject() const; // project shown on the home page for the selected game
+    void homePrimary();
+
+    // flows
+    void chooseIso();
+    void startInspect(const QString& path);
+    void inspectFinished(const DiscReport& r);
+    void registerAndDecompile();
+    void startPipeline(const QString& projectId, bool rebuild);
+    void pipelineFinished(const QString& projectId, bool rebuild, const PipelineResult& r);
+    void requestCancel();
+    void play();
+    void launchGame(const Project& p);
+    void removeProject(const QString& id);
+    void changeCover();
+    void openPath(const QString& path);
+    void launchLegacy();
+
+    // settings
+    void settingChanged(const QString& key);
+    void applySettings();
+    bool setAutostart(bool on, QString* error);
+    void clearCache();
+    QString diagnostics() const;
+
+    bool busy() const { return job_ != Job::None; }
+    void setStatus(const QString& text);
+    void notify(const QString& message);
+
+    AppContext& ctx_;
+    GamepadNavigator* pad_;
+    SecretShortcut* secret_;
+    QStackedWidget* stack_;
+    QPushButton* navHome_;
+    QPushButton* navLibrary_;
+    QPushButton* navSettings_;
+    QPushButton* status_;
+    HomePage* home_;
+    GamePage* game_;
+    IsoPage* iso_;
+    ProgressPage* progress_;
+    LibraryPage* library_;
+    SettingsPage* settings_;
+
+    QString currentId_;
+    QString selectedGameId_; // game highlighted in the JEUX column
+    Job job_ = Job::None;
+    QThread* worker_ = nullptr;
+    std::shared_ptr<std::atomic_bool> cancel_;
+    std::unique_ptr<QLockFile> lock_;
+    QElapsedTimer jobClock_;
+    std::optional<DiscReport> lastReport_;
+    QString jobProjectId_;
+    QHash<QString, QStringList> modified_; // project -> sources edited by the player (last build)
+    QProcess* gameProcess_ = nullptr;
+    QString gameProjectId_;
+    QString lastIsoDir_;
+    bool playAfterBuild_ = false; // JOUER: launch once the incremental build succeeds
+};
+
+} // namespace dbzl::ui

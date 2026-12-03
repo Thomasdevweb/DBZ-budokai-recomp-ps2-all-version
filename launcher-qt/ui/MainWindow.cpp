@@ -1,0 +1,944 @@
+// FR : Fenêtre principale du DBZ Launcher.
+#include "ui/MainWindow.hpp"
+
+#include "core/GameRunner.hpp"
+#include "core/Logger.hpp"
+#include "ui/GamePage.hpp"
+#include "ui/GamepadNavigator.hpp"
+#include "ui/HomePage.hpp"
+#include "ui/IsoPage.hpp"
+#include "ui/LibraryPage.hpp"
+#include "ui/ProgressPage.hpp"
+#include "ui/SecretShortcut.hpp"
+#include "ui/SettingsPage.hpp"
+#include "ui/Theme.hpp"
+#include "ui/Widgets.hpp"
+
+#include <QApplication>
+#include <QCloseEvent>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QIcon>
+#include <QLabel>
+#include <QLockFile>
+#include <QMessageBox>
+#include <QKeyEvent>
+#include <QPointer>
+#include <QProcess>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QSettings>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QThread>
+#include <QUrl>
+#include <QVBoxLayout>
+
+namespace dbzl::ui {
+
+namespace {
+constexpr int kProgressIntervalMs = 100; // UI updates from workers, at most 10 per second
+
+bool confirm(QWidget* parent, const QString& title, const QString& text, const QString& yes, const QString& no = QStringLiteral("Annuler")) {
+    QMessageBox box(QMessageBox::Question, title, text, QMessageBox::NoButton, parent);
+    QPushButton* y = box.addButton(yes, QMessageBox::AcceptRole);
+    QPushButton* n = box.addButton(no, QMessageBox::RejectRole);
+    box.setDefaultButton(n); // the safe answer is the default
+    box.setEscapeButton(n);
+    box.exec();
+    return box.clickedButton() == y;
+}
+
+void info(QWidget* parent, const QString& title, const QString& text, QMessageBox::Icon icon = QMessageBox::Information) {
+    QMessageBox box(icon, title, text, QMessageBox::Ok, parent);
+    box.exec();
+}
+} // namespace
+
+MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* secret, QWidget* parent)
+    : QMainWindow(parent), ctx_(ctx), pad_(pad), secret_(secret) {
+    setWindowTitle(QStringLiteral("DBZ Launcher"));
+    if (const QString icon = ctx_.assets.find({QStringLiteral("launcher_icon")}); !icon.isEmpty()) setWindowIcon(QIcon(icon));
+    setMinimumSize(800, 560);
+    resize(1280, 800); // Steam Deck screen
+
+    auto* root = new QWidget;
+    root->setObjectName(QStringLiteral("root"));
+    auto* rl = new QVBoxLayout(root);
+    rl->setContentsMargins(0, 0, 0, 0);
+    rl->setSpacing(0);
+
+    auto* top = new QWidget;
+    top->setObjectName(QStringLiteral("topBar"));
+    auto* tl = new QHBoxLayout(top);
+    tl->setContentsMargins(24, 14, 20, 10);
+    // header of the reference: "DRAGON BALL Z: BUDOKAI LAUNCHER" + subtitle
+    auto* brandBox = new QVBoxLayout;
+    brandBox->setSpacing(1);
+    auto* brand = new QLabel(QStringLiteral("DRAGON BALL Z: BUDOKAI <span style='color:%1'>LAUNCHER</span>").arg(hex("dim")));
+    brand->setObjectName(QStringLiteral("appTitle"));
+    auto* brandSub = new QLabel(QStringLiteral("Reconstruction native des ISO PS2 · sans émulation"));
+    brandSub->setObjectName(QStringLiteral("appSubtitle"));
+    brandBox->addWidget(brand);
+    brandBox->addWidget(brandSub);
+    navHome_ = new QPushButton(QStringLiteral("Accueil"));
+    navLibrary_ = new QPushButton(QStringLiteral("Mes jeux"));
+    navSettings_ = new QPushButton(QStringLiteral("Paramètres"));
+    for (QPushButton* b : {navHome_, navLibrary_, navSettings_}) {
+        b->setObjectName(QStringLiteral("nav"));
+        b->setCheckable(true);
+    }
+    status_ = new QPushButton;
+    status_->setObjectName(QStringLiteral("nav"));
+    status_->hide();
+    tl->addLayout(brandBox);
+    tl->addStretch(1);
+    tl->addWidget(status_);
+    tl->addSpacing(8);
+    tl->addWidget(navHome_);
+    tl->addWidget(navLibrary_);
+    tl->addWidget(navSettings_);
+    rl->addWidget(top);
+
+    stack_ = new QStackedWidget;
+    home_ = new HomePage;
+    game_ = new GamePage;
+    iso_ = new IsoPage;
+    progress_ = new ProgressPage;
+    library_ = new LibraryPage;
+    settings_ = new SettingsPage(ctx_.settings);
+    for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_}) stack_->addWidget(w);
+    rl->addWidget(stack_, 1);
+    setCentralWidget(root);
+
+    // ---- navigation ------------------------------------------------------
+    connect(navHome_, &QPushButton::clicked, this, &MainWindow::showHome);
+    connect(navLibrary_, &QPushButton::clicked, this, &MainWindow::showLibrary);
+    connect(navSettings_, &QPushButton::clicked, this, &MainWindow::showSettings);
+    connect(status_, &QPushButton::clicked, this, [this] {
+        if (job_ == Job::Inspect) showPage(iso_);
+        else if (busy()) showPage(progress_);
+        else if (gameProcess_) showGame();
+    });
+
+    connect(home_, &HomePage::coverClicked, this, [this] {
+        // the cover opens the game's menu; without an ISO of this game, the file chooser
+        if (auto p = homeProject()) {
+            selectProject(p->id);
+            showGame();
+        } else {
+            chooseIso();
+        }
+    });
+    connect(home_, &HomePage::gameSelected, this, &MainWindow::selectGame);
+    connect(home_, &HomePage::versionSelected, this, [this](const QString& id) {
+        selectProject(id);
+        refreshAll();
+    });
+    connect(home_, &HomePage::primaryClicked, this, &MainWindow::homePrimary);
+    connect(home_, &HomePage::selectIsoClicked, this, &MainWindow::chooseIso);
+    connect(home_, &HomePage::previousProject, this, [this] { step(-1); });
+    connect(home_, &HomePage::nextProject, this, [this] { step(1); });
+
+    connect(game_, &GamePage::playRequested, this, &MainWindow::play);
+    connect(game_, &GamePage::decompileRequested, this, [this] {
+        if (auto p = currentProject()) startPipeline(p->id, false);
+    });
+    connect(game_, &GamePage::rebuildRequested, this, [this] {
+        if (auto p = currentProject()) startPipeline(p->id, true);
+    });
+    connect(game_, &GamePage::addIsoRequested, this, &MainWindow::chooseIso);
+    connect(game_, &GamePage::changeCoverRequested, this, &MainWindow::changeCover);
+    connect(game_, &GamePage::openFolderRequested, this, [this] {
+        if (auto p = currentProject()) openPath(p->dir);
+    });
+    connect(game_, &GamePage::libraryRequested, this, &MainWindow::showLibrary);
+    connect(game_, &GamePage::back, this, &MainWindow::showHome);
+
+    connect(iso_, &IsoPage::cancelRequested, this, [this] {
+        if (job_ == Job::Inspect && cancel_) *cancel_ = true;
+    });
+    connect(iso_, &IsoPage::decompileRequested, this, &MainWindow::registerAndDecompile);
+    connect(iso_, &IsoPage::openExistingRequested, this, [this](const QString& id) {
+        selectProject(id);
+        showGame();
+    });
+    connect(iso_, &IsoPage::chooseAnotherRequested, this, &MainWindow::chooseIso);
+    connect(iso_, &IsoPage::back, this, [this] {
+        if (job_ != Job::Inspect) currentProject() ? showGame() : showHome();
+    });
+
+    connect(progress_, &ProgressPage::cancelRequested, this, &MainWindow::requestCancel);
+    connect(progress_, &ProgressPage::continueRequested, this, &MainWindow::showGame);
+    connect(progress_, &ProgressPage::retryRequested, this, [this] {
+        if (!jobProjectId_.isEmpty()) startPipeline(jobProjectId_, false);
+    });
+    connect(progress_, &ProgressPage::openLogRequested, this, [this] {
+        if (auto p = ctx_.games.find(jobProjectId_)) openPath(p->dir + QStringLiteral("/logs"));
+    });
+    connect(progress_, &ProgressPage::back, this, &MainWindow::showGame);
+
+    connect(library_, &LibraryPage::openRequested, this, [this](const QString& id) {
+        selectProject(id);
+        showGame();
+    });
+    connect(library_, &LibraryPage::addRequested, this, &MainWindow::chooseIso);
+    connect(library_, &LibraryPage::removeRequested, this, &MainWindow::removeProject);
+    connect(library_, &LibraryPage::openFolderRequested, this, [this](const QString& id) {
+        if (auto p = ctx_.games.find(id)) openPath(p->dir);
+    });
+    connect(library_, &LibraryPage::back, this, &MainWindow::showHome);
+
+    connect(settings_, &SettingsPage::changed, this, &MainWindow::settingChanged);
+    connect(settings_, &SettingsPage::back, this, &MainWindow::showHome);
+    connect(settings_, &SettingsPage::openDataFolderRequested, this, [this] { openPath(ctx_.layout.library()); });
+    connect(settings_, &SettingsPage::openLogsRequested, this, [this] { openPath(ctx_.layout.logs()); });
+    connect(settings_, &SettingsPage::clearCacheRequested, this, &MainWindow::clearCache);
+    connect(settings_, &SettingsPage::resetRequested, this, [this] {
+        if (!confirm(this, QStringLiteral("Réinitialiser"),
+                     QStringLiteral("Remettre tous les paramètres du lanceur à leur valeur par défaut ?\n"
+                                    "Vos jeux, projets, sauvegardes et jaquettes ne sont pas touchés."),
+                     QStringLiteral("Réinitialiser")))
+            return;
+        ctx_.settings.resetToDefaults();
+        QString err;
+        if (!ctx_.settings.save(&err)) info(this, QStringLiteral("Paramètres"), err, QMessageBox::Warning);
+        settings_->reload();
+        applySettings();
+        setAutostart(false, nullptr);
+    });
+
+    if (pad_) {
+        connect(pad_, &GamepadNavigator::previousRequested, this, [this] {
+            if (stack_->currentWidget() == home_) step(-1);
+        });
+        connect(pad_, &GamepadNavigator::nextRequested, this, [this] {
+            if (stack_->currentWidget() == home_) step(1);
+        });
+    }
+    if (secret_) connect(secret_, &SecretShortcut::triggered, this, &MainWindow::launchLegacy);
+
+    // ---- initial state -------------------------------------------------
+    const QString last = ctx_.settings.stringValue(QStringLiteral("interface/lastProject"));
+    if (ctx_.games.find(last)) currentId_ = last;
+    else if (!ctx_.games.projects().isEmpty()) currentId_ = ctx_.games.projects().first().id;
+    if (auto p = currentProject()) selectedGameId_ = p->gameId;
+    lastIsoDir_ = ctx_.settings.stringValue(QStringLiteral("games/isoFolder"));
+    applySettings();
+    refreshAll();
+    showHome();
+}
+
+MainWindow::~MainWindow() {
+    if (worker_) {
+        if (cancel_) *cancel_ = true;
+        worker_->wait();
+    }
+}
+
+// ============================================================ navigation ==
+void MainWindow::showPage(QWidget* page) {
+    const bool changed = stack_->currentWidget() != page;
+    stack_->setCurrentWidget(page);
+    navHome_->setChecked(page == home_ || page == game_);
+    navLibrary_->setChecked(page == library_);
+    navSettings_->setChecked(page == settings_);
+    if (changed) fadeIn(page);
+}
+
+void MainWindow::showHome() {
+    refreshAll();
+    showPage(home_);
+    home_->focusCover();
+}
+
+void MainWindow::showGame() {
+    if (!currentProject()) return showHome();
+    refreshAll();
+    showPage(game_);
+    game_->focusPrimary();
+}
+
+void MainWindow::showLibrary() {
+    refreshAll();
+    showPage(library_);
+    library_->focusList();
+}
+
+void MainWindow::showSettings() {
+    settings_->setDiagnostics(diagnostics());
+    showPage(settings_);
+    settings_->focusCategories();
+}
+
+std::optional<Project> MainWindow::currentProject() const { return ctx_.games.find(currentId_); }
+
+void MainWindow::selectProject(const QString& id) {
+    const auto p = ctx_.games.find(id);
+    if (!p) return;
+    currentId_ = id;
+    selectedGameId_ = p->gameId;
+    if (ctx_.settings.stringValue(QStringLiteral("interface/lastProject")) != id) {
+        ctx_.settings.setValue(QStringLiteral("interface/lastProject"), id);
+        ctx_.settings.save();
+    }
+}
+
+namespace {
+// games of the catalogue, in its order, with their title
+QList<QPair<QString, QString>> catalogGames(const GameCatalog& c) {
+    QList<QPair<QString, QString>> out;
+    for (const CatalogVersion& v : c.versions()) {
+        bool seen = false;
+        for (const auto& g : out) seen = seen || g.first == v.gameId;
+        if (!seen && !v.gameId.isEmpty()) out << qMakePair(v.gameId, v.title);
+    }
+    return out;
+}
+} // namespace
+
+void MainWindow::step(int delta) {
+    const auto games = catalogGames(ctx_.catalog);
+    if (games.size() < 2) return;
+    int i = 0;
+    for (int k = 0; k < games.size(); ++k)
+        if (games[k].first == selectedGameId_) i = k;
+    selectGame(games[(i + delta + games.size()) % games.size()].first);
+}
+
+void MainWindow::selectGame(const QString& gameId) {
+    selectedGameId_ = gameId;
+    if (auto p = currentProject(); !p || p->gameId != gameId)
+        for (const Project& q : ctx_.games.projects())
+            if (q.gameId == gameId) {
+                selectProject(q.id);
+                break;
+            }
+    refreshAll();
+    if (stack_->currentWidget() == home_) fadeIn(home_, 140);
+}
+
+std::optional<Project> MainWindow::homeProject() const {
+    if (auto p = currentProject(); p && p->gameId == selectedGameId_) return p;
+    for (const Project& q : ctx_.games.projects())
+        if (q.gameId == selectedGameId_) return q;
+    return std::nullopt;
+}
+
+void MainWindow::homePrimary() {
+    const auto p = homeProject();
+    if (!p) return chooseIso();
+    selectProject(p->id);
+    if (p->state == ProjectState::Decompiled) play();
+    else startPipeline(p->id, false);
+}
+
+void MainWindow::refreshAll() {
+    const QList<Project>& ps = ctx_.games.projects();
+    if (!currentId_.isEmpty() && !ctx_.games.find(currentId_)) currentId_ = ps.isEmpty() ? QString() : ps.first().id;
+    if (currentId_.isEmpty() && !ps.isEmpty()) currentId_ = ps.first().id;
+    const auto p = currentProject();
+    const auto games = catalogGames(ctx_.catalog);
+    if (selectedGameId_.isEmpty()) selectedGameId_ = p ? p->gameId : (games.isEmpty() ? QString() : games.first().first);
+
+    // ---- home: JEUX column + detail -------------------------------------
+    QList<HomeGame> hg;
+    for (const auto& g : games) {
+        HomeGame h;
+        h.gameId = g.first;
+        h.title = g.second;
+        h.logoPath = ctx_.assets.logoFor(g.first);
+        for (const Project& q : ps) h.installed = h.installed || q.gameId == g.first;
+        // a cover of this game for the tile: the player's version first, else any region
+        for (const Project& q : ps)
+            if (q.gameId == g.first && h.thumbPath.isEmpty()) h.thumbPath = ctx_.assets.coverFor(q);
+        for (const CatalogVersion& v : ctx_.catalog.versions())
+            if (v.gameId == g.first && h.thumbPath.isEmpty()) h.thumbPath = ctx_.assets.coverFor({}, v.serial, v.gameId);
+        hg << h;
+    }
+    home_->setGames(hg, selectedGameId_);
+
+    HomeDetail d;
+    d.gameId = selectedGameId_;
+    for (const auto& g : games)
+        if (g.first == selectedGameId_) d.title = g.second;
+    d.bannerPath = ctx_.assets.bannerFor(selectedGameId_);
+    const auto hp = homeProject();
+    if (hp) {
+        const bool isoThere = QFileInfo::exists(hp->isoPath);
+        const QString code = GameCatalog::regionCode(hp->serial).toUpper();
+        d.title = hp->title + (hp->edition.isEmpty() ? QString() : QStringLiteral(" — ") + hp->edition);
+        d.serialLine = QStringLiteral("Serial : %1").arg(hp->serial);
+        d.regionLine = QStringLiteral("Région : %1%2").arg(hp->region, hp->localTitle.isEmpty() ? QString() : QStringLiteral(" · ") + hp->localTitle);
+        d.regionBadge = code;
+        d.coverPath = ctx_.assets.coverFor(*hp);
+        d.coverTitle = hp->title;
+        d.coverSubtitle = QStringLiteral("%1 · %2").arg(hp->region, hp->serial);
+        d.currentProjectId = hp->id;
+        for (const Project& q : ps)
+            if (q.gameId == selectedGameId_)
+                d.versions << qMakePair(q.id, QStringLiteral("%1 · %2 · %3").arg(q.region, q.serial, q.isoFileName));
+        d.hash = QStringLiteral("SHA-256 %1").arg(hp->sha256);
+        const bool blocked = busy() || gameProcess_ || !ctx_.toolsError.isEmpty();
+        switch (hp->state) {
+        case ProjectState::Decompiled:
+            d.state = HomeDetail::State::Ok;
+            d.statusText = QStringLiteral("ISO vérifiée · prêt à jouer");
+            d.statusInfo = QStringLiteral("Jeu reconstruit en code natif (sans émulation). JOUER recompile seulement les sources modifiées.");
+            d.primaryText = gameProcess_ ? QStringLiteral("JEU EN COURS…") : QStringLiteral("▶  JOUER");
+            break;
+        case ProjectState::Registered:
+            d.state = HomeDetail::State::Warn;
+            d.statusText = QStringLiteral("ISO vérifiée · à décompiler");
+            d.statusInfo = QStringLiteral("La décompilation prépare le jeu une seule fois (quelques minutes).");
+            d.primaryText = QStringLiteral("DÉCOMPILER");
+            break;
+        case ProjectState::Decompiling:
+            d.state = HomeDetail::State::Warn;
+            d.statusText = QStringLiteral("Décompilation interrompue");
+            d.statusInfo = QStringLiteral("Le travail déjà fait est conservé : elle reprendra où elle s'est arrêtée.");
+            d.primaryText = QStringLiteral("REPRENDRE");
+            break;
+        case ProjectState::Failed:
+            d.state = HomeDetail::State::Bad;
+            d.statusText = QStringLiteral("Échec de la dernière décompilation");
+            d.statusInfo = QStringLiteral("Détails dans le journal du projet (menu du jeu > Ouvrir le dossier).");
+            d.primaryText = QStringLiteral("RÉESSAYER");
+            break;
+        }
+        if (!isoThere) {
+            d.state = HomeDetail::State::Bad;
+            d.statusText = QStringLiteral("ISO introuvable");
+            d.statusInfo = QStringLiteral("Rebranchez le disque qui la contient, ou sélectionnez-la à nouveau (le projet est retrouvé grâce à son empreinte).");
+        }
+        if (!ctx_.toolsError.isEmpty()) d.statusInfo = ctx_.toolsError;
+        d.primaryEnabled = isoThere && !blocked;
+    } else {
+        // no ISO of this game: say plainly whether the engine can rebuild it
+        bool playable = false;
+        for (const CatalogVersion& v : ctx_.catalog.versions())
+            if (v.gameId == selectedGameId_ && v.support == SupportLevel::Playable) {
+                playable = true;
+                d.serialLine = QStringLiteral("Version prise en charge : %1 (%2)").arg(v.serial, v.region);
+                d.coverPath = ctx_.assets.coverFor({}, v.serial, v.gameId);
+                d.regionBadge = GameCatalog::regionCode(v.serial).toUpper();
+            }
+        if (d.coverPath.isEmpty())
+            for (const CatalogVersion& v : ctx_.catalog.versions())
+                if (v.gameId == selectedGameId_ && d.coverPath.isEmpty()) d.coverPath = ctx_.assets.coverFor({}, v.serial, v.gameId);
+        d.coverTitle = d.title;
+        d.coverSubtitle = QStringLiteral("Aucune ISO");
+        d.state = playable ? HomeDetail::State::None : HomeDetail::State::Bad;
+        d.statusText = playable ? QStringLiteral("Aucune ISO sélectionnée") : QStringLiteral("Non pris en charge");
+        d.statusInfo = playable ? QStringLiteral("Sélectionnez l'ISO de votre jeu : elle est vérifiée (structure, serial, SHA-256) puis jamais modifiée.")
+                                : QStringLiteral("Ce jeu est reconnu mais n'est pas encore reconstruit par le moteur : il ne peut pas être lancé.");
+        d.primaryText = QStringLiteral("JOUER");
+        d.primaryEnabled = false;
+    }
+    d.selectIsoEnabled = !busy();
+    home_->setDetail(d);
+
+    if (p) {
+        GamePageInfo gi;
+        gi.isoPresent = QFileInfo::exists(p->isoPath);
+        gi.gameRunning = gameProcess_ != nullptr;
+        gi.busy = busy();
+        gi.toolsError = ctx_.toolsError;
+        gi.modifiedSources = modified_.value(p->id);
+        gi.showTechnical = ctx_.settings.boolValue(QStringLiteral("interface/showTechnicalInfo"));
+        gi.developer = ctx_.settings.boolValue(QStringLiteral("advanced/developerMode"));
+        game_->setProject(*p, ctx_.assets.coverFor(*p), gi);
+    }
+    QHash<QString, QString> covers;
+    for (const Project& q : ps) covers.insert(q.id, ctx_.assets.coverFor(q));
+    library_->setProjects(ps, covers, currentId_, busy());
+}
+
+// ================================================================= ISO ==
+void MainWindow::chooseIso() {
+    if (busy()) {
+        info(this, QStringLiteral("Opération en cours"), QStringLiteral("Attendez la fin de l'opération en cours (ou annulez-la) avant d'ajouter une ISO."));
+        return;
+    }
+    QString dir = lastIsoDir_;
+    if (dir.isEmpty() || !QFileInfo(dir).isDir()) dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    // the filter only helps browsing; the format is identified from the content, never from the extension
+    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Choisir l'ISO de votre jeu"), dir,
+                                                      QStringLiteral("Images de disque (*.iso *.bin *.img);;Tous les fichiers (*)"));
+    if (path.isEmpty()) return;
+    lastIsoDir_ = QFileInfo(path).absolutePath();
+    startInspect(path);
+}
+
+void MainWindow::startInspect(const QString& path) {
+    job_ = Job::Inspect;
+    cancel_ = std::make_shared<std::atomic_bool>(false);
+    jobClock_.start();
+    iso_->startChecking(path);
+    showPage(iso_);
+    setStatus(QStringLiteral("Vérification de l'ISO…"));
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("vérification de %1").arg(path));
+
+    const GameCatalog catalog = ctx_.catalog;
+    const QString cache = ctx_.hashCache();
+    auto cancel = cancel_;
+    QPointer<MainWindow> self(this);
+    worker_ = QThread::create([self, catalog, cache, path, cancel] {
+        QElapsedTimer last;
+        last.start();
+        QElapsedTimer clock;
+        clock.start();
+        IsoManager im(catalog, cache);
+        const DiscReport r = im.inspect(path, [&](qint64 done, qint64 total) {
+            if (last.elapsed() < kProgressIntervalMs && done < total) return;
+            last.restart();
+            const double bps = clock.elapsed() > 200 ? double(done) * 1000.0 / double(clock.elapsed()) : 0.0;
+            QMetaObject::invokeMethod(qApp, [self, done, total, bps] {
+                if (self) self->iso_->setHashProgress(done, total, bps);
+            }, Qt::QueuedConnection);
+        }, cancel.get());
+        QMetaObject::invokeMethod(qApp, [self, r] {
+            if (self) self->inspectFinished(r);
+        }, Qt::QueuedConnection);
+    });
+    connect(worker_, &QThread::finished, worker_, &QObject::deleteLater);
+    worker_->start();
+}
+
+void MainWindow::inspectFinished(const DiscReport& r) {
+    worker_ = nullptr;
+    job_ = Job::None;
+    setStatus({});
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("verdict %1 : %2").arg(verdictName(r.verdict), r.verdictMessage));
+    if (r.verdict == Verdict::Cancelled) {
+        currentProject() ? showGame() : showHome();
+        return;
+    }
+    lastReport_ = r;
+    QString existing;
+    if (r.canDecompile()) {
+        if (auto p = ctx_.games.findBySha256(r.sha256)) {
+            existing = p->id;
+            // same disc found somewhere else: the project follows it if its old path is gone
+            if (p->isoPath != r.path && !QFileInfo::exists(p->isoPath)) {
+                QString err;
+                if (ctx_.games.relocateIso(p->id, r.path, &err))
+                    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("ISO de %1 retrouvée : %2").arg(p->id, r.path));
+                else
+                    Logger::instance().warning(QStringLiteral("ui"), err);
+            }
+        }
+    }
+    iso_->setReport(r, existing, ctx_.settings.boolValue(QStringLiteral("interface/showTechnicalInfo")), ctx_.toolsError);
+    refreshAll();
+}
+
+void MainWindow::registerAndDecompile() {
+    if (!lastReport_ || !lastReport_->canDecompile() || busy()) return;
+    const RegisterResult reg = ctx_.games.registerDisc(*lastReport_);
+    if (!reg.project) {
+        info(this, QStringLiteral("Ajout impossible"), reg.error, QMessageBox::Warning);
+        return;
+    }
+    selectProject(reg.project->id);
+    refreshAll();
+    startPipeline(reg.project->id, false);
+}
+
+// ============================================================ pipeline ==
+void MainWindow::startPipeline(const QString& projectId, bool rebuild) {
+    if (busy()) return;
+    const auto p = ctx_.games.find(projectId);
+    if (!p) return;
+    if (!ctx_.toolsError.isEmpty()) {
+        info(this, QStringLiteral("Outils manquants"), ctx_.toolsError, QMessageBox::Warning);
+        return;
+    }
+    // one heavy job at a time, also across launcher windows
+    lock_ = std::make_unique<QLockFile>(ctx_.layout.lockFile());
+    lock_->setStaleLockTime(0);
+    if (!lock_->tryLock(0)) {
+        lock_.reset();
+        info(this, QStringLiteral("Opération en cours"),
+             QStringLiteral("Une autre décompilation est en cours (dans une autre fenêtre du lanceur ?). Attendez qu'elle se termine."),
+             QMessageBox::Warning);
+        return;
+    }
+    job_ = rebuild ? Job::Rebuild : Job::Decompile;
+    jobProjectId_ = projectId;
+    cancel_ = std::make_shared<std::atomic_bool>(false);
+    progress_->start(p->title, rebuild);
+    showPage(progress_);
+    setStatus(rebuild ? QStringLiteral("Préparation du jeu…") : QStringLiteral("Décompilation…"));
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("%1 de %2").arg(rebuild ? QStringLiteral("reconstruction") : QStringLiteral("décompilation"), projectId));
+    refreshAll();
+
+    // the worker has its own copy of the library (written atomically on disk);
+    // the UI reloads it when the job ends, so nothing is shared between threads
+    GameManager games = ctx_.games;
+    const Toolchain tools = ctx_.tools;
+    const PipelineOptions opt = pipelineOptionsFrom(ctx_.settings);
+    const bool verify = ctx_.settings.boolValue(QStringLiteral("games/verifyBeforePlay"));
+    auto cancel = cancel_;
+    QPointer<MainWindow> self(this);
+    worker_ = QThread::create([self, games, tools, opt, verify, cancel, projectId, rebuild]() mutable {
+        auto last = std::make_shared<QElapsedTimer>();
+        last->start();
+        auto lastStep = std::make_shared<int>(0);
+        DecompilePipeline pipe(games, projectId, tools, opt);
+        const auto progress = [self, last, lastStep](const PipelineProgress& pr) {
+            if (pr.step == *lastStep && last->elapsed() < kProgressIntervalMs && pr.stepFraction < 1.0) return;
+            *lastStep = pr.step;
+            last->restart();
+            QMetaObject::invokeMethod(qApp, [self, pr] {
+                if (!self) return;
+                self->progress_->setProgress(pr);
+                self->setStatus(QStringLiteral("%1 — %2 %").arg(pr.stepTitle).arg(int(pr.globalFraction * 100)));
+            }, Qt::QueuedConnection);
+        };
+        const PipelineResult r = rebuild ? pipe.rebuild(verify, progress, cancel.get()) : pipe.decompile(progress, cancel.get());
+        QMetaObject::invokeMethod(qApp, [self, projectId, rebuild, r] {
+            if (self) self->pipelineFinished(projectId, rebuild, r);
+        }, Qt::QueuedConnection);
+    });
+    connect(worker_, &QThread::finished, worker_, &QObject::deleteLater);
+    worker_->start();
+}
+
+void MainWindow::pipelineFinished(const QString& projectId, bool rebuild, const PipelineResult& r) {
+    worker_ = nullptr;
+    job_ = Job::None;
+    if (lock_) lock_->unlock();
+    lock_.reset();
+    setStatus({});
+    QString err;
+    if (!ctx_.games.load(&err)) Logger::instance().warning(QStringLiteral("ui"), err);
+    modified_.insert(projectId, r.modifiedSources);
+    const auto p = ctx_.games.find(projectId);
+    const QString log = p ? p->dir + (rebuild ? QStringLiteral("/logs/build.log") : QStringLiteral("/logs/decompile.log")) : QString();
+    progress_->setFinished(r, log);
+    refreshAll();
+    const bool ok = r.status == PipelineResult::Status::Succeeded;
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("fin : %1").arg(r.message));
+    if (!rebuild) notify(ok ? QStringLiteral("Décompilation terminée : le jeu est prêt.") : r.message);
+    const bool launch = rebuild && ok && p && playAfterBuild_;
+    playAfterBuild_ = false;
+    if (launch) {
+        // JOUER: the build is up to date, back to the game's menu and start it
+        showGame();
+        launchGame(*p);
+    }
+}
+
+void MainWindow::requestCancel() {
+    if (!busy() || !cancel_ || *cancel_) return;
+    if (job_ != Job::Inspect &&
+        !confirm(this, QStringLiteral("Annuler"),
+                 QStringLiteral("Arrêter l'opération en cours ?\nLe travail déjà terminé est conservé et sera repris la prochaine fois."),
+                 QStringLiteral("Arrêter"), QStringLiteral("Continuer")))
+        return;
+    *cancel_ = true;
+    progress_->setCancelling();
+}
+
+// ================================================================ game ==
+void MainWindow::play() {
+    const auto p = currentProject();
+    if (!p || busy() || gameProcess_) return;
+    if (p->state != ProjectState::Decompiled) return;
+    // incremental: verifies the ISO (if enabled), recompiles only edited sources, then launches
+    playAfterBuild_ = true;
+    startPipeline(p->id, true);
+    if (!busy()) playAfterBuild_ = false;
+}
+
+void MainWindow::launchGame(const Project& p) {
+    const LaunchPlan plan = GameRunner(ctx_.layout, ctx_.tools).plan(p);
+    if (!plan.ok()) {
+        info(this, QStringLiteral("Lancement impossible"), plan.error, QMessageBox::Warning);
+        return;
+    }
+    QDir().mkpath(QFileInfo(plan.logFile).absolutePath());
+    gameProcess_ = new QProcess(this);
+    gameProjectId_ = p.id;
+    gameProcess_->setProgram(plan.program);
+    gameProcess_->setArguments(plan.arguments); // separate arguments, never a shell
+    gameProcess_->setProcessEnvironment(plan.environment);
+    gameProcess_->setWorkingDirectory(p.dir);
+    gameProcess_->setProcessChannelMode(QProcess::MergedChannels);
+    gameProcess_->setStandardOutputFile(plan.logFile, QIODevice::Truncate);
+    connect(gameProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) {
+        if (e != QProcess::FailedToStart) return;
+        const QString msg = gameProcess_->errorString();
+        gameProcess_->deleteLater();
+        gameProcess_ = nullptr;
+        if (pad_) pad_->setPaused(false);
+        setStatus({});
+        refreshAll();
+        info(this, QStringLiteral("Lancement impossible"), QStringLiteral("Le jeu n'a pas pu démarrer : %1").arg(msg), QMessageBox::Warning);
+    });
+    connect(gameProcess_, &QProcess::finished, this, [this, log = plan.logFile](int code, QProcess::ExitStatus st) {
+        Logger::instance().info(QStringLiteral("ui"), QStringLiteral("jeu terminé (code %1)").arg(code));
+        gameProcess_->deleteLater();
+        gameProcess_ = nullptr;
+        if (pad_) pad_->setPaused(false);
+        setStatus({});
+        refreshAll();
+        raise();
+        activateWindow();
+        // ps2-game codes, as in the SDL launcher: 5 = the player closed the window (normal stop),
+        // 7 = the memory card folder is in use by another running game (DEC-070)
+        if (st == QProcess::NormalExit && code == 7) {
+            info(this, QStringLiteral("Le jeu est déjà lancé"), QStringLiteral("Une seule partie à la fois, pour protéger votre sauvegarde."));
+            return;
+        }
+        if (st == QProcess::CrashExit || (code != 0 && code != 5)) {
+            QString tail;
+            QFile f(log);
+            if (f.open(QIODevice::ReadOnly)) {
+                if (f.size() > 4000) f.seek(f.size() - 4000);
+                tail = QString::fromUtf8(f.readAll()).trimmed();
+            }
+            QMessageBox box(QMessageBox::Warning, QStringLiteral("Le jeu s'est arrêté"),
+                            st == QProcess::CrashExit ? QStringLiteral("Le jeu s'est arrêté brutalement.")
+                                                      : QStringLiteral("Le jeu s'est terminé avec le code %1.").arg(code),
+                            QMessageBox::Ok, this);
+            box.setInformativeText(QStringLiteral("Journal : %1").arg(log));
+            box.setDetailedText(tail);
+            box.exec();
+        }
+    });
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("lancement : %1 %2").arg(plan.program, plan.arguments.join(QLatin1Char(' '))));
+    gameProcess_->start();
+    if (pad_) pad_->setPaused(true); // the game owns the gamepad now
+    setStatus(QStringLiteral("● Jeu en cours"));
+    refreshAll();
+}
+
+// ============================================================= library ==
+void MainWindow::removeProject(const QString& id) {
+    const auto p = ctx_.games.find(id);
+    if (!p || busy()) return;
+    if (gameProcess_ && gameProjectId_ == id) {
+        info(this, QStringLiteral("Jeu en cours"), QStringLiteral("Fermez le jeu avant de retirer son projet."));
+        return;
+    }
+    if (!confirm(this, QStringLiteral("Retirer le projet"),
+                 QStringLiteral("Retirer « %1 » (%2) de la bibliothèque ?\n\n"
+                                "Rien n'est effacé : le dossier du projet (sources, modifications, compilation) est déplacé dans\n%3\n"
+                                "L'ISO elle-même n'est jamais touchée. Les sauvegardes du jeu sont conservées.")
+                     .arg(p->title, p->serial, ctx_.layout.backups()),
+                 QStringLiteral("Retirer")))
+        return;
+    QString err;
+    if (!ctx_.games.removeProject(id, &err)) {
+        info(this, QStringLiteral("Retrait impossible"), err, QMessageBox::Warning);
+        return;
+    }
+    modified_.remove(id);
+    if (currentId_ == id) currentId_.clear();
+    refreshAll();
+}
+
+void MainWindow::changeCover() {
+    const auto p = currentProject();
+    if (!p) return;
+    const QString img = QFileDialog::getOpenFileName(this, QStringLiteral("Choisir la jaquette"),
+                                                     QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+                                                     QStringLiteral("Images (*.png *.jpg *.jpeg *.webp);;Tous les fichiers (*)"));
+    if (img.isEmpty()) return;
+    QString err;
+    if (!ctx_.assets.setCover(*p, img, &err)) {
+        info(this, QStringLiteral("Jaquette"), err, QMessageBox::Warning);
+        return;
+    }
+    refreshAll();
+}
+
+void MainWindow::openPath(const QString& path) {
+    if (!QFileInfo::exists(path)) {
+        info(this, QStringLiteral("Dossier introuvable"), path, QMessageBox::Warning);
+        return;
+    }
+    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+}
+
+void MainWindow::launchLegacy() {
+    const QString exe = ctx_.tools.legacyLauncher();
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("combinaison secrète : ancien lanceur %1").arg(exe));
+    if (exe.isEmpty() || !QFileInfo(exe).isExecutable()) {
+        info(this, QStringLiteral("Ancien lanceur"), QStringLiteral("L'ancien lanceur (ps2-launcher) n'est pas installé à côté de celui-ci."), QMessageBox::Warning);
+        return;
+    }
+    qint64 pid = 0;
+    if (!QProcess::startDetached(exe, {}, QFileInfo(exe).absolutePath(), &pid))
+        info(this, QStringLiteral("Ancien lanceur"), QStringLiteral("Impossible de démarrer %1").arg(exe), QMessageBox::Warning);
+}
+
+// ============================================================ settings ==
+void MainWindow::settingChanged(const QString& key) {
+    QString err;
+    if (key == QStringLiteral("advanced/legacyLauncherShortcut") && secret_ &&
+        !secret_->setChord(ctx_.settings.stringValue(key))) {
+        info(this, QStringLiteral("Raccourci secret"),
+             QStringLiteral("« %1 » n'est pas une combinaison valide (au moins deux touches, ex. Ctrl+Shift+Alt+D+B).").arg(ctx_.settings.stringValue(key)),
+             QMessageBox::Warning);
+        ctx_.settings.setValue(key, SettingsManager::defaults().value(QStringLiteral("advanced")).toObject().value(QStringLiteral("legacyLauncherShortcut")));
+        secret_->setChord(ctx_.settings.stringValue(key));
+        settings_->reload();
+    }
+    if (key == QStringLiteral("general/startWithSystem")) {
+        if (!setAutostart(ctx_.settings.boolValue(key), &err)) {
+            info(this, QStringLiteral("Démarrage avec le système"), err, QMessageBox::Warning);
+            ctx_.settings.setValue(key, false);
+            settings_->reload();
+        }
+    }
+    if (key == QStringLiteral("games/isoFolder")) lastIsoDir_ = ctx_.settings.stringValue(key);
+    if (key == QStringLiteral("interface/scalePercent"))
+        info(this, QStringLiteral("Taille de l'interface"), QStringLiteral("La nouvelle taille sera appliquée au prochain démarrage du lanceur."));
+    if (!ctx_.settings.save(&err)) info(this, QStringLiteral("Paramètres"), err, QMessageBox::Warning);
+    applySettings();
+    if (key == QStringLiteral("performance/cacheEnabled") || key.startsWith(QStringLiteral("advanced/")) || key.startsWith(QStringLiteral("performance/")))
+        settings_->setDiagnostics(diagnostics());
+    refreshAll();
+}
+
+void MainWindow::applySettings() {
+    applyTheme(*qApp, ctx_.settings.stringValue(QStringLiteral("general/theme")), ctx_.layout.library() + QStringLiteral("/theme/user.qss"));
+    setAnimationsEnabled(ctx_.settings.boolValue(QStringLiteral("interface/animations")));
+    Logger::instance().setLevel(Logger::levelFromName(ctx_.settings.stringValue(QStringLiteral("advanced/logLevel"))));
+    if (secret_) secret_->setChord(ctx_.settings.stringValue(QStringLiteral("advanced/legacyLauncherShortcut")));
+}
+
+bool MainWindow::setAutostart(bool on, QString* error) {
+#if defined(Q_OS_WIN)
+    QSettings run(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"), QSettings::NativeFormat);
+    if (on) run.setValue(QStringLiteral("DBZLauncher"), QLatin1Char('"') + QDir::toNativeSeparators(QApplication::applicationFilePath()) + QLatin1Char('"'));
+    else run.remove(QStringLiteral("DBZLauncher"));
+    run.sync();
+    if (run.status() != QSettings::NoError) {
+        if (error) *error = QStringLiteral("Impossible de modifier la clé de démarrage de l'utilisateur.");
+        return false;
+    }
+    return true;
+#else
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + QStringLiteral("/autostart");
+    const QString file = dir + QStringLiteral("/dbz-launcher.desktop");
+    if (!on) {
+        // only our own entry, recognised by its marker line
+        QFile f(file);
+        if (f.exists() && f.open(QIODevice::ReadOnly) && f.readAll().contains("X-DBZLauncher=true")) {
+            f.close();
+            f.remove();
+        }
+        return true;
+    }
+    // AppImage: the stable path is the image, not the mounted copy; Flatpak: run through flatpak
+    QString exec;
+    const QString appImage = qEnvironmentVariable("APPIMAGE");
+    const QString flatpakId = qEnvironmentVariable("FLATPAK_ID");
+    auto quote = [](QString s) {
+        s.replace(QLatin1Char('\\'), QStringLiteral("\\\\")).replace(QLatin1Char('"'), QStringLiteral("\\\"")).replace(QLatin1Char('$'), QStringLiteral("\\$"));
+        return QLatin1Char('"') + s + QLatin1Char('"');
+    };
+    if (!flatpakId.isEmpty()) exec = QStringLiteral("flatpak run ") + flatpakId;
+    else exec = quote(appImage.isEmpty() ? QApplication::applicationFilePath() : appImage);
+    QDir().mkpath(dir);
+    QSaveFile f(file);
+    if (!f.open(QIODevice::WriteOnly)) {
+        if (error) *error = QStringLiteral("Écriture impossible : %1").arg(file);
+        return false;
+    }
+    f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=DBZ Launcher\nExec=%1\nTerminal=false\nX-DBZLauncher=true\n").arg(exec).toUtf8());
+    if (!f.commit()) {
+        if (error) *error = QStringLiteral("Écriture impossible : %1").arg(file);
+        return false;
+    }
+    return true;
+#endif
+}
+
+void MainWindow::clearCache() {
+    if (busy()) {
+        info(this, QStringLiteral("Cache"), QStringLiteral("Attendez la fin de l'opération en cours."));
+        return;
+    }
+    if (!confirm(this, QStringLiteral("Vider le cache"),
+                 QStringLiteral("Vider %1 ?\n\nIl ne contient que des données recalculables (empreintes des ISO, cache du compilateur). "
+                                "Vos projets, sources modifiées et sauvegardes ne sont pas touchés ; la prochaine vérification relira l'ISO en entier.")
+                     .arg(ctx_.layout.cache()),
+                 QStringLiteral("Vider")))
+        return;
+    QDir d(ctx_.layout.cache());
+    bool ok = d.removeRecursively();
+    ok = QDir().mkpath(ctx_.layout.cache()) && ok;
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("cache vidé : %1").arg(ok ? QStringLiteral("ok") : QStringLiteral("partiellement")));
+    if (!ok) info(this, QStringLiteral("Cache"), QStringLiteral("Une partie du cache n'a pas pu être supprimée."), QMessageBox::Warning);
+}
+
+QString MainWindow::diagnostics() const {
+    QStringList l;
+    l << QStringLiteral("version      %1 (Qt %2)").arg(QStringLiteral(DBZL_VERSION), QString::fromLatin1(qVersion()));
+    l << QStringLiteral("données      %1").arg(ctx_.layout.root());
+    l << QStringLiteral("outils       %1").arg(ctx_.tools.toolsDir.isEmpty() ? QStringLiteral("—") : ctx_.tools.toolsDir);
+    l << QStringLiteral("compilateur  %1").arg(ctx_.tools.compilerLabel.isEmpty() ? QStringLiteral("—") : ctx_.tools.compilerLabel);
+    l << QStringLiteral("processeur   %1").arg(ctx_.tools.cpu.isEmpty() ? QStringLiteral("—") : ctx_.tools.cpu);
+    l << QStringLiteral("compilations %1 en parallèle").arg(pipelineOptionsFrom(ctx_.settings).threads);
+    l << QStringLiteral("cache        %1").arg(ctx_.hashCache().isEmpty() ? QStringLiteral("désactivé") : ctx_.layout.cache());
+    l << (pad_ ? pad_->status() : QStringLiteral("manette : désactivée"));
+    l << QStringLiteral("ancien lanceur %1").arg(ctx_.tools.legacyLauncher().isEmpty() ? QStringLiteral("absent") : ctx_.tools.legacyLauncher());
+    if (!ctx_.toolsError.isEmpty()) l << QStringLiteral("⚠ %1").arg(ctx_.toolsError);
+    return l.join(QLatin1Char('\n'));
+}
+
+// ================================================================ misc ==
+void MainWindow::setStatus(const QString& text) {
+    status_->setText(text);
+    status_->setVisible(!text.isEmpty());
+}
+
+void MainWindow::notify(const QString& message) {
+    if (!ctx_.settings.boolValue(QStringLiteral("general/notifications"))) return;
+    if (isActiveWindow()) return;
+    QApplication::alert(this); // taskbar highlight; no system tray dependency
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("notification : %1").arg(message));
+}
+
+void MainWindow::keyPressEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_F11) {
+        isFullScreen() ? showNormal() : showFullScreen();
+        return;
+    }
+    QMainWindow::keyPressEvent(e);
+}
+
+void MainWindow::closeEvent(QCloseEvent* e) {
+    if (gameProcess_) {
+        info(this, QStringLiteral("Jeu en cours"), QStringLiteral("Le jeu est en cours d'exécution. Fermez-le avant de quitter le lanceur."));
+        e->ignore();
+        return;
+    }
+    if (busy() && job_ != Job::Inspect) {
+        if (!confirm(this, QStringLiteral("Quitter"),
+                     QStringLiteral("Une décompilation est en cours. Quitter l'arrête ; le travail déjà terminé est conservé et sera repris."),
+                     QStringLiteral("Arrêter et quitter"), QStringLiteral("Rester"))) {
+            e->ignore();
+            return;
+        }
+    }
+    if (worker_) {
+        if (cancel_) *cancel_ = true;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        worker_->wait(); // cancelled jobs stop their processes promptly
+        QApplication::restoreOverrideCursor();
+        worker_ = nullptr;
+    }
+    if (lock_) lock_->unlock();
+    e->accept();
+}
+
+} // namespace dbzl::ui

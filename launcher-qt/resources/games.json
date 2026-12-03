@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "comment": "Serial -> game. 'support': 'playable' = rebuilt by this engine and tested; 'recognized' = identified only. 'verified': the serial was checked on a real disc by this project; the other serials come from the reference launcher (Thomasdevweb/DBZ_Launcher_recompiled) and are not verified. 'sha256': known good dumps (information only: a different dump is still accepted when its structure checks out).",
+  "games": [
+    { "id": "budokai1", "title": "Dragon Ball Z: Budokai" },
+    { "id": "budokai2", "title": "Dragon Ball Z: Budokai 2" },
+    { "id": "budokai3", "title": "Dragon Ball Z: Budokai 3" },
+    { "id": "infinite_world", "title": "Dragon Ball Z: Infinite World" }
+  ],
+  "versions": [
+    { "serial": "SLPS-25174", "game": "budokai1", "platform": "ps2", "region": "Japon", "localTitle": "ドラゴンボールZ", "support": "playable", "verified": true,
+      "sha256": ["9ca06c05b30f98e9d97ead5c77b1ec85cc9e43b82aa44197a886b36ff5a8c025"] },
+    { "serial": "SLES-51233", "game": "budokai1", "platform": "ps2", "region": "Europe", "support": "recognized" },
+    { "serial": "SLUS-20591", "game": "budokai1", "platform": "ps2", "region": "États-Unis", "support": "recognized" },
+    { "serial": "SLKA-25046", "game": "budokai1", "platform": "ps2", "region": "Corée", "support": "recognized" },
+
+    { "serial": "SLES-51839", "game": "budokai2", "platform": "ps2", "region": "Europe", "support": "recognized" },
+    { "serial": "SLUS-20779", "game": "budokai2", "platform": "ps2", "region": "États-Unis", "support": "recognized" },
+    { "serial": "SLPS-25330", "game": "budokai2", "platform": "ps2", "region": "Japon", "support": "recognized" },
+    { "serial": "SLKA-25062", "game": "budokai2", "platform": "ps2", "region": "Corée", "support": "recognized" },
+    { "serial": "SCCS-40009", "game": "budokai2", "platform": "ps2", "region": "Chine", "support": "recognized" },
+
+    { "serial": "SLES-52730", "game": "budokai3", "platform": "ps2", "region": "Europe", "support": "recognized" },
+    { "serial": "SLES-53346", "game": "budokai3", "platform": "ps2", "region": "Europe", "edition": "Collector / Platinum", "support": "recognized" },
+    { "serial": "SLUS-20998", "game": "budokai3", "platform": "ps2", "region": "États-Unis", "support": "recognized" },
+    { "serial": "SLUS-21123", "game": "budokai3", "platform": "ps2", "region": "États-Unis", "edition": "Limited Edition", "support": "recognized" },
+    { "serial": "SLPS-25460", "game": "budokai3", "platform": "ps2", "region": "Japon", "support": "recognized" },
+    { "serial": "SLKA-25205", "game": "budokai3", "platform": "ps2", "region": "Corée", "support": "recognized" },
+
+    { "serial": "SLES-55347", "game": "infinite_world", "platform": "ps2", "region": "Europe", "support": "recognized" },
+    { "serial": "SLUS-21842", "game": "infinite_world", "platform": "ps2", "region": "États-Unis", "support": "recognized" },
+    { "serial": "SLPS-25905", "game": "infinite_world", "platform": "ps2", "region": "Japon", "support": "recognized" },
+    { "serial": "SLKA-25444", "game": "infinite_world", "platform": "ps2", "region": "Corée", "support": "recognized" }
+  ]
+}

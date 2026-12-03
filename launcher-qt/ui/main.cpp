@@ -1,0 +1,77 @@
+// FR : Point d'entrée du DBZ Launcher (interface Qt Widgets).
+#include "core/DataLayout.hpp"
+#include "core/Logger.hpp"
+#include "ui/AppContext.hpp"
+#include "ui/GamepadNavigator.hpp"
+#include "ui/MainWindow.hpp"
+#include "ui/SecretShortcut.hpp"
+#include "ui/Theme.hpp"
+
+#include <QApplication>
+#include <QMessageBox>
+
+#include <cstdio>
+
+using namespace dbzl;
+
+int main(int argc, char** argv) {
+    const DataLayout layout = DataLayout::fromEnvironment();
+    QString err;
+    const bool dataOk = layout.ensure(&err);
+
+    // interface size (Settings > Interface), read before QApplication exists
+    {
+        SettingsManager early(layout.settingsFile());
+        early.load();
+        const int scale = early.intValue(QStringLiteral("interface/scalePercent"));
+        if (scale >= 50 && scale <= 300 && scale != 100 && !qEnvironmentVariableIsSet("QT_SCALE_FACTOR"))
+            qputenv("QT_SCALE_FACTOR", QByteArray::number(scale / 100.0, 'f', 2));
+    }
+
+    QApplication app(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("DBZ Launcher"));
+    QApplication::setApplicationVersion(QStringLiteral(DBZL_VERSION));
+    QApplication::setDesktopFileName(QStringLiteral("dbz-launcher"));
+
+    if (!dataOk) {
+        QMessageBox::critical(nullptr, QStringLiteral("DBZ Launcher"), QStringLiteral("Dossier de données inutilisable :\n%1").arg(err));
+        return 1;
+    }
+    Logger::instance().open(layout.logs());
+
+    ui::AppContext ctx(layout);
+    QString settingsError;
+    if (!ctx.settings.load(&settingsError))
+        Logger::instance().warning(QStringLiteral("settings"), settingsError + QStringLiteral(" (valeurs par défaut utilisées, fichier conservé)"));
+    Logger::instance().setLevel(Logger::levelFromName(ctx.settings.stringValue(QStringLiteral("advanced/logLevel"))));
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("DBZ Launcher %1, données %2").arg(QStringLiteral(DBZL_VERSION), layout.root()));
+    ui::applyTheme(app, ctx.settings.stringValue(QStringLiteral("general/theme")), layout.library() + QStringLiteral("/theme/user.qss"));
+
+    QString libError;
+    if (!ctx.games.load(&libError)) Logger::instance().warning(QStringLiteral("library"), libError);
+
+    // read-only images installed with the launcher (covers, logos, banners; see launcher-qt/assets/README.md)
+    {
+        const QString appDir = QApplication::applicationDirPath();
+        QStringList dirs{appDir + QStringLiteral("/assets"), appDir + QStringLiteral("/../share/dbz-launcher/assets")};
+#ifdef DBZL_SOURCE_DIR
+        dirs << QStringLiteral(DBZL_SOURCE_DIR "/launcher-qt/assets"); // build tree
+#endif
+        ctx.assets.setImageDirs(dirs);
+    }
+    ctx.tools = Toolchain::locate(QApplication::applicationDirPath(), &ctx.toolsError);
+    if (!ctx.toolsError.isEmpty()) Logger::instance().warning(QStringLiteral("tools"), ctx.toolsError);
+
+    ui::SecretShortcut secret;
+    app.installEventFilter(&secret);
+    ui::GamepadNavigator pad({ctx.tools.toolsDir + QStringLiteral("/gamecontrollerdb.txt"), layout.root() + QStringLiteral("/gamecontrollerdb.txt")});
+
+    ui::MainWindow w(ctx, &pad, &secret);
+    w.show();
+    if (!libError.isEmpty())
+        QMessageBox::warning(&w, QStringLiteral("Bibliothèque"), libError);
+    if (!settingsError.isEmpty())
+        QMessageBox::warning(&w, QStringLiteral("Paramètres"),
+                             QStringLiteral("%1\nLes valeurs par défaut sont utilisées ; le fichier n'est pas remplacé tant que vous ne modifiez rien.").arg(settingsError));
+    return app.exec();
+}
