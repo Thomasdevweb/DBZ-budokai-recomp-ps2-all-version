@@ -192,11 +192,14 @@ struct Ctx {
 void on_prim(void* user, const Ps2GsPrim* p);
 int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h);
 void on_flush(void* user) { ps2_gpu_flush(static_cast<Ps2Gpu*>(user)); }
+void on_flush_blocks(void* user, uint32_t lo, uint32_t hi);
 int on_writes(void* user, uint32_t lo, uint32_t hi);
 int on_touches(void* user, uint32_t lo, uint32_t hi);
 void on_changed(void* user, uint32_t lo, uint32_t hi);
+void on_copy_dest(void* user, uint32_t lo, uint32_t hi);
 bool targets_dirty_in(const Ps2Gpu* gp, uint32_t lo, uint32_t hi); // DEC-086
 void draw_pending(Ps2Gpu* gp);
+void reset_pending(Ps2Gpu* gp);
 void targets_forget(Ps2Gpu* gp, uint32_t lo, uint32_t hi);
 
 void push_vertex(Ps2Gpu* gp, float px, float py, const Ps2GsVertex& v, uint32_t pid, const float* stq) {
@@ -317,6 +320,16 @@ void on_changed(void* user, uint32_t lo, uint32_t hi) {
     // (all memory announced): what it copies is unknown, flags kept
     mark_pages(gp, lo, hi, hi - lo >= kBlocks ? -1 : 0);
     targets_forget(gp, lo, hi); // DEC-086: local memory changes there
+}
+
+// DEC-094: a local copy writes blocks [lo, hi). Texture pages: as before
+// (whole memory announced, flags kept); only the GPU buffers over the
+// destination go back to local memory and are forgotten.
+// FR : copie locale : seuls les tampons GPU sous la destination sont recopiés.
+void on_copy_dest(void* user, uint32_t lo, uint32_t hi) {
+    auto* gp = static_cast<Ps2Gpu*>(user);
+    mark_pages(gp, 0, kBlocks, -1);
+    targets_forget(gp, lo, hi);
 }
 
 uint64_t fnv(const void* d, size_t n, uint64_t x = 14695981039346656037ull) {
@@ -869,6 +882,19 @@ void resolve_all(Ps2Gpu* gp) {
     for (auto& t : gp->targets) resolve(gp, *t);
 }
 
+// DEC-094: the pending primitives drawn, and local memory up to date in
+// blocks [lo, hi) only (the shown buffer): the other buffers, the Z buffer
+// above all, stay on the GPU until something reads them (DEC-086).
+// FR : seuls les tampons qui recouvrent la zone demandée sont recopiés.
+void on_flush_blocks(void* user, uint32_t lo, uint32_t hi) {
+    auto* gp = static_cast<Ps2Gpu*>(user);
+    if (!gp->gs) { reset_pending(gp); return; }
+    Ctx ctx(gp);
+    draw_pending(gp);
+    for (auto& t : gp->targets)
+        if (!t->dirty.empty() && overlaps(target_range(*t, t->dirty), {lo, hi})) resolve(gp, *t);
+}
+
 bool targets_dirty_in(const Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
     for (const auto& t : gp->targets)
         if (!t->dirty.empty() && overlaps(target_range(*t, t->dirty), {lo, hi})) return true;
@@ -1119,10 +1145,12 @@ void ps2_gpu_attach(Ps2Gpu* gp, Ps2Gs* gs) {
     gp->gs = gs;
     gs->prim = on_prim;
     gs->flush = on_flush;
+    gs->flush_blocks = on_flush_blocks;
     gs->writes = on_writes;
     gs->touches = on_touches;
     gs->picture = on_picture;
     gs->changed = on_changed;
+    gs->copy_dest = on_copy_dest;
     gs->user = gp;
 }
 

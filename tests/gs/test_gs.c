@@ -746,6 +746,106 @@ static void framing(void) {
     CHECK_EQ(gs.unsupported[PS2_GSU_REG], 2);
 }
 
+/* ---- DEC-094: shown-buffer flush, local reads and copies, fast read-out ---- */
+static uint32_t fb_calls, fb_lo, fb_hi, cd_calls, cd_lo, cd_hi, ch_calls;
+static void rec_flush_blocks(void* u, uint32_t lo, uint32_t hi) { (void)u; ++fb_calls; fb_lo = lo; fb_hi = hi; }
+static void rec_copy_dest(void* u, uint32_t lo, uint32_t hi) { (void)u; ++cd_calls; cd_lo = lo; cd_hi = hi; }
+static void rec_changed(void* u, uint32_t lo, uint32_t hi) { (void)u; (void)lo; (void)hi; ++ch_calls; }
+static void narrow_flush(void) {
+    reset();
+    gs.flush = count_flush;
+    gs.flush_blocks = rec_flush_blocks;
+    gs.copy_dest = rec_copy_dest;
+    gs.changed = rec_changed;
+    flushes = 0; fb_calls = cd_calls = ch_calls = 0;
+    uint32_t w, h;
+    static uint8_t img[64 * 32 * 4];
+    /* FBP 64 (block 2048), FBW 2, DBX 10, DBY 5, 64 x 32: page rows 0..1 */
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, 64 | 2u << 9 | (uint64_t)10 << 32 | (uint64_t)5 << 43);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, 3u << 23 | (uint64_t)255 << 32 | (uint64_t)31 << 44);
+    CHECK_EQ(ps2_gs_display(&gs, img, 64 * 32, &w, &h), 1);
+    CHECK_EQ(flushes, 0);
+    CHECK_EQ(fb_calls, 1);
+    CHECK_EQ(fb_lo, 2048);
+    CHECK_EQ(fb_hi, 2048 + 2 * 2 * 32);
+    /* halve (FFMD = 1): 16 buffer lines 5..20, page row 0 only */
+    ps2_gs_priv_write(&gs, PS2_GSP_SMODE2, 3);
+    CHECK_EQ(ps2_gs_display(&gs, img, 64 * 32, &w, &h), 1);
+    CHECK_EQ(fb_calls, 2);
+    CHECK_EQ(fb_hi, 2048 + 2 * 32);
+    ps2_gs_priv_write(&gs, PS2_GSP_SMODE2, 0);
+    /* past the buffer width (DBX 100 + 64 > 128) or 16-bit: whole flush */
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, 64 | 2u << 9 | (uint64_t)100 << 32);
+    ps2_gs_display(&gs, NULL, 0, &w, &h);
+    CHECK_EQ(flushes, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, 64 | 2u << 9 | (uint64_t)PS2_PSMCT16 << 15);
+    ps2_gs_display(&gs, NULL, 0, &w, &h);
+    CHECK_EQ(flushes, 2);
+    CHECK_EQ(fb_calls, 2);
+    /* local -> host: the source blocks (PSMT8 SBP 512, SBW 4: 2 pages of 128
+     * per row, lines 50..69: page rows 0..1) */
+    ps2_gs_write(&gs, PS2_GS_BITBLTBUF, 512 | (uint64_t)4 << 16 | (uint64_t)PS2_PSMT8 << 24 | (uint64_t)1024 << 32 |
+                                            (uint64_t)2 << 48 | (uint64_t)PS2_PSMT8 << 56);
+    ps2_gs_write(&gs, PS2_GS_TRXPOS, 100 | (uint64_t)50 << 16 | (uint64_t)3 << 32 | (uint64_t)7 << 48);
+    ps2_gs_write(&gs, PS2_GS_TRXREG, 40 | (uint64_t)20 << 32);
+    ps2_gs_write(&gs, PS2_GS_TRXDIR, 1);
+    CHECK_EQ(fb_calls, 3);
+    CHECK_EQ(fb_lo, 512);
+    CHECK_EQ(fb_hi, 512 + 2 * 2 * 32);
+    CHECK_EQ(flushes, 2);
+    CHECK_EQ(cd_calls, 0);
+    CHECK_EQ(ch_calls, 0);
+    /* local -> local: source flushed, destination announced (DBP 1024, DBW 2:
+     * one page of 128 per row, lines 7..26: page row 0) instead of changed */
+    ps2_gs_write(&gs, PS2_GS_TRXDIR, 2);
+    CHECK_EQ(fb_calls, 4);
+    CHECK_EQ(cd_calls, 1);
+    CHECK_EQ(cd_lo, 1024);
+    CHECK_EQ(cd_hi, 1024 + 32);
+    CHECK_EQ(ch_calls, 0);
+    CHECK_EQ(flushes, 2);
+    /* host -> local: changed as before */
+    ps2_gs_write(&gs, PS2_GS_TRXDIR, 0);
+    CHECK_EQ(ch_calls, 1);
+    gs.flush = NULL;
+    gs.flush_blocks = NULL;
+    gs.copy_dest = NULL;
+    gs.changed = NULL;
+}
+
+/* fast PSMCT32 / PSMCT24 read-out (DEC-094) against ps2_gs_read_pixel:
+ * random buffers (bases wrapping at the end of local memory, odd widths),
+ * positions wrapping at 2048, progressive and halve modes */
+static void display_fast(void) {
+    reset();
+    for (uint32_t i = 0; i < PS2_GS_VRAM_WORDS; ++i) vram[i] = trnd();
+    static uint8_t img[128 * 64 * 4];
+    int bad_cases = 0;
+    for (int c = 0; c < 300; ++c) {
+        uint32_t psm = (trnd() & 1) ? PS2_PSMCT32 : PS2_PSMCT24, fbp = trnd() % 512u, fbw = 1u + trnd() % 10u;
+        uint32_t dbx = trnd() % 2048u, dby = trnd() % 2048u, w = 1u + trnd() % 128u, h = 1u + trnd() % 64u, halve = trnd() & 1;
+        ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 2);
+        ps2_gs_priv_write(&gs, PS2_GSP_SMODE2, halve ? 3 : 0);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPFB2, fbp | fbw << 9 | (uint64_t)psm << 15 | (uint64_t)dbx << 32 | (uint64_t)dby << 43);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY2, (uint64_t)(w - 1u) << 32 | (uint64_t)(h - 1u) << 44);
+        uint32_t ow, oh;
+        if (ps2_gs_display_field(&gs, img, 128 * 64, &ow, &oh, c & 1) != 1 || ow != w || oh != h) { ++bad_cases; continue; }
+        int bad = 0;
+        for (uint32_t y = 0; y < h && !bad; ++y) {
+            uint32_t row = halve ? y / 2 : y;
+            for (uint32_t x = 0; x < w; ++x) {
+                uint32_t p = ps2_gs_read_pixel(vram, psm, fbp * 32u, fbw, dbx + x, dby + row);
+                const uint8_t* o = img + 4 * ((size_t)y * w + x);
+                if (o[0] != (uint8_t)p || o[1] != (uint8_t)(p >> 8) || o[2] != (uint8_t)(p >> 16) || o[3] != 255) { bad = 1; break; }
+            }
+        }
+        bad_cases += bad;
+    }
+    CHECK_EQ(bad_cases, 0);
+    ps2_gs_priv_write(&gs, PS2_GSP_SMODE2, 0);
+}
+
 /* ---- privileged registers and read-out ------------------------------------ */
 static void display(void) {
     reset();
@@ -1190,6 +1290,8 @@ int main(void) {
     packed_and_queue();
     framing();
     display();
+    narrow_flush();
+    display_fast();
     dma();
     spr_dma();
     fuzz();

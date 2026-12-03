@@ -183,6 +183,11 @@ typedef struct Ps2Gs {
     /* called before local memory is read or written outside the renderer
      * (transfers, PCRTC read-out): pending primitives must land first */
     void (*flush)(void* user);
+    /* optional (DEC-094): like flush, but local memory has to be up to date
+     * only in the 64-word blocks [lo, hi) (hi may pass the end of local
+     * memory: addresses wrap). Used by the PCRTC read-out, which reads only
+     * the shown buffer (NULL: flush). */
+    void (*flush_blocks)(void* user, uint32_t block_lo, uint32_t block_hi);
     /* optional: non-zero when pending primitives may write a word of the
      * 64-word blocks [lo, hi). Used by the CLUT load to flush only when its
      * source may be drawn to (NULL: always flush). The renderer keeps the
@@ -197,6 +202,10 @@ typedef struct Ps2Gs {
      * written by a transfer (host -> local, or local -> local: all of local
      * memory), after the flush. Lets a renderer know when a texture changed. */
     void (*changed)(void* user, uint32_t block_lo, uint32_t block_hi);
+    /* optional (DEC-094): a local -> local transfer is about to write blocks
+     * [lo, hi) (its destination, conservative), after the flush. Called
+     * instead of changed (whole memory) when set. */
+    void (*copy_dest)(void* user, uint32_t block_lo, uint32_t block_hi);
     /* optional (DEC-064): the PCRTC picture read by the renderer instead of
      * local memory, e.g. from a buffer it draws at a higher resolution.
      * Called by ps2_gs_display_field after the flush, for PSMCT32/24

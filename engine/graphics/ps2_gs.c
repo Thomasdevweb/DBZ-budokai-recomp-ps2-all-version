@@ -273,10 +273,22 @@ static size_t trx_fast(Ps2Gs* gs, const TrxTable* t, uint32_t bpp, const uint8_t
                     vram[nib >> 3] = v; /* CT32: whole word, nibble offset a multiple of 8 */
                 }
             } else {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                /* PSMT8: the pixel is one whole byte of local memory (nibble
+                 * offset even): stored as a byte, without reading the word.
+                 * Same bytes as the read-modify-write below (byte k of a
+                 * word = bits 8k..8k+7 on little-endian hosts).
+                 * FR : un pixel 8 bits = un octet entier de la mémoire locale,
+                 * écrit directement (même résultat, sans relire le mot). */
+                uint8_t* vb = (uint8_t*)vram;
+                (void)mask;
+                for (uint32_t k = 0; k < run; ++k, ++used) vb[((base + off[xi + k]) & wrap) >> 1] = d[used];
+#else
                 for (uint32_t k = 0; k < run; ++k, ++used) {
                     uint32_t nib = (base + off[xi + k]) & wrap, w = nib >> 3, sh = (nib & 7u) * 4u;
                     vram[w] = (vram[w] & ~(mask << sh)) | ((uint32_t)d[used] << sh);
                 }
+#endif
             }
             gs->trx_x += run;
             if (gs->trx_x >= rrw) {
@@ -356,6 +368,22 @@ static void trx_dest_blocks(const Ps2Gs* gs, uint32_t* lo, uint32_t* hi) {
     *hi = dbp + ((dy + rrh - 1u) / ph + 1u) * per_row * 32u;
 }
 
+/* DEC-094: blocks a local -> host or local -> local transfer may read, as
+ * trx_dest_blocks for the source (SBP, SBW, SSAX, SSAY, SPSM). */
+static void trx_src_blocks(const Ps2Gs* gs, uint32_t* lo, uint32_t* hi) {
+    uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
+    uint32_t psm = bits(b, 24, 6), sbp = bits(b, 0, 14), sbw = bits(b, 16, 6);
+    uint32_t sx = bits(pos, 0, 11), sy = bits(pos, 16, 11), rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
+    int t8 = psm == PS2_PSMT8, t4 = psm == PS2_PSMT4;
+    uint32_t pw = (t8 || t4) ? 128u : 64u, ph = t4 ? 128u : (t8 || ps2_gs_psm_bits(psm) == 16) ? 64u : 32u;
+    uint32_t per_row = (t8 || t4) ? sbw >> 1 : sbw;
+    *lo = 0;
+    *hi = PS2_GS_VRAM_WORDS / 64u;
+    if (per_row == 0 || rrw == 0 || rrh == 0 || sx + rrw > per_row * pw || sy + rrh > 2048u) return;
+    *lo = sbp + sy / ph * per_row * 32u;
+    *hi = sbp + ((sy + rrh - 1u) / ph + 1u) * per_row * 32u;
+}
+
 static void trx_start(Ps2Gs* gs, uint32_t xdir) {
     uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
     uint32_t rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
@@ -368,9 +396,21 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
     if (gs->flush) { /* drawn pixels must be in local memory first */
         uint32_t lo, hi;
         if (xdir == 0) trx_dest_blocks(gs, &lo, &hi);
-        if (xdir != 0 || !gs->touches || gs->touches(gs->user, lo, hi)) gs->flush(gs->user);
+        if (xdir != 0 && gs->flush_blocks) {
+            /* DEC-094: pending primitives drawn, local memory up to date where
+             * the transfer reads; the destination of a local copy goes back
+             * to local memory through changed below, before it is written.
+             * FR : seule la zone source doit être à jour en mémoire locale. */
+            trx_src_blocks(gs, &lo, &hi);
+            gs->flush_blocks(gs->user, lo, hi);
+        } else if (xdir != 0 || !gs->touches || gs->touches(gs->user, lo, hi))
+            gs->flush(gs->user);
     }
-    if (gs->changed && xdir != 1) {
+    if (xdir == 2 && gs->copy_dest) {
+        uint32_t lo, hi;
+        trx_dest_blocks(gs, &lo, &hi);
+        gs->copy_dest(gs->user, lo, hi);
+    } else if (gs->changed && xdir != 1) {
         uint32_t lo = 0, hi = PS2_GS_VRAM_WORDS / 64u;
         if (xdir == 0) trx_dest_blocks(gs, &lo, &hi);
         gs->changed(gs->user, lo, hi);
@@ -867,11 +907,29 @@ int ps2_gs_display(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width,
 }
 
 int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height, uint32_t field) {
-    if (gs->flush) gs->flush(gs->user);
     uint64_t pmode = gs->priv[PS2_GSP_PMODE >> 4];
     int en1 = (int)(pmode & 1), en2 = (int)((pmode >> 1) & 1);
     *width = *height = 0;
-    if (!en1 && !en2) return 0;
+    if (!en1 && !en2) {
+        if (gs->flush) gs->flush(gs->user);
+        return 0;
+    }
+    {
+        /* DEC-094: only the blocks of the shown buffer have to be in local
+         * memory (PSMCT32/24 pages of 64 x 32: whole page rows, all of
+         * memory when the picture leaves the buffer width or wraps).
+         * FR : seule la zone du tampon affiché doit être à jour en mémoire
+         * locale (le tampon de profondeur reste sur la carte graphique). */
+        uint64_t f = gs->priv[(en1 ? PS2_GSP_DISPFB1 : PS2_GSP_DISPFB2) >> 4];
+        uint64_t q = gs->priv[(en1 ? PS2_GSP_DISPLAY1 : PS2_GSP_DISPLAY2) >> 4];
+        uint32_t fpsm = bits(f, 15, 5), fbp = bits(f, 0, 9) * 32u, fbw = bits(f, 9, 6), fx = bits(f, 32, 11), fy = bits(f, 43, 11);
+        uint32_t fw = (bits(q, 32, 12) + 1) / (bits(q, 23, 4) + 1), fh = (bits(q, 44, 11) + 1) / (bits(q, 27, 2) + 1);
+        if ((gs->priv[PS2_GSP_SMODE2 >> 4] & 3u) == 3u) fh = (fh + 1u) / 2u; /* halve: buffer lines 0..(h - 1) / 2 */
+        if (gs->flush_blocks && (fpsm == PS2_PSMCT32 || fpsm == PS2_PSMCT24) && fbw && fh && fx + fw <= fbw * 64u && fy + fh <= 2048u)
+            gs->flush_blocks(gs->user, fbp + fy / 32u * fbw * 32u, fbp + ((fy + fh - 1u) / 32u + 1u) * fbw * 32u);
+        else if (gs->flush)
+            gs->flush(gs->user);
+    }
     if (en1 && en2) ++gs->unsupported[PS2_GSU_MERGE];
     uint64_t fb = gs->priv[(en1 ? PS2_GSP_DISPFB1 : PS2_GSP_DISPFB2) >> 4];
     uint64_t dp = gs->priv[(en1 ? PS2_GSP_DISPLAY1 : PS2_GSP_DISPLAY2) >> 4];
@@ -909,6 +967,35 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
      * repeating field line 0; the odd field shows line y / 2.
      * With FFMD = 0 the fields read alternate lines of a full-height buffer:
      * read as is. */
+    if (!is16) {
+        /* DEC-094: PSMCT32 / PSMCT24 through the page table of the transfers
+         * (same addresses as locate, see trx_table), and a buffer line shown
+         * twice (halve) copied from the line above instead of read again.
+         * FR : lecture rapide de l'image affichée (32 / 24 bits) par la table
+         * d'adresses d'une page ; une ligne affichée deux fois est recopiée. */
+        const TrxTable* t = trx_table(PS2_PSMCT32);
+        const uint32_t wrap = PS2_GS_VRAM_BYTES * 2u - 1u, mask = psm == PS2_PSMCT24 ? 0xffffffu : 0xffffffffu;
+        uint32_t prev = UINT32_MAX;
+        for (uint32_t y = 0; y < h; ++y) {
+            uint32_t row = halve ? (y < low ? 0 : (y - low) / 2) : y;
+            uint8_t* o = rgba + 4 * (size_t)y * w;
+            if (row == prev) { memcpy(o, o - 4 * (size_t)w, 4 * (size_t)w); continue; }
+            prev = row;
+            uint32_t yy = (dby + row) & 2047u;
+            const uint16_t* off = t->off + ((yy & 31u) << 6);
+            uint32_t page_row = (yy >> 5) * bw;
+            for (uint32_t x = 0; x < w; ++x, o += 4) {
+                uint32_t xx = (dbx + x) & 2047u;
+                uint32_t nib = ((bp + (page_row + (xx >> 6)) * 32u) * 512u + off[xx & 63u]) & wrap;
+                uint32_t p = gs->vram[nib >> 3] & mask;
+                o[0] = (uint8_t)p;
+                o[1] = (uint8_t)(p >> 8);
+                o[2] = (uint8_t)(p >> 16);
+                o[3] = 255;
+            }
+        }
+        return 1;
+    }
     for (uint32_t y = 0; y < h; ++y) {
         uint32_t row = halve ? (y < low ? 0 : (y - low) / 2) : y;
         for (uint32_t x = 0; x < w; ++x) {

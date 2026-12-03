@@ -240,6 +240,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 090 | Jeu compilé pour votre processeur | Steam Deck pas à 60 i/s constants ; le calcul flottant VU (3D) est le plus lourd en combat | `-march=native` dans `launcher/launcher_core.c` (`lc_compile_args`), variante AVX de `ps2fi_op4` (`engine/runtime/ps2_float.h`), processeur dans `build.stamp` (recompilation automatique une fois) |
 | 091 | Cadence dans game.log chaque minute | Le bilan final manquait (SteamOS tue le jeu à la fermeture) | Ligne `live: minute N: …` écrite par `pace` (`engine/platform/ps2_live.c`) |
 | 092 | Dossier de données `dbz-budokai-recomp` | Demande de l'utilisateur : recompiler dans `~/.local/share/dbz-budokai-recomp/` | `SDL_GetPrefPath("", "dbz-budokai-recomp")` dans `find_paths` (`launcher/ps2_launcher.c`) ; `migrate_data` copie une fois `save/`, `launcher.ini`, `display.ini`, `mods/`, `gamecontrollerdb.txt` depuis l'ancien dossier, sans rien écraser ni supprimer |
+| 094 | Thread GS allégé | Steam Deck : après DEC-090, le thread GS (textures, relecture de l'image) est le deuxième plus chargé | Octets PSMT8 écrits directement dans `trx_fast` (`engine/graphics/ps2_gs.c:251`), lecture rapide de l'image dans `ps2_gs_display_field` (`ps2_gs.c:909`), crochets `flush_blocks` / `copy_dest` (`engine/graphics/ps2_gs.h`) et `on_flush_blocks` (`engine/graphics/ps2_gpu.cpp:889`) : seul le tampon lu revient du GPU |
 
 ---
 
@@ -265,6 +266,8 @@ Pour comparaison, 6000 images = 100 s de jeu réel : tout ce qui est sous 100 s 
 - Ce qui coûte encore : la présentation de l'image en x3/x4 (copie de ~10 Mo par image vers SDL), le calcul flottant VU exact, le son.
 
 **DEC-090 : jeu compilé pour votre processeur.** Le lanceur compile le code du jeu sur votre machine ; il le fait maintenant avec `-march=native` (AVX/AVX2 sur le Steam Deck). Le calcul flottant VU exact (`ps2fi_op4`, `engine/runtime/ps2_float.h`) traite alors ses quatre voies d'un coup : −19 % de temps sur le thread VU1, le plus chargé en combat, image identique bit à bit. Le nom du processeur est noté dans `game/build.stamp` : après la mise à jour (ou si vous copiez le dossier sur une autre machine) le jeu est recompilé une fois, automatiquement. Pour revenir à un module « générique », retirez `-march=native` des deux listes `flags` de `lc_compile_args` (`launcher/launcher_core.c`).
+
+**DEC-094 : thread GS allégé.** Les textures 8 bits sont copiées octet par octet sans relire la mémoire, l'image affichée est lue par une table d'adresses, et à chaque image seul le tampon affiché revient du GPU (le tampon de profondeur y reste). Thread GS −21 % en combat sur PC, image identique bit à bit en x1 et en x2. ⚠ Pas encore mesuré sur le Steam Deck.
 
 ---
 
