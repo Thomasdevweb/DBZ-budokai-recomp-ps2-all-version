@@ -308,7 +308,14 @@ static void make_stamp(const Paths* p, const char* iso, const char* compiler, Lc
     memset(s, 0, sizeof *s);
     snprintf(s->version, sizeof s->version, "%s", PS2_VERSION);
     snprintf(s->iso, sizeof s->iso, "%s", iso);
-    snprintf(s->compiler, sizeof s->compiler, "%s", compiler);
+    /* DEC-092: the bundled Zig is named relative to the package. An AppImage
+     * is mounted at a new /tmp/.mount_XXXXXX path at each start: with the
+     * full path the stamp never matched and the game was rebuilt every time */
+    size_t bl = strlen(p->base);
+    if (bl && strncmp(compiler, p->base, bl) == 0 && (compiler[bl] == '/' || compiler[bl] == '\\'))
+        snprintf(s->compiler, sizeof s->compiler, "<paquet>%s", compiler + bl);
+    else
+        snprintf(s->compiler, sizeof s->compiler, "%s", compiler);
     lc_host_cpu(s->cpu, sizeof s->cpu);
     SDL_PathInfo info;
     if (SDL_GetPathInfo(iso, &info)) { s->iso_size = info.size; s->iso_mtime = info.modify_time; }
