@@ -57,7 +57,9 @@ Rien a installer : toutes les bibliotheques sont dans le dossier.
 
 Donnees
 -------
-%APPDATA%\\ps2-native\\dbz-budokai\\
+%APPDATA%\\dbz-budokai-recomp\\
+  (au premier lancement, les sauvegardes et reglages de l'ancien dossier
+   %APPDATA%\\ps2-native\\dbz-budokai\\ y sont copies ; l'ancien reste intact)
   save\\card0.ps2   carte memoire (tes sauvegardes)
   display.ini      affichage (resolution du jeu, taille, plein ecran, filtre ;
                    menu en jeu : Echap, F1 ou bouton central PS / Xbox / Home)

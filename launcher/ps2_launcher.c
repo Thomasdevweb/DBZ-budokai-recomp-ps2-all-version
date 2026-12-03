@@ -22,7 +22,7 @@
  * The build is reused while the ISO (path, size, date), the engine version,
  * the tools and the compiler stay the same (build.stamp).
  *
- * <data> is SDL's per-user folder (~/.local/share/ps2-native/dbz-budokai/):
+ * <data> is SDL's per-user folder (~/.local/share/dbz-budokai-recomp/, DEC-092):
  * launcher.ini, display.ini (DEC-062), save/card0.ps2 (DEC-061), the build,
  * build.log and game.log. Nothing of the ISO is copied there except what the
  * recompilers derive from it; the ISO itself is only read.
@@ -86,6 +86,49 @@ static void strip_slash(char* p) {
     while (n > 1 && p[n - 1] == '/' && !lc_is_root(p)) p[--n] = 0;
 }
 
+/* DEC-092: copies dir/name from the old data folder when the new one does
+ * not have it (files, folders up to depth levels). Never overwrites, never
+ * removes: the old folder stays as it was. */
+static void copy_tree(const char* from, const char* to, int depth);
+static SDL_EnumerationResult copy_cb(void* u, const char* dirname, const char* fname) {
+    const char* const* ft = (const char* const*)u;
+    char a[LC_PATH], b[LC_PATH];
+    (void)dirname;
+    lc_join(a, sizeof a, ft[0], fname);
+    lc_join(b, sizeof b, ft[1], fname);
+    copy_tree(a, b, (int)(intptr_t)ft[2]);
+    return SDL_ENUM_CONTINUE;
+}
+static void copy_tree(const char* from, const char* to, int depth) {
+    SDL_PathInfo i, o;
+    if (!SDL_GetPathInfo(from, &i) || SDL_GetPathInfo(to, &o)) return; /* missing source, or already there */
+    if (i.type == SDL_PATHTYPE_FILE) {
+        if (!SDL_CopyFile(from, to)) fprintf(stderr, "copie impossible: %s -> %s (%s)\n", from, to, SDL_GetError());
+    } else if (i.type == SDL_PATHTYPE_DIRECTORY && depth > 0 && SDL_CreateDirectory(to)) {
+        const char* ft[3] = {from, to, (const char*)(intptr_t)(depth - 1)};
+        SDL_EnumerateDirectory(from, copy_cb, (void*)ft);
+    }
+}
+static void migrate_data(const char* data) {
+    /* old folder: <same parent>/ps2-native/dbz-budokai (until v0.0.52) */
+    char parent[LC_PATH], old[LC_PATH], t[LC_PATH];
+    snprintf(parent, sizeof parent, "%s", data);
+    char* s = strrchr(parent, '/');
+    if (!s || s == parent) return;
+    *s = 0;
+    lc_join(t, sizeof t, parent, "ps2-native");
+    lc_join(old, sizeof old, t, "dbz-budokai");
+    if (!is_dir(old)) return;
+    /* the player's own files; game/ is rebuilt, the logs are of no use */
+    static const char* const keep[] = {"save", "launcher.ini", "display.ini", "mods", "gamecontrollerdb.txt"};
+    for (size_t k = 0; k < sizeof keep / sizeof keep[0]; ++k) {
+        char a[LC_PATH], b[LC_PATH];
+        lc_join(a, sizeof a, old, keep[k]);
+        lc_join(b, sizeof b, data, keep[k]);
+        copy_tree(a, b, 4);
+    }
+}
+
 static int find_paths(Paths* p, char* err, size_t err_size) {
     memset(p, 0, sizeof *p);
     const char* b = SDL_GetBasePath();
@@ -114,11 +157,15 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
 #endif
     lc_join(p->zig, sizeof p->zig, p->base, "toolchain/zig/zig" LC_EXE);
     if (!is_file(p->zig)) p->zig[0] = 0;
-    char* d = SDL_GetPrefPath("ps2-native", "dbz-budokai");
+    /* DEC-092: ~/.local/share/dbz-budokai-recomp (Linux, Steam Deck),
+     * %APPDATA%\dbz-budokai-recomp (Windows); empty organisation = no
+     * intermediate folder */
+    char* d = SDL_GetPrefPath("", "dbz-budokai-recomp");
     if (!d) { snprintf(err, err_size, "dossier de donnees: %s", SDL_GetError()); return 0; }
     snprintf(p->data, sizeof p->data, "%s", d);
     SDL_free(d);
     strip_slash(p->data);
+    migrate_data(p->data);
     return 1;
 }
 

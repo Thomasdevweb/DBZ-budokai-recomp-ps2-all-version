@@ -155,7 +155,7 @@ Ce sont des flottants IEEE écrits en hexadécimal : le facteur horizontal de la
 
 ### 3.3 Réglages d'affichage (`display.ini`)
 
-Le fichier est dans `~/.local/share/ps2-native/dbz-budokai/display.ini` (Linux) ou `%APPDATA%\ps2-native\dbz-budokai\display.ini` (Windows). Il est lu par `engine/platform/ps2_window.c:89-131`.
+Le fichier est dans `~/.local/share/dbz-budokai-recomp/display.ini` (Linux, Steam Deck) ou `%APPDATA%\dbz-budokai-recomp\display.ini` (Windows) ; avant la v0.0.53 : `~/.local/share/ps2-native/dbz-budokai/` (copié automatiquement, DEC-092). Il est lu par `engine/platform/ps2_window.c:89-131`.
 
 ```ini
 aspect = 16:9          # 4:3, 16:9, 16:10
@@ -239,6 +239,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 089 | Lignes GS dessinées | Transition « Z » sans ses lignes blanches (lignes ignorées) | Ligne = deux triangles d'un pixel (`ps2_gs_line_triangles`, `engine/graphics/ps2_gs.c`) |
 | 090 | Jeu compilé pour votre processeur | Steam Deck pas à 60 i/s constants ; le calcul flottant VU (3D) est le plus lourd en combat | `-march=native` dans `launcher/launcher_core.c` (`lc_compile_args`), variante AVX de `ps2fi_op4` (`engine/runtime/ps2_float.h`), processeur dans `build.stamp` (recompilation automatique une fois) |
 | 091 | Cadence dans game.log chaque minute | Le bilan final manquait (SteamOS tue le jeu à la fermeture) | Ligne `live: minute N: …` écrite par `pace` (`engine/platform/ps2_live.c`) |
+| 092 | Dossier de données `dbz-budokai-recomp` | Demande de l'utilisateur : recompiler dans `~/.local/share/dbz-budokai-recomp/` | `SDL_GetPrefPath("", "dbz-budokai-recomp")` dans `find_paths` (`launcher/ps2_launcher.c`) ; `migrate_data` copie une fois `save/`, `launcher.ini`, `display.ini`, `mods/`, `gamecontrollerdb.txt` depuis l'ancien dossier, sans rien écraser ni supprimer |
 
 ---
 
@@ -269,7 +270,7 @@ Pour comparaison, 6000 images = 100 s de jeu réel : tout ce qui est sous 100 s 
 
 ## 6. AppImage et build GitHub (DEC-087)
 
-- **AppImage** : un seul fichier `DBZ-Budokai-Native-Linux-x86_64.AppImage` pour Arch Linux, le Steam Deck (mode Bureau, ou « Ajouter un jeu non-Steam ») et toute distribution récente. Rendez-le exécutable (`chmod +x`) et double-cliquez. Il contient le lanceur, Zig et les bibliothèques ; vos données restent dans `~/.local/share/ps2-native/`.
+- **AppImage** : un seul fichier `DBZ-Budokai-Native-Linux-x86_64.AppImage` pour Arch Linux, le Steam Deck (mode Bureau, ou « Ajouter un jeu non-Steam ») et toute distribution récente. Rendez-le exécutable (`chmod +x`) et double-cliquez. Il contient le lanceur, Zig et les bibliothèques ; vos données (sauvegardes, réglages, jeu recompilé) sont dans `~/.local/share/dbz-budokai-recomp/` (DEC-092).
 - **Build GitHub** : le workflow ne lance plus la matrice de tests (Linux/Windows, x86/ARM64) ; il produit seulement les paquets joueurs : Linux (.tar.gz, .deb, .rpm, AppImage) et Windows (.zip). **Zig reste dans ces paquets** : c'est lui qui compile le jeu chez le joueur ; le build GitHub, lui, ne compile pas le jeu.
 - Les tests restent à lancer localement : `python3 -I tools/run_tests.py`.
 

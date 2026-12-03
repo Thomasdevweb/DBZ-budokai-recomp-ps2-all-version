@@ -16,6 +16,8 @@ Le code du jeu est désassemblé puis **traduit en C** et compilé en code natif
 | Linux (Debian/Ubuntu, Fedora…) | `.deb`, `.rpm` ou `.tar.gz` (lancer `Lancer.sh`) |
 | Windows 10/11 x86-64 | `.zip` : lancer `Lancer.exe` |
 
+Vos données (jeu recompilé, sauvegardes, réglages) : `~/.local/share/dbz-budokai-recomp/` (Linux, Steam Deck) ou `%APPDATA%\dbz-budokai-recomp\` (Windows). Les sauvegardes de l'ancien dossier `ps2-native/dbz-budokai` y sont copiées au premier lancement ; l'ancien dossier n'est pas modifié.
+
 Au premier lancement : choisir l'ISO, attendre la recompilation (quelques minutes), jouer. Les réglages (format 4:3 / 16:9 / 16:10, 30/60 i/s, plein écran, taille, résolution NATIVE / x2–x4, rendu Vulkan / OpenGL / Direct3D 11 / CPU) se font **dans le menu du jeu** : 画面設定 → グラフィクス.
 
 Configuration conseillée : processeur 4 cœurs (classe Steam Deck ou mieux), Vulkan 1.3 ou OpenGL 4.3. ⚠ Les performances sur Steam Deck n'ont pas encore été mesurées sur la machine ; en cas de lenteur, choisir NATIVE et le rendu OpenGL.

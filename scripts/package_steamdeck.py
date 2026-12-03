@@ -74,7 +74,9 @@ Linux (PC)
 
 Donnees
 -------
-~/.local/share/ps2-native/dbz-budokai/
+~/.local/share/dbz-budokai-recomp/
+  (au premier lancement, les sauvegardes et reglages de l'ancien dossier
+   ~/.local/share/ps2-native/dbz-budokai/ y sont copies ; l'ancien reste intact)
   save/card0.ps2   carte memoire (tes sauvegardes)
   display.ini      affichage (resolution du jeu, taille, plein ecran, filtre ;
                    menu en jeu : Echap, F1 ou bouton central PS / Xbox / Home)

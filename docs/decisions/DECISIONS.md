@@ -1458,3 +1458,13 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Décision :** `pace` (`ps2_live.c`) écrit toutes les 3 600 images (une minute) : `live: minute N: frames= late_2_50ms= stalls= worst_ms= waited_ms= scale=`, puis vide le tampon de stderr. `late_2_50ms` : images en retard de 2 à 50 ms (saccades) ; `stalls` : plus de 50 ms (chargements) ; `waited_ms` : temps d'avance perdu à attendre (0 = machine à la limite).
 - **Mesure de référence (Ryzen 5 5600 + RTX 5060, x1, intro et menu) :** minute 1 : 7 images en retard, 4 arrêts (chargement) ; minute 2 : 0.
 - **Limites :** rien n'est mesuré dans une minute incomplète ; aucune donnée du Deck pour l'instant.
+
+## DEC-092 — Dossier de données `dbz-budokai-recomp`
+
+- **Date :** 2026-12-03. **Statut :** Testé (copie depuis un ancien dossier factice : fichiers et sous-dossiers copiés, `game/` ignoré, ancien dossier intact, fichier déjà présent jamais écrasé ; recompilation complète du jeu par l'AppImage avec un `HOME` de test).
+- **Demande de l'utilisateur (avant la v0.0.53) :** la recompilation lancée depuis l'AppImage doit se faire dans `/home/<utilisateur>/.local/share/dbz-budokai-recomp/`.
+- **Décision :**
+  - `find_paths` (`launcher/ps2_launcher.c`) prend `SDL_GetPrefPath("", "dbz-budokai-recomp")` : `$XDG_DATA_HOME/dbz-budokai-recomp/` (par défaut `~/.local/share/dbz-budokai-recomp/`, Steam Deck compris) et `%APPDATA%\dbz-budokai-recomp\` sous Windows. Tout y va : `game/` (jeu recompilé), `save/`, `display.ini`, `launcher.ini`, `mods/`, journaux ;
+  - `migrate_data` : si l'ancien dossier `<même parent>/ps2-native/dbz-budokai/` existe, `save/`, `launcher.ini`, `display.ini`, `mods/` et `gamecontrollerdb.txt` sont **copiés** dans le nouveau quand ils n'y sont pas encore. Rien n'est déplacé, écrasé ni supprimé : l'ancien dossier reste une sauvegarde. `game/` n'est pas copié : le jeu est recompilé (DEC-090 l'impose de toute façon) ;
+  - textes des paquets (`package_steamdeck.py`, `package_windows.py`) et guide mis à jour.
+- **Limites ⚠ :** Windows non essayé (chemin `%APPDATA%` déduit de la documentation de SDL) ; une sauvegarde faite plus tard dans l'ancienne version n'est plus recopiée (le fichier existe déjà dans le nouveau dossier) ; l'ancien dossier, et son `game/` d'environ 30 Mo, n'est jamais supprimé par le lanceur.
