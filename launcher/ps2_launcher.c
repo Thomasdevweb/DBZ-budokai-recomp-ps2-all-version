@@ -597,6 +597,9 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
         SDL_CreateDirectory(texdir);
         SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_EXPORT", texdir, true);
     }
+    /* DEC-096: HD textures, upscaled by the game's renderer */
+    static char upenv[32];
+    if (lc_upscale_env(set, upenv, sizeof upenv)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_UPSCALE", upenv, true);
     char lf[LC_PATH];
     data_path(p, lf, sizeof lf, "game.log");
     if (g_log) SDL_CloseIO(g_log);
@@ -973,10 +976,20 @@ static void act(Ui* u, int a) {
         break;
     }
     case S_MODS: {
-        int n = u->nmods + 3; /* originals, packs, add, export */
+        int n = u->nmods + 5; /* originals, packs, add, export, HD textures (DEC-096), their style */
+        int hd = u->nmods + 3;
         if (a == A_UP) u->sel = (u->sel + n - 1) % n;
         else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
-        else if (a == A_OK) {
+        else if (u->sel == hd && (a == A_OK || a == A_RIGHT || a == A_LEFT)) {
+            /* off, x2 .. x8 */
+            int v = u->set.upscale >= 2 && u->set.upscale <= 8 ? u->set.upscale - 1 : 0;
+            v = (v + (a == A_LEFT ? 7 : 1)) % 8;
+            u->set.upscale = v ? v + 1 : 0;
+            save_settings(u);
+        } else if (u->sel == hd + 1 && (a == A_OK || a == A_RIGHT || a == A_LEFT)) {
+            u->set.upscale_digital = !u->set.upscale_digital;
+            save_settings(u);
+        } else if (a == A_OK) {
             if (u->sel == 0) { u->set.pack[0] = 0; save_settings(u); }
             else if (u->sel <= u->nmods) { snprintf(u->set.pack, sizeof u->set.pack, "%s", u->mods[u->sel - 1]); save_settings(u); }
             else if (u->sel == u->nmods + 1) {
@@ -1073,7 +1086,10 @@ static void draw(Ui* u) {
         char padline[200];
         snprintf(padline, sizeof padline, "Manette : %s", u->set.pad[0] ? u->set.pad_name : "automatique");
         char modline[300];
-        snprintf(modline, sizeof modline, "Mods : %s%s", u->set.pack[0] ? u->set.pack : "textures originales",
+        char hdpart[64] = "";
+        if (u->set.upscale >= 2)
+            snprintf(hdpart, sizeof hdpart, ", textures HD x%d (%s)", u->set.upscale, u->set.upscale_digital ? "art numerique" : "art standard");
+        snprintf(modline, sizeof modline, "Mods : %s%s%s", u->set.pack[0] ? u->set.pack : "textures originales", hdpart,
                  u->set.export_textures ? " (export des textures)" : "");
         /* DEC-084: the renderer is chosen in the game (画面設定 > グラフィクス) */
         const char* const items[] = {"Jouer", "Choisir l'ISO", padline, modline, "Recompiler", "Quitter"};
@@ -1136,7 +1152,7 @@ static void draw(Ui* u) {
         text(&p, 2, 4, "Mods : packs de textures de la communaute");
         color(&p, 120, 130, 150);
         text_fit(&p, 2, 5, "Un pack remplace les textures qu'il contient ; les autres restent d'origine.", cols);
-        int vis = rows - 12, total = u->nmods + 3;
+        int vis = rows - 13, total = u->nmods + 5;
         if (vis < 3) vis = 3;
         int top = u->sel >= vis ? u->sel - vis + 1 : 0;
         for (int r = 0; r < vis && top + r < total; ++r) {
@@ -1146,7 +1162,12 @@ static void draw(Ui* u) {
             if (i == 0) { snprintf(line, sizeof line, "Textures originales (aucun pack)"); chosen = !u->set.pack[0]; }
             else if (i <= u->nmods) { snprintf(line, sizeof line, "%s", u->mods[i - 1]); chosen = strcmp(u->set.pack, u->mods[i - 1]) == 0; }
             else if (i == u->nmods + 1) snprintf(line, sizeof line, "Ajouter un pack (.zip)...");
-            else snprintf(line, sizeof line, "Exporter les textures du jeu pour creer un pack : %s", u->set.export_textures ? "oui" : "non");
+            else if (i == u->nmods + 2) snprintf(line, sizeof line, "Exporter les textures du jeu pour creer un pack : %s", u->set.export_textures ? "oui" : "non");
+            else if (i == u->nmods + 3) {
+                /* DEC-096 */
+                if (u->set.upscale >= 2) snprintf(line, sizeof line, "Textures haute definition : x%d  (< >)", u->set.upscale);
+                else snprintf(line, sizeof line, "Textures haute definition : non  (< >)");
+            } else snprintf(line, sizeof line, "Rendu des textures HD : %s", u->set.upscale_digital ? "art numerique (contours nets)" : "art standard (doux)");
             if (i == u->sel) color(&p, 255, 170, 40);
             else if (chosen) color(&p, 140, 220, 140);
             else color(&p, 200, 205, 215);
@@ -1161,6 +1182,9 @@ static void draw(Ui* u) {
             snprintf(l, sizeof l, "Textures exportees dans : %s", dir);
             text_fit(&p, 2, (float)rows - 4, l, cols);
         }
+        if (u->sel >= u->nmods + 3)
+            text_fit(&p, 2, (float)rows - 5,
+                     "Textures HD : agrandies par le moteur (sans IA). Rendu x2+ conseille.", cols);
         text_fit(&p, 2, (float)rows - 3, "Un .zip peut aussi etre glisse sur cette fenetre.", cols);
         text(&p, 2, (float)rows - 2, "A: choisir  X: retirer le pack  B: retour");
         break;

@@ -1,9 +1,10 @@
-/* FR : Fenêtre SDL3 et display.ini (format, taille, plein écran, VSync, résolution, rendu, filtre). */
+/* FR : Fenêtre SDL3 et display.ini (format, taille, plein écran à la résolution choisie, VSync, HDR, résolution, rendu, filtre). */
 /* See ps2_window.h. */
 #include "platform/ps2_window.h"
 
 #include <SDL3/SDL.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,10 @@ struct Ps2Window {
     SDL_Texture* mid;      /* SHARP: the picture enlarged by whole multiples */
     int mw, mh;
     Ps2DisplayOptions opt;
+    int hdr_on;            /* DEC-095: renderer made with scRGB output, HDR screen */
+    int tex_hdr;           /* tex is RGBA64_FLOAT (HDR) */
+    float peak;            /* HDR: brightest value, x SDR white */
+    uint16_t lut[256];     /* HDR: ps2_window_hdr_curve(peak) */
 };
 
 void ps2_display_defaults(Ps2DisplayOptions* o) {
@@ -29,6 +34,7 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->fps = 60;
     o->renderer = PS2_RENDERER_AUTO;
     o->vsync = 1;
+    o->hdr = 0;
 }
 
 static const char* const aspect_names[PS2_ASPECT_COUNT] = {"4:3", "16:9", "16:10"};
@@ -56,9 +62,9 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) 
     if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
     else snprintf(sc, sizeof sc, "auto");
     snprintf(out, out_size,
-             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\nvsync = %d\n",
+             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\nvsync = %d\nhdr = %d\n",
              o->width, o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc,
-             ps2_aspect_name(o->widescreen), o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer), o->vsync ? 1 : 0);
+             ps2_aspect_name(o->widescreen), o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer), o->vsync ? 1 : 0, o->hdr ? 1 : 0);
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -111,6 +117,8 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
             if (!parse_bool(val, &o->fullscreen)) goto bad;
         } else if (!strcmp(key, "vsync")) {
             if (!parse_bool(val, &o->vsync)) goto bad;
+        } else if (!strcmp(key, "hdr")) {
+            if (!parse_bool(val, &o->hdr)) goto bad;
         } else if (!strcmp(key, "integer_scale")) {
             if (!parse_bool(val, &o->integer_scale)) goto bad;
         } else if (!strcmp(key, "internal_scale")) {
@@ -180,9 +188,21 @@ void ps2_window_output_size(Ps2Window* w, int* ww, int* wh) {
     if (!SDL_GetRenderOutputSize(w->ren, ww, wh)) *ww = *wh = 0;
 }
 
-static const int kSizes[][2] = {{640, 480},   {960, 720},   {1280, 720},  {1280, 960},  {1600, 900},
-                                {1440, 1080}, {1920, 1080}, {1920, 1440}, {2560, 1440}, {3840, 2160}};
+/* DEC-095: the resolutions a PC's display settings usually list, plus
+ * 640 x 480, 960 x 720 (the default window) and 3840 x 2160; sorted by area */
+static const int kSizes[][2] = {{640, 480}, {800, 600}, {960, 720}, {1176, 664}, {1024, 768}, {1280, 720},
+                                {1280, 768}, {1152, 864}, {1280, 800}, {1360, 768}, {1366, 768}, {1280, 960},
+                                {1440, 900}, {1280, 1024}, {1600, 900}, {1440, 1080}, {1600, 1024}, {1680, 1050},
+                                {1600, 1200}, {1920, 1080}, {1920, 1200}, {1920, 1440}, {2560, 1440}, {3840, 2160}};
 enum { kSizeCount = (int)(sizeof kSizes / sizeof kSizes[0]) };
+
+int ps2_window_size_count(void) { return kSizeCount; }
+
+void ps2_window_size(int i, int* w, int* h) {
+    if (i < 0 || i >= kSizeCount) i = 0;
+    *w = kSizes[i][0];
+    *h = kSizes[i][1];
+}
 
 void ps2_window_next_size(int w, int h, int step, int max_w, int max_h, int* out_w, int* out_h) {
     int ok[kSizeCount], n = 0;
@@ -222,6 +242,64 @@ void ps2_window_set_driver(const char* api) {
         snprintf(render_driver, sizeof render_driver, "%s", api);
 }
 
+/* FR : rendu SDL de présentation ; en HDR, sortie scRGB (linéaire étendue) si l'écran est HDR.
+ * The presentation renderer: with the renderer's API when SDL can (DEC-079,
+ * else its choice); hdr: scRGB output (DEC-095), kept only when SDL says the
+ * output is HDR (else made again in SDR). */
+static SDL_Renderer* make_renderer(SDL_Window* win, int hdr, int vsync) {
+    SDL_Renderer* r = NULL;
+    for (int named = render_driver[0] ? 1 : 0; !r && named >= 0; --named) {
+        SDL_PropertiesID p = SDL_CreateProperties();
+        SDL_SetPointerProperty(p, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, win);
+        if (named) SDL_SetStringProperty(p, SDL_PROP_RENDERER_CREATE_NAME_STRING, render_driver);
+        if (hdr) SDL_SetNumberProperty(p, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB_LINEAR);
+        SDL_SetNumberProperty(p, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, vsync ? 1 : 0);
+        r = SDL_CreateRendererWithProperties(p);
+        SDL_DestroyProperties(p);
+    }
+    if (r && hdr && !SDL_GetBooleanProperty(SDL_GetRendererProperties(r), SDL_PROP_RENDERER_HDR_ENABLED_BOOLEAN, false)) {
+        SDL_DestroyRenderer(r); /* the screen is not HDR now: SDR as before */
+        r = NULL;
+    }
+    return r;
+}
+
+void ps2_window_hdr_curve(float peak, uint16_t lut[256]) {
+    if (!(peak >= 1.0f)) peak = 1.0f;
+    for (int v = 0; v < 256; ++v) {
+        float c = (float)v / 255.0f;
+        float l = c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+        /* above the knee: l + (peak - 1) t^2, t = (l - k) / (1 - k): same
+         * value and slope at the knee, peak at l = 1 */
+        const float k = 0.5f;
+        if (l > k) {
+            float t = (l - k) / (1.0f - k);
+            l += (peak - 1.0f) * t * t;
+        }
+        /* float -> half (positive normal values and 0 only here) */
+        uint32_t f;
+        memcpy(&f, &l, 4);
+        int e = (int)((f >> 23) & 0xff) - 127 + 15;
+        uint32_t m = f & 0x7fffffu;
+        if (l <= 0.0f || e <= 0) lut[v] = 0;
+        else {
+            uint32_t h = ((uint32_t)e << 10) | (m >> 13);
+            h += (m >> 12) & 1u; /* round half up */
+            lut[v] = (uint16_t)(h > 0x7bffu ? 0x7bffu : h);
+        }
+    }
+}
+
+static void renderer_changed(Ps2Window* w) {
+    w->hdr_on = w->ren && w->opt.hdr &&
+                SDL_GetBooleanProperty(SDL_GetRendererProperties(w->ren), SDL_PROP_RENDERER_HDR_ENABLED_BOOLEAN, false);
+    float head = w->hdr_on ? SDL_GetFloatProperty(SDL_GetRendererProperties(w->ren), SDL_PROP_RENDERER_HDR_HEADROOM_FLOAT, 1.0f) : 1.0f;
+    /* at most 4 times the SDR white (ISSUE-112: chosen without an HDR
+     * screen to judge it) */
+    w->peak = head > 4.0f ? 4.0f : head < 1.0f ? 1.0f : head;
+    ps2_window_hdr_curve(w->peak, w->lut);
+}
+
 Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         if (err && err_size) snprintf(err, err_size, "SDL_Init: %s", SDL_GetError());
@@ -229,24 +307,37 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
     }
     Ps2Window* w = calloc(1, sizeof *w);
     if (!w) return NULL;
-    /* DEC-079: shown with the renderer's API when SDL can (else its choice) */
-    if (render_driver[0]) SDL_SetHint(SDL_HINT_RENDER_DRIVER, render_driver);
-    int made = SDL_CreateWindowAndRenderer(title, width, height, SDL_WINDOW_RESIZABLE, &w->win, &w->ren);
-    if (!made && render_driver[0]) {
-        SDL_ResetHint(SDL_HINT_RENDER_DRIVER);
-        made = SDL_CreateWindowAndRenderer(title, width, height, SDL_WINDOW_RESIZABLE, &w->win, &w->ren);
-    }
-    if (!made) {
-        if (err && err_size) snprintf(err, err_size, "SDL_CreateWindowAndRenderer: %s", SDL_GetError());
+    w->win = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE);
+    if (w->win) w->ren = make_renderer(w->win, 0, 1);
+    if (!w->ren) {
+        if (err && err_size) snprintf(err, err_size, "SDL window or renderer: %s", SDL_GetError());
+        if (w->win) SDL_DestroyWindow(w->win);
         free(w);
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
         return NULL;
     }
-    SDL_SetRenderVSync(w->ren, 1);
     ps2_display_defaults(&w->opt);
     w->opt.width = width;
     w->opt.height = height;
+    renderer_changed(w);
     return w;
+}
+
+int ps2_window_hdr_active(const Ps2Window* w) { return w && w->hdr_on; }
+
+/* DEC-095: full screen at the window's size when the screen has that mode
+ * (exactly), else borderless at the desktop's */
+static void set_fullscreen(Ps2Window* w, int on) {
+    if (on) {
+        SDL_DisplayMode m;
+        SDL_DisplayID d = SDL_GetDisplayForWindow(w->win);
+        const SDL_DisplayMode* desk = SDL_GetDesktopDisplayMode(d);
+        int exact = SDL_GetClosestFullscreenDisplayMode(d, w->opt.width, w->opt.height, 0.0f, false, &m) && m.w == w->opt.width &&
+                    m.h == w->opt.height;
+        int is_desk = desk && desk->w == w->opt.width && desk->h == w->opt.height;
+        SDL_SetWindowFullscreenMode(w->win, exact && !is_desk ? &m : NULL);
+    }
+    SDL_SetWindowFullscreen(w->win, on ? true : false);
 }
 
 const char* ps2_window_driver(const Ps2Window* w) {
@@ -255,9 +346,26 @@ const char* ps2_window_driver(const Ps2Window* w) {
 }
 
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o) {
+    int remake = (o->hdr != 0) != (w->opt.hdr != 0);
     if (o->vsync != w->opt.vsync) SDL_SetRenderVSync(w->ren, o->vsync ? 1 : 0);
     w->opt = *o;
-    SDL_SetWindowFullscreen(w->win, o->fullscreen ? true : false);
+    if (remake) {
+        /* HDR turned on or off: the renderer is made again (its output
+         * colour space is set at creation); SDR when HDR cannot be had */
+        if (w->tex) SDL_DestroyTexture(w->tex);
+        if (w->mid) SDL_DestroyTexture(w->mid);
+        w->tex = w->mid = NULL;
+        w->tw = w->th = 0;
+        SDL_DestroyRenderer(w->ren);
+        w->ren = o->hdr ? make_renderer(w->win, 1, o->vsync) : NULL;
+        if (!w->ren) w->ren = make_renderer(w->win, 0, o->vsync);
+        if (!w->ren) {
+            fprintf(stderr, "window: no renderer after the HDR change: %s\n", SDL_GetError());
+            abort();
+        }
+        renderer_changed(w);
+    }
+    set_fullscreen(w, o->fullscreen);
     if (!o->fullscreen) {
         int cw = 0, ch = 0;
         SDL_GetWindowSize(w->win, &cw, &ch);
@@ -278,17 +386,58 @@ void ps2_window_destroy(Ps2Window* w) {
     SDL_QuitSubSystem(SDL_INIT_VIDEO); /* DEC-079: the OpenGL renderer may still hold its own window */
 }
 
+/* HDR (DEC-095): the picture through the curve into a linear half-float
+ * texture (1.0 = the screen's SDR white, up to w->peak) */
+static int upload_hdr(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height) {
+    void* px;
+    int pitch;
+    if (!SDL_LockTexture(w->tex, NULL, &px, &pitch)) return 0;
+    const uint16_t one = 0x3c00u;
+    for (uint32_t y = 0; y < height; ++y) {
+        const uint8_t* s = rgba + (size_t)y * width * 4u;
+        uint16_t* d = (uint16_t*)((uint8_t*)px + (size_t)y * (size_t)pitch);
+        for (uint32_t x = 0; x < width; ++x, s += 4, d += 4) {
+            d[0] = w->lut[s[0]];
+            d[1] = w->lut[s[1]];
+            d[2] = w->lut[s[2]];
+            d[3] = one;
+        }
+    }
+    SDL_UnlockTexture(w->tex);
+    return 1;
+}
+
 int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height) {
     if (!width || !height) return 0;
-    if (!w->tex || w->tw != width || w->th != height) {
+    if (!w->tex || w->tw != width || w->th != height || w->tex_hdr != w->hdr_on) {
         if (w->tex) SDL_DestroyTexture(w->tex);
+        w->tex = NULL;
+        if (w->mid && w->tex_hdr != w->hdr_on) { /* SHARP's texture in the other format */
+            SDL_DestroyTexture(w->mid);
+            w->mid = NULL;
+            w->mw = w->mh = 0;
+        }
+        if (w->hdr_on) {
+            SDL_PropertiesID p = SDL_CreateProperties();
+            SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA64_FLOAT);
+            SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+            SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, (Sint64)width);
+            SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, (Sint64)height);
+            SDL_SetNumberProperty(p, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB_LINEAR);
+            SDL_SetFloatProperty(p, SDL_PROP_TEXTURE_CREATE_SDR_WHITE_POINT_FLOAT, 1.0f);
+            SDL_SetFloatProperty(p, SDL_PROP_TEXTURE_CREATE_HDR_HEADROOM_FLOAT, w->peak);
+            w->tex = SDL_CreateTextureWithProperties(w->ren, p);
+            SDL_DestroyProperties(p);
+            if (!w->tex) w->hdr_on = 0; /* the renderer takes no float texture: SDR picture */
+        }
         /* SDL_PIXELFORMAT_RGBA32: bytes R, G, B, A in memory on any host */
-        w->tex = SDL_CreateTexture(w->ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, (int)width, (int)height);
+        if (!w->tex) w->tex = SDL_CreateTexture(w->ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, (int)width, (int)height);
         if (!w->tex) return 0;
         w->tw = width;
         w->th = height;
+        w->tex_hdr = w->hdr_on;
     }
-    if (!SDL_UpdateTexture(w->tex, NULL, rgba, (int)(width * 4))) return 0;
+    if (w->tex_hdr ? !upload_hdr(w, rgba, width, height) : !SDL_UpdateTexture(w->tex, NULL, rgba, (int)(width * 4))) return 0;
     int ww, wh, x, y, dw, dh;
     SDL_GetRenderOutputSize(w->ren, &ww, &wh);
     int rw, rh;
@@ -310,7 +459,7 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
         int mw = (int)width * (kx > 1 ? kx : 1), mh = (int)height * (ky > 1 ? ky : 1);
         if (!w->mid || w->mw != mw || w->mh != mh) {
             if (w->mid) SDL_DestroyTexture(w->mid);
-            w->mid = SDL_CreateTexture(w->ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, mw, mh);
+            w->mid = SDL_CreateTexture(w->ren, w->tex_hdr ? SDL_PIXELFORMAT_RGBA64_FLOAT : SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, mw, mh);
             if (w->mid) SDL_SetTextureScaleMode(w->mid, SDL_SCALEMODE_LINEAR);
             w->mw = mw;
             w->mh = mh;
@@ -336,7 +485,7 @@ int ps2_window_poll(Ps2Window* w) {
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
             (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
             w->opt.fullscreen = !w->opt.fullscreen;              /* F11 or Alt+Enter */
-            SDL_SetWindowFullscreen(w->win, w->opt.fullscreen ? true : false);
+            set_fullscreen(w, w->opt.fullscreen);
             continue;
         }
         if (e.type == SDL_EVENT_WINDOW_RESIZED && !w->opt.fullscreen &&

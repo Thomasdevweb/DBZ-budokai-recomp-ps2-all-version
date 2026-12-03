@@ -43,6 +43,8 @@
  * PS2_RUNNER_TEXTURE_PACK=file.zip: textures replaced by a community pack,
  * PS2_RUNNER_TEXTURE_EXPORT=dir: textures written to dir as <name>.png to
  * make packs (DEC-073, Vulkan renderer only; set by the launcher).
+ * PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital]: HD textures, the game's
+ * textures upscaled N times (2..8) on the host (DEC-096, GPU renderers).
  * Built with -DPS2_RUNNER_GAMELIB (Linux), the module and the VU1 images are
  * not linked in: they are loaded at start from the shared library named by
  * PS2_RUNNER_GAMELIB (the game recompiled on the user's machine, DEC-063);
@@ -65,6 +67,7 @@
 #include "graphics/ps2_gs_sw.h" /* CPU renderer (DEC-056) */
 #ifdef PS2_RUNNER_VK
 #include "graphics/ps2_gpu.h" /* primitives drawn by the GPU renderer (phase 5.2, DEC-079) */
+#include "graphics/ps2_upscale.h" /* HD textures (DEC-096) */
 #endif
 #ifdef PS2_RUNNER_WINDOW
 #ifdef PS2_RUNNER_GRAFTS
@@ -465,7 +468,15 @@ static void graft_get(void* user, DbzSettings* s) {
     s->renderer = o.renderer >= 0 && o.renderer < DBZ_RENDERER_COUNT ? o.renderer : 0;
     s->fps30 = o.fps == 30;
     s->fullscreen = o.fullscreen;
-    s->scale = o.internal_scale >= 1 && o.internal_scale <= DBZ_SCALE_COUNT ? o.internal_scale : 1;
+    /* DEC-095: 0 = AUTO (follows the resolution) */
+    s->scale = o.internal_scale >= 1 && o.internal_scale <= DBZ_SCALE_COUNT - 1 ? o.internal_scale : 0;
+    s->filter = o.filter >= 0 && o.filter < DBZ_FILTER_COUNT ? o.filter : 0;
+    s->vsync = o.vsync != 0;
+    s->hdr = o.hdr != 0;
+    s->max_w = s->max_h = 0;
+#ifdef PS2_RUNNER_WINDOW
+    if (frames.live) ps2_live_desktop_size(frames.live, &s->max_w, &s->max_h);
+#endif
     /* the closest offered size (by area) when the window was resized */
     long best = -1;
     for (int i = 0; i < DBZ_SIZE_COUNT; ++i) {
@@ -484,7 +495,10 @@ static void graft_set(void* user, const DbzSettings* s) {
     o.renderer = s->renderer; /* DEC-084: read by the next start of the game */
     o.fps = s->fps30 ? 30 : 60;
     o.fullscreen = s->fullscreen;
-    o.internal_scale = s->scale; /* DEC-077: the 3D drawn larger; textures unchanged (DEC-084) */
+    o.internal_scale = s->scale; /* DEC-077: the 3D drawn larger; textures unchanged (DEC-084); 0 = AUTO (DEC-095) */
+    o.filter = s->filter;        /* PS2_FILTER_* */
+    o.vsync = s->vsync;
+    o.hdr = s->hdr;
     if (s->size >= 0 && s->size < DBZ_SIZE_COUNT) {
         o.width = dbz_window_sizes[s->size][0];
         o.height = dbz_window_sizes[s->size][1];
@@ -494,7 +508,23 @@ static void graft_set(void* user, const DbzSettings* s) {
     (void)s;
 #endif
 }
+
+/* DEC-097: EXIT on the game's title menu: the game stops as when the window
+ * is closed, with exit status 0 */
+static int menu_quit;
+static void graft_quit(void* user) {
+    menu_quit = 1;
+    ps2_fault((Ps2Ctx*)user, PS2_FAULT_STOP, 0, 0);
+}
 #endif
+
+static int quit_by_menu(void) {
+#ifdef PS2_RUNNER_GRAFTS
+    return menu_quit;
+#else
+    return 0;
+#endif
+}
 
 static void runner_vblank(Ps2Ctx* c, void* user) {
     RunnerFrames* f = (RunnerFrames*)user;
@@ -707,7 +737,7 @@ int main(int argc, char** argv) {
 #ifdef PS2_RUNNER_GRAFTS
     /* DEC-076: native grafts of a known game (checked against its code) */
     if (!getenv("PS2_RUNNER_NO_GRAFTS")) {
-        static const DbzHost host = {NULL, graft_get, graft_set};
+        static const DbzHost host = {&c, graft_get, graft_set, graft_quit};
         grafts = dbz_graft_install(&c, &host);
     }
 #endif
@@ -874,6 +904,19 @@ int main(int argc, char** argv) {
                 }
                 if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
                 if (texpack || (ex && *ex)) ps2_gpu_set_texpack(vk, texpack, ex);
+                /* HD textures (DEC-096): PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital] */
+                const char* up = getenv("PS2_RUNNER_TEXTURE_UPSCALE");
+                if (up && *up) {
+                    char* rest = NULL;
+                    long n = strtol(up, &rest, 10);
+                    int style = rest && *rest == ',' ? ps2_upscale_style(rest + 1) : PS2_UPSCALE_STANDARD;
+                    if (n >= PS2_UPSCALE_MIN && n <= PS2_UPSCALE_MAX && style >= 0 && rest && (!*rest || *rest == ',')) {
+                        ps2_gpu_set_upscale(vk, (int)n, style);
+                        fprintf(stderr, "runner: HD textures x%ld (%s)\n", n, style == PS2_UPSCALE_DIGITAL ? "digital art" : "standard");
+                    } else {
+                        fprintf(stderr, "runner: PS2_RUNNER_TEXTURE_UPSCALE=%s ignored (N 2..8[,standard|digital])\n", up);
+                    }
+                }
             } else {
                 fprintf(stderr, "runner: GPU renderer unavailable (%s): CPU renderer\n", vkerr);
                 rn = "cpu";
@@ -928,8 +971,9 @@ int main(int argc, char** argv) {
             if (f) {
                 ps2_live_display(frames.live, &o);
                 runner_display_scale = o.internal_scale;
-                fprintf(stderr, "runner: display: %s, window %dx%d, filter %s%s\n", o.fullscreen ? "fullscreen" : "windowed", o.width, o.height,
-                        o.filter == PS2_FILTER_SHARP ? "sharp" : o.filter == PS2_FILTER_LINEAR ? "linear" : "nearest", o.integer_scale ? ", integer scaling" : "");
+                fprintf(stderr, "runner: display: %s, window %dx%d, filter %s%s, vsync %d, hdr %s\n", o.fullscreen ? "fullscreen" : "windowed", o.width, o.height,
+                        o.filter == PS2_FILTER_SHARP ? "sharp" : o.filter == PS2_FILTER_LINEAR ? "linear" : "nearest", o.integer_scale ? ", integer scaling" : "",
+                        o.vsync, !o.hdr ? "off" : ps2_live_hdr_active(frames.live) ? "on" : "asked, not available (SDR screen or renderer)");
             }
         }
     }
@@ -944,8 +988,8 @@ int main(int argc, char** argv) {
         int want = sc && *sc ? atoi(sc) : 1;
 #ifdef PS2_RUNNER_GRAFTS
         /* DEC-077: レンダリング of the game's グラフィクス screen (display.ini
-         * internal_scale 1..4; "auto" of DEC-069 is drawn at 1) */
-        if (!(sc && *sc)) want = runner_display_scale >= 1 && runner_display_scale <= 4 ? runner_display_scale : 1;
+         * internal_scale 1..4, or auto: DEC-095, follows the resolution) */
+        if (!(sc && *sc)) want = runner_display_scale >= 1 && runner_display_scale <= 4 ? runner_display_scale : 0 /* PS2_SCALE_AUTO */;
 #endif
 #ifdef PS2_RUNNER_VK
         if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_gpu_set_scale(vk, want));
@@ -1025,6 +1069,11 @@ int main(int argc, char** argv) {
         }
         dump_threads(&c, &k);
         status = 6;
+#ifdef PS2_RUNNER_GRAFTS
+    } else if (fault_kind == PS2_FAULT_STOP && menu_quit) {
+        fprintf(stderr, "runner: EXIT chosen on the game's title menu at VBLANK %llu (DEC-097)\n", (unsigned long long)k.vblank_count);
+        status = 0;
+#endif
     } else if (fault_kind == PS2_FAULT_STOP) {
         /* ISSUE-101: a game that hangs is closed by the player; game.log then
          * says where each thread waits */
@@ -1394,7 +1443,7 @@ int main(int argc, char** argv) {
                 (unsigned long long)ls.frames, (unsigned long long)ls.black, (unsigned long long)ls.resyncs,
                 (unsigned long long)(ls.waited_ns / 1000000u), (unsigned long long)ls.late, (double)ls.late_max_ns / 1e6,
                 (unsigned long long)ls.late_max_frame, (unsigned long long)ls.late_big, (unsigned long long)ls.scale_downs, frames.closed, ls.scale, (unsigned long long)ls.scale_changes);
-        if (!frames.closed && !env_off("PS2_RUNNER_HOLD") && ps2_live_frame(frames.live, &gs, k.pal)) ps2_live_hold(frames.live); /* final picture */
+        if (!frames.closed && !quit_by_menu() && !env_off("PS2_RUNNER_HOLD") && ps2_live_frame(frames.live, &gs, k.pal)) ps2_live_hold(frames.live); /* final picture */
         ps2_live_destroy(frames.live);
         frames.live = NULL;
     }
@@ -1421,9 +1470,12 @@ int main(int argc, char** argv) {
                         (unsigned long long)hs.hd_tex_flushes);
             Ps2GpuPackStats ps = ps2_gpu_pack_stats(vk);
             if (ps.lookups)
-                fprintf(stderr, "runner: textures lookups=%llu named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu\n",
+                fprintf(stderr, "runner: textures lookups=%llu named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu "
+                        "upscale_asked=%llu upscaled=%llu upscale_dropped=%llu compactions=%llu compacted_out=%llu\n",
                         (unsigned long long)ps.lookups, (unsigned long long)ps.named, (unsigned long long)ps.loaded, (unsigned long long)ps.replaced_prims,
-                        (unsigned long long)ps.exported, (unsigned long long)ps.render_targets);
+                        (unsigned long long)ps.exported, (unsigned long long)ps.render_targets, (unsigned long long)ps.upscale_asked,
+                        (unsigned long long)ps.upscaled, (unsigned long long)ps.upscale_dropped, (unsigned long long)ps.compactions,
+                        (unsigned long long)ps.compacted_out);
         }
 #endif
         if (sw) {

@@ -1,4 +1,4 @@
-/* FR : Greffes natives de DBZ Budokai : page « グラフィクス » du menu, caméra 16:9 / 16:10, tailles de fenêtre. */
+/* FR : Greffes natives de DBZ Budokai : page « グラフィクス » du menu (format, images/s, plein écran, résolution, rendu, filtre, VSync, HDR, API), caméra 16:9 / 16:10. */
 /* See dbz_graft.h. Addresses, arguments and constants come from the static
  * analysis of SLPS_251.74 (DEC-076). Nothing of the game is stored here: the
  * pictures are composed at run time from the game's own glyphs, already in
@@ -73,7 +73,11 @@
 #define ROW_GFX 2
 #define ROW_EXIT 3
 
-const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {{640, 480}, {960, 720}, {1280, 720}, {1280, 800}, {1920, 1080}};
+/* the list of ps2_window.c (kSizes), DEC-095 */
+const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {
+    {640, 480},   {800, 600},   {960, 720},   {1176, 664},  {1024, 768},  {1280, 720},  {1280, 768},  {1152, 864},
+    {1280, 800},  {1360, 768},  {1366, 768},  {1280, 960},  {1440, 900},  {1280, 1024}, {1600, 900},  {1440, 1080},
+    {1600, 1024}, {1680, 1050}, {1600, 1200}, {1920, 1080}, {1920, 1200}, {1920, 1440}, {2560, 1440}, {3840, 2160}};
 
 static const struct {
     uint32_t lo, hi;
@@ -84,9 +88,12 @@ static const struct {
     {0x001f8dd0u, 0x001f8e10u, 0xee1088cdfb21c90dull}, {0x001f8ed0u, 0x001f8ef8u, 0x51b3eb76a38ac026ull},
     {0x00269ca0u, 0x00269d0cu, 0x01c3adb22000f5f9ull}, {0x00208300u, 0x00208340u, 0x3449b5ded5d980cdull},
     {0x001526b0u, 0x001526f0u, 0x178f25a4ecac7253ull}, {0x001524e0u, 0x00152520u, 0x3912a6706a828607ull},
+    /* the title menu (DEC-097) */
+    {0x0021fd50u, 0x0021fdc8u, 0x8d2d5cf5eec36a64ull}, {0x0021fe90u, 0x00220480u, 0x8489ad7a4b8974c7ull},
+    {0x00220480u, 0x00220900u, 0x4e6dce3176987b42ull},
 };
 
-enum { O_SETUP, O_MENU, O_COUNT };
+enum { O_SETUP, O_MENU, O_TITLE_SETUP, O_TITLE_MENU, O_COUNT };
 static Ps2Fn orig[O_COUNT];
 static Ps2FuncEntry* table;
 static DbzHost host;
@@ -142,7 +149,7 @@ static int archive_tex(Ps2Ctx* c, uint32_t base, unsigned i, Tex* t) {
     t->h = rd16(c, e + 0x12);
     t->data = base + rd32(c, e + 0x14) + 0x20u;
     t->clut = base + rd32(c, e + 0x24) + 0x20u;
-    return rd32(c, e + 0x18) == t->w * t->h / 2 && t->w >= 64 && t->w <= 256 && t->h >= 16 && t->h <= 64;
+    return rd32(c, e + 0x18) == t->w * t->h / 2 && t->w >= 64 && t->w <= 512 && t->h >= 16 && t->h <= 64;
 }
 static unsigned px(Ps2Ctx* c, const Tex* t, uint32_t p) {
     uint8_t b = *mem(c, t->data + p / 2);
@@ -167,7 +174,7 @@ typedef struct Pic {
 typedef struct Glyph {
     uint8_t tex, x0, x1, y0, h, op;
 } Glyph;
-enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN, G_RU };
+enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN, G_RU, G_DRAWN_L };
 
 /* label font (grey), rows 5..25 */
 #define L(tex, a, b, op) {tex, a, b, 5, 21, op}
@@ -197,14 +204,17 @@ enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN, G_RU };
 /* value font (green), rows 3..20 of the 80 x 24 textures 30, 45, 60, 99 */
 #define V(tex, a, b) {tex, a, b, 3, 18, G_PLAIN}
 #define D(ch, w) {(uint8_t)(ch), 0, w, 0, 18, G_DRAWN} /* drawn here, see drawn() */
+/* capitals drawn at the label font's size (21 rows, DEC-095: VSYNC, HDR) */
+#define DL(ch, w) {(uint8_t)(ch), 0, w, 5, 21, G_DRAWN_L}
 
 static const Glyph* value_glyph(char ch) {
     static const Glyph d0 = V(34, 40, 55), d3 = V(34, 25, 39), d4 = V(35, 25, 40), d5 = V(35, 41, 55), d6 = V(36, 25, 39),
                        d9 = V(37, 26, 40), d1 = D('1', 10), d2 = D('2', 14), d7 = D('7', 14), d8 = D('8', 14),
                        dx = D('x', 12), dc = D(':', 6);
     /* capital letters, drawn (widths: I 5, L 12, the others 13) */
-    static const Glyph letters[] = {D('A', 13), D('C', 13), D('D', 13), D('E', 13), D('G', 13), D('I', 5), D('K', 13),
-                                    D('L', 12), D('N', 13), D('O', 13), D('P', 13), D('T', 13), D('U', 13), D('V', 13)};
+    static const Glyph letters[] = {D('A', 13), D('B', 13), D('C', 13), D('D', 13), D('E', 13), D('G', 13), D('H', 13),
+                                    D('I', 5),  D('K', 13), D('L', 12), D('N', 13), D('O', 13), D('P', 13), D('R', 13),
+                                    D('S', 13), D('T', 13), D('U', 13), D('V', 13), D('Y', 13)};
     for (size_t i = 0; i < sizeof letters / sizeof letters[0]; ++i)
         if (letters[i].tex == (uint8_t)ch) return &letters[i];
     switch (ch) {
@@ -225,7 +235,8 @@ static const Glyph* value_glyph(char ch) {
 }
 
 /* Digits the game's value font lacks (1, 2, 7, 8, ×, :) and the capital
- * letters of NATIVE, VULKAN, OPENGL, AUTO, CPU, D3D11 (DEC-084), drawn as
+ * letters of NATIVE, VULKAN, OPENGL, AUTO, CPU, D3D11 (DEC-084), NEAREST,
+ * BILINEAR, SHARP, VSYNC, HDR (DEC-095), drawn as
  * round-ended strokes of radius 1.8 in a 18-row box (capitals from row 1.6
  * to 16.4), 4 x 4 samples per pixel, matching the stroke of its 0, 3, 4,
  * 5, 6, 9. Original drawing (DEC-076). */
@@ -274,6 +285,17 @@ static int letter_hit(char ch, float x, float y, float r) {
     static const Pt d_[] = {{2.4f, 1.6f}, {2.4f, 16.4f}, {6.0f, 16.4f}, {8.8f, 15.4f}, {10.4f, 13.0f},
                             {10.8f, 9.0f}, {10.4f, 5.0f}, {8.8f, 2.6f}, {6.0f, 1.6f}, {2.4f, 1.6f}};
     static const Pt g_bar[] = {{7.4f, 10.0f}, {11.0f, 10.0f}, {11.0f, 14.2f}};
+    static const Pt h_l[] = {{2.4f, 1.6f}, {2.4f, 16.4f}}, h_r[] = {{10.6f, 1.6f}, {10.6f, 16.4f}}, h_bar[] = {{2.4f, 9.0f}, {10.6f, 9.0f}};
+    static const Pt r_leg[] = {{6.4f, 8.8f}, {10.8f, 16.4f}};
+    static const Pt b_top[] = {{2.4f, 16.4f}, {2.4f, 1.6f}, {7.0f, 1.6f}, {9.2f, 2.3f}, {10.2f, 4.0f},
+                               {10.2f, 5.8f}, {9.2f, 7.6f}, {7.0f, 8.6f}, {2.4f, 8.6f}};
+    static const Pt b_low[] = {{7.0f, 8.6f}, {9.6f, 9.4f}, {10.8f, 11.4f}, {10.8f, 13.6f}, {9.6f, 15.6f}, {7.2f, 16.4f}, {2.4f, 16.4f}};
+    static const Pt s_[] = {{10.4f, 3.6f}, {9.0f, 2.0f}, {6.5f, 1.6f}, {4.0f, 2.0f}, {2.6f, 3.6f},
+                            {2.6f, 5.8f}, {4.0f, 7.6f}, {6.5f, 8.8f}, {9.0f, 10.0f}, {10.6f, 11.8f},
+                            {10.6f, 14.2f}, {9.0f, 15.9f}, {6.5f, 16.4f}, {4.0f, 16.0f}, {2.4f, 14.4f}};
+    static const Pt y_[] = {{1.9f, 1.6f}, {6.5f, 9.4f}, {11.1f, 1.6f}}, y_stem[] = {{6.5f, 9.4f}, {6.5f, 16.4f}};
+    static const Pt x_a[] = {{2.0f, 1.6f}, {11.0f, 16.4f}}, x_b[] = {{11.0f, 1.6f}, {2.0f, 16.4f}};
+    static const Pt m_[] = {{2.4f, 16.4f}, {2.4f, 1.6f}, {7.0f, 12.4f}, {11.6f, 1.6f}, {11.6f, 16.4f}};
     switch (ch) {
     case 'N': return poly_hit(x, y, n_, 4, r);
     case 'A': return poly_hit(x, y, a_, 3, r) || poly_hit(x, y, a_bar, 2, r);
@@ -289,12 +311,23 @@ static int letter_hit(char ch, float x, float y, float r) {
     case 'D': return poly_hit(x, y, d_, 10, r);
     case 'C': return arc_hit(x, y, 6.8f, 9.0f, 4.4f, 7.4f, -45.0f, -315.0f, r);
     case 'G': return arc_hit(x, y, 6.6f, 9.0f, 4.4f, 7.4f, -50.0f, -340.0f, r) || poly_hit(x, y, g_bar, 3, r);
+    case 'H': return poly_hit(x, y, h_l, 2, r) || poly_hit(x, y, h_r, 2, r) || poly_hit(x, y, h_bar, 2, r);
+    case 'R': return poly_hit(x, y, p_, 9, r) || poly_hit(x, y, r_leg, 2, r);
+    case 'B': return poly_hit(x, y, b_top, 9, r) || poly_hit(x, y, b_low, 7, r);
+    case 'S': return poly_hit(x, y, s_, 15, r);
+    case 'Y': return poly_hit(x, y, y_, 3, r) || poly_hit(x, y, y_stem, 2, r);
+    case 'X': return poly_hit(x, y, x_a, 2, r) || poly_hit(x, y, x_b, 2, r);
+    case 'M': return poly_hit(x, y, m_, 5, r);
     default: return 0;
     }
 }
 
-static int drawn_hit(char ch, float x, float y) {
+static int drawn_hit(char ch, float x, float y, int label) {
     const float r = 1.8f;
+    if (label) { /* label size: 21 / 18 larger, the label font's thinner stroke */
+        const float k = 18.0f / 21.0f;
+        return letter_hit(ch, x * k, y * k, 1.25f);
+    }
     if (ch >= 'A' && ch <= 'Z') return letter_hit(ch, x, y, r);
     static const Pt one[] = {{6.5f, 1.6f}, {6.5f, 16.4f}}, one_flag[] = {{6.5f, 1.6f}, {2.6f, 4.6f}};
     static const Pt two[] = {{2.2f, 5.0f}, {3.4f, 2.6f}, {6.4f, 1.4f}, {9.4f, 1.8f}, {11.3f, 3.6f},
@@ -331,16 +364,17 @@ static int drawn_hit(char ch, float x, float y) {
     return 0;
 }
 
-static int drawn(char ch, int x, int y) {
+static int drawn(char ch, int x, int y, int label) {
     int hits = 0;
     for (int sy = 0; sy < 4; ++sy)
-        for (int sx = 0; sx < 4; ++sx) hits += drawn_hit(ch, (float)x + ((float)sx + 0.5f) / 4.0f, (float)y + ((float)sy + 0.5f) / 4.0f);
+        for (int sx = 0; sx < 4; ++sx)
+            hits += drawn_hit(ch, (float)x + ((float)sx + 0.5f) / 4.0f, (float)y + ((float)sy + 0.5f) / 4.0f, label);
     return (hits * 15 + 8) / 16;
 }
 
 static int glyph_at(Ps2Ctx* c, uint32_t base, const Glyph* g, int x, int y) {
     if (x < 0 || x >= g->x1 - g->x0 || y < 0 || y >= g->h) return 0;
-    if (g->op == G_DRAWN) return drawn((char)g->tex, x, y);
+    if (g->op == G_DRAWN || g->op == G_DRAWN_L) return drawn((char)g->tex, x, y, g->op == G_DRAWN_L);
     if (g->op == G_RU) {
         /* ル = the left stroke of バ (バイブレーション, columns 5..11), a
          * blank column, then レ (レイアウト変更, columns 49..66) narrowed
@@ -367,7 +401,8 @@ static void blit(Pic* p, int dx, int dy, int v) {
 /* Appends one glyph; returns 0 if a source texture is not what was analysed */
 static int add_glyph(Ps2Ctx* c, uint32_t base, Pic* p, const Glyph* g) {
     Tex t;
-    if (g->op != G_DRAWN && g->op != G_RU && (!archive_tex(c, base, g->tex, &t) || g->x1 > t.w || g->y0 + g->h > t.h)) return 0;
+    if (g->op != G_DRAWN && g->op != G_DRAWN_L && g->op != G_RU && (!archive_tex(c, base, g->tex, &t) || g->x1 > t.w || g->y0 + g->h > t.h))
+        return 0;
     int gw = g->x1 - g->x0, x0 = p->w ? p->w + 1 : 0;
     p->h = g->h;
     if (g->op == G_SMALL) {
@@ -419,6 +454,9 @@ static int compose_value(Ps2Ctx* c, uint32_t base, Pic* p, const char* s) {
     return 1;
 }
 
+/* rows of the グラフィクス page (DEC-095: フィルター, VSYNC, HDR added) */
+enum { G_ASPECT, G_FPS, G_FULL, G_SIZE, G_RENDER, G_FILTER, G_VSYNC, G_HDR, G_API, G_EXIT, G_ROWS };
+
 /* ---- borrowed textures: never shown by this menu; saved, overwritten,
  * put back when the menu is left */
 
@@ -431,25 +469,34 @@ enum {
     P_SIZE,   /* 画面サイズ     -> 14 VS時対戦時間 */
     P_RENDER, /* レンダリング   -> 23 EXIT of サウンド設定 */
     P_API,    /* レンダラー     -> 28 (168 wide) */
+    P_FILTER, /* フィルター     -> 7 セーブ・ロード (options list), DEC-095 */
+    P_VSYNC,  /* VSYNC          -> 1 title ゲームオプション (272 wide) */
+    P_HDR,    /* HDR            -> 2 title セーブ・ロード (272 wide) */
     P_LABELS,
     /* values (168 wide, the bright green palette of 24): two textures per
-     * row of the グラフィクス page, drawn again in turn at each change (a
-     * texture reaches the GS when its sprite is made) */
+     * value row of the グラフィクス page, drawn again in turn at each change
+     * (a texture reaches the GS when its sprite is made); the オン / オフ
+     * rows share one pair, drawn once (オフ, オン) */
     P_VALUE = P_LABELS,
-    P_COUNT = P_VALUE + 2 * 6
+    P_COUNT = P_VALUE + 2 * 7
 };
-static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 21, 14, 23, 28, 24, 29, 25, 30, 26, 31, 27, 39, 32, 40, 33, 52};
+/* value rows with their own pair of textures (index of the pair) */
+enum { V_ASPECT, V_FPS, V_SIZE, V_RENDER, V_API, V_FILTER, V_ONOFF, V_COUNT };
+static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 21, 14, 23, 28, 7, 1, 2,
+                                           /* values: V_ASPECT .. V_ONOFF */
+                                           24, 29, 25, 30, 27, 39, 32, 40, 33, 52, 3, 5, 26, 31};
 #define VALUE_CLUT_TEX 24
 #define LABEL_CLUT_TEX 12
+#define VALUE_CX 84 /* values centred on column 84 (the middle of a 168-wide texture) */
 
 static struct {
     Tex t;
-    uint8_t pixels[0x1000], clut[0x40];
+    uint8_t pixels[0x1200], clut[0x40];
     int saved;
 } donor[P_COUNT];
-static int pics_ok;          /* every picture is in place */
-static uint8_t green[0x40];  /* the bright green of 24 (25 .. 31: some darker) */
-static int value_buf[6];     /* texture of each value row in use: 0 or 1 */
+static int pics_ok;            /* every picture is in place */
+static uint8_t green[0x40];    /* the bright green of 24 (25 .. 31: some darker) */
+static int value_buf[V_COUNT]; /* texture of each value pair in use: 0 or 1 */
 
 static void write_pic(Ps2Ctx* c, const Tex* t, const Pic* p, int cx, int y0) {
     memset(mem(c, t->data), 0, t->w * t->h / 2);
@@ -488,15 +535,14 @@ static int borrow_donors(Ps2Ctx* c) {
     if (!base) return 0;
     for (int i = 0; i < P_COUNT; ++i) {
         Tex t;
-        unsigned need = i >= P_API ? 160u : 216u;
+        unsigned need = i < P_LABELS && i != P_API ? 216u : 160u;
         if (!archive_tex(c, base, donor_tex[i], &t) || t.w * t.h / 2 > sizeof donor[i].pixels || t.w < need) return 0;
         if (donor[i].saved && memcmp(&t, &donor[i].t, sizeof t) != 0) return 0;
-        /* pixels of their own; レンダラー's palette (made grey) shared with
-         * no value (made green) */
+        /* pixels and palette of their own (palettes made grey or green) */
         for (int j = 0; j < i; ++j) {
-            Tex u;
+            Tex u = {0, 0, 0, 0};
             (void)archive_tex(c, base, donor_tex[j], &u);
-            if (u.data == t.data || (j == P_API && u.clut == t.clut)) return 0;
+            if (u.data == t.data || u.clut == t.clut) return 0;
         }
     }
     if (donor[0].saved) return 1; /* back from 明度調整 / レイアウト変更 */
@@ -510,12 +556,16 @@ static int borrow_donors(Ps2Ctx* c) {
     static const Glyph aspect_[] = {GL_GA, GL_MEN, GL_TA, GL_I, GL_PU};
     static const Glyph fps[] = {GL_FU, GL_RE, GL_BAR, GL_MU, GL_RE, GL_BAR, GL_TO};
     static const Glyph size[] = {GL_GA, GL_MEN, GL_SA, GL_I, GL_ZU};
+    static const Glyph filter[] = {GL_FU, GL_SMALL_I, GL_RU, GL_TA, GL_BAR};
+    static const Glyph vsync[] = {DL('V', 15), DL('S', 15), DL('Y', 15), DL('N', 15), DL('C', 15)};
+    static const Glyph hdr[] = {DL('H', 15), DL('D', 15), DL('R', 15)};
     int ok = compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], render, 6) &&
              compose(c, base, &pic[P_API], api, 5) && compose(c, base, &pic[P_GFX], gfx, 6) &&
              compose(c, base, &pic[P_ASPECT], aspect_, 5) && compose(c, base, &pic[P_FPS], fps, 7) &&
-             compose(c, base, &pic[P_SIZE], size, 5);
+             compose(c, base, &pic[P_SIZE], size, 5) && compose(c, base, &pic[P_FILTER], filter, 5) &&
+             compose(c, base, &pic[P_VSYNC], vsync, 5) && compose(c, base, &pic[P_HDR], hdr, 3);
     /* every value can be drawn */
-    for (int row = 0; ok && row < 6; ++row)
+    for (int row = 0; ok && row < G_EXIT; ++row)
         for (int v = 0; ok && v < value_count(row); ++v) {
             Pic p;
             ok = value_pic(c, base, &p, row, v);
@@ -534,27 +584,42 @@ static int borrow_donors(Ps2Ctx* c) {
         donor[i].saved = 1;
         if (i < P_LABELS) {
             /* labels: rows 5.. like the game's, centred on column 112 of a
-             * 224-wide label (so レンダラー lines up with the others) */
-            write_pic(c, &t, &pic[i], i == P_API ? 112 : (int)t.w / 2, 5);
-            if (i == P_API) memcpy(mem(c, t.clut), grey, 0x40);
+             * 224-wide label (so レンダラー, VSYNC, HDR line up with the
+             * others); the label palette for those not from that list */
+            write_pic(c, &t, &pic[i], t.w > 216 ? 112 : (int)t.w / 2, 5);
+            if (i == P_API || i >= P_FILTER) memcpy(mem(c, t.clut), grey, 0x40);
         } else {
             memset(mem(c, t.data), 0, t.w * t.h / 2);
             memcpy(mem(c, t.clut), green, 0x40);
         }
     }
+    /* the shared オフ / オン pair, drawn once */
+    for (int b = 0; b < 2; ++b) {
+        Pic p;
+        const Tex* t = &donor[P_VALUE + 2 * V_ONOFF + b].t;
+        (void)value_pic(c, base, &p, G_FULL, b);
+        write_pic(c, t, &p, VALUE_CX, ((int)t->h - p.h) / 2);
+    }
     return 1;
 }
 
+static int value_pair(int row);
+
 /* draws value v of row into the row's other texture and uses it; 0: the
- * texture in use is kept */
+ * texture in use is kept. オン / オフ rows: the drawn texture of v. */
 static int draw_value(Ps2Ctx* c, int row, int v) {
+    int k = value_pair(row);
+    if (k == V_ONOFF) {
+        value_buf[k] = v != 0;
+        return 1;
+    }
     uint32_t base = archive(c);
     Pic p;
-    if (!base || !value_pic(c, base, &p, row, v)) return 0;
-    int b = value_buf[row] ^ 1;
-    const Tex* t = &donor[P_VALUE + 2 * row + b].t;
-    write_pic(c, t, &p, (int)t->w / 2, ((int)t->h - p.h) / 2);
-    value_buf[row] = b;
+    if (k < 0 || !base || !value_pic(c, base, &p, row, v)) return 0;
+    int b = value_buf[k] ^ 1;
+    const Tex* t = &donor[P_VALUE + 2 * k + b].t;
+    write_pic(c, t, &p, VALUE_CX, ((int)t->h - p.h) / 2);
+    value_buf[k] = b;
     return 1;
 }
 
@@ -588,16 +653,15 @@ static void sprite(Ps2Ctx* c, int slot, int entry, int tex, int kind, int second
     if (fixed) place(c, slot, x, y);
 }
 
-/* list rows 32 apart from 152 (the game's); the グラフィクス page has seven,
- * 28 apart from 120 (measured on the 640 x 448 picture ⚠) */
-#define ROW_Y(r) (page ? 120.0f + 28.0f * (float)(r) : 152.0f + 32.0f * (float)(r))
+/* list rows 32 apart from 152 (the game's); the グラフィクス page has ten,
+ * 24 apart from 106 (DEC-095; the description box starts at about 355,
+ * measured on the 640 x 448 picture ⚠) */
+#define ROW_Y(r) (page ? 106.0f + 24.0f * (float)(r) : 152.0f + 32.0f * (float)(r))
 #define LIST_X 207.0f /* 224-wide label centred on 320 */
 #define LABEL_X 120.0f
 #define VALUE_X 330.0f
-#define VALUE_SLOT 19 /* sprites of the values: 19 + row (after the rows' 5 .. 18) */
+#define VALUE_SLOT 25 /* sprites of the values: 25 + row (after the rows' 5 .. 24; the layer has 67) */
 
-/* rows of the グラフィクス page */
-enum { G_ASPECT, G_FPS, G_FULL, G_SIZE, G_RENDER, G_API, G_EXIT, G_ROWS };
 
 static int page; /* 0: the 画面設定 list, 1: グラフィクス */
 static int fade; /* frames left before the other page appears */
@@ -608,7 +672,7 @@ static int page_rows(void) { return page ? G_ROWS : ROWS; }
 static int exit_row(void) { return page ? G_EXIT : ROW_EXIT; }
 
 static int row_tex(int row) {
-    static const uint8_t label[G_EXIT] = {P_ASPECT, P_FPS, P_FULL, P_SIZE, P_RENDER, P_API};
+    static const uint8_t label[G_EXIT] = {P_ASPECT, P_FPS, P_FULL, P_SIZE, P_RENDER, P_FILTER, P_VSYNC, P_HDR, P_API};
     if (row == exit_row()) return TEX_EXIT;
     if (page == 0) return row == 0 ? 0x11 : row == 1 ? 0x12 : donor_tex[P_GFX];
     return donor_tex[label[row]];
@@ -624,24 +688,42 @@ static int renderer_offered(int r) {
 }
 
 static int value_count(int row) {
-    static const int n[6] = {DBZ_ASPECT_COUNT, 2, 2, DBZ_SIZE_COUNT, DBZ_SCALE_COUNT, DBZ_RENDERER_COUNT};
-    return row >= 0 && row < 6 ? n[row] : 0;
+    static const int n[G_EXIT] = {DBZ_ASPECT_COUNT, 2, 2, DBZ_SIZE_COUNT, DBZ_SCALE_COUNT, DBZ_FILTER_COUNT, 2, 2, DBZ_RENDERER_COUNT};
+    return row >= 0 && row < G_EXIT ? n[row] : 0;
+}
+
+/* the pair of value textures of a row (V_*), -1 for EXIT */
+static int value_pair(int row) {
+    static const int8_t k[G_EXIT] = {V_ASPECT, V_FPS, V_ONOFF, V_SIZE, V_RENDER, V_FILTER, V_ONOFF, V_ONOFF, V_API};
+    return row >= 0 && row < G_EXIT ? k[row] : -1;
 }
 
 static const char* value_text(int row, int v, char* s, size_t n) {
     static const char* const aspects[DBZ_ASPECT_COUNT] = {"4:3", "16:9", "16:10"};
     static const char* const renderers[DBZ_RENDERER_COUNT] = {"AUTO", "VULKAN", "OPENGL", "D3D11", "CPU"};
+    static const char* const filters[DBZ_FILTER_COUNT] = {"NEAREST", "BILINEAR", "SHARP"};
     switch (row) {
     case G_ASPECT: return aspects[v];
     case G_FPS: return v ? "30" : "60";
-    case G_FULL: return NULL;
+    case G_FULL:
+    case G_VSYNC:
+    case G_HDR: return NULL;
     case G_SIZE: snprintf(s, n, "%dx%d", dbz_window_sizes[v][0], dbz_window_sizes[v][1]); return s;
     case G_RENDER:
-        if (!v) return "NATIVE";
-        snprintf(s, n, "x%d", v + 1);
+        if (!v) return "AUTO";
+        if (v == 1) return "NATIVE";
+        snprintf(s, n, "x%d", v);
         return s;
+    case G_FILTER: return filters[v];
     default: return renderers[v];
     }
+}
+
+/* 画面サイズ: sizes larger than the desktop are not offered (unknown
+ * desktop: all of them) */
+static int size_offered(int v) {
+    return v >= 0 && v < DBZ_SIZE_COUNT && (set.max_w <= 0 || dbz_window_sizes[v][0] <= set.max_w) &&
+           (set.max_h <= 0 || dbz_window_sizes[v][1] <= set.max_h);
 }
 
 /* the setting a row shows, as an index of its values */
@@ -650,13 +732,19 @@ static int value_of(int row) {
     case G_ASPECT: return set.aspect >= 0 && set.aspect < DBZ_ASPECT_COUNT ? set.aspect : 0;
     case G_FPS: return set.fps30 != 0;
     case G_FULL: return set.fullscreen != 0;
-    case G_SIZE: return set.size >= 0 && set.size < DBZ_SIZE_COUNT ? set.size : 1;
-    case G_RENDER: return set.scale >= 1 && set.scale <= DBZ_SCALE_COUNT ? set.scale - 1 : 0;
+    case G_SIZE: return set.size >= 0 && set.size < DBZ_SIZE_COUNT ? set.size : 2;
+    case G_RENDER: return set.scale >= 0 && set.scale < DBZ_SCALE_COUNT ? set.scale : 0;
+    case G_FILTER: return set.filter >= 0 && set.filter < DBZ_FILTER_COUNT ? set.filter : 0;
+    case G_VSYNC: return set.vsync != 0;
+    case G_HDR: return set.hdr != 0;
     default: return renderer_offered(set.renderer) ? set.renderer : 0;
     }
 }
 
-static int value_tex(int row) { return donor_tex[P_VALUE + 2 * row + value_buf[row]]; }
+static int value_tex(int row) {
+    int k = value_pair(row);
+    return donor_tex[P_VALUE + 2 * k + (k == V_ONOFF ? value_of(row) : value_buf[k])];
+}
 
 /* the two sprites of a row, and on the グラフィクス page its value */
 static void row_anim(Ps2Ctx* c, int row, int kind) {
@@ -740,15 +828,18 @@ static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     }
     int dir = (rep & BTN_RIGHT) ? 1 : (rep & BTN_LEFT) ? -1 : 0;
     if (!dir || gcur == G_EXIT) return;
-    int n = value_count(gcur), v = value_of(gcur);
+    int n = value_count(gcur), v = value_of(gcur), tries = 0;
     do v = (v + dir + n) % n;
-    while (gcur == G_API && !renderer_offered(v));
+    while (++tries < n && ((gcur == G_API && !renderer_offered(v)) || (gcur == G_SIZE && !size_offered(v))));
     switch (gcur) {
     case G_ASPECT: set.aspect = v; break;
     case G_FPS: set.fps30 = v; break;
     case G_FULL: set.fullscreen = v; break;
     case G_SIZE: set.size = v; break;
-    case G_RENDER: set.scale = v + 1; break;
+    case G_RENDER: set.scale = v; break; /* 0: AUTO */
+    case G_FILTER: set.filter = v; break;
+    case G_VSYNC: set.vsync = v; break;
+    case G_HDR: set.hdr = v; break;
     default: set.renderer = v; break; /* used from the next start */
     }
     (void)draw_value(c, gcur, v);
@@ -818,6 +909,138 @@ static void screen_menu(Ps2Ctx* c) {
     list_help(c, cur);
 }
 
+/* ---- the title menu's EXIT entry (DEC-097)
+ *
+ * The title task (# TITLE #) lists ニューゲーム and ロードゲーム; the game
+ * has a third entry, コンティニュー, shown only when it comes back to the
+ * title from a game (item count 3, set at 0x21fd58). When the count is 2,
+ * the setup task (0x21fe90) is given 3 before it creates the entries' sprites,
+ * and the textures of that entry and of its description (the archives of
+ * 0x5ea464 and 0x5ea46c, texture 2: コンティニュー, メインメニューに戻ります。)
+ * are redrawn as EXIT / EXIT THE GAME; their original pixels come back as
+ * soon as the game shows its own third entry. Circle on EXIT closes the
+ * game like the window's close button (the card is written as the game
+ * saves, nothing is pending). */
+#define F_TITLE_SETUP 0x0021fe90u /* task function: creates the title's sprites, then 0x220480 */
+#define F_TITLE_MENU 0x00220480u  /* task function: the title menu */
+#define T_TIMER 0x38u             /* task + 0x38: frames before the setup */
+#define T_CURSOR 0x3cu
+#define T_COUNT 0x40u
+#define TITLE_ITEMS 0x005ea464u   /* #AMT of the entries (11 textures) */
+#define TITLE_HELP 0x005ea46cu    /* #AMT of the descriptions (5 textures) */
+#define EXIT_ITEM 2
+
+typedef struct Patch {
+    uint32_t list; /* where the archive's address is */
+    unsigned count, tex, w, h;
+    const char* text;
+    float cap, r; /* capital height, stroke radius (pixels) */
+    int x;        /* left of the text */
+    uint8_t orig[0xcc0];
+    int saved;
+} Patch;
+static Patch patches[2] = {
+    {TITLE_ITEMS, 11, EXIT_ITEM, 144, 24, "EXIT", 15.0f, 1.35f, 8, {0}, 0},
+    {TITLE_HELP, 5, EXIT_ITEM, 272, 24, "EXIT THE GAME", 13.0f, 1.1f, 20, {0}, 0},
+};
+static int title_exit; /* the title shows EXIT */
+static void (*host_quit)(void* user);
+static void* host_quit_user;
+
+static int patch_tex(Ps2Ctx* c, const Patch* p, Tex* t) {
+    uint32_t base = rd32(c, p->list);
+    if (base >= PS2_RAM_SIZE - 0x100u || memcmp(mem(c, base), "#AMT", 4) != 0 || rd32(c, base + 0x10) != p->count) return 0;
+    uint32_t e = base + rd32(c, base + 0x20 + 4 * p->tex);
+    if (e >= PS2_RAM_SIZE - 0x40u || rd32(c, e + 8) != 0x14 || rd32(c, e + 0x28) != 0x40) return 0;
+    t->w = rd16(c, e + 0x10);
+    t->h = rd16(c, e + 0x12);
+    t->data = base + rd32(c, e + 0x14) + 0x20u;
+    t->clut = base + rd32(c, e + 0x24) + 0x20u;
+    return t->w == p->w && t->h == p->h && rd32(c, e + 0x18) == t->w * t->h / 2 && t->data < PS2_RAM_SIZE - t->w * t->h / 2;
+}
+
+/* letter widths in the 18-row box of letter_hit */
+static float letter_w(char ch) { return ch == 'I' ? 5.0f : ch == ' ' ? 7.0f : ch == 'M' ? 14.0f : 13.0f; }
+
+static void write_text(Ps2Ctx* c, const Patch* p, const Tex* t) {
+    const float k = 14.8f / p->cap; /* box units per pixel */
+    const float top = ((float)t->h - p->cap) / 2.0f;
+    for (uint32_t y = 0; y < t->h; ++y)
+        for (uint32_t x = 0; x < t->w; ++x) {
+            int hits = 0;
+            for (int sy = 0; sy < 4; ++sy)
+                for (int sx = 0; sx < 4; ++sx) {
+                    float fx = (float)x + ((float)sx + 0.5f) / 4.0f, fy = (float)y + ((float)sy + 0.5f) / 4.0f;
+                    float left = (float)p->x;
+                    for (const char* ch = p->text; *ch; ++ch) {
+                        float w = letter_w(*ch) / k;
+                        if (*ch != ' ' && fx >= left - 2.0f && fx < left + w + 2.0f &&
+                            letter_hit(*ch, (fx - left) * k, (fy - top) * k + 1.6f, p->r * k)) {
+                            ++hits;
+                            break;
+                        }
+                        left += w + p->cap * 0.22f;
+                    }
+                }
+            put_px(c, t, y * t->w + x, (unsigned)(hits * 15 + 8) / 16);
+        }
+}
+
+/* 1: the two textures now say EXIT (0: left as they are) */
+static int exit_textures(Ps2Ctx* c, int on) {
+    Tex t[2];
+    for (int i = 0; i < 2; ++i)
+        if (!patch_tex(c, &patches[i], &t[i])) return 0;
+    for (int i = 0; i < 2; ++i) {
+        Patch* p = &patches[i];
+        size_t n = t[i].w * t[i].h / 2;
+        if (on) {
+            /* the archives are loaded again with the title: save each time
+             * the pixels are not the ones written here */
+            static uint8_t mine[2][0xcc0];
+            static int have_mine[2];
+            if (!have_mine[i] || memcmp(mem(c, t[i].data), mine[i], n) != 0) {
+                memcpy(p->orig, mem(c, t[i].data), n);
+                p->saved = 1;
+            }
+            write_text(c, p, &t[i]);
+            memcpy(mine[i], mem(c, t[i].data), n);
+            have_mine[i] = 1;
+        } else if (p->saved) {
+            memcpy(mem(c, t[i].data), p->orig, n);
+        }
+    }
+    return 1;
+}
+
+static void title_setup(Ps2Ctx* c) {
+    uint32_t task = (uint32_t)c->gpr[4][0];
+    if (rd32(c, task + T_TIMER) == 0) { /* this call creates the sprites */
+        uint32_t n = rd32(c, task + T_COUNT);
+        title_exit = 0;
+        if (n == 2 && host_quit && exit_textures(c, 1)) {
+            wr32(c, task + T_COUNT, 3);
+            title_exit = 1;
+        } else if (n == 3) {
+            (void)exit_textures(c, 0); /* the game's own コンティニュー */
+        }
+    }
+    orig[O_TITLE_SETUP](c);
+}
+
+static void title_menu(Ps2Ctx* c) {
+    uint32_t task = (uint32_t)c->gpr[4][0];
+    if (title_exit && rd32(c, task + T_CURSOR) == EXIT_ITEM && rd32(c, task + T_COUNT) == 3) {
+        unsigned edge = (rd16(c, PAD_EDGE_A) | rd16(c, PAD_EDGE_B)) & 0xffffu;
+        if ((edge & BTN_CIRCLE) && !(edge & BTN_CROSS)) {
+            fprintf(stderr, "dbz graft: EXIT chosen on the title menu (DEC-097)\n");
+            host_quit(host_quit_user); /* does not return */
+            return;
+        }
+    }
+    orig[O_TITLE_MENU](c);
+}
+
 /* DBZ_TEST_FIGHT_AID=1 (tests only, never set for players): in a fight,
  * the first fighter keeps full health and the second is set to 0, so a
  * scripted run reaches the scenes after the fights (ISSUE-101). Fighter
@@ -882,7 +1105,8 @@ void dbz_graft_vblank(Ps2Ctx* c) {
 int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
     for (size_t i = 0; i < sizeof expected / sizeof expected[0]; ++i)
         if (fnv(c->ram + expected[i].lo, expected[i].hi - expected[i].lo) != expected[i].fnv) return 0;
-    const Ps2Override ov[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu}};
+    const Ps2Override ov[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu},
+                                     {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu}};
     Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, O_COUNT, orig);
     if (!t) return 0;
     for (int i = 0; i < O_COUNT; ++i)
@@ -894,6 +1118,8 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
     table = t;
     c->funcs = t;
     have_host = h && h->get && h->set;
+    host_quit = h ? h->quit : NULL;
+    host_quit_user = h ? h->user : NULL;
     if (have_host) {
         host = *h;
         host.get(host.user, &set);
@@ -902,6 +1128,6 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
         set.size = 1;
         set.scale = 1;
     }
-    fprintf(stderr, "dbz graft: screen settings menu with グラフィクス (DEC-076)\n");
+    fprintf(stderr, "dbz graft: screen settings menu with グラフィクス (DEC-076)%s\n", host_quit ? ", EXIT on the title menu (DEC-097)" : "");
     return 1;
 }

@@ -181,14 +181,14 @@ def main():
                     vurep = json.load(open(p("vu1.json")))
                     sources.append(p("vu1.c"))
                     cflags.append("-DPS2_RUNNER_VU1")
-                if use_vk:  # texture packs of the Vulkan renderer (DEC-073)
-                    sources += [os.path.join(src, "engine", "graphics", "ps2_texpack.c")] + \
+                if use_vk:  # texture packs of the Vulkan renderer (DEC-073), texture upscaling (DEC-096)
+                    sources += [os.path.join(src, "engine", "graphics", f) for f in ("ps2_texpack.c", "ps2_upscale.c")] + \
                                [os.path.join(src, "engine", "formats", f) for f in ("ps2_inflate.c", "ps2_png.c", "ps2_zip.c")]
                     objs = []
                     for i, c_src in enumerate(sources):
                         objs.append(p(f"o{i}.o"))
                         run([cc, *cflags, "-DPS2_RUNNER_VK", "-c", c_src, "-o", objs[-1]])
-                    run([cxx, *objs, *vk_obj, vk_lib, "-o", p("runner")])
+                    run([cxx, *objs, *vk_obj, vk_lib, "-lm", "-lpthread", "-o", p("runner")])
                 else:
                     run([cc, *cflags, *sources, "-lm", "-o", p("runner")])
                 for rname in renderers:

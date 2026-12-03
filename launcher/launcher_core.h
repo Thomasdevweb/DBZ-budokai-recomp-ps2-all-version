@@ -62,9 +62,14 @@ typedef struct LcSettings {
     char pad_name[128];
     char pack[256];          /* DEC-073: texture pack (file name in <data>/mods), empty = original textures */
     int export_textures;     /* DEC-073: write the game's textures to <data>/textures (to make packs) */
+    int upscale;             /* DEC-096: HD textures, 0 (off) or 2..8 times larger */
+    int upscale_digital;     /* DEC-096: style "art numérique" (1) or "art standard" (0) */
 } LcSettings;
 void lc_settings_write(const LcSettings* s, char* out, size_t out_size);
 void lc_settings_read(LcSettings* s, const char* text);
+/* DEC-096: PS2_RUNNER_TEXTURE_UPSCALE of the settings ("4,digital"); 0 (out
+ * left empty) when HD textures are off. */
+int lc_upscale_env(const LcSettings* s, char* out, size_t out_size);
 
 /* display.ini (DEC-062) lines "key = value": value of key (first line, no
  * comment) into out; 0 if absent. lc_ini_set writes text with that line

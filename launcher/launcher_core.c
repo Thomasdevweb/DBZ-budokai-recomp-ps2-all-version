@@ -123,8 +123,16 @@ void lc_host_cpu(char* out, size_t out_size) {
 }
 
 void lc_settings_write(const LcSettings* s, char* out, size_t out_size) {
-    snprintf(out, out_size, "iso=%s\nfolder=%s\npad=%s\npad_name=%s\npack=%s\nexport_textures=%d\n", s->iso, s->folder, s->pad,
-             s->pad_name, s->pack, s->export_textures ? 1 : 0);
+    snprintf(out, out_size, "iso=%s\nfolder=%s\npad=%s\npad_name=%s\npack=%s\nexport_textures=%d\nupscale=%d\nupscale_style=%s\n", s->iso,
+             s->folder, s->pad, s->pad_name, s->pack, s->export_textures ? 1 : 0, s->upscale >= 2 && s->upscale <= 8 ? s->upscale : 0,
+             s->upscale_digital ? "digital" : "standard");
+}
+
+int lc_upscale_env(const LcSettings* s, char* out, size_t out_size) {
+    if (out_size) out[0] = 0;
+    if (s->upscale < 2 || s->upscale > 8) return 0;
+    snprintf(out, out_size, "%d,%s", s->upscale, s->upscale_digital ? "digital" : "standard");
+    return 1;
 }
 
 void lc_settings_read(LcSettings* s, const char* text) {
@@ -134,8 +142,10 @@ void lc_settings_read(LcSettings* s, const char* text) {
     value_of(text, "pad", s->pad, sizeof s->pad);
     value_of(text, "pad_name", s->pad_name, sizeof s->pad_name);
     value_of(text, "pack", s->pack, sizeof s->pack);
-    char b[8];
+    char b[16];
     s->export_textures = value_of(text, "export_textures", b, sizeof b) && b[0] == '1';
+    if (value_of(text, "upscale", b, sizeof b) && b[0] >= '2' && b[0] <= '8' && !b[1]) s->upscale = b[0] - '0';
+    s->upscale_digital = value_of(text, "upscale_style", b, sizeof b) && strcmp(b, "digital") == 0;
 }
 
 int lc_report_entry(const char* json, char* out9) {

@@ -102,8 +102,9 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | `engine/graphics/ps2_gs_sw.c` | Rendu CPU (aucun GPU requis), même calcul pixel que le shader |
 | `engine/graphics/shaders/gs_draw.frag/.vert` | Le shader : test Z, alpha, mélange, textures, comme le GS |
 | `engine/graphics/ps2_texpack.c` | Packs de textures (onglet Mods) |
+| `engine/graphics/ps2_upscale.c` | Textures HD : agrandissement x2 à x8, « art numérique » ou « art standard » (DEC-096) |
 | `engine/input/ps2_ds2.c`, `ps2_input.c` | DualShock 2 présentée au jeu + correspondance clavier/manette |
-| `engine/platform/ps2_window.c` | Fenêtre SDL3, `display.ini`, mise à l'échelle, plein écran, VSync |
+| `engine/platform/ps2_window.c` | Fenêtre SDL3, `display.ini`, mise à l'échelle, plein écran, VSync, HDR (DEC-095) |
 | `engine/platform/ps2_live.c` | Boucle d'affichage, cadence 60/30 i/s **jamais plus vite que le temps réel** |
 | `engine/platform/ps2_audio.c` | Sortie son SDL3 |
 | `engine/platform/ps2_host_input.c` | Lecture des manettes de l'hôte (Xbox, PlayStation, Deck…) |
@@ -114,7 +115,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 
 | Fichier | Rôle |
 |---|---|
-| `games/dbz_budokai/dbz_graft.c/.h` | **Greffes natives** propres à DBZ Budokai : page « グラフィクス » ajoutée au menu 画面設定 du jeu (format, 30/60 i/s, plein écran, taille, résolution, rendu), caméra 16:9 / 16:10 |
+| `games/dbz_budokai/dbz_graft.c/.h` | **Greffes natives** propres à DBZ Budokai : page « グラフィクス » ajoutée au menu 画面設定 du jeu (format, 30/60 i/s, plein écran, taille, résolution, filtre, V-sync, HDR, rendu), entrée EXIT de l'écran titre (DEC-097), caméra 16:9 / 16:10 |
 | `launcher/ps2_launcher.c` | Le lanceur (fenêtre, manette, onglets Jouer / Manette / Mods) |
 | `launcher/launcher_core.c` | Logique du lanceur sans fenêtre (chemins, `.ini`, packs) — testée par `tests/launcher/` |
 | `scripts/play_game.py` | Recompiler + lancer depuis les sources (développeur) |
@@ -134,13 +135,14 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 
 ### 3.1 Ajouter une taille de fenêtre
 
-`games/dbz_budokai/dbz_graft.c:76`
+`games/dbz_budokai/dbz_graft.c:77` et `engine/platform/ps2_window.c:193` (`kSizes`) : **les deux listes doivent rester identiques**, triées par surface (24 tailles depuis DEC-095, de 640×480 à 3840×2160).
 
 ```c
-const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {{640, 480}, {960, 720}, {1280, 720}, {1280, 800}, {1920, 1080}};
+const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {
+    {640, 480},   {800, 600},   {960, 720},   {1176, 664},  {1024, 768},  ...
 ```
 
-Exemple : ajouter 2560×1440 → ajoutez `{2560, 1440}` à la fin **et** augmentez `DBZ_SIZE_COUNT` dans `dbz_graft.h` (de 5 à 6). Le libellé affiché se construit tout seul (`"%dx%d"`, ligne ~638).
+Exemple : ajouter 3440×1440 → insérez `{3440, 1440}` à sa place (par surface) dans les deux listes **et** augmentez `DBZ_SIZE_COUNT` dans `dbz_graft.h` (de 24 à 25) ; mettez à jour les attentes de `tests/gs/test_window.c`. Le libellé affiché se construit tout seul (`"%dx%d"`, `value_text`, ligne ~701). Les tailles plus grandes que le bureau ne sont pas proposées dans le jeu.
 
 ### 3.2 Changer l'élargissement de la caméra en 16:9 / 16:10
 
@@ -155,7 +157,7 @@ Ce sont des flottants IEEE écrits en hexadécimal : le facteur horizontal de la
 
 ### 3.3 Réglages d'affichage (`display.ini`)
 
-Le fichier est dans `~/.local/share/dbz-budokai-recomp/display.ini` (Linux, Steam Deck) ou `%APPDATA%\dbz-budokai-recomp\display.ini` (Windows) ; avant la v0.0.53 : `~/.local/share/ps2-native/dbz-budokai/` (copié automatiquement, DEC-092). Il est lu par `engine/platform/ps2_window.c:89-131`.
+Le fichier est dans `~/.local/share/dbz-budokai-recomp/display.ini` (Linux, Steam Deck) ou `%APPDATA%\dbz-budokai-recomp\display.ini` (Windows) ; avant la v0.0.53 : `~/.local/share/ps2-native/dbz-budokai/` (copié automatiquement, DEC-092). Il est lu par `engine/platform/ps2_window.c:76-148`.
 
 ```ini
 aspect = 16:9          # 4:3, 16:9, 16:10
@@ -166,7 +168,8 @@ vsync = true           # synchronisation verticale
 integer_scale = false  # agrandissement par multiples entiers (pixels nets)
 internal_scale = auto  # auto, 1 (NATIVE), 2, 3, 4
 renderer = auto        # auto, vulkan, opengl, direct3d11, cpu
-filter = linear        # nearest, linear, sharp
+filter = linear        # nearest, linear (BILINEAR dans le jeu), sharp
+hdr = 0                # 1 : HDR si l'écran l'est (DEC-095), sinon SDR
 ```
 
 Pour ajouter une clé : ajoutez un `else if (!strcmp(key, "maclé"))` dans cette fonction, le champ correspondant dans `Ps2WindowOptions` (`ps2_window.h`), et son écriture côté lanceur (`launcher/launcher_core.c:316`, section « display.ini keys »).
@@ -176,11 +179,21 @@ Les noms acceptés sont dans `engine/platform/ps2_window.c:34` (formats) et `:47
 ### 3.4 Lignes de la page « グラフィクス » du menu du jeu
 
 `games/dbz_budokai/dbz_graft.c` :
-- `ROW_Y(r)` (ligne ~593) : position verticale de chaque ligne (`120 + 28 × r` sur la page de réglages) ;
-- `VALUE_SLOT` (ligne ~597) : numéros des sprites des valeurs ;
+- `ROW_Y(r)` (ligne ~659) : position verticale de chaque ligne (`106 + 24 × r` sur la page グラフィクス, 10 lignes depuis DEC-095) ;
+- `VALUE_SLOT` (ligne ~663) : numéros des sprites des valeurs ;
 - les « donneurs » : les libellés sont **composés à partir des glyphes du jeu lui-même**, déjà en mémoire (aucune image du jeu n'est stockée dans le dépôt). Chercher `donor` dans le fichier.
 
-Exemple : pour espacer davantage les lignes, passez `28.0f` à `30.0f` — vérifiez que 7 lignes tiennent encore dans l'écran (120 + 30 × 6 = 300 < 448).
+Exemple : pour espacer davantage les lignes, passez `24.0f` à `25.0f` — vérifiez que 10 lignes tiennent encore au-dessus du cadre de description (106 + 25 × 9 = 331).
+
+### 3.4 bis Entrée EXIT de l'écran titre (DEC-097)
+
+`games/dbz_budokai/dbz_graft.c` : `patches` (ligne ~942) donne le texte, la hauteur des capitales et l'épaisseur du trait de « EXIT » et de sa description « EXIT THE GAME » ; `title_setup` (ligne ~1016) ajoute l'entrée, `title_menu` (ligne ~1031) ferme le jeu par le rappel `graft_quit` de `engine/host/ps2_runner.c:515`. Exemple : pour « QUIT », remplacez `"EXIT"` par `"QUIT"` et ajoutez la lettre Q dans `letter_hit` (traits en coordonnées d'une case de 18 lignes).
+
+### 3.4 ter Textures HD (DEC-096)
+
+- `engine/graphics/ps2_upscale.c` : l'algorithme. Dans le style « art numérique », `0.75f / n` (largeur de la transition d'un contour) et le seuil `con - 20.0f` (contraste à partir duquel un contour est rendu net) sont les deux réglages ; vérifier avec `ctest -R upscale` ;
+- `engine/graphics/ps2_gpu.cpp:370` : `kRepMaxWords`, 256 Mio de textures agrandies au plus ; `ps2_gpu_set_upscale` (ligne ~1558) ;
+- lanceur : onglet Mods, clés `upscale` et `upscale_style` de `launcher.ini` (`launcher/launcher_core.c:126-148`).
 
 ### 3.5 Touches clavier par défaut
 
@@ -212,7 +225,7 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 
 ### 3.9 Lanceur
 
-- `launcher/ps2_launcher.c` : écrans, onglets, boutons (`launcher.ini` lu ligne ~669) ;
+- `launcher/ps2_launcher.c` : écrans, onglets, boutons (`launcher.ini` lu ligne ~727) ;
 - `launcher/launcher_core.c` : fonctions pures (`lc_join`, `lc_ini_get`, `lc_pack_textures`…) testées par `tests/launcher/test_launcher.c`.
 
 ---
@@ -241,6 +254,9 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 091 | Cadence dans game.log chaque minute | Le bilan final manquait (SteamOS tue le jeu à la fermeture) | Ligne `live: minute N: …` écrite par `pace` (`engine/platform/ps2_live.c`) |
 | 092 | Dossier de données `dbz-budokai-recomp` | Demande de l'utilisateur : recompiler dans `~/.local/share/dbz-budokai-recomp/` | `SDL_GetPrefPath("", "dbz-budokai-recomp")` dans `find_paths` (`launcher/ps2_launcher.c`) ; `migrate_data` copie une fois `save/`, `launcher.ini`, `display.ini`, `mods/`, `gamecontrollerdb.txt` depuis l'ancien dossier, sans rien écraser ni supprimer |
 | 094 | Thread GS allégé | Steam Deck : après DEC-090, le thread GS (textures, relecture de l'image) est le deuxième plus chargé | Octets PSMT8 écrits directement dans `trx_fast` (`engine/graphics/ps2_gs.c:251`), lecture rapide de l'image dans `ps2_gs_display_field` (`ps2_gs.c:909`), crochets `flush_blocks` / `copy_dest` (`engine/graphics/ps2_gs.h`) et `on_flush_blocks` (`engine/graphics/ps2_gpu.cpp:889`) : seul le tampon lu revient du GPU |
+| 095 | Affichage : 24 tailles, rendu AUTO, filtre BILINEAR, V-sync, HDR dans la page グラフィクス | Demande de l'utilisateur (tailles de ses captures, HDR, filtres) | Listes `kSizes` / `dbz_window_sizes`, `make_renderer` et `ps2_window_hdr_curve` (`engine/platform/ps2_window.c`), lignes ajoutées dans `dbz_graft.c`. 120 / 240 i/s non faits : le jeu calcule 60 images par seconde (il faudrait interpoler des images) |
+| 096 | Textures HD x2 à x8 (onglet Mods) | Demande de l'utilisateur : « mode texture haute définition », art numérique ou standard | `engine/graphics/ps2_upscale.c` (Lanczos-3 sans halo, contours nets à deux tons), thread de travail dans `ps2_gpu.cpp`, variable `PS2_RUNNER_TEXTURE_UPSCALE` |
+| 097 | EXIT dans le menu de l'écran titre | Demande de l'utilisateur | La 3ᵉ entrée cachée du jeu (コンティニュー) est réutilisée et redessinée en EXIT ; rond → fermeture propre (`dbz_graft.c`, `graft_quit`) |
 
 ---
 

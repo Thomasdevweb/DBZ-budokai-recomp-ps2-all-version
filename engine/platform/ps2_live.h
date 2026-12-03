@@ -78,6 +78,10 @@ void ps2_live_wait_due(Ps2Live* l, int pal);
 struct Ps2DisplayOptions;
 /* Current display settings (window size, fullscreen, aspect, fps...) */
 void ps2_live_options(const Ps2Live* l, struct Ps2DisplayOptions* out);
+/* DEC-095: size of the desktop of the window's screen (0 x 0 if unknown),
+ * and 1 when the pictures are shown in HDR now */
+void ps2_live_desktop_size(Ps2Live* l, int* w, int* h);
+int ps2_live_hdr_active(const Ps2Live* l);
 void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
 /* Settings of the live window (DEC-075: no menu over the picture).
  * set_scale applies an internal resolution and returns the one used (NULL:

@@ -67,6 +67,10 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
 
 const char* ps2_live_driver(const Ps2Live* l) { return ps2_window_driver(l->win); }
 
+void ps2_live_desktop_size(Ps2Live* l, int* w, int* h) { ps2_window_desktop_size(l->win, w, h); }
+
+int ps2_live_hdr_active(const Ps2Live* l) { return ps2_window_hdr_active(l->win); }
+
 void ps2_live_options(const Ps2Live* l, Ps2DisplayOptions* out) {
     *out = ps2_window_options(l->win);
     out->internal_scale = l->setting;
@@ -78,6 +82,12 @@ void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) {
      * step-down of DEC-072 starts again from it */
     if (o->internal_scale != l->setting && l->menu.set_scale && o->internal_scale >= 1 && o->internal_scale <= 4) {
         l->scale = l->menu.set_scale(l->menu.user, o->internal_scale);
+        l->auto_cap = 4;
+        l->bad_windows = 0;
+        l->win_frames = l->win_late = 0;
+    } else if (o->internal_scale == PS2_SCALE_AUTO && l->setting != PS2_SCALE_AUTO) {
+        /* DEC-095: AUTO chosen in the game's menu: the scale follows the
+         * resolution from the next picture (auto_scale), from 4x down */
         l->auto_cap = 4;
         l->bad_windows = 0;
         l->win_frames = l->win_late = 0;

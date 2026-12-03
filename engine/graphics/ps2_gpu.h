@@ -126,8 +126,24 @@ typedef struct Ps2GpuPackStats {
     uint64_t replaced_prims;  /* primitives drawn with a replacement */
     uint64_t exported;        /* textures written */
     uint64_t render_targets;  /* textured primitives reading drawn pages (not named) */
+    uint64_t upscale_asked;   /* DEC-096: textures sent to the upscaling worker */
+    uint64_t upscaled;        /* of those, upscaled and in use */
+    uint64_t upscale_dropped; /* upscaled while the replacements were full (asked again later) */
+    uint64_t compactions;     /* replacements not drawn for 2 s dropped to make room */
+    uint64_t compacted_out;   /* replacements dropped that way */
 } Ps2GpuPackStats;
 Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
+
+/* HD textures (DEC-096, the launcher's option): factor 2..8 (0: off), style
+ * PS2_UPSCALE_STANDARD / _DIGITAL (graphics/ps2_upscale.h). A texture used in
+ * 3 pictures or more (the export rule of DEC-073: films are left alone) is
+ * upscaled on a worker thread from what the game put in local memory, then
+ * drawn from that copy like a pack's replacement (the original until it is
+ * ready; a pack's replacement wins). Larger sides are capped at 2048, all
+ * replacements share 256 MiB: when full, those not drawn in the last 2 s are
+ * dropped (made again if drawn again); render targets are never upscaled.
+ * Copies are kept for the session only (made again at the next start). */
+void ps2_gpu_set_upscale(Ps2Gpu* g, int factor, int style);
 
 #ifdef __cplusplus
 }

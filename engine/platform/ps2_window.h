@@ -46,6 +46,10 @@ typedef struct Ps2DisplayOptions {
                           * game is drawn and shown with; read at start */
     int vsync;           /* DEC-084: 1 (default) each picture is shown at the
                           * screen's refresh (no tearing) */
+    int hdr;             /* DEC-095: 0 (default) or 1: shown on an HDR screen
+                          * in HDR (scRGB), the brightest parts of the
+                          * (SDR) picture spread into the screen's headroom;
+                          * only where SDL reports an HDR display */
 } Ps2DisplayOptions;
 enum { PS2_ASPECT_4_3 = 0, PS2_ASPECT_16_9 = 1, PS2_ASPECT_16_10 = 2, PS2_ASPECT_COUNT };
 /* "4:3", "16:9", "16:10"; *w : *h the shape */
@@ -62,7 +66,8 @@ void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
  * integer_scale = 0|1, internal_scale = auto|1..4, aspect = 4:3|16:9|16:10,
- * fps = 60|30, renderer = auto|vulkan|opengl|direct3d11|cpu, vsync = 0|1. Keys left out keep their
+ * fps = 60|30, renderer = auto|vulkan|opengl|direct3d11|cpu, vsync = 0|1,
+ * hdr = 0|1. Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);
@@ -82,12 +87,23 @@ void ps2_window_destroy(Ps2Window* w);
 int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height);
 /* Turns the presentation's VSync on (default) or off. */
 void ps2_window_set_vsync(Ps2Window* w, int on);
+/* DEC-095: 1 when the pictures are shown in HDR now (hdr asked for, and the
+ * renderer and the screen take it), else 0. */
+int ps2_window_hdr_active(const Ps2Window* w);
+/* DEC-095: the SDR -> HDR curve, per colour channel: byte v (sRGB) to a
+ * linear value as a half float, 1.0 = SDR white. Identical to the plain sRGB
+ * decoding up to 0.5 (shadows and mid-tones unchanged), then rising
+ * smoothly (same slope at 0.5) to `peak` (>= 1) for 255. Exposed for tests. */
+void ps2_window_hdr_curve(float peak, uint16_t lut[256]);
 /* Processes window events; returns 0 once the user asked to close. */
 int ps2_window_poll(Ps2Window* w);
 /* Current settings (F11 or Alt+Enter toggle fullscreen; the window may be
  * resized with the mouse). There is no menu over the picture (DEC-075). */
 Ps2DisplayOptions ps2_window_options(const Ps2Window* w);
-/* Applies display settings (window size, fullscreen, filter, scaling). */
+/* Applies display settings (window size, fullscreen, filter, scaling,
+ * VSync, HDR). Full screen uses the screen mode of the window's size when
+ * the screen has exactly that one (DEC-095: the game is then shown at that
+ * resolution), else the desktop's. */
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o);
 /* Destination rectangle of a picture in a window of size (ww, wh): the
  * largest 4:3 rectangle, centred. Exposed for tests. */
@@ -105,12 +121,16 @@ void ps2_window_fit_integer(int ww, int wh, uint32_t src_h, int* x, int* y, int*
 int ps2_window_auto_scale(int ww, int wh, uint32_t src_h);
 /* Size in pixels the pictures are presented at (window or screen). */
 void ps2_window_output_size(Ps2Window* w, int* ww, int* wh);
-/* Window sizes offered by the settings menu (DEC-069), smallest first: 4:3
- * sizes and common 16:9 ones (the picture stays 4:3, bars on the sides).
+/* Window sizes offered (DEC-069, list of DEC-095: the usual screen
+ * resolutions), smallest first; the picture keeps its shape, bars on the
+ * sides or above and below. ps2_window_size_count / ps2_window_size give
+ * the list.
  * ps2_window_next_size gives the size `step` (+1 / -1) after (w, h) in that
  * list, skipping sizes larger than (max_w, max_h) when those are > 0; a size
  * not in the list moves to the nearest one in that direction. Wraps around. */
 void ps2_window_next_size(int w, int h, int step, int max_w, int max_h, int* out_w, int* out_h);
+int ps2_window_size_count(void);
+void ps2_window_size(int i, int* w, int* h);
 /* Size of the desktop of the window's screen (0 x 0 if unknown). */
 void ps2_window_desktop_size(Ps2Window* w, int* dw, int* dh);
 

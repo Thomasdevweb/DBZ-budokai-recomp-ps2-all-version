@@ -5,6 +5,8 @@
 
 #include <SDL3/SDL.h>
 
+#include <math.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,14 +110,30 @@ static void parse(void) {
     /* window sizes of the menu */
     {
         int w, h;
-        ps2_window_next_size(960, 720, 1, 0, 0, &w, &h);
-        CHECK_EQ(w, 1280); CHECK_EQ(h, 720);
-        ps2_window_next_size(1280, 720, 1, 0, 0, &w, &h);
-        CHECK_EQ(w, 1280); CHECK_EQ(h, 960);
-        ps2_window_next_size(1440, 1080, 1, 0, 0, &w, &h);
-        CHECK_EQ(w, 1920); CHECK_EQ(h, 1080);
-        ps2_window_next_size(960, 720, -1, 0, 0, &w, &h);
+        /* DEC-095: the usual screen resolutions, sorted by area */
+        CHECK_EQ(ps2_window_size_count(), 24);
+        long long prev = 0;
+        for (int i = 0; i < ps2_window_size_count(); ++i) {
+            ps2_window_size(i, &w, &h);
+            CHECK_EQ((long long)w * h > prev, 1);
+            prev = (long long)w * h;
+        }
+        ps2_window_size(0, &w, &h);
         CHECK_EQ(w, 640); CHECK_EQ(h, 480);
+        ps2_window_size(23, &w, &h);
+        CHECK_EQ(w, 3840); CHECK_EQ(h, 2160);
+        ps2_window_next_size(960, 720, 1, 0, 0, &w, &h);
+        CHECK_EQ(w, 1176); CHECK_EQ(h, 664);
+        ps2_window_next_size(1280, 720, 1, 0, 0, &w, &h);
+        CHECK_EQ(w, 1280); CHECK_EQ(h, 768);
+        ps2_window_next_size(1440, 1080, 1, 0, 0, &w, &h);
+        CHECK_EQ(w, 1600); CHECK_EQ(h, 1024);
+        ps2_window_next_size(2560, 1440, -1, 0, 0, &w, &h);
+        CHECK_EQ(w, 1920); CHECK_EQ(h, 1440);
+        ps2_window_next_size(1280, 800, 1, 1280, 800, &w, &h); /* Steam Deck: 1280 x 800 the largest */
+        CHECK_EQ(w, 640); CHECK_EQ(h, 480);
+        ps2_window_next_size(960, 720, -1, 0, 0, &w, &h);
+        CHECK_EQ(w, 800); CHECK_EQ(h, 600);
         ps2_window_next_size(640, 480, -1, 0, 0, &w, &h);      /* wraps to the largest */
         CHECK_EQ(w, 3840); CHECK_EQ(h, 2160);
         ps2_window_next_size(3840, 2160, 1, 0, 0, &w, &h);     /* and back */
@@ -125,7 +143,7 @@ static void parse(void) {
         ps2_window_next_size(640, 480, -1, 1920, 1080, &w, &h);
         CHECK_EQ(w, 1920); CHECK_EQ(h, 1080);
         ps2_window_next_size(1000, 750, 1, 0, 0, &w, &h);      /* size resized by hand */
-        CHECK_EQ(w, 1280); CHECK_EQ(h, 720);
+        CHECK_EQ(w, 1176); CHECK_EQ(h, 664);
         ps2_window_next_size(1000, 750, -1, 0, 0, &w, &h);
         CHECK_EQ(w, 960); CHECK_EQ(h, 720);
         ps2_window_next_size(960, 720, 1, 100, 100, &w, &h);   /* tiny desktop: the smallest */
@@ -159,7 +177,7 @@ static void parse(void) {
     CHECK_EQ(ps2_display_parse(&o, "fps = 45", err, sizeof err), 0);
     CHECK_EQ(o.fps, 30);
     o.width = 1280; o.height = 960; o.fullscreen = 1; o.filter = PS2_FILTER_LINEAR; o.integer_scale = 1; o.internal_scale = 4;
-    o.widescreen = PS2_ASPECT_16_10; o.fps = 30; o.vsync = 0;
+    o.widescreen = PS2_ASPECT_16_10; o.fps = 30; o.vsync = 0; o.hdr = 1;
     char text[512];
     ps2_display_format(&o, text, sizeof text);
     Ps2DisplayOptions back;
@@ -168,6 +186,13 @@ static void parse(void) {
     CHECK_EQ(back.width, 1280); CHECK_EQ(back.height, 960); CHECK_EQ(back.fullscreen, 1);
     CHECK_EQ(back.filter, PS2_FILTER_LINEAR); CHECK_EQ(back.integer_scale, 1); CHECK_EQ(back.internal_scale, 4);
     CHECK_EQ(back.widescreen, PS2_ASPECT_16_10); CHECK_EQ(back.fps, 30); CHECK_EQ(back.vsync, 0);
+    CHECK_EQ(back.hdr, 1);
+    /* DEC-095: HDR off unless display.ini says otherwise */
+    ps2_display_defaults(&back);
+    CHECK_EQ(back.hdr, 0);
+    CHECK_EQ(ps2_display_parse(&back, "hdr = on", err, sizeof err), 1);
+    CHECK_EQ(back.hdr, 1);
+    CHECK_EQ(ps2_display_parse(&back, "hdr = 2", err, sizeof err), 0);
     /* 16:9 rectangle */
     int x, y, w, h;
     ps2_window_fit_ratio(1920, 1080, 16, 9, &x, &y, &w, &h);
@@ -178,8 +203,38 @@ static void parse(void) {
     CHECK_EQ(x, 240); CHECK_EQ(w, 1440); CHECK_EQ(h, 1080);
 }
 
+/* half float -> float (positive normal values and 0) */
+static double half(uint16_t h) {
+    if (!h) return 0.0;
+    return (1.0 + (double)(h & 0x3ffu) / 1024.0) * ldexp(1.0, (int)((h >> 10) & 0x1fu) - 15);
+}
+
+/* DEC-095: SDR -> HDR curve */
+static void hdr_curve(void) {
+    uint16_t lut[256], flat[256];
+    ps2_window_hdr_curve(3.0f, lut);
+    ps2_window_hdr_curve(1.0f, flat);
+    CHECK_EQ(lut[0], 0);
+    CHECK_EQ(lut[255], 0x4200); /* 3.0 */
+    CHECK_EQ(flat[255], 0x3c00); /* 1.0: plain sRGB decoding */
+    int mono = 1, same_low = 1, sane = 1;
+    for (int v = 1; v < 256; ++v) {
+        mono &= lut[v] >= lut[v - 1];
+        double c = v / 255.0, l = c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+        sane &= fabs(half(flat[v]) - l) <= l / 1000.0 + 1e-7; /* half precision */
+        if (l <= 0.5) same_low &= lut[v] == flat[v];         /* shadows and mid-tones unchanged */
+        else sane &= half(lut[v]) >= half(flat[v]);
+    }
+    CHECK_EQ(mono, 1);
+    CHECK_EQ(same_low, 1);
+    CHECK_EQ(sane, 1);
+    ps2_window_hdr_curve(0.0f, lut); /* below 1: as 1 */
+    CHECK_EQ(lut[255], 0x3c00);
+}
+
 int main(void) {
     parse();
+    hdr_curve();
     fit_int(1920, 1080, 448, 363, 92, 1194, 896);  /* 2 x 448 lines, 4:3, centred */
     fit_int(1920, 1080, 270, 240, 0, 1440, 1080);  /* 4 x 270 fills the height */
     fit_int(640, 480, 512, 0, 0, 640, 480);        /* smaller than the source: plain fit */
@@ -212,6 +267,21 @@ int main(void) {
         CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1);
         CHECK_EQ(ps2_window_present(w, rgba, 128, 112), 1);
     }
+    /* DEC-095: HDR asked for on the offscreen driver (no HDR output): the
+     * renderer is made again in SDR and still presents */
+    o.hdr = 1;
+    ps2_window_apply(w, &o);
+    CHECK_EQ(ps2_window_hdr_active(w), 0);
+    CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1);
+    CHECK_EQ(ps2_window_options(w).hdr, 1);
+    o.hdr = 0;
+    ps2_window_apply(w, &o);
+    CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1);
+    /* full screen at a size the offscreen display does not have: the
+     * desktop's, still presenting */
+    o.fullscreen = 1; o.width = 1176; o.height = 664;
+    ps2_window_apply(w, &o);
+    CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1);
     CHECK_EQ(ps2_window_poll(w), 1);
     ps2_window_destroy(w);
     printf("window: %d checks, %d failures\n", checks, failures);
