@@ -58,3 +58,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-11-27 : export et packs de textures nommés par zone lue pour les sprites (DEC-078) — les images des menus sortent une par une (138 fichiers, 24 Mo au lieu de 299 et 226 Mo jusqu'à 画面設定) et un pack les remplace : Testé (unitaire, partie scriptée).
 - 2026-12-03 : release v0.0.53 (pré-version, commit 8c1f316) : paquets Linux (AppImage, .tar.gz, .deb, .rpm) et Windows construits en local ; AppImage essayée (FUSE et extraite), recompilation dans `~/.local/share/dbz-budokai-recomp/`.
 - 2026-12-03 : thread GS allégé de 21 % en combat (octets PSMT8, lecture rapide de l'image affichée, seul le tampon lu revient du GPU), images identiques en x1 et x2 (DEC-094). Testé ; non mesuré sur Steam Deck.
+- 2026-12-03 : release v0.0.54 (pré-version, commit dd74ff9) : thread GS allégé (DEC-094), paquets Linux et Windows construits en local, runner de l'AppImage vérifié identique au bit près.
