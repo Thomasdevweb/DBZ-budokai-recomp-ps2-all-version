@@ -121,10 +121,20 @@ static inline uint32_t ps2fi_sub(uint32_t a, uint32_t b, uint32_t* fl) { return 
  * below 2^-126, which are the only cases that set a flag), all four lanes
  * take the scalar functions. Checked against the reference model on 1.2
  * billion lane operations without a difference (and by the unit test). */
+#if defined(__GNUC__) || defined(__clang__)
+#define PS2FI_ALWAYS_INLINE static inline __attribute__((always_inline))
+#define PS2FI_NOINLINE static __attribute__((noinline, unused))
+#else
+#define PS2FI_ALWAYS_INLINE static inline
+#define PS2FI_NOINLINE static
+#endif
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #define PS2FI_SSE2 1
 #include <emmintrin.h>
-static inline int ps2fi_op4_sse2(uint32_t r[4], const uint32_t a[4], const uint32_t b[4], int op) {
+#ifdef __AVX__
+#include <immintrin.h>
+#endif
+PS2FI_ALWAYS_INLINE int ps2fi_op4_sse2(uint32_t r[4], const uint32_t a[4], const uint32_t b[4], int op) {
     const __m128i expm = _mm_set1_epi32(0x7f800000), sign = _mm_set1_epi32((int)0x80000000u), zero = _mm_setzero_si128();
     __m128i va = _mm_loadu_si128((const __m128i*)a), vb = _mm_loadu_si128((const __m128i*)b);
     __m128i ea = _mm_and_si128(va, expm), eb = _mm_and_si128(vb, expm);
@@ -139,6 +149,20 @@ static inline int ps2fi_op4_sse2(uint32_t r[4], const uint32_t a[4], const uint3
     vb = _mm_or_si128(_mm_and_si128(zb, _mm_and_si128(vb, sign)), _mm_andnot_si128(zb, vb));
     if (op == 1) vb = _mm_xor_si128(vb, sign);
     __m128 fa = _mm_castsi128_ps(va), fb = _mm_castsi128_ps(vb);
+#ifdef __AVX__
+    /* AVX (game module built for the host CPU, DEC-090): the four lanes in
+     * one 256-bit double register, same operations as below. */
+    __m256d da = _mm256_cvtps_pd(fa), db = _mm256_cvtps_pd(fb);
+    __m256d rr = op == 2 ? _mm256_mul_pd(da, db) : _mm256_add_pd(da, db);
+    rr = _mm256_and_pd(rr, _mm256_castsi256_pd(_mm256_set1_epi64x((long long)0xffffffffe0000000ull)));
+    __m256d m = _mm256_and_pd(rr, _mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffll)));
+    __m256d o = _mm256_or_pd(_mm256_cmp_pd(m, _mm256_castsi256_pd(_mm256_set1_epi64x(0x47f0000000000000ll)), _CMP_GE_OQ),
+                             _mm256_and_pd(_mm256_cmp_pd(m, _mm256_castsi256_pd(_mm256_set1_epi64x(0x3810000000000000ll)), _CMP_LT_OQ),
+                                           _mm256_cmp_pd(m, _mm256_setzero_pd(), _CMP_NEQ_OQ)));
+    if (_mm_movemask_epi8(bad) | _mm256_movemask_pd(o)) return 0;
+    _mm_storeu_si128((__m128i*)r, _mm_castps_si128(_mm256_cvtpd_ps(rr)));
+    return 1;
+#else
     __m128d alo = _mm_cvtps_pd(fa), ahi = _mm_cvtps_pd(_mm_movehl_ps(fa, fa));
     __m128d blo = _mm_cvtps_pd(fb), bhi = _mm_cvtps_pd(_mm_movehl_ps(fb, fb));
     __m128d rlo, rhi;
@@ -156,13 +180,20 @@ static inline int ps2fi_op4_sse2(uint32_t r[4], const uint32_t a[4], const uint3
     if (_mm_movemask_epi8(bad) | _mm_movemask_pd(olo) | _mm_movemask_pd(ohi)) return 0;
     _mm_storeu_si128((__m128i*)r, _mm_castps_si128(_mm_movelh_ps(_mm_cvtpd_ps(rlo), _mm_cvtpd_ps(rhi))));
     return 1;
+#endif
 }
 #endif
-static inline void ps2fi_op4(uint32_t r[4], const uint32_t a[4], const uint32_t b[4], int op, uint32_t* fl) {
+/* Rare lanes (flags, exponent 255, far exponents): out of line, so that the
+ * fast path above is inlined at every VU instruction with op constant
+ * (DEC-090). */
+PS2FI_NOINLINE void ps2fi_op4_slow(uint32_t r[4], const uint32_t a[4], const uint32_t b[4], int op, uint32_t* fl) {
+    for (unsigned k = 0; k < 4; ++k) r[k] = op == 2 ? ps2fi_mul(a[k], b[k], fl) : ps2fi_addsub(a[k], b[k], op, fl);
+}
+PS2FI_ALWAYS_INLINE void ps2fi_op4(uint32_t r[4], const uint32_t a[4], const uint32_t b[4], int op, uint32_t* fl) {
 #ifdef PS2FI_SSE2
     if (ps2fi_op4_sse2(r, a, b, op)) return;
 #endif
-    for (unsigned k = 0; k < 4; ++k) r[k] = op == 2 ? ps2fi_mul(a[k], b[k], fl) : ps2fi_addsub(a[k], b[k], op, fl);
+    ps2fi_op4_slow(r, a, b, op, fl);
 }
 
 /* Ordered comparison key: sign-magnitude to signed integer, denormals = 0. */

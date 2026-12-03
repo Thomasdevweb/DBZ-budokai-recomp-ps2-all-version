@@ -170,6 +170,19 @@ if(Python3_FOUND)
   add_test(NAME vu COMMAND ps2-vu-tests)
 endif()
 
+# DEC-090: AVX path of the VU vector float (the game module is built with
+# -march=native); checked against the integer reference model.
+if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+  include(CheckCCompilerFlag)
+  check_c_compiler_flag(-mavx2 PS2_HAVE_MAVX2)
+  if(PS2_HAVE_MAVX2)
+    add_executable(ps2-float-avx-tests tests/vu/test_float_avx.c)
+    target_link_libraries(ps2-float-avx-tests PRIVATE ps2runtime)
+    target_compile_options(ps2-float-avx-tests PRIVATE -mavx2 -ffp-contract=off)
+    add_test(NAME float-avx COMMAND ps2-float-avx-tests)
+  endif()
+endif()
+
 # Phase 5.1: GS data path, DMA channel 2 and GIF (C, against manual rules).
 # Phase 5.5: native EE kernel (threads on native stacks, interrupts, VSync).
 add_executable(ps2-kernel-tests tests/kernel/test_kernel.c)

@@ -22,6 +22,7 @@ Configuration conseillée : processeur 4 cœurs (classe Steam Deck ou mieux), Vu
 
 ## Dernières mises à jour
 
+- **Jeu compilé pour votre processeur (DEC-090)** : le calcul 3D le plus lourd utilise AVX (Steam Deck compris), −19 % sur ce thread, image identique bit à bit. Le jeu est recompilé une fois après la mise à jour.
 - **Performances (DEC-086)** : les images de rendu restent sur le GPU au lieu d'être recopiées à chaque lot de dessin ; transferts d'image groupés. Vulkan −13 %, OpenGL −21 %, x3 −7 % de temps de calcul, image identique bit à bit.
 - **AppImage (DEC-087)** pour Arch Linux et le Steam Deck.
 - **Build GitHub (DEC-087)** : seulement les paquets joueurs (Windows, Linux, Steam Deck). Les tests se lancent localement.

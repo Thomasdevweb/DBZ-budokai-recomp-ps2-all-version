@@ -53,8 +53,8 @@ int lc_is_supported(const char* boot_name) {
 void lc_stamp_write(const LcStamp* s, char* out, size_t out_size) {
     snprintf(out, out_size,
              "version=%s\niso=%s\niso_size=%" PRIu64 "\niso_mtime=%" PRId64 "\ntools_size=%" PRIu64 "\ntools_mtime=%" PRId64
-             "\ncompiler=%s\n",
-             s->version, s->iso, s->iso_size, s->iso_mtime, s->tools_size, s->tools_mtime, s->compiler);
+             "\ncompiler=%s\ncpu=%s\n",
+             s->version, s->iso, s->iso_size, s->iso_mtime, s->tools_size, s->tools_mtime, s->compiler, s->cpu);
 }
 
 /* value of "key=" at the start of a line, up to the end of the line */
@@ -78,7 +78,7 @@ int lc_stamp_read(LcStamp* s, const char* text) {
     char b[64];
     memset(s, 0, sizeof *s);
     int ok = value_of(text, "version", s->version, sizeof s->version) && value_of(text, "iso", s->iso, sizeof s->iso) &&
-             value_of(text, "compiler", s->compiler, sizeof s->compiler);
+             value_of(text, "compiler", s->compiler, sizeof s->compiler) && value_of(text, "cpu", s->cpu, sizeof s->cpu);
     if (ok && value_of(text, "iso_size", b, sizeof b)) s->iso_size = strtoull(b, NULL, 10); else ok = 0;
     if (ok && value_of(text, "iso_mtime", b, sizeof b)) s->iso_mtime = strtoll(b, NULL, 10); else ok = 0;
     if (ok && value_of(text, "tools_size", b, sizeof b)) s->tools_size = strtoull(b, NULL, 10); else ok = 0;
@@ -89,7 +89,37 @@ int lc_stamp_read(LcStamp* s, const char* text) {
 int lc_stamp_equal(const LcStamp* a, const LcStamp* b) {
     return strcmp(a->version, b->version) == 0 && strcmp(a->iso, b->iso) == 0 && a->iso_size == b->iso_size &&
            a->iso_mtime == b->iso_mtime && a->tools_size == b->tools_size && a->tools_mtime == b->tools_mtime &&
-           strcmp(a->compiler, b->compiler) == 0;
+           strcmp(a->compiler, b->compiler) == 0 && strcmp(a->cpu, b->cpu) == 0;
+}
+
+void lc_host_cpu(char* out, size_t out_size) {
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
+    /* brand string (leaves 0x80000002..4) plus the feature words of leaves
+     * 1 and 7: two processors with the same name but different features
+     * (a virtual machine) still differ */
+    unsigned r[12] = {0}, a, b, cx, d, f1 = 0, f7 = 0;
+    __asm__("cpuid" : "=a"(a), "=b"(b), "=c"(cx), "=d"(d) : "a"(0x80000000u), "c"(0u));
+    if (a >= 0x80000004u)
+        for (unsigned i = 0; i < 3; ++i)
+            __asm__("cpuid" : "=a"(r[4 * i]), "=b"(r[4 * i + 1]), "=c"(r[4 * i + 2]), "=d"(r[4 * i + 3]) : "a"(0x80000002u + i), "c"(0u));
+    __asm__("cpuid" : "=a"(a), "=b"(b), "=c"(cx), "=d"(d) : "a"(0u), "c"(0u));
+    unsigned max = a;
+    __asm__("cpuid" : "=a"(a), "=b"(b), "=c"(f1), "=d"(d) : "a"(1u), "c"(0u));
+    if (max >= 7) __asm__("cpuid" : "=a"(a), "=b"(f7), "=c"(cx), "=d"(d) : "a"(7u), "c"(0u));
+    char brand[49];
+    memcpy(brand, r, 48);
+    brand[48] = 0;
+    const char* s = brand;
+    while (*s == ' ') ++s;
+    char tmp[96];
+    snprintf(tmp, sizeof tmp, "%s %08x %08x", *s ? s : "x86", f1, f7);
+    for (char* p = tmp; *p; ++p) if (*p == '\n' || *p == '\r' || *p == '=') *p = ' ';
+    copy(out, out_size, tmp, strlen(tmp));
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    copy(out, out_size, "arm64", 5);
+#else
+    copy(out, out_size, "unknown", 7);
+#endif
 }
 
 void lc_settings_write(const LcSettings* s, char* out, size_t out_size) {
@@ -132,11 +162,15 @@ int lc_compiler(const char* zig_path, const char* cc_env, const char* prefix[2])
 int lc_compile_args(const char* const prefix[], int nprefix, const char* include_dir, const char* src, const char* obj,
                     char* storage, size_t storage_size, const char* argv[LC_MAX_ARGS]) {
     /* -fvisibility=hidden: only the tables marked PS2_EXPORT leave the
-     * library, so calls between game functions stay direct (DEC-063) */
+     * library, so calls between game functions stay direct (DEC-063).
+     * -march=native (DEC-090): the module is built on the machine that runs
+     * it (its processor is in the build stamp), so it may use AVX/AVX2
+     * (VU vector float: -19 % on the VU1 thread). -ffp-contract=off: no
+     * fused multiply-add, the float results stay those of the PS2 model. */
 #ifdef _WIN32
-    static const char* const flags[] = {"-std=c11", "-O2", "-w"}; /* PE: exports are the dllexport tables */
+    static const char* const flags[] = {"-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off"}; /* PE: exports are the dllexport tables */
 #else
-    static const char* const flags[] = {"-std=c11", "-O2", "-w", "-fPIC", "-fvisibility=hidden"};
+    static const char* const flags[] = {"-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"};
 #endif
     if (snprintf(storage, storage_size, "-I%s", include_dir) >= (int)storage_size) return 0;
     int n = 0;

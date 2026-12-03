@@ -42,12 +42,16 @@ typedef struct LcStamp {
     uint64_t tools_size;     /* sum of the sizes of ps2-recomp, ps2-vurecomp, ps2-game */
     int64_t tools_mtime;     /* latest of their modification times */
     char compiler[LC_PATH];  /* compiler command used */
+    char cpu[64];            /* host processor (DEC-090: the module is built for it, -march=native) */
 } LcStamp;
 /* "key=value" lines. */
 void lc_stamp_write(const LcStamp* s, char* out, size_t out_size);
 /* 1 if every key was read. */
 int lc_stamp_read(LcStamp* s, const char* text);
 int lc_stamp_equal(const LcStamp* a, const LcStamp* b);
+/* Name of the host processor (x86: CPUID brand string, vendor and
+ * feature bits; elsewhere the architecture name), for the build stamp. */
+void lc_host_cpu(char* out, size_t out_size);
 
 /* Launcher settings (launcher.ini): last ISO and last folder of the picker;
  * gamepad of player 1 (DEC-072: SDL GUID and name, empty = the last one used). */

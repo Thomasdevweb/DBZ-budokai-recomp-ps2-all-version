@@ -262,6 +262,7 @@ static void make_stamp(const Paths* p, const char* iso, const char* compiler, Lc
     snprintf(s->version, sizeof s->version, "%s", PS2_VERSION);
     snprintf(s->iso, sizeof s->iso, "%s", iso);
     snprintf(s->compiler, sizeof s->compiler, "%s", compiler);
+    lc_host_cpu(s->cpu, sizeof s->cpu);
     SDL_PathInfo info;
     if (SDL_GetPathInfo(iso, &info)) { s->iso_size = info.size; s->iso_mtime = info.modify_time; }
     tools_stamp(p, s);

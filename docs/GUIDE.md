@@ -169,7 +169,7 @@ renderer = auto        # auto, vulkan, opengl, direct3d11, cpu
 filter = linear        # nearest, linear, sharp
 ```
 
-Pour ajouter une clé : ajoutez un `else if (!strcmp(key, "maclé"))` dans cette fonction, le champ correspondant dans `Ps2WindowOptions` (`ps2_window.h`), et son écriture côté lanceur (`launcher/launcher_core.c:282`, section « display.ini keys »).
+Pour ajouter une clé : ajoutez un `else if (!strcmp(key, "maclé"))` dans cette fonction, le champ correspondant dans `Ps2WindowOptions` (`ps2_window.h`), et son écriture côté lanceur (`launcher/launcher_core.c:316`, section « display.ini keys »).
 
 Les noms acceptés sont dans `engine/platform/ps2_window.c:34` (formats) et `:47` (rendus).
 
@@ -237,6 +237,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 087 | AppImage + build GitHub des paquets seulement | Arch Linux / Steam Deck ; économiser les minutes | Voir §6 |
 | 088 | Enveloppe des bruitages (decay / release) | Fins de sons 4 fois trop lentes, calcul hors limites | Règles de psx-spx appliquées telles quelles dans `env_step` (`engine/runtime/ps2_hsyn.c`) |
 | 089 | Lignes GS dessinées | Transition « Z » sans ses lignes blanches (lignes ignorées) | Ligne = deux triangles d'un pixel (`ps2_gs_line_triangles`, `engine/graphics/ps2_gs.c`) |
+| 090 | Jeu compilé pour votre processeur | Steam Deck pas à 60 i/s constants ; le calcul flottant VU (3D) est le plus lourd en combat | `-march=native` dans `launcher/launcher_core.c` (`lc_compile_args`), variante AVX de `ps2fi_op4` (`engine/runtime/ps2_float.h`), processeur dans `build.stamp` (recompilation automatique une fois) |
 
 ---
 
@@ -260,6 +261,8 @@ Pour comparaison, 6000 images = 100 s de jeu réel : tout ce qui est sous 100 s 
 - ⚠ Le Steam Deck n'a **pas** été mesuré sur la vraie machine. Conseil : choisir `renderer = opengl` ou Vulkan avec `internal_scale = 1`.
 - Une config « équivalente PS2 » (300 MHz) ne peut pas faire tourner une traduction exacte : chaque instruction PS2 devient plusieurs instructions PC, et le GS est reproduit au pixel près. Minimum réaliste : un processeur 4 cœurs de la classe du Steam Deck et Vulkan ou OpenGL 4.3.
 - Ce qui coûte encore : la présentation de l'image en x3/x4 (copie de ~10 Mo par image vers SDL), le calcul flottant VU exact, le son.
+
+**DEC-090 : jeu compilé pour votre processeur.** Le lanceur compile le code du jeu sur votre machine ; il le fait maintenant avec `-march=native` (AVX/AVX2 sur le Steam Deck). Le calcul flottant VU exact (`ps2fi_op4`, `engine/runtime/ps2_float.h`) traite alors ses quatre voies d'un coup : −19 % de temps sur le thread VU1, le plus chargé en combat, image identique bit à bit. Le nom du processeur est noté dans `game/build.stamp` : après la mise à jour (ou si vous copiez le dossier sur une autre machine) le jeu est recompilé une fois, automatiquement. Pour revenir à un module « générique », retirez `-march=native` des deux listes `flags` de `lc_compile_args` (`launcher/launcher_core.c`).
 
 ---
 

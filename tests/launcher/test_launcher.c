@@ -45,6 +45,8 @@ static void stamps(void) {
     a.tools_size = 123456789;
     a.tools_mtime = 1764000000000000000ll;
     snprintf(a.compiler, sizeof a.compiler, "/opt/x/toolchain/zig/zig cc");
+    lc_host_cpu(a.cpu, sizeof a.cpu);
+    CHECK(a.cpu[0] != 0 && !strchr(a.cpu, '\n'));
     char t[4096];
     lc_stamp_write(&a, t, sizeof t);
     CHECK(lc_stamp_read(&b, t));
@@ -63,11 +65,15 @@ static void stamps(void) {
     c = a;
     snprintf(c.version, sizeof c.version, "abc124");
     CHECK(!lc_stamp_equal(&a, &c));
-    /* a missing key: not a valid stamp */
+    c = a; /* another processor: the module (-march=native) is rebuilt (DEC-090) */
+    snprintf(c.cpu, sizeof c.cpu, "AMD Custom APU 0405 00000000 00000000");
+    CHECK(!lc_stamp_equal(&a, &c));
+    /* a missing key: not a valid stamp (cpu included: stamps written before DEC-090 rebuild) */
     CHECK(!lc_stamp_read(&b, "version=x\niso=/a\niso_size=1\niso_mtime=2\ntools_size=3\ncompiler=cc\n"));
+    CHECK(!lc_stamp_read(&b, "version=x\niso=/a\niso_size=1\niso_mtime=2\ntools_size=3\ntools_mtime=4\ncompiler=cc\n"));
     CHECK(!lc_stamp_read(&b, ""));
     /* "iso=" must not match "iso_size=" or the reverse */
-    CHECK(lc_stamp_read(&b, "iso_size=7\niso_mtime=8\ntools_size=9\ntools_mtime=10\ncompiler=cc\nversion=v\niso=/x.iso\n"));
+    CHECK(lc_stamp_read(&b, "iso_size=7\niso_mtime=8\ntools_size=9\ntools_mtime=10\ncompiler=cc\ncpu=x\nversion=v\niso=/x.iso\n"));
     CHECK_STR(b.iso, "/x.iso");
     CHECK(b.iso_size == 7 && b.tools_mtime == 10);
 }
@@ -187,10 +193,11 @@ static void commands(void) {
     const char* argv[LC_MAX_ARGS];
     int n = lc_compile_args(zig, 2, "/pkg/include", "m.0.c", "m.0.c.o", st, sizeof st, argv);
 #ifdef _WIN32
-    const char* want[] = {"zig", "cc", "-std=c11", "-O2", "-w", "-I/pkg/include", "-c", "m.0.c", "-o", "m.0.c.o"};
-#else
-    const char* want[] = {"zig", "cc", "-std=c11", "-O2", "-w", "-fPIC", "-fvisibility=hidden", "-I/pkg/include", "-c",
+    const char* want[] = {"zig", "cc", "-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off", "-I/pkg/include", "-c",
                           "m.0.c", "-o", "m.0.c.o"};
+#else
+    const char* want[] = {"zig", "cc", "-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off", "-fPIC",
+                          "-fvisibility=hidden", "-I/pkg/include", "-c", "m.0.c", "-o", "m.0.c.o"};
 #endif
     const int nwant = (int)(sizeof want / sizeof want[0]);
     CHECK(n == nwant);
