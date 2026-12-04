@@ -21,8 +21,11 @@ extern "C" {
 #define DBZ_SIZE_COUNT 24
 extern const int dbz_window_sizes[DBZ_SIZE_COUNT][2];
 /* レンダリング: AUTO (DEC-095: follows the resolution; the console's
- * resolution up to 895 lines, DEC-099), x2 .. x4 (NATIVE removed, DEC-099) */
-#define DBZ_SCALE_COUNT 4
+ * resolution up to 895 lines, DEC-099), x2 .. x4 (NATIVE removed, DEC-099),
+ * OFF (DEC-105: the console's resolution, kept) */
+#define DBZ_SCALE_COUNT 5
+/* DEC-105: OFF, the console's resolution (last value of レンダリング) */
+#define DBZ_SCALE_OFF 4
 /* フィルター: NEAREST, BILINEAR, SHARP (same order as PS2_FILTER_*) */
 #define DBZ_FILTER_COUNT 3
 /* 画面タイプ: 4:3, 16:9, 16:10 (same order as PS2_ASPECT_*) */
@@ -36,11 +39,12 @@ typedef struct DbzSettings {
     int fps30;      /* 0: 60 pictures per second, 1: 30 */
     int fullscreen; /* 0: window, 1: full screen */
     int size;       /* index in dbz_window_sizes */
-    int scale;      /* 0: AUTO (DEC-095); 3D drawn 1..4 times larger (DEC-077), textures unchanged (DEC-084) */
+    int scale;      /* 0: AUTO (DEC-095); 1..3: 3D drawn 2..4 times larger (DEC-077, DEC-099), textures unchanged (DEC-084); DBZ_SCALE_OFF (DEC-105) */
     int renderer;   /* graphics API, DEC-079 / DEC-084 */
     int filter;     /* DEC-095: picture scaling, PS2_FILTER_* */
     int vsync;      /* DEC-095: 0 / 1 */
     int hdr;        /* DEC-095: 0 / 1 (shown in HDR where the screen is) */
+    int dynamic;    /* DEC-105: 0 / 1, the scale lowered while the pace is not kept */
     int max_w, max_h; /* desktop size (0: unknown): larger sizes not offered */
 } DbzSettings;
 

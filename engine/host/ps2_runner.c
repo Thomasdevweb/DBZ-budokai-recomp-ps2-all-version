@@ -516,6 +516,8 @@ static void graft_get(void* user, DbzSettings* s) {
     s->fullscreen = o.fullscreen;
     /* DEC-095: 0 = AUTO (follows the resolution) */
     s->scale = o.internal_scale >= 2 && o.internal_scale <= 4 ? o.internal_scale - 1 : 0; /* DEC-099: x2..x4 = 1..3 */
+    if (o.internal_scale == PS2_SCALE_OFF) s->scale = DBZ_SCALE_OFF;                     /* DEC-105 */
+    s->dynamic = o.dynamic_scale != 0;
     s->filter = o.filter >= 0 && o.filter < DBZ_FILTER_COUNT ? o.filter : 0;
     s->vsync = o.vsync != 0;
     s->hdr = o.hdr != 0;
@@ -542,6 +544,8 @@ static void graft_set(void* user, const DbzSettings* s) {
     o.fps = s->fps30 ? 30 : 60;
     o.fullscreen = s->fullscreen;
     o.internal_scale = s->scale ? s->scale + 1 : PS2_SCALE_AUTO; /* DEC-099: AUTO, x2..x4; DEC-077: the 3D drawn larger; textures unchanged (DEC-084); 0 = AUTO (DEC-095) */
+    if (s->scale == DBZ_SCALE_OFF) o.internal_scale = PS2_SCALE_OFF;  /* DEC-105: the console's resolution */
+    o.dynamic_scale = s->dynamic;                                     /* DEC-105 */
     o.filter = s->filter;        /* PS2_FILTER_* */
     o.vsync = s->vsync;
     o.hdr = s->hdr;
@@ -1071,6 +1075,8 @@ int main(int argc, char** argv) {
         /* DEC-099: NATIVE is no longer offered there; an internal_scale = 1
          * written before is AUTO (the console's resolution up to 895 lines) */
         if (!(sc && *sc)) want = runner_display_scale >= 2 && runner_display_scale <= 4 ? runner_display_scale : 0 /* PS2_SCALE_AUTO */;
+        /* DEC-105: internal_scale = off: the console's resolution, kept */
+        if (!(sc && *sc) && runner_display_scale == PS2_SCALE_OFF) want = PS2_SCALE_OFF;
 #endif
 #ifdef PS2_RUNNER_VK
         if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_gpu_set_scale(vk, want));

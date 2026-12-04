@@ -72,6 +72,27 @@ static void parse(void) {
         CHECK_EQ(ps2_display_parse(&r, t, err, sizeof err), 1);
         CHECK_EQ(r.internal_scale, PS2_SCALE_AUTO);
     }
+    /* DEC-105: OFF (the console's resolution, kept) and dynamic_scale
+     * (off by default), written back */
+    CHECK_EQ(ps2_display_parse(&o, "internal_scale = off", err, sizeof err), 1);
+    CHECK_EQ(o.internal_scale, PS2_SCALE_OFF);
+    CHECK_EQ(o.dynamic_scale, 0);
+    CHECK_EQ(ps2_display_parse(&o, "dynamic_scale = 1", err, sizeof err), 1);
+    CHECK_EQ(o.dynamic_scale, 1);
+    CHECK_EQ(ps2_display_parse(&o, "dynamic_scale = 2", err, sizeof err), 0);
+    {
+        char t[512];
+        ps2_display_format(&o, t, sizeof t);
+        CHECK_EQ(strstr(t, "internal_scale = off\n") != NULL, 1);
+        CHECK_EQ(strstr(t, "dynamic_scale = 1\n") != NULL, 1);
+        Ps2DisplayOptions r;
+        ps2_display_defaults(&r);
+        CHECK_EQ(ps2_display_parse(&r, t, err, sizeof err), 1);
+        CHECK_EQ(r.internal_scale, PS2_SCALE_OFF);
+        CHECK_EQ(r.dynamic_scale, 1);
+    }
+    o.internal_scale = PS2_SCALE_AUTO;
+    o.dynamic_scale = 0;
     /* DEC-079: graphics API of the renderer, auto by default, written back */
     ps2_display_defaults(&o);
     CHECK_EQ(o.renderer, PS2_RENDERER_AUTO);

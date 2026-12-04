@@ -91,8 +91,10 @@ void ps2_live_display(Ps2Live* l, const struct Ps2DisplayOptions* o);
 typedef struct Ps2LiveMenu {
     void* user;
     int (*set_scale)(void* user, int scale);
-    int scale;              /* internal scale to apply now (1..4), or PS2_SCALE_AUTO
-                             * (0): follows the window's size (DEC-069) */
+    int scale;              /* internal scale to apply now (1..4), PS2_SCALE_AUTO
+                             * (0): follows the window's size (DEC-069), or
+                             * PS2_SCALE_OFF: the console's resolution, kept
+                             * as that setting (DEC-105) */
     const char* save_path;
 } Ps2LiveMenu;
 void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);

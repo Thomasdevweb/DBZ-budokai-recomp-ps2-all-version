@@ -163,7 +163,7 @@ Ce sont des flottants IEEE écrits en hexadécimal : le facteur horizontal de la
 
 ### 3.3 Réglages d'affichage (`display.ini`)
 
-Le fichier est dans `~/.local/share/dbz-budokai-recomp/display.ini` (Linux, Steam Deck) ou `%APPDATA%\dbz-budokai-recomp\display.ini` (Windows) ; avant la v0.0.53 : `~/.local/share/ps2-native/dbz-budokai/` (copié automatiquement, DEC-092). Il est lu par `engine/platform/ps2_window.c:76-148`.
+Le fichier est dans `~/.local/share/dbz-budokai-recomp/display.ini` (Linux, Steam Deck) ou `%APPDATA%\dbz-budokai-recomp\display.ini` (Windows) ; avant la v0.0.53 : `~/.local/share/ps2-native/dbz-budokai/` (copié automatiquement, DEC-092). Il est lu par `engine/platform/ps2_window.c:79-158`.
 
 ```ini
 aspect = 16:9          # 4:3, 16:9, 16:10
@@ -172,7 +172,8 @@ window = 1280x800      # taille de la fenêtre
 fullscreen = false
 vsync = true           # synchronisation verticale
 integer_scale = false  # agrandissement par multiples entiers (pixels nets)
-internal_scale = auto  # auto, 2, 3, 4 (1 = résolution de la console, lu comme auto par le jeu depuis DEC-099)
+internal_scale = auto  # auto, off, 2, 3, 4 (off = résolution de la console, gardée, DEC-105 ; 1 est lu comme auto depuis DEC-099)
+dynamic_scale = 0      # 1 : rendu abaissé tant que la machine ne tient pas 60 images/s (DYNAMIC dans le jeu, DEC-105) ; 0 : jamais
 renderer = auto        # auto, vulkan, opengl, direct3d11, cpu
 filter = linear        # nearest, linear (BILINEAR dans le jeu), sharp
 hdr = 0                # 1 : HDR si l'écran l'est (DEC-095), sinon SDR
@@ -180,16 +181,17 @@ hdr = 0                # 1 : HDR si l'écran l'est (DEC-095), sinon SDR
 
 Pour ajouter une clé : ajoutez un `else if (!strcmp(key, "maclé"))` dans cette fonction, le champ correspondant dans `Ps2WindowOptions` (`ps2_window.h`), et son écriture côté lanceur (`launcher/launcher_core.c:316`, section « display.ini keys »).
 
-Les noms acceptés sont dans `engine/platform/ps2_window.c:34` (formats) et `:47` (rendus).
+Les noms acceptés sont dans `engine/platform/ps2_window.c:41` (formats) et `:54` (rendus).
 
 ### 3.4 Lignes de la page « グラフィクス » du menu du jeu
 
 `games/dbz_budokai/dbz_graft.c` :
-- `ROW_Y(r)` (ligne ~659) : position verticale de chaque ligne (`106 + 24 × r` sur la page グラフィクス, 10 lignes depuis DEC-095) ;
-- `VALUE_SLOT` (ligne ~663) : numéros des sprites des valeurs ;
+- `ROW_Y(r)` (ligne ~665) : position verticale de chaque ligne (`106 + 22 × r` sur la page グラフィクス, 11 lignes depuis DEC-105 : DYNAMIC) ;
+- `VALUE_SLOT` (ligne ~669) : numéros des sprites des valeurs (27 + ligne, après les sprites des lignes 5 à 26) ;
+- une ligne de plus demande un libellé (`P_*`, glyphes `DL(...)`) et une texture « donneuse » jamais affichée par ce menu ni par 明度調整 / レイアウト変更 (`donor_tex` ; DYNAMIC emprunte la 0, titre « オプション ») ;
 - les « donneurs » : les libellés sont **composés à partir des glyphes du jeu lui-même**, déjà en mémoire (aucune image du jeu n'est stockée dans le dépôt). Chercher `donor` dans le fichier.
 
-Exemple : pour espacer davantage les lignes, passez `24.0f` à `25.0f` — vérifiez que 10 lignes tiennent encore au-dessus du cadre de description (106 + 25 × 9 = 331).
+Exemple : pour espacer davantage les lignes, passez `22.0f` à `23.0f` — vérifiez que 11 lignes tiennent encore au-dessus du cadre de description (106 + 23 × 10 = 336).
 
 ### 3.4 bis Entrée EXIT de l'écran titre (DEC-097)
 
@@ -199,12 +201,12 @@ Quand le jeu affiche lui-même コンティニュー, EXIT devient la 4e entrée
 
 ### 3.4 quater Brouillard du GS (DEC-098)
 
-`engine/graphics/shaders/gs_draw.frag:378` : la formule du brouillard (après la fonction de texture) ; `engine/graphics/ps2_gpu.cpp:775` et `engine/graphics/ps2_gs_sw.c:476` : F interpolé sur un triangle, F du dernier sommet pour un sprite. Exemple : pour ne jamais interpoler F, retirer `F_FOG_INTERP` aux deux endroits, puis `ctest -R gs-` (la série `fog` vérifie l'interpolation). Les grandes images d'une échelle interne sont remplies à partir des tampons GPU recopiés d'abord (`ps2_gpu.cpp:1449`). Pour tester un changement d'échelle en cours de partie : `PS2_RUNNER_SCALE_AT=19010:2` (échelle 2 à la VBLANK 19010).
+`engine/graphics/shaders/gs_draw.frag:378` : la formule du brouillard (après la fonction de texture) ; `engine/graphics/ps2_gpu.cpp:796` et `engine/graphics/ps2_gs_sw.c:476` : F interpolé sur un triangle, F du dernier sommet pour un sprite. Exemple : pour ne jamais interpoler F, retirer `F_FOG_INTERP` aux deux endroits, puis `ctest -R gs-` (la série `fog` vérifie l'interpolation). Les grandes images d'une échelle interne sont remplies à partir des tampons GPU recopiés d'abord (`ps2_gpu.cpp:1449`). Pour tester un changement d'échelle en cours de partie : `PS2_RUNNER_SCALE_AT=19010:2` (échelle 2 à la VBLANK 19010).
 
 ### 3.4 ter Textures HD (DEC-096)
 
 - `engine/graphics/ps2_upscale.c` : l'algorithme. Dans le style « art numérique », `0.75f / n` (largeur de la transition d'un contour) et le seuil `con - 20.0f` (contraste à partir duquel un contour est rendu net) sont les deux réglages ; vérifier avec `ctest -R upscale` ;
-- `engine/graphics/ps2_gpu.cpp:370` : `kRepMaxWords`, 256 Mio de textures de remplacement au plus ; `ps2_gpu_set_upscale` (ligne ~1586) ;
+- `engine/graphics/ps2_gpu.cpp:370` : `kRepMaxWords`, 256 Mio de textures de remplacement au plus ; `ps2_gpu_set_upscale` (ligne ~1605) ;
 - lanceur : l'agrandissement automatique n'y est plus proposé (DEC-101) ; le moteur le garde pour les tests (`PS2_RUNNER_TEXTURE_UPSCALE`). Les textures HD se font maintenant avec DBZ Studio, page Agrandissement HD (§3.6 bis), qui écrit un mod.
 
 ### 3.5 Touches clavier par défaut
@@ -238,11 +240,13 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 
 ### 3.7 Mémoire GPU réservée aux images de rendu
 
-`engine/graphics/ps2_gpu.cpp:85` — `kTargetsMax = 6` : nombre de tampons (image / Z) gardés sur le GPU, 16 Mo chacun. Plus = moins de relectures, mais plus de mémoire vidéo. Sur le Steam Deck (mémoire partagée), 6 suffit pour le jeu (DEC-086).
+`engine/graphics/ps2_gpu.cpp:90` — `kTargetsMax = 6` : nombre de tampons (image / Z) gardés sur le GPU, 16 Mo chacun. Plus = moins de relectures, mais plus de mémoire vidéo. Sur le Steam Deck (mémoire partagée), 6 suffit pour le jeu (DEC-086).
 
 ### 3.8 Cadence d'affichage
 
-`engine/platform/ps2_live.c` (vers la ligne 165, `SDL_DelayPrecise`) : attente entre deux images pour ne **jamais** aller plus vite que la console (60 images/s NTSC). Ne pas supprimer cette attente : le jeu tournerait en accéléré.
+`engine/platform/ps2_live.c` (vers la ligne 204, `SDL_DelayPrecise`) : attente entre deux images pour ne **jamais** aller plus vite que la console (60 images/s NTSC). Ne pas supprimer cette attente : le jeu tournerait en accéléré.
+
+Rendu AUTO : `auto_scale` (`ps2_live.c:121`) choisit l'échelle d'après la taille de la fenêtre et la hauteur nominale de la console (448 lignes, 512 en PAL), jamais d'après l'image affichée (DEC-105). La baisse automatique (DEC-070 / DEC-072) est à la ligne ~190 : seulement si `dynamic_scale = 1`. Exemple : pour la déclencher plus tôt, remplacer `l->win_late * 10u > l->win_frames` (plus de 10 % d'images en retard) par `* 20u` (5 %).
 
 ### 3.9 Lanceur
 
@@ -287,6 +291,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 103 | Paquets de DBZ Studio | Demande : construire et publier l'outil à part | `scripts/package_studio.sh` (Podman, Qt compilé), release `studio-v*` ; version `DBZ_STUDIO_VERSION` dans `CMakeLists.txt` |
 | 097 ter | EXIT en 4ᵉ entrée dans le vrai cas コンティニュー | Signalement : pas d'EXIT après un retour du menu principal | Fichier de l'écran titre relu à une autre adresse : adresses de `item4_*` relatives à `title_ama` (`dbz_graft.c`) |
 | 104 | .zip lus sur le disque | Demande : pack HD x4 de 4,1 Go activé dans le launcher sans extraire le zip ; place prise par un gros fichier | `ps2_zip_open_file` (répertoire seul en mémoire, ZIP64) dans `engine/formats/ps2_zip.c` ; `ps2_texpack_add_zip`, `ps2_mod_read` ; import du launcher par lien physique (`link_or_copy`, `ps2_launcher.c`) |
+| 105 | Résolution gardée, traits en haute résolution, OFF et DYNAMIC | Vidéo de l'utilisateur : rendu qui saute (image pixelisée) dans les cinématiques avec le pack HD, traits sur la boule de cristal et les personnages | `on_prim` (`engine/graphics/ps2_gpu.cpp:778`) garde les triangles plus fins qu'un pixel de la console pour le dessin agrandi ; `auto_scale` et la baisse automatique (`ps2_live.c`) ; `internal_scale = off`, `dynamic_scale` (`ps2_window.c`) ; lignes レンダリング (OFF) et DYNAMIC (`dbz_graft.c`) |
 
 ---
 

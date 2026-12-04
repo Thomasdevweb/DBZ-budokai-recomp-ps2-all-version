@@ -1265,6 +1265,36 @@ static void hd_scale(void) {
     ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
 }
 
+/* DEC-105: a triangle thinner than a GS pixel (Y 4.125 to 4.875) covers no
+ * GS pixel but covers samples of the larger pass (Y 4.25 at scale 2): it is
+ * drawn there, local memory gets nothing (the line across the dragon
+ * ball's highlight when it was dropped). */
+static void hd_sliver(void) {
+    clear();
+    env();
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+    uint32_t w = 0, h = 0;
+    CHECK_EQ(ps2_gpu_set_scale(vk, 2), 2);
+    CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1);
+    ps2_gs_write(&gs, PS2_GS_PRIM, 3);
+    rgba(0x0000ff00u);
+    xyz(10 << 4, 66, 0, 1);
+    xyz(40 << 4, 66, 0, 1);
+    xyz(10 << 4, 78, 0, 1);
+    flush();
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    CHECK_EQ(w, 128);
+    int gs_none = 1, hd_green = 0;
+    for (uint32_t x = 0; x < 64; ++x) gs_none &= (*pix(x, 4) & 0xffffffu) == 0 && (*pix(x, 5) & 0xffffffu) == 0;
+    for (uint32_t x = 0; x < 128; ++x) hd_green += is_rgb(hd_px(hd_img, 128, x, 9), 0, 255, 0);
+    CHECK(gs_none);
+    CHECK(hd_green > 20);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
+}
+
 /* DEC-098: the scale changes while the Z buffer is kept on the GPU (DEC-086,
  * not yet in local memory): the new larger Z image must get those depths,
  * not the old ones of local memory. Z = 1000 drawn at scale 1, then scale 2
@@ -1470,6 +1500,7 @@ int main(int argc, char** argv) {
         run_all(only_textures);
         hd_scale();
         hd_scale_change();
+        hd_sliver();
         texture_pack();
         texture_pack_zone();
         Ps2RenderStats st = stats();

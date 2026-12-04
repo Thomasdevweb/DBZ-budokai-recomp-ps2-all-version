@@ -1,4 +1,4 @@
-/* FR : Greffes natives de DBZ Budokai : page « グラフィクス » du menu (format, images/s, plein écran, résolution, rendu, filtre, VSync, HDR, API), caméra 16:9 / 16:10. */
+/* FR : Greffes natives de DBZ Budokai : page « グラフィクス » du menu (format, images/s, plein écran, résolution, rendu, résolution dynamique, filtre, VSync, HDR, API), caméra 16:9 / 16:10. */
 /* See dbz_graft.h. Addresses, arguments and constants come from the static
  * analysis of SLPS_251.74 (DEC-076). Nothing of the game is stored here: the
  * pictures are composed at run time from the game's own glyphs, already in
@@ -212,8 +212,8 @@ static const Glyph* value_glyph(char ch) {
     static const Glyph d0 = V(34, 40, 55), d3 = V(34, 25, 39), d4 = V(35, 25, 40), d5 = V(35, 41, 55), d6 = V(36, 25, 39),
                        d9 = V(37, 26, 40), d1 = D('1', 10), d2 = D('2', 14), d7 = D('7', 14), d8 = D('8', 14),
                        dx = D('x', 12), dc = D(':', 6);
-    /* capital letters, drawn (widths: I 5, L 12, the others 13) */
-    static const Glyph letters[] = {D('A', 13), D('B', 13), D('C', 13), D('D', 13), D('E', 13), D('G', 13), D('H', 13),
+    /* capital letters, drawn (widths: I 5, F and L 12, the others 13) */
+    static const Glyph letters[] = {D('A', 13), D('B', 13), D('C', 13), D('D', 13), D('E', 13), D('F', 12), D('G', 13), D('H', 13),
                                     D('I', 5),  D('K', 13), D('L', 12), D('N', 13), D('O', 13), D('P', 13), D('R', 13),
                                     D('S', 13), D('T', 13), D('U', 13), D('V', 13), D('Y', 13)};
     for (size_t i = 0; i < sizeof letters / sizeof letters[0]; ++i)
@@ -237,7 +237,7 @@ static const Glyph* value_glyph(char ch) {
 
 /* Digits the game's value font lacks (1, 2, 7, 8, ×, :) and the capital
  * letters of NATIVE, VULKAN, OPENGL, AUTO, CPU, D3D11 (DEC-084), NEAREST,
- * BILINEAR, SHARP, VSYNC, HDR (DEC-095), drawn as
+ * BILINEAR, SHARP, VSYNC, HDR (DEC-095), OFF, DYNAMIC (DEC-105), drawn as
  * round-ended strokes of radius 1.8 in a 18-row box (capitals from row 1.6
  * to 16.4), 4 x 4 samples per pixel, matching the stroke of its 0, 3, 4,
  * 5, 6, 9. Original drawing (DEC-076). */
@@ -304,6 +304,7 @@ static int letter_hit(char ch, float x, float y, float r) {
     case 'I': return poly_hit(x, y, i_, 2, r);
     case 'V': return poly_hit(x, y, v_, 3, r);
     case 'E': return poly_hit(x, y, e_, 4, r) || poly_hit(x, y, e_bar, 2, r);
+    case 'F': return poly_hit(x, y, e_, 3, r) || poly_hit(x, y, e_bar, 2, r); /* DEC-105: OFF */
     case 'U': return poly_hit(x, y, u_, 9, r);
     case 'L': return poly_hit(x, y, l_, 3, r);
     case 'K': return poly_hit(x, y, k_, 2, r) || poly_hit(x, y, k_arm, 2, r) || poly_hit(x, y, k_leg, 2, r);
@@ -455,8 +456,9 @@ static int compose_value(Ps2Ctx* c, uint32_t base, Pic* p, const char* s) {
     return 1;
 }
 
-/* rows of the グラフィクス page (DEC-095: フィルター, VSYNC, HDR added) */
-enum { G_ASPECT, G_FPS, G_FULL, G_SIZE, G_RENDER, G_FILTER, G_VSYNC, G_HDR, G_API, G_EXIT, G_ROWS };
+/* rows of the グラフィクス page (DEC-095: フィルター, VSYNC, HDR added;
+ * DEC-105: DYNAMIC, the scale lowered while the pace is not kept) */
+enum { G_ASPECT, G_FPS, G_FULL, G_SIZE, G_RENDER, G_DYNAMIC, G_FILTER, G_VSYNC, G_HDR, G_API, G_EXIT, G_ROWS };
 
 /* ---- borrowed textures: never shown by this menu; saved, overwritten,
  * put back when the menu is left */
@@ -473,6 +475,7 @@ enum {
     P_FILTER, /* フィルター     -> 7 セーブ・ロード (options list), DEC-095 */
     P_VSYNC,  /* VSYNC          -> 1 title ゲームオプション (272 wide) */
     P_HDR,    /* HDR            -> 2 title セーブ・ロード (272 wide) */
+    P_DYNAMIC, /* DYNAMIC       -> 0 title オプション (272 wide), DEC-105 */
     P_LABELS,
     /* values (168 wide, the bright green palette of 24): two textures per
      * value row of the グラフィクス page, drawn again in turn at each change
@@ -483,7 +486,7 @@ enum {
 };
 /* value rows with their own pair of textures (index of the pair) */
 enum { V_ASPECT, V_FPS, V_SIZE, V_RENDER, V_API, V_FILTER, V_ONOFF, V_COUNT };
-static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 21, 14, 23, 28, 7, 1, 2,
+static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 21, 14, 23, 28, 7, 1, 2, 0,
                                            /* values: V_ASPECT .. V_ONOFF */
                                            24, 29, 25, 30, 27, 39, 32, 40, 33, 52, 3, 5, 26, 31};
 #define VALUE_CLUT_TEX 24
@@ -560,11 +563,13 @@ static int borrow_donors(Ps2Ctx* c) {
     static const Glyph filter[] = {GL_FU, GL_SMALL_I, GL_RU, GL_TA, GL_BAR};
     static const Glyph vsync[] = {DL('V', 15), DL('S', 15), DL('Y', 15), DL('N', 15), DL('C', 15)};
     static const Glyph hdr[] = {DL('H', 15), DL('D', 15), DL('R', 15)};
+    static const Glyph dynamic[] = {DL('D', 15), DL('Y', 15), DL('N', 15), DL('A', 15), DL('M', 16), DL('I', 7), DL('C', 15)};
     int ok = compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], render, 6) &&
              compose(c, base, &pic[P_API], api, 5) && compose(c, base, &pic[P_GFX], gfx, 6) &&
              compose(c, base, &pic[P_ASPECT], aspect_, 5) && compose(c, base, &pic[P_FPS], fps, 7) &&
              compose(c, base, &pic[P_SIZE], size, 5) && compose(c, base, &pic[P_FILTER], filter, 5) &&
-             compose(c, base, &pic[P_VSYNC], vsync, 5) && compose(c, base, &pic[P_HDR], hdr, 3);
+             compose(c, base, &pic[P_VSYNC], vsync, 5) && compose(c, base, &pic[P_HDR], hdr, 3) &&
+             compose(c, base, &pic[P_DYNAMIC], dynamic, 7);
     /* every value can be drawn */
     for (int row = 0; ok && row < G_EXIT; ++row)
         for (int v = 0; ok && v < value_count(row); ++v) {
@@ -654,14 +659,14 @@ static void sprite(Ps2Ctx* c, int slot, int entry, int tex, int kind, int second
     if (fixed) place(c, slot, x, y);
 }
 
-/* list rows 32 apart from 152 (the game's); the グラフィクス page has ten,
- * 24 apart from 106 (DEC-095; the description box starts at about 355,
- * measured on the 640 x 448 picture ⚠) */
-#define ROW_Y(r) (page ? 106.0f + 24.0f * (float)(r) : 152.0f + 32.0f * (float)(r))
+/* list rows 32 apart from 152 (the game's); the グラフィクス page has
+ * eleven, 22 apart from 106 (DEC-095, DEC-105; the description box starts
+ * at about 355, measured on the 640 x 448 picture ⚠) */
+#define ROW_Y(r) (page ? 106.0f + 22.0f * (float)(r) : 152.0f + 32.0f * (float)(r))
 #define LIST_X 207.0f /* 224-wide label centred on 320 */
 #define LABEL_X 120.0f
 #define VALUE_X 330.0f
-#define VALUE_SLOT 25 /* sprites of the values: 25 + row (after the rows' 5 .. 24; the layer has 67) */
+#define VALUE_SLOT 27 /* sprites of the values: 27 + row (after the rows' 5 .. 26; the layer has 67) */
 
 
 static int page; /* 0: the 画面設定 list, 1: グラフィクス */
@@ -673,7 +678,7 @@ static int page_rows(void) { return page ? G_ROWS : ROWS; }
 static int exit_row(void) { return page ? G_EXIT : ROW_EXIT; }
 
 static int row_tex(int row) {
-    static const uint8_t label[G_EXIT] = {P_ASPECT, P_FPS, P_FULL, P_SIZE, P_RENDER, P_FILTER, P_VSYNC, P_HDR, P_API};
+    static const uint8_t label[G_EXIT] = {P_ASPECT, P_FPS, P_FULL, P_SIZE, P_RENDER, P_DYNAMIC, P_FILTER, P_VSYNC, P_HDR, P_API};
     if (row == exit_row()) return TEX_EXIT;
     if (page == 0) return row == 0 ? 0x11 : row == 1 ? 0x12 : donor_tex[P_GFX];
     return donor_tex[label[row]];
@@ -689,13 +694,13 @@ static int renderer_offered(int r) {
 }
 
 static int value_count(int row) {
-    static const int n[G_EXIT] = {DBZ_ASPECT_COUNT, 2, 2, DBZ_SIZE_COUNT, DBZ_SCALE_COUNT, DBZ_FILTER_COUNT, 2, 2, DBZ_RENDERER_COUNT};
+    static const int n[G_EXIT] = {DBZ_ASPECT_COUNT, 2, 2, DBZ_SIZE_COUNT, DBZ_SCALE_COUNT, 2, DBZ_FILTER_COUNT, 2, 2, DBZ_RENDERER_COUNT};
     return row >= 0 && row < G_EXIT ? n[row] : 0;
 }
 
 /* the pair of value textures of a row (V_*), -1 for EXIT */
 static int value_pair(int row) {
-    static const int8_t k[G_EXIT] = {V_ASPECT, V_FPS, V_ONOFF, V_SIZE, V_RENDER, V_FILTER, V_ONOFF, V_ONOFF, V_API};
+    static const int8_t k[G_EXIT] = {V_ASPECT, V_FPS, V_ONOFF, V_SIZE, V_RENDER, V_ONOFF, V_FILTER, V_ONOFF, V_ONOFF, V_API};
     return row >= 0 && row < G_EXIT ? k[row] : -1;
 }
 
@@ -707,11 +712,13 @@ static const char* value_text(int row, int v, char* s, size_t n) {
     case G_ASPECT: return aspects[v];
     case G_FPS: return v ? "30" : "60";
     case G_FULL:
+    case G_DYNAMIC:
     case G_VSYNC:
     case G_HDR: return NULL;
     case G_SIZE: snprintf(s, n, "%dx%d", dbz_window_sizes[v][0], dbz_window_sizes[v][1]); return s;
     case G_RENDER:
         if (!v) return "AUTO";
+        if (v == DBZ_SCALE_OFF) return "OFF"; /* DEC-105 */
         snprintf(s, n, "x%d", v + 1); /* DEC-099: x2 .. x4 */
         return s;
     case G_FILTER: return filters[v];
@@ -734,6 +741,7 @@ static int value_of(int row) {
     case G_FULL: return set.fullscreen != 0;
     case G_SIZE: return set.size >= 0 && set.size < DBZ_SIZE_COUNT ? set.size : 2;
     case G_RENDER: return set.scale >= 0 && set.scale < DBZ_SCALE_COUNT ? set.scale : 0;
+    case G_DYNAMIC: return set.dynamic != 0;
     case G_FILTER: return set.filter >= 0 && set.filter < DBZ_FILTER_COUNT ? set.filter : 0;
     case G_VSYNC: return set.vsync != 0;
     case G_HDR: return set.hdr != 0;
@@ -836,7 +844,8 @@ static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     case G_FPS: set.fps30 = v; break;
     case G_FULL: set.fullscreen = v; break;
     case G_SIZE: set.size = v; break;
-    case G_RENDER: set.scale = v; break; /* 0: AUTO, 1..3: x2..x4 */
+    case G_RENDER: set.scale = v; break; /* 0: AUTO, 1..3: x2..x4, 4: OFF */
+    case G_DYNAMIC: set.dynamic = v; break;
     case G_FILTER: set.filter = v; break;
     case G_VSYNC: set.vsync = v; break;
     case G_HDR: set.hdr = v; break;

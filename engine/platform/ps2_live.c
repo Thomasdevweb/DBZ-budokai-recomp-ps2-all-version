@@ -23,8 +23,7 @@ struct Ps2Live {
     Ps2DisplayOptions saved;  /* settings as display.ini holds them */
     int have_saved;
     int scale;        /* internal scale in use */
-    int setting;      /* PS2_SCALE_AUTO or 1..4 (display.ini, menu) */
-    int pic_scale;    /* internal scale the last picture was drawn at */
+    int setting;      /* PS2_SCALE_AUTO, PS2_SCALE_OFF or 1..4 (display.ini, menu) */
     int auto_cap;     /* DEC-070: highest scale the auto setting may use */
     uint32_t win_frames, win_late; /* frames / late frames of the current window */
     int bad_windows;  /* windows in a row with too many late frames */
@@ -88,8 +87,10 @@ void ps2_live_display(Ps2Live* l, const Ps2DisplayOptions* o) {
     }
     /* a new scale chosen while running (DEC-077): applied now, and the
      * step-down of DEC-072 starts again from it */
-    if (o->internal_scale != l->setting && l->menu.set_scale && o->internal_scale >= 1 && o->internal_scale <= 4) {
-        l->scale = l->menu.set_scale(l->menu.user, o->internal_scale);
+    if (o->internal_scale != l->setting && l->menu.set_scale &&
+        ((o->internal_scale >= 1 && o->internal_scale <= 4) || o->internal_scale == PS2_SCALE_OFF)) {
+        /* DEC-105: OFF is the console's resolution */
+        l->scale = l->menu.set_scale(l->menu.user, o->internal_scale == PS2_SCALE_OFF ? 1 : o->internal_scale);
         l->auto_cap = 4;
         l->bad_windows = 0;
         l->win_frames = l->win_late = 0;
@@ -107,18 +108,21 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m) {
     l->menu = *m;
     snprintf(l->save_path, sizeof l->save_path, "%s", m->save_path ? m->save_path : "");
     l->menu.save_path = l->save_path;
-    l->setting = m->scale >= 1 && m->scale <= 4 ? m->scale : PS2_SCALE_AUTO;
-    l->scale = m->set_scale ? m->set_scale(m->user, l->setting ? l->setting : 1) : 1;
+    l->setting = (m->scale >= 1 && m->scale <= 4) || m->scale == PS2_SCALE_OFF ? m->scale : PS2_SCALE_AUTO;
+    l->scale = m->set_scale ? m->set_scale(m->user, l->setting >= 1 ? l->setting : 1) : 1;
 }
 
-/* Auto internal scale (DEC-069): follows the window's size; the picture
- * shown now was drawn at l->pic_scale, so its console height is h / that. */
-static void auto_scale(Ps2Live* l) {
+/* Auto internal scale (DEC-069): follows the window's size. DEC-105: from
+ * the console's nominal picture height (448 lines, 512 in PAL), not from
+ * the picture shown: right after a change that picture may still be one
+ * drawn at the old scale, and its height divided by the new one gave a
+ * wrong scale for a few pictures (jumps in the cinematics). ⚠ A game
+ * showing 480 lines gets the scale of 448. */
+static void auto_scale(Ps2Live* l, int pal) {
     if (l->setting != PS2_SCALE_AUTO || !l->menu.set_scale) return;
     int ww, wh;
     ps2_window_output_size(l->win, &ww, &wh);
-    uint32_t src = l->h && l->pic_scale > 0 ? l->h / (uint32_t)l->pic_scale : 448u;
-    int want = ps2_window_auto_scale(ww, wh, src);
+    int want = ps2_window_auto_scale(ww, wh, pal ? 512u : 448u);
     if (l->auto_cap >= 1 && want > l->auto_cap) want = l->auto_cap;
     if (want != l->scale) {
         l->scale = l->menu.set_scale(l->menu.user, want);
@@ -166,7 +170,9 @@ static void pace(Ps2Live* l, int pal) {
          * with more than 10 % of them 2 to 50 ms late. Longer stalls (loading,
          * a save) are not the scale's fault and do not count. It never steps
          * back up by itself (no oscillation); changing the setting or the
-         * window size starts again from 4x */
+         * window size starts again from 4x. DEC-105: only when display.ini
+         * dynamic_scale = 1 (the game's DYNAMIC); by default the scale chosen
+         * is kept (a lowered scale looked pixelated, the player had chosen it) */
         l->win_late += now > due + 2000000u && now < due + 50000000u;
         l->min_late += now > due + 2000000u && now < due + 50000000u;
         l->min_big += now > due + 50000000u;
@@ -181,7 +187,7 @@ static void pace(Ps2Live* l, int pal) {
         }
         if (++l->win_frames >= 120) {
             int bad = l->win_late * 10u > l->win_frames;
-            if (bad && l->bad_windows >= 1 && l->scale > 1 && l->menu.set_scale) {
+            if (bad && l->bad_windows >= 1 && l->scale > 1 && l->menu.set_scale && ps2_window_options(l->win).dynamic_scale) {
                 /* DEC-072: a scale chosen by hand steps down the same way
                  * (4x made the sound skip); the choice itself is kept, so
                  * the menu shows both and the next start tries it again */
@@ -208,7 +214,7 @@ void ps2_live_wait_due(Ps2Live* l, int pal) {
 static void show(Ps2Live* l);
 
 static int pace_and_show(Ps2Live* l, int pal) {
-    auto_scale(l);
+    auto_scale(l, pal);
     save_settings(l);
     if (!l->waited) pace(l, pal);
     l->waited = 0;
@@ -249,7 +255,7 @@ int ps2_live_present(Ps2Live* l, const uint8_t* rgba, uint32_t w, uint32_t h, in
             uint8_t* p = realloc(l->rgba, px * 4);
             if (p) { l->rgba = p; l->cap = px; }
         }
-        if (px <= l->cap) { memcpy(l->rgba, rgba, px * 4); l->w = w; l->h = h; l->pic_scale = l->scale; }
+        if (px <= l->cap) { memcpy(l->rgba, rgba, px * 4); l->w = w; l->h = h; }
     }
     return pace_and_show(l, pal);
 }
@@ -265,7 +271,6 @@ int ps2_live_present_swap(Ps2Live* l, uint8_t** rgba, size_t* cap, uint32_t w, u
         *cap = c;
         l->w = w;
         l->h = h;
-        l->pic_scale = l->scale;
     } else if (rgba) {
         l->w = l->h = 0; /* a new VBLANK without a picture: black */
     }
@@ -275,7 +280,6 @@ int ps2_live_present_swap(Ps2Live* l, uint8_t** rgba, size_t* cap, uint32_t w, u
 int ps2_live_frame(Ps2Live* l, Ps2Gs* gs, int pal) {
     if (!ps2_window_poll(l->win)) return 0;
     ps2_live_capture(gs, &l->rgba, &l->cap, &l->w, &l->h, gs->csr_field);
-    l->pic_scale = l->scale;
     return pace_and_show(l, pal);
 }
 

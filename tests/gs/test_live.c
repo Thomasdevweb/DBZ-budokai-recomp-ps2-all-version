@@ -136,6 +136,11 @@ int main(void) {
         uint8_t* pic2 = calloc((size_t)1280 * 896, 4);
         CHECK_EQ(ps2_live_present(l, pic2, 1280, 896, 0), 1);
         CHECK_EQ(ps2_live_stats(l).scale_changes, 1); /* stays 2: no back and forth */
+        /* DEC-105: a picture still drawn at the old scale (640x448 after
+         * the change to 2) does not make AUTO jump to 4 */
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(ps2_live_stats(l).scale, 2);
+        CHECK_EQ(ps2_live_stats(l).scale_changes, 1);
         /* Escape no longer opens a menu (DEC-075): the next present is not held */
         key(SDLK_ESCAPE);
         uint64_t before = ps2_live_stats(l).frames;
@@ -171,6 +176,26 @@ int main(void) {
         ps2_live_options(l, &o);
         CHECK_EQ(o.internal_scale, 4);
         CHECK_EQ(o.fullscreen, 0);
+        /* DEC-105: OFF: the console's resolution, kept as OFF (not AUTO,
+         * not 1) and never changed by the window's size */
+        o.internal_scale = PS2_SCALE_OFF;
+        ps2_live_display(l, &o);
+        CHECK_EQ(g_last_set, 1);
+        CHECK_EQ(ps2_live_stats(l).scale, 1);
+        o.width = 1920;
+        o.height = 1440;
+        ps2_live_display(l, &o);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(ps2_live_stats(l).scale, 1);
+        ps2_live_options(l, &o);
+        CHECK_EQ(o.internal_scale, PS2_SCALE_OFF);
+        {
+            Ps2LiveMenu m2 = {NULL, fake_set_scale, PS2_SCALE_OFF, ini};
+            ps2_live_menu(l, &m2);
+            CHECK_EQ(g_last_set, 1);
+            ps2_live_options(l, &o);
+            CHECK_EQ(o.internal_scale, PS2_SCALE_OFF);
+        }
         remove(ini);
         ps2_live_destroy(l);
     }

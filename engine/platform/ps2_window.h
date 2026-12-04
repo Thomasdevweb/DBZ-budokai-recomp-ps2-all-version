@@ -36,7 +36,9 @@ typedef struct Ps2DisplayOptions {
                           * without uneven pixel sizes) */
     int integer_scale;   /* picture height a whole multiple of the source's
                           * (black border around it) */
-    int internal_scale;  /* PS2_SCALE_AUTO, or 1 (console resolution) .. 4 */
+    int internal_scale;  /* PS2_SCALE_AUTO, PS2_SCALE_OFF (DEC-105: drawn at
+                          * the console's resolution, never changed), or
+                          * 1 .. 4 */
     int widescreen;      /* picture shape: PS2_ASPECT_* (DEC-076: the game's
                           * camera is widened, ISSUE-099; 16:10 for the
                           * Steam Deck's screen, DEC-084) */
@@ -50,6 +52,9 @@ typedef struct Ps2DisplayOptions {
                           * in HDR (scRGB), the brightest parts of the
                           * (SDR) picture spread into the screen's headroom;
                           * only where SDL reports an HDR display */
+    int dynamic_scale;   /* DEC-105: 0 (default) the internal scale is never
+                          * lowered by itself; 1: lowered while this machine
+                          * cannot keep the pace (DEC-070 / DEC-072) */
 } Ps2DisplayOptions;
 enum { PS2_ASPECT_4_3 = 0, PS2_ASPECT_16_9 = 1, PS2_ASPECT_16_10 = 2, PS2_ASPECT_COUNT };
 /* "4:3", "16:9", "16:10"; *w : *h the shape */
@@ -60,14 +65,16 @@ enum { PS2_RENDERER_AUTO = 0, PS2_RENDERER_VULKAN, PS2_RENDERER_OPENGL, PS2_REND
 const char* ps2_renderer_name(int renderer);
 /* internal_scale chosen from the window: ps2_window_auto_scale */
 #define PS2_SCALE_AUTO 0
+/* DEC-105: the console's resolution, chosen (display.ini "off") */
+#define PS2_SCALE_OFF (-1)
 /* 960x720 windowed, nearest, no integer scaling, internal scale auto, 4:3,
  * 60 pictures per second */
 void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
- * integer_scale = 0|1, internal_scale = auto|1..4, aspect = 4:3|16:9|16:10,
+ * integer_scale = 0|1, internal_scale = auto|off|1..4, aspect = 4:3|16:9|16:10,
  * fps = 60|30, renderer = auto|vulkan|opengl|direct3d11|cpu, vsync = 0|1,
- * hdr = 0|1. Keys left out keep their
+ * hdr = 0|1, dynamic_scale = 0|1. Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);

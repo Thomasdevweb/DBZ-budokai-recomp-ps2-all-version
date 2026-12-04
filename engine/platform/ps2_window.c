@@ -35,6 +35,7 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->renderer = PS2_RENDERER_AUTO;
     o->vsync = 1;
     o->hdr = 0;
+    o->dynamic_scale = 0;
 }
 
 static const char* const aspect_names[PS2_ASPECT_COUNT] = {"4:3", "16:9", "16:10"};
@@ -60,11 +61,13 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) 
     static const char* const filters[] = {"nearest", "linear", "sharp"};
     char sc[8];
     if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
-    else snprintf(sc, sizeof sc, "auto");
+    else snprintf(sc, sizeof sc, o->internal_scale == PS2_SCALE_OFF ? "off" : "auto");
     snprintf(out, out_size,
-             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\nvsync = %d\nhdr = %d\n",
+             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\nvsync = %d\nhdr = %d\n"
+             "dynamic_scale = %d\n",
              o->width, o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc,
-             ps2_aspect_name(o->widescreen), o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer), o->vsync ? 1 : 0, o->hdr ? 1 : 0);
+             ps2_aspect_name(o->widescreen), o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer), o->vsync ? 1 : 0, o->hdr ? 1 : 0,
+             o->dynamic_scale ? 1 : 0);
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -119,10 +122,13 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
             if (!parse_bool(val, &o->vsync)) goto bad;
         } else if (!strcmp(key, "hdr")) {
             if (!parse_bool(val, &o->hdr)) goto bad;
+        } else if (!strcmp(key, "dynamic_scale")) {
+            if (!parse_bool(val, &o->dynamic_scale)) goto bad;
         } else if (!strcmp(key, "integer_scale")) {
             if (!parse_bool(val, &o->integer_scale)) goto bad;
         } else if (!strcmp(key, "internal_scale")) {
             if (!strcmp(val, "auto")) o->internal_scale = PS2_SCALE_AUTO;
+            else if (!strcmp(val, "off")) o->internal_scale = PS2_SCALE_OFF;
             else if (strlen(val) != 1 || val[0] < '1' || val[0] > '4') goto bad;
             else o->internal_scale = val[0] - '0';
         } else if (!strcmp(key, "renderer")) {

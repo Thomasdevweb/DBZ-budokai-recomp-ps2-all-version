@@ -763,7 +763,26 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     Rect box{std::max({static_cast<int>(std::ceil(minx)), sc.x0, 0}), std::max({static_cast<int>(std::ceil(miny)), sc.y0, 0}),
              std::min({static_cast<int>(std::ceil(maxx)) - 1, sc.x1, static_cast<int>(kDim) - 1}),
              std::min({static_cast<int>(std::ceil(maxy)) - 1, sc.y1, static_cast<int>(kDim) - 1})};
-    if (box.empty()) return; // nothing can be covered
+    // DEC-105: a primitive thinner than a GS pixel can cover no GS pixel but
+    // still cover samples of the larger pass (DEC-064), which lie at
+    // k - 1/2 + (i + 1/2) / s for GS pixel k: it is kept for that pass
+    // (the native pass draws nothing of it). Dropping it left a row or
+    // column without colour inside the shapes the game draws as fans of
+    // triangles (the line across the dragon ball's highlight). Bounds
+    // taken for s = 2 * scale (field pictures double Y), the frame buffer's
+    // width at most.
+    // FR : une primitive plus fine qu'un pixel de la console ne couvre aucun
+    // de ses pixels mais couvre des points du dessin agrandi : elle est
+    // gardée pour lui (sinon une ligne sans couleur dans les formes faites
+    // de triangles en éventail, comme le reflet de la boule de cristal).
+    if (box.empty()) {
+        if (gp->scale <= 1) return; // nothing can be covered
+        const float h = 0.5f - 0.25f / static_cast<float>(gp->scale);
+        box = Rect{std::max({static_cast<int>(std::ceil(minx - h)), sc.x0, 0}), std::max({static_cast<int>(std::ceil(miny - h)), sc.y0, 0}),
+                   std::min({static_cast<int>(std::ceil(maxx + h)) - 1, sc.x1, static_cast<int>(fbw * 64u) - 1, static_cast<int>(kDim) - 1}),
+                   std::min({static_cast<int>(std::ceil(maxy + h)) - 1, sc.y1, static_cast<int>(kDim) - 1})};
+        if (box.empty()) return;
+    }
 
     PrimRec r{};
     const Ps2GsVertex& last = p->v[n - 1]; // flat colour / sprite attributes: last vertex (to confirm)
