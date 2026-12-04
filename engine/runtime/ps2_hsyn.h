@@ -135,6 +135,8 @@ typedef struct Ps2Hsyn {
     Ps2HsynReverb rev[2];
     uint64_t rendered;          /* frames rendered so far */
     uint8_t started;
+    uint8_t mono;               /* sceHSyn_SetOutputMode: 1 = mono (byte 0xf0c0, 0 at init = stereo) */
+    uint64_t output_mode_sets;
     /* diagnostics */
     uint64_t recs, overruns, note_ons, note_offs, cuts, all_offs, sound_offs, steals, drops;
     uint64_t fail_bank, fail_lookup, fail_sample, unsupported_curve;
@@ -188,6 +190,12 @@ uint16_t ps2_hsyn_note2pitch(uint32_t center_note, uint32_t center_fine, uint32_
  * nothing changes). Returns 0 or -100. Delay / feedback of modes 7-8 are not
  * reproduced (the game uses mode 3). */
 int ps2_hsyn_set_reverb(Ps2Hsyn* h, uint32_t core, uint32_t mode, uint16_t depth_l, uint16_t depth_r, uint64_t frame);
+/* sceHSyn_SetOutputMode (MODHSYN export 18, 0x2044): mode 0 = mono (every
+ * voice started afterwards is centred: both sides 0x80, phase normal, in the
+ * SE and MIDI pan paths, 0x4b14), 1 = stereo; returns 0, or -1 for another
+ * mode (nothing changes). Voices already sounding keep their pan, as in the
+ * module (the flag is read only when a pan is computed). */
+int ps2_hsyn_set_output_mode(Ps2Hsyn* h, uint32_t mode);
 /* LIBSD's tables (data 0x4158, 0x4180): work size in units of 8 bytes and the
  * 32 registers of mode m; NULL / 0 for m >= 10. */
 uint32_t ps2_hsyn_rev_size(uint32_t mode);

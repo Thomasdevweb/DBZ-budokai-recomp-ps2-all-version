@@ -65,3 +65,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-03 : EXIT aussi en 4ᵉ entrée quand le jeu affiche コンティニュー (complément de DEC-097, ISSUE-113 résolu). Testé.
 - 2026-12-03 : brouillard du GS rendu (GPU et CPU) ; grandes images d'une échelle interne remplies après recopie des tampons gardés sur le GPU (DEC-098). Testé. Trait noir de l'intro et ciel noir contre Raditz non reproduits (ISSUE-114).
 - 2026-12-03 : rendu AUTO revu : jamais plus de lignes dessinées que l'écran n'en montre (x1 en 640 × 480, 1280 × 720 et sur le Steam Deck, x2 en 1080p) ; NATIVE retiré de la ligne レンダリング ; un changement de résolution relance AUTO depuis 4x (DEC-099). Testé ; cadence sur le Steam Deck non mesurée ⚠.
+- 2026-12-04 : plantage du réglage スピーカー (mono / stéréo) de サウンド設定 corrigé : fonction son 0x1c écrite en natif, voix centrées en mono (DEC-100, ISSUE-115). Testé.

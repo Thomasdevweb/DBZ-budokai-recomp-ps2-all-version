@@ -1333,6 +1333,8 @@ int main(int argc, char** argv) {
                     fprintf(stderr, " core%d mode=%u evol=%x/%x size=%u", rc, h->rev[rc].mode, (unsigned)(uint16_t)h->rev[rc].evol[0],
                             (unsigned)(uint16_t)h->rev[rc].evol[1], h->rev[rc].size);
                 fprintf(stderr, "\n");
+                if (h->output_mode_sets)
+                    fprintf(stderr, "runner: hsyn output_mode sets=%llu mono=%u\n", (unsigned long long)h->output_mode_sets, h->mono);
                 if (h->midi_bytes) {
                     fprintf(stderr, "runner: hsyn midi bytes=%llu overruns=%llu msgs=%llu note_on=%llu voices=%llu freed=%llu note_off=%llu "
                             "progs=%llu prog_fail=%llu no_prog=%llu no_split=%llu bends=%llu unsupported=%llu other=%llu cc:",

@@ -359,6 +359,36 @@ static void pan_phase_volume(void) {
     CHECK_EQ(last()->vol_reg[0], 0x3fff);
 }
 
+/* DEC-100: sceHSyn_SetOutputMode, 0 = mono (centred voices), 1 = stereo */
+static void output_mode(void) {
+    reset();
+    CHECK_EQ(h.mono, 0);                                 /* stereo at init */
+    CHECK_EQ(ps2_hsyn_set_output_mode(&h, 2), -1);       /* refused: nothing changes */
+    CHECK_EQ(h.mono, 0);
+    CHECK_EQ(ps2_hsyn_set_output_mode(&h, 0), 0);
+    CHECK_EQ(h.mono, 1);
+    note(3, 0x90, 5, 100, 0x7f, 0, 1);                   /* pan +0x3f: right only in stereo */
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.v[0].pan_l, 0x80);
+    CHECK_EQ(h.v[0].pan_r, 0x80);
+    CHECK_EQ(h.v[0].phase, 1);
+    CHECK_EQ(h.v[0].vol_reg[0], h.v[0].vol_reg[1]);
+    CHECK_EQ(ps2_hsyn_set_output_mode(&h, 5), -1);
+    CHECK_EQ(h.mono, 1);
+    ps2_hsyn_sound_off(&h, 3, 1000);
+    note(3, 0x90, 6, 100, 0x40, 0, 1);                   /* entry pan -64: phase folded in stereo, not in mono */
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.v[0].phase, 1);
+    ps2_hsyn_sound_off(&h, 3, 1000);
+    CHECK_EQ(ps2_hsyn_set_output_mode(&h, 1), 0);
+    CHECK_EQ(h.mono, 0);
+    note(3, 0x90, 5, 100, 0x7f, 0, 1);
+    ps2_hsyn_tick(&h, 1000);
+    CHECK_EQ(h.v[0].pan_l, 0);
+    CHECK_EQ(h.v[0].pan_r, 0x80);
+    ps2_hsyn_sound_off(&h, 3, 1000);
+}
+
 static void failures_and_limits(void) {
     reset();
     note(2, 0x90, 4, 100, 0x40, 0, 1);  /* port 2: no bank */
@@ -1203,6 +1233,16 @@ static void midi_controllers(void) {
     mtick();
     CHECK_EQ(v->pan_l, ((0x3f - 0x10) << 7) / 0x3f);
     CHECK_EQ(v->pan_r, 0x80);
+    /* mono (sceHSyn_SetOutputMode 0): the next pan computed is centred */
+    CHECK_EQ(ps2_hsyn_set_output_mode(&h, 0), 0);
+    midi3(0xb0, 10, 0x7f, 3);
+    mtick();
+    CHECK_EQ(v->pan_l, 0x80);
+    CHECK_EQ(v->pan_r, 0x80);
+    CHECK_EQ(ps2_hsyn_set_output_mode(&h, 1), 0);
+    midi3(0xb0, 10, 0x50, 3);
+    mtick();
+    CHECK_EQ(v->pan_l, ((0x3f - 0x10) << 7) / 0x3f);
     /* bank pan right of centre (split 0x60) + channel right: past the edge, left side 0 */
     w8(SPLITB + 0x11, 0x60);
     midi3(0xb0, 10, 0x7f, 3);
@@ -1314,6 +1354,7 @@ int main(void) {
     one_shot();
     loop_and_offs();
     pan_phase_volume();
+    output_mode();
     failures_and_limits();
     stealing();
     envelope();

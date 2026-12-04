@@ -370,8 +370,10 @@ static void voice_volume(Ps2Hsyn* h, Ps2HsynVoice* v) {
 
 /* 0x4b14 with entry +0xc bit 0 set (every SE entry): pan of the entry
  * (+4, 0x40 = centre) plus the note's, folded at the edges (the phase flips) */
-static void voice_pan(Ps2HsynVoice* v, int32_t entry_pan, int32_t pv) {
+static void voice_pan(const Ps2Hsyn* h, Ps2HsynVoice* v, int32_t entry_pan, int32_t pv) {
     v->pan_l = v->pan_r = 0x80;
+    /* FR : en mono (sceHSyn_SetOutputMode 0), la voix reste centrée. */
+    if (h->mono) { v->phase = 1; return; } /* 0x4b30: byte 0xf0c0 set -> both sides 0x80 (phase 1 from 0x5c00) */
     if (pv > 0x3f) pv = 0x3f;
     if (pv < -0x3f) pv = -0x3f;
     int32_t b = (int8_t)(uint8_t)entry_pan; /* 0x5b7c: wrapped to -0x80..0x7f */
@@ -469,7 +471,7 @@ static void note_on(Ps2Hsyn* h, uint32_t port, uint32_t ch, uint32_t d0, uint32_
     v->base_vol = (uint16_t)(u8at(h, e + 3) * (vel ? vel : 1)); /* curve 0: identity (0x8f04), velocity 0 counts as 1 */
     int32_t pv = d3 == 0x80 ? 0 : (int8_t)d3 - 0x40; /* 0x52b0 */
     if (pv < -0x3f) pv = -0x3f;
-    voice_pan(v, (int32_t)u8at(h, e + 4), pv);
+    voice_pan(h, v, (int32_t)u8at(h, e + 4), pv);
     voice_volume(h, v);
     voice_start(h, v, b->bd + bd_off);
     ++h->note_ons;
@@ -614,6 +616,7 @@ static void midi_pan(Ps2Hsyn* h, Ps2HsynVoice* v) {
     int32_t p = (int32_t)v->bank_pan + cp - 0x40;
     v->pan_l = v->pan_r = 0x80;
     v->phase = 1;
+    if (h->mono) return; /* 0x4b30: centred in mono */
     if (p > 0) v->pan_l = (uint8_t)(p >= 0x3f ? 0 : ((0x3f - p) << 7) / 0x3f);
     else if (p < 0) v->pan_r = (uint8_t)(p <= -0x3f ? 0 : ((p + 0x3f) << 7) / 0x3f);
 }
@@ -883,6 +886,13 @@ void ps2_hsyn_sound_off(Ps2Hsyn* h, uint32_t port, uint64_t frame) {
     for (int i = 0; i < PS2_HSYN_VOICES; ++i)
         if (h->v[i].on && h->v[i].port == port) { h->v[i].on = 0; h->v[i].env = 0; }
     ++h->sound_offs;
+}
+
+int ps2_hsyn_set_output_mode(Ps2Hsyn* h, uint32_t mode) {
+    ++h->output_mode_sets;
+    if (mode > 1) return -1; /* 0x2044: neither 0 nor 1 */
+    h->mono = mode == 0;
+    return 0;
 }
 
 void ps2_hsyn_set_volume(Ps2Hsyn* h, uint32_t port, uint16_t vol) {

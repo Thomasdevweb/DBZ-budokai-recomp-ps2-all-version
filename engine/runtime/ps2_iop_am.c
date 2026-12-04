@@ -386,6 +386,11 @@ uint32_t ps2_iop_am_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) 
         }
         return 0;
     }
+    case 0x1c: /* amHsynSetOutputMode(buf = {u32 mode}) (0x2a30): sceHSyn_SetOutputMode(mode),
+                * 0 = mono, 1 = stereo (the game's サウンド設定 スピーカー row); replies NULL */
+        /* FR : réglage mono / stéréo du menu サウンド設定 (crash corrigé, DEC-100). */
+        ps2_hsyn_set_output_mode(&a->hsyn, rd32(p, buf));
+        return 0;
     case 0x1d: { /* amHsynSetMasterVolume(buf = {u16 v}): v to both sides of both cores; replies NULL */
         uint16_t v = rd16(p, buf);
         for (int core = 0; core < 2; ++core) a->master_vol[core][0] = a->master_vol[core][1] = v;

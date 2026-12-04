@@ -266,6 +266,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 097 bis | EXIT en 4ᵉ entrée après コンティニュー | Demande de l'utilisateur : EXIT absent quand le jeu affiche コンティニュー | Tâches d'entrée créées par les fonctions du jeu, texture et cadres écrits dans le remplissage du fichier de l'écran titre (`item4_*`, `title_moved` dans `dbz_graft.c`) |
 | 098 | Brouillard du GS ; grandes images remplies après recopie du GPU | Signalement de l'utilisateur : trait noir dans l'intro, ciel noir contre Raditz (non reproduits) ; journal : 38 millions de primitives avec brouillard ignorées | Formule du manuel dans `gs_draw.frag` et `ps2_gs_sw.c`, F par sommet dans `Vertex.f` ; `hd_missing` + `resolve` avant de remplir une grande image (`ps2_gpu.cpp`) ; `PS2_RUNNER_SCALE_AT` pour les tests |
 | 099 | Rendu AUTO : jamais plus de lignes que l'écran ; NATIVE retiré | Demande de l'utilisateur : console native en 640 × 480, échelle qui ne suit pas la résolution choisie, chutes d'i/s sur le Steam Deck | `ps2_window_auto_scale` (`engine/platform/ps2_window.c:178`) : plus grand N avec N × 448 ≤ hauteur ; `ps2_live_display` (`engine/platform/ps2_live.c:80`) repart de 4x quand la résolution change ; ligne レンダリング : AUTO, x2, x3, x4 (`dbz_graft.c`, `graft_get` / `graft_set` de `ps2_runner.c`) |
+| 100 | Réglage mono / stéréo (スピーカー) | Plantage du jeu en changeant l'option son | AMSOUND 0x1c (`engine/runtime/ps2_iop_am.c`, `case 0x1c`) → `ps2_hsyn_set_output_mode` (`engine/runtime/ps2_hsyn.c`) ; en mono `voice_pan` / `midi_pan` centrent la voix |
 
 ---
 
