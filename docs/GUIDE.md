@@ -127,6 +127,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | `scripts/package_steamdeck.py` | Fabrique le paquet Linux / Steam Deck (.tar.gz, .deb, .rpm, **AppImage**) |
 | `scripts/package_windows.py` | Fabrique le paquet Windows (.zip) |
 | `scripts/package_local.sh` | Fabrique les deux paquets sur votre machine avec Podman (sans GitHub) |
+| `scripts/package_studio.sh`, `package_studio.py` | Fabrique les paquets de **DBZ Studio** à part (AppImage, .tar.gz, .zip Windows), Qt 6.8.3 compilé depuis ses sources (DEC-103) |
 | `scripts/llvm-mingw-x86_64.cmake` | Compilation Windows depuis Linux |
 | `.github/workflows/build.yml` | Build GitHub : **paquets joueurs uniquement** (DEC-087) |
 
@@ -283,6 +284,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 100 | Réglage mono / stéréo (スピーカー) | Plantage du jeu en changeant l'option son | AMSOUND 0x1c (`engine/runtime/ps2_iop_am.c`, `case 0x1c`) → `ps2_hsyn_set_output_mode` (`engine/runtime/ps2_hsyn.c`) ; en mono `voice_pan` / `midi_pan` centrent la voix |
 | 101 | Système de mods | Demande : mods décrits par un JSON (nom, gestion jeu / launcher, comportement), plus d'agrandissement dans le launcher | `mod.json` lu par `engine/runtime/ps2_mods.c` ; valeurs en mémoire, textures, fichiers AFS à leur place ; écran Mods du launcher ; libération des textures de remplacement aussi pour les packs (`ps2_gpu.cpp`) |
 | 102 | DBZ Studio et formats du jeu | Demande : outil graphique pour textures, archives, modèles, agrandissement HD et mods | `tools/dbz-studio/` (Qt 6) ; formats #AMT / #AMO / #AMB dans `games/dbz_budokai/assets/` ; conversion des modèles pas encore faite (ISSUE-116) |
+| 103 | Paquets de DBZ Studio | Demande : construire et publier l'outil à part | `scripts/package_studio.sh` (Podman, Qt compilé), release `studio-v*` ; version `DBZ_STUDIO_VERSION` dans `CMakeLists.txt` |
 
 ---
 
@@ -333,6 +335,7 @@ python3 -I scripts/play_game.py --iso "/chemin/jeu.iso"
 
 # fabriquer les paquets sur sa machine (Podman)
 scripts/package_local.sh ~/.cache/ps2-native-pkg linux windows
+scripts/package_studio.sh ~/.cache/dbz-studio-pkg linux windows   # DBZ Studio à part (DEC-103)
 ```
 
 ## 8. Règles du projet à retenir
