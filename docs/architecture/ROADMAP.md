@@ -72,3 +72,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-04 : release à part DBZ Studio 0.1.0 (étiquette `studio-v0.1.0`, commit 121310f) : AppImage et .tar.gz Linux, .zip Windows, Qt 6.8.3 compilé depuis ses sources (DEC-103). Testé sous Linux ; Windows jamais lancé.
 - 2026-12-04 : EXIT en 4ᵉ entrée aussi dans le vrai cas コンティニュー (retour depuis le menu principal) : adresses de la greffe prises par rapport au fichier de l'écran titre (correctif de DEC-097). Testé.
 - 2026-12-04 : release v0.0.56 (pré-version, commit e118730) : EXIT en 4ᵉ entrée dans le vrai cas コンティニュー, EXIT et sa description centrés ; paquet Linux essayé sur ce cas (rond sur EXIT → statut 0).
+- 2026-12-04 : mods et packs lus directement dans le .zip sur le disque (plus de limite de 2 Gio, ZIP64), import par lien physique sans seconde copie ; pack HD x4 de l'utilisateur (4,13 Go) essayé en 1080p (DEC-104). Testé.

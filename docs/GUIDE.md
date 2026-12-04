@@ -64,7 +64,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | `engine/formats/elf.cpp` | Lecture de l'exécutable ELF PS2 |
 | `engine/formats/system_cnf.cpp` | `SYSTEM.CNF` : trouve le nom de l'exécutable (`SLPS_251.74`) |
 | `engine/formats/afs.cpp` | Archives AFS (données du jeu) |
-| `engine/formats/ps2_zip.c`, `ps2_inflate.c`, `ps2_png.c` | Lecture des packs de textures (.zip contenant des .png), sans dépendance externe |
+| `engine/formats/ps2_zip.c`, `ps2_inflate.c`, `ps2_png.c` | Lecture des packs de textures (.zip contenant des .png), sans dépendance externe ; un .zip sur le disque n'est jamais lu en entier (`ps2_zip_open_file`, ZIP64, DEC-104) |
 | `engine/extractor/extract.cpp` | Extraction : refuse un dossier non vide, n'écrase jamais, refuse `..` |
 | `engine/loader/executable.cpp` | Charge l'exécutable depuis une ISO ou un ELF |
 | `engine/ee/ee_decode.cpp`, `ee_isa.hpp`, `ee_ops.def` | Décodage des instructions R5900 (MIPS + MMI + COP1 + VU0) |
@@ -286,6 +286,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 102 | DBZ Studio et formats du jeu | Demande : outil graphique pour textures, archives, modèles, agrandissement HD et mods | `tools/dbz-studio/` (Qt 6) ; formats #AMT / #AMO / #AMB dans `games/dbz_budokai/assets/` ; conversion des modèles pas encore faite (ISSUE-116) |
 | 103 | Paquets de DBZ Studio | Demande : construire et publier l'outil à part | `scripts/package_studio.sh` (Podman, Qt compilé), release `studio-v*` ; version `DBZ_STUDIO_VERSION` dans `CMakeLists.txt` |
 | 097 ter | EXIT en 4ᵉ entrée dans le vrai cas コンティニュー | Signalement : pas d'EXIT après un retour du menu principal | Fichier de l'écran titre relu à une autre adresse : adresses de `item4_*` relatives à `title_ama` (`dbz_graft.c`) |
+| 104 | .zip lus sur le disque | Demande : pack HD x4 de 4,1 Go activé dans le launcher sans extraire le zip ; place prise par un gros fichier | `ps2_zip_open_file` (répertoire seul en mémoire, ZIP64) dans `engine/formats/ps2_zip.c` ; `ps2_texpack_add_zip`, `ps2_mod_read` ; import du launcher par lien physique (`link_or_copy`, `ps2_launcher.c`) |
 
 ---
 

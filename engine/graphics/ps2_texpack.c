@@ -9,7 +9,6 @@
 #include "formats/ps2_png.h"
 #include "formats/ps2_zip.h"
 
-#define MAX_FILE ((size_t)1 << 31)       /* pack size read into memory */
 #define MAX_PNG ((size_t)256 << 20)      /* one PNG entry */
 #define MAX_LIST ((size_t)4 << 20)       /* textures.txt */
 #define MAX_SOURCES 128
@@ -20,8 +19,6 @@ typedef struct Entry { uint64_t hash; uint32_t source, index, prio; } Entry;
 /* DEC-101: a pack is made of sources, earlier ones first: a .zip (a whole
  * pack, or the textures folder of a zipped mod) or a folder of a mod */
 typedef struct Source {
-    uint8_t* data;          /* .zip in memory */
-    size_t size;
     Ps2Zip zip;
     size_t prefix_len;      /* entries under "<prefix>/" only (0: all) */
     char* prefix;
@@ -220,11 +217,9 @@ uint32_t ps2_texpack_add_zip(Ps2TexPack* p, const char* path, const char* prefix
     if (p->nsrc == MAX_SOURCES) { snprintf(err, err_size, "%s: too many packs", path); return 0; }
     Source* s = &p->src[p->nsrc];
     memset(s, 0, sizeof *s);
-    s->data = read_file(path, MAX_FILE, &s->size);
-    if (!s->data) { snprintf(err, err_size, "cannot read %s", path); return 0; }
-    if (!ps2_zip_open(&s->zip, s->data, s->size)) {
-        snprintf(err, err_size, "%s: not a readable .zip", path);
-        free(s->data);
+    /* DEC-104: the archive stays on disk, its PNGs are read when needed */
+    if (!ps2_zip_open_file(&s->zip, path)) {
+        snprintf(err, err_size, "%s: not a readable .zip (or larger than 4 GiB)", path);
         memset(s, 0, sizeof *s);
         return 0;
     }
@@ -275,7 +270,6 @@ void ps2_texpack_close(Ps2TexPack* p) {
     for (uint32_t k = 0; k < p->nsrc; ++k) {
         Source* s = &p->src[k];
         ps2_zip_close(&s->zip);
-        free(s->data);
         free(s->prefix);
         for (uint32_t i = 0; i < s->nfiles; ++i) free(s->files[i]);
         free(s->files);

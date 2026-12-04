@@ -119,6 +119,7 @@
 | ISSUE-116 | DBZ Studio : conversion des modèles 3D (export OBJ / glTF, import OBJ / glTF / FBX vers #AMO) non disponible | Moyenne | la géométrie des blocs `#AMG` (listes de sommets par poids d'os, ordre des triangles) n'est pas décodée ; structure, noms et extraction brute disponibles (DEC-102) | En développement |
 | ISSUE-117 | Mods : un fichier d'AFS plus grand que la place de l'original est refusé | Faible | déplacé après la fin du disque, il fait planter le chargeur d'archives du jeu, même avec les mêmes octets (DEC-101). Piste : reconstruire toute l'archive virtuellement, entrées suivantes décalées | Ouvert |
 | ISSUE-118 | Mods `scope: "game"` : pas encore de page dans les options du jeu pour les activer | Faible | activation dans le launcher et DBZ Studio seulement (DEC-101) | Non commencé |
+| ISSUE-119 | Textures sans empreinte (largeur ≠ 2^TW, environ la moitié de DATA_JP.AFS : 4 307 sur 8 472) : DBZ Studio les exporte sous `eNNNN_0x…_tNNN.png`, le jeu ne peut pas les remplacer par un pack (DEC-104) | Moyenne | menus et écrans 2D surtout ; il faudrait nommer ces textures par leur place dans le disque plutôt que par le rendu du GS | Non commencé |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 
 ## Règles

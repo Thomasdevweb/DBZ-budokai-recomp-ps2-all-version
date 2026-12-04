@@ -1343,7 +1343,6 @@ static void texture_pack(void) {
     free(png);
     char err[256];
     Ps2TexPack* pack = ps2_texpack_open("vk_texpack_test.zip", err, sizeof err);
-    remove("vk_texpack_test.zip");
     CHECK(pack != NULL);
     if (!pack) return;
     ps2_gpu_set_texpack(vk, pack, NULL);
@@ -1381,6 +1380,7 @@ static void texture_pack(void) {
     CHECK_EQ(*pix(52, 52), 0x80405060u);
     ps2_gpu_set_texpack(vk, NULL, NULL);
     ps2_texpack_close(pack);
+    remove("vk_texpack_test.zip"); /* DEC-104: read from the file until closed */
     Ps2GpuPackStats st = ps2_gpu_pack_stats(vk);
     CHECK(st.loaded == 1 && st.replaced_prims == 2 && st.lookups == 3);
     CHECK_EQ(st.named, 2); /* the third picture was seen before: named from its pages, not decoded */
@@ -1413,7 +1413,6 @@ static void texture_pack_zone(void) {
     free(png);
     char err[256];
     Ps2TexPack* pack = ps2_texpack_open("vk_texpack_zone.zip", err, sizeof err);
-    remove("vk_texpack_zone.zip");
     CHECK(pack != NULL);
     if (!pack) return;
     ps2_gpu_set_texpack(vk, pack, NULL);
@@ -1428,6 +1427,7 @@ static void texture_pack_zone(void) {
     CHECK_EQ(*pix(71, 2), 0x80000000u | (1u * 4 + 2 + 1) * 0x030507u);
     ps2_gpu_set_texpack(vk, NULL, NULL);
     ps2_texpack_close(pack);
+    remove("vk_texpack_zone.zip"); /* DEC-104: read from the file until closed */
 }
 #endif
 

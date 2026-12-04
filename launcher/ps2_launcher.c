@@ -44,6 +44,8 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h> /* GetACP: the UTF-8 manifest (DEC-068) */
+#else
+#include <unistd.h> /* link: a mod added without a second copy (DEC-104) */
 #endif
 
 #ifndef PS2_VERSION
@@ -869,28 +871,32 @@ static void open_mods(Ui* u, int sel) {
     u->screen = S_MODS;
     u->sel = sel < 0 ? 0 : sel;
 }
-/* 1 if the .zip has a mod.json at its root (a mod), 0 if not, -1 if unreadable */
-static int zip_is_mod(const uint8_t* data, size_t size) {
-    Ps2Zip z;
-    if (!ps2_zip_open(&z, data, size)) return -1;
-    int found = 0;
-    for (uint32_t i = 0; i < z.count; ++i) found |= !z.entries[i].is_dir && strcmp(z.entries[i].name, "mod.json") == 0;
-    ps2_zip_close(&z);
-    return found;
+/* DEC-104: the mod put in <data>/mods without a second copy on the disk
+ * when it can: a hard link (same file, same disk space: removing either
+ * name leaves the other), else a copy. 1 if done. */
+static int link_or_copy(const char* src, const char* dst) {
+#ifdef _WIN32
+    wchar_t ws[LC_PATH], wd[LC_PATH];
+    if (MultiByteToWideChar(CP_UTF8, 0, src, -1, ws, LC_PATH) && MultiByteToWideChar(CP_UTF8, 0, dst, -1, wd, LC_PATH) &&
+        CreateHardLinkW(wd, ws, NULL))
+        return 1;
+#else
+    if (link(src, dst) == 0) return 1;
+#endif
+    return SDL_CopyFile(src, dst);
 }
 /* a .zip chosen in the picker, the desktop dialog or dropped on the window:
  * checked (a mod.json that reads, or textures named as the export names
- * them), copied into <data>/mods (the player's file is left as it is),
+ * them), linked or copied into <data>/mods (the player's file is left as
+ * it is; DEC-104: a hard link when both are on the same disk, no space used),
  * then switched on */
 static void import_pack(Ui* u, const char* path) {
     char name[256], dir[LC_PATH], dst[LC_PATH], m[200];
     u->pick_zip = 0;
     if (!lc_pack_file_name(path, name, sizeof name)) { open_mods(u, 0); message(u, S_MODS, "Ce fichier ne convient pas (un .zip est attendu).", path, NULL); return; }
-    size_t size = 0;
-    void* data = SDL_LoadFile(path, &size);
-    int is_mod = data ? zip_is_mod((const uint8_t*)data, size) : -1;
-    int n = data && is_mod == 0 ? lc_pack_textures((const uint8_t*)data, size) : 0;
-    SDL_free(data);
+    int is_mod = 0; /* DEC-104: only the archive's directory is read */
+    int n = lc_pack_textures_file(path, &is_mod);
+    if (n < 0) is_mod = -1;
     open_mods(u, 0);
     if (is_mod < 0) { message(u, S_MODS, "Ce .zip est illisible.", path, NULL); return; }
     if (!is_mod && n == 0) {
@@ -901,7 +907,7 @@ static void import_pack(Ui* u, const char* path) {
     data_path(&u->paths, dir, sizeof dir, "mods");
     SDL_CreateDirectory(dir);
     lc_join(dst, sizeof dst, dir, name);
-    if (strcmp(dst, path) != 0 && !SDL_CopyFile(path, dst)) { message(u, S_MODS, "Copie du mod impossible.", SDL_GetError(), dst); return; }
+    if (strcmp(dst, path) != 0 && !link_or_copy(path, dst)) { message(u, S_MODS, "Copie du mod impossible.", SDL_GetError(), dst); return; }
     list_mods(u);
     int found = -1;
     for (int i = 0; i < u->nmods; ++i)

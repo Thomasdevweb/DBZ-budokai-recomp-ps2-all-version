@@ -145,9 +145,117 @@ static void zip_known(void) {
     }
 }
 
+/* DEC-104: the archive read from a file gives the same entries and bytes
+ * as in memory; damaged or truncated files never read out of range */
+static int write_file(const char* path, const uint8_t* d, size_t n) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return 0;
+    int ok = fwrite(d, 1, n, f) == n;
+    return fclose(f) == 0 && ok;
+}
+/* DEC-104: a ZIP64 archive (all of the entry's values and the directory's
+ * place in ZIP64 records, as tools write past 2 or 4 GiB) */
+static size_t put16(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); return 2; }
+static size_t put32(uint8_t* p, uint32_t v) { put16(p, v); put16(p + 2, v >> 16); return 4; }
+static size_t put64(uint8_t* p, uint64_t v) { put32(p, (uint32_t)v); put32(p + 4, (uint32_t)(v >> 32)); return 8; }
+static size_t zip64_archive(uint8_t* b) {
+    static const char text[] = "hello zip64";
+    const uint32_t n = sizeof text - 1, crc = ps2_crc32(0, (const uint8_t*)text, n);
+    size_t o = 0;
+    o += put32(b + o, 0x04034b50u); o += put16(b + o, 45); o += put16(b + o, 0); o += put16(b + o, 0);
+    o += put32(b + o, 0); o += put32(b + o, crc); o += put32(b + o, n); o += put32(b + o, n);
+    o += put16(b + o, 5); o += put16(b + o, 0); memcpy(b + o, "a.txt", 5); o += 5;
+    memcpy(b + o, text, n); o += n;
+    size_t cd = o;
+    o += put32(b + o, 0x02014b50u); o += put16(b + o, 45); o += put16(b + o, 45); o += put16(b + o, 0); o += put16(b + o, 0);
+    o += put32(b + o, 0); o += put32(b + o, crc); o += put32(b + o, 0xffffffffu); o += put32(b + o, 0xffffffffu);
+    o += put16(b + o, 5); o += put16(b + o, 28); o += put16(b + o, 0); o += put16(b + o, 0); o += put16(b + o, 0);
+    o += put32(b + o, 0); o += put32(b + o, 0xffffffffu); memcpy(b + o, "a.txt", 5); o += 5;
+    o += put16(b + o, 1); o += put16(b + o, 24); o += put64(b + o, n); o += put64(b + o, n); o += put64(b + o, 0);
+    size_t cd_size = o - cd, z64 = o;
+    o += put32(b + o, 0x06064b50u); o += put64(b + o, 44); o += put16(b + o, 45); o += put16(b + o, 45);
+    o += put32(b + o, 0); o += put32(b + o, 0); o += put64(b + o, 1); o += put64(b + o, 1); o += put64(b + o, cd_size); o += put64(b + o, cd);
+    o += put32(b + o, 0x07064b50u); o += put32(b + o, 0); o += put64(b + o, z64); o += put32(b + o, 1);
+    o += put32(b + o, 0x06054b50u); o += put16(b + o, 0); o += put16(b + o, 0); o += put16(b + o, 0xffffu); o += put16(b + o, 0xffffu);
+    o += put32(b + o, 0xffffffffu); o += put32(b + o, 0xffffffffu); o += put16(b + o, 0);
+    return o;
+}
+static void zip64_known(void) {
+    static uint8_t b[512], bad[512];
+    size_t n = zip64_archive(b);
+    Ps2Zip z;
+    CHECK(ps2_zip_open(&z, b, n));
+    CHECK(z.count == 1 && strcmp(z.entries[0].name, "a.txt") == 0 && z.entries[0].size == 11 && z.entries[0].local_offset == 0);
+    uint8_t* d = z.count ? ps2_zip_extract(&z, 0, 64) : NULL;
+    CHECK(d && memcmp(d, "hello zip64", 11) == 0);
+    free(d);
+    ps2_zip_close(&z);
+    const char* path = "test_pack_formats_zip64.tmp";
+    FILE* f = fopen(path, "wb");
+    CHECK(f && fwrite(b, 1, n, f) == n);
+    if (f) fclose(f);
+    CHECK(ps2_zip_open_file(&z, path));
+    d = z.count ? ps2_zip_extract(&z, 0, 64) : NULL;
+    CHECK(d && memcmp(d, "hello zip64", 11) == 0);
+    free(d);
+    ps2_zip_close(&z);
+    remove(path);
+    for (size_t k = 0; k < n; ++k) { /* damaged: never out of range */
+        memcpy(bad, b, n);
+        bad[k] ^= 0xff;
+        if (ps2_zip_open(&z, bad, n)) {
+            for (uint32_t i = 0; i < z.count; ++i) free(ps2_zip_extract(&z, i, 1u << 20));
+            ps2_zip_close(&z);
+        }
+        CHECK(!ps2_zip_open(&z, b, k) || (ps2_zip_close(&z), 0));
+    }
+}
+
+static void zip_file(void) {
+    const char* path = "test_pack_formats_zip.tmp";
+    Ps2Zip m, z;
+    CHECK(write_file(path, zip_pack, sizeof zip_pack));
+    CHECK(ps2_zip_open(&m, zip_pack, sizeof zip_pack));
+    CHECK(ps2_zip_open_file(&z, path));
+    CHECK(z.count == m.count && z.data == NULL && z.size == sizeof zip_pack);
+    for (uint32_t i = 0; i < z.count && i < m.count; ++i) {
+        CHECK(strcmp(z.entries[i].name, m.entries[i].name) == 0);
+        uint8_t* a = ps2_zip_extract(&m, i, 1u << 20);
+        uint8_t* b = ps2_zip_extract(&z, i, 1u << 20);
+        CHECK((a == NULL) == (b == NULL));
+        if (a && b) CHECK(memcmp(a, b, m.entries[i].size) == 0);
+        free(a);
+        free(b);
+    }
+    ps2_zip_close(&m);
+    ps2_zip_close(&z);
+    CHECK(!ps2_zip_open_file(&z, "no_such_file.zip"));
+    static uint8_t bad[sizeof zip_pack];
+    for (size_t k = 0; k < sizeof zip_pack; ++k) {
+        CHECK(write_file(path, zip_pack, k));
+        CHECK(!ps2_zip_open_file(&z, path)); /* the directory is at the end */
+        memcpy(bad, zip_pack, sizeof bad);
+        bad[k] ^= 0xff;
+        CHECK(write_file(path, bad, sizeof bad));
+        if (ps2_zip_open_file(&z, path)) {
+            for (uint32_t i = 0; i < z.count; ++i) free(ps2_zip_extract(&z, i, 1u << 20));
+            ps2_zip_close(&z);
+        }
+    }
+    /* the file changed after the directory was read: extraction fails cleanly */
+    CHECK(write_file(path, zip_pack, sizeof zip_pack));
+    CHECK(ps2_zip_open_file(&z, path));
+    CHECK(write_file(path, zip_pack, 40));
+    for (uint32_t i = 0; i < z.count; ++i) CHECK(ps2_zip_extract(&z, i, 1u << 20) == NULL || z.entries[i].local_offset + 30u + z.entries[i].comp_size <= 40u);
+    ps2_zip_close(&z);
+    remove(path);
+}
+
 int main(void) {
     inflate_known();
     png_known();
+    zip_file();
+    zip64_known();
     zip_known();
     printf("pack-formats: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

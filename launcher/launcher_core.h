@@ -107,6 +107,9 @@ int lc_entry_wanted_ext(const char* name, int is_dir, const char* ext);
  * digits>.png" or "<16 hex digits>_<words>.png" in any folder, and lines of
  * a textures.txt at the root); -1 if it is not a readable .zip. */
 int lc_pack_textures(const uint8_t* data, size_t size);
+/* DEC-104: the same for a .zip on disk (only its directory is read);
+ * has_manifest (may be NULL) set to 1 if it has a mod.json at its root. */
+int lc_pack_textures_file(const char* path, int* has_manifest);
 /* File name a chosen pack is copied under in <data>/mods: the last part of
  * path, ending in .zip, without characters Windows refuses. 0 if unusable. */
 int lc_pack_file_name(const char* path, char* out, size_t out_size);

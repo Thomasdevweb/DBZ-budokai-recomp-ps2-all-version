@@ -169,6 +169,16 @@ static void packs(void) {
     o += 22;
     CHECK(lc_pack_textures(z, o) == 2);
     CHECK(lc_pack_textures(z, 10) == -1);
+    /* DEC-104: the same archive checked on disk, without reading it whole */
+    const char* path = "test_launcher_pack.tmp";
+    FILE* f = fopen(path, "wb");
+    CHECK(f && fwrite(z, 1, o, f) == o);
+    if (f) fclose(f);
+    int manifest = -1;
+    CHECK(lc_pack_textures_file(path, &manifest) == 2);
+    CHECK(manifest == 0);
+    CHECK(lc_pack_textures_file("no_such_pack.zip", NULL) == -1);
+    remove(path);
 }
 
 static void report(void) {

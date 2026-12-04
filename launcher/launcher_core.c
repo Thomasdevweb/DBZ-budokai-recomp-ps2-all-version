@@ -224,9 +224,8 @@ static int texture_name(const char* b) {
     return 1;
 }
 
-int lc_pack_textures(const uint8_t* data, size_t size) {
-    Ps2Zip z;
-    if (!ps2_zip_open(&z, data, size)) return -1;
+static int pack_textures(Ps2Zip* z0) {
+    Ps2Zip z = *z0;
     int n = 0;
     for (uint32_t i = 0; i < z.count; ++i) {
         const char* b = strrchr(z.entries[i].name, '/');
@@ -248,6 +247,25 @@ int lc_pack_textures(const uint8_t* data, size_t size) {
             }
             free(t);
         }
+    }
+    return n;
+}
+
+int lc_pack_textures(const uint8_t* data, size_t size) {
+    Ps2Zip z;
+    if (!ps2_zip_open(&z, data, size)) return -1;
+    int n = pack_textures(&z);
+    ps2_zip_close(&z);
+    return n;
+}
+
+int lc_pack_textures_file(const char* path, int* has_manifest) {
+    Ps2Zip z;
+    if (!ps2_zip_open_file(&z, path)) return -1;
+    int n = pack_textures(&z);
+    if (has_manifest) {
+        *has_manifest = 0;
+        for (uint32_t i = 0; i < z.count; ++i) *has_manifest |= !z.entries[i].is_dir && strcmp(z.entries[i].name, "mod.json") == 0;
     }
     ps2_zip_close(&z);
     return n;

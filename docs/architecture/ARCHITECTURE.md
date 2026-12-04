@@ -26,7 +26,7 @@ microcode VU ─► vu (vu_recomp, émission C directe) ─► *.c
 | platform | fichiers, mémoire virtuelle, threads, horloge (Linux/Windows) ; fibres pour les threads invités (`ps2_fiber`, Linux implémenté, Windows à écrire) | core |
 | iso | ISO 9660/UDF lecture seule ; interface C `ps2_disc` pour les services IOP natifs | core, platform |
 | extractor | AFS et conteneurs, manifeste, extraction sûre | core, iso |
-| formats | ELF, IRX, formats propriétaires documentés ; DEFLATE, PNG et ZIP des packs de textures (`formats/ps2_inflate`, `ps2_png`, `ps2_zip`, C11, sans dépendance, DEC-073) | core |
+| formats | ELF, IRX, formats propriétaires documentés ; DEFLATE, PNG et ZIP des packs de textures (`formats/ps2_inflate`, `ps2_png`, `ps2_zip`, C11, sans dépendance, DEC-073 ; .zip lu sur le disque, ZIP64, DEC-104) | core |
 | ee | décodeur R5900, désassembleur, analyse | core, formats |
 | vu | décodeur microcode VU, recherche des images, recompilation en C (DEC-017) | core |
 | ir | représentation intermédiaire + vérificateur | core |

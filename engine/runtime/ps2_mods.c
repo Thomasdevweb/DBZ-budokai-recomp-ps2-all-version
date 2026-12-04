@@ -10,7 +10,6 @@
 #include "formats/ps2_zip.h"
 
 #define MAX_MANIFEST ((size_t)1 << 20)
-#define MAX_ZIP ((size_t)1 << 30)
 
 /* ---- manifest */
 
@@ -205,12 +204,9 @@ uint8_t* ps2_mod_read(const Ps2Mod* m, const char* rel, size_t max, size_t* size
         snprintf(p, sizeof p, "%s/%s", m->root, rel);
         return read_file(p, max, size);
     }
-    size_t zs;
-    uint8_t* zd = read_file(m->root, MAX_ZIP, &zs);
-    if (!zd) return NULL;
-    Ps2Zip z;
+    Ps2Zip z; /* DEC-104: only the directory and the file asked are read */
     uint8_t* out = NULL;
-    if (ps2_zip_open(&z, zd, zs)) {
+    if (ps2_zip_open_file(&z, m->root)) {
         for (uint32_t i = 0; i < z.count; ++i)
             if (!z.entries[i].is_dir && strcmp(z.entries[i].name, rel) == 0) {
                 if (z.entries[i].size <= max && (out = ps2_zip_extract(&z, i, max)) != NULL) *size = z.entries[i].size;
@@ -218,7 +214,6 @@ uint8_t* ps2_mod_read(const Ps2Mod* m, const char* rel, size_t max, size_t* size
             }
         ps2_zip_close(&z);
     }
-    free(zd);
     return out;
 }
 
