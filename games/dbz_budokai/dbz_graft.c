@@ -935,13 +935,13 @@ typedef struct Patch {
     unsigned count, tex, w, h;
     const char* text;
     float cap, r; /* capital height, stroke radius (pixels) */
-    int x;        /* left of the text */
+    int x;        /* left of the text; < 0: centred in the texture */
     uint8_t orig[0xcc0];
     int saved;
 } Patch;
 static Patch patches[2] = {
-    {TITLE_ITEMS, 11, EXIT_ITEM, 144, 24, "EXIT", 15.0f, 1.35f, 8, {0}, 0},
-    {TITLE_HELP, 5, EXIT_ITEM, 272, 24, "EXIT THE GAME", 13.0f, 1.1f, 20, {0}, 0},
+    {TITLE_ITEMS, 11, EXIT_ITEM, 144, 24, "EXIT", 15.0f, 1.35f, -1, {0}, 0},
+    {TITLE_HELP, 5, EXIT_ITEM, 272, 24, "EXIT THE GAME", 13.0f, 1.1f, -1, {0}, 0},
 };
 static int title_exit; /* the title shows EXIT */
 static void (*host_quit)(void* user);
@@ -965,13 +965,19 @@ static float letter_w(char ch) { return ch == 'I' ? 5.0f : ch == ' ' ? 7.0f : ch
 static void write_text(Ps2Ctx* c, const Patch* p, const Tex* t) {
     const float k = 14.8f / p->cap; /* box units per pixel */
     const float top = ((float)t->h - p->cap) / 2.0f;
+    float x0 = (float)p->x;
+    if (p->x < 0) { /* the text's width: letters and the gaps between them */
+        float tw = 0.0f;
+        for (const char* ch = p->text; *ch; ++ch) tw += letter_w(*ch) / k + (ch[1] ? p->cap * 0.22f : 0.0f);
+        x0 = ((float)t->w - tw) / 2.0f;
+    }
     for (uint32_t y = 0; y < t->h; ++y)
         for (uint32_t x = 0; x < t->w; ++x) {
             int hits = 0;
             for (int sy = 0; sy < 4; ++sy)
                 for (int sx = 0; sx < 4; ++sx) {
                     float fx = (float)x + ((float)sx + 0.5f) / 4.0f, fy = (float)y + ((float)sy + 0.5f) / 4.0f;
-                    float left = (float)p->x;
+                    float left = x0;
                     for (const char* ch = p->text; *ch; ++ch) {
                         float w = letter_w(*ch) / k;
                         if (*ch != ' ' && fx >= left - 2.0f && fx < left + w + 2.0f &&
