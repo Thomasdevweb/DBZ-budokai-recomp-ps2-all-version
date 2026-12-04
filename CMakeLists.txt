@@ -384,8 +384,16 @@ endif()
 
 # DEC-073: DEFLATE, PNG and .zip readers of community texture packs (no
 # external library; inputs are untrusted).
-add_library(ps2packformats STATIC engine/formats/ps2_inflate.c engine/formats/ps2_png.c engine/formats/ps2_zip.c)
+add_library(ps2packformats STATIC engine/formats/ps2_inflate.c engine/formats/ps2_png.c engine/formats/ps2_zip.c
+  engine/formats/ps2_json.c)
 target_include_directories(ps2packformats PUBLIC engine)
+if(NOT MSVC)
+  target_link_libraries(ps2packformats PUBLIC m) # ps2_json.c: pow, floor
+endif()
+# DEC-101: game mods (mod.json manifest, memory patches, AFS files replaced on
+# the disc, texture packs); nothing of a mod is ever executed.
+add_library(ps2mods STATIC engine/runtime/ps2_mods.c)
+target_link_libraries(ps2mods PUBLIC ps2packformats)
 add_executable(ps2-pack-formats-tests tests/formats/test_pack_formats.c)
 target_link_libraries(ps2-pack-formats-tests PRIVATE ps2packformats)
 add_test(NAME pack-formats COMMAND ps2-pack-formats-tests)
@@ -399,6 +407,17 @@ target_sources(ps2texpack PRIVATE engine/graphics/ps2_upscale.c)
 add_executable(ps2-upscale-tests tests/gs/test_upscale.c)
 target_link_libraries(ps2-upscale-tests PRIVATE ps2texpack)
 add_test(NAME upscale COMMAND ps2-upscale-tests)
+# DEC-102: formats of SLPS-25174's files (textures #AMT, models #AMO, bundles
+# #AMB), read by the dbz-studio tool; files of the disc are untrusted input.
+add_library(dbzassets STATIC games/dbz_budokai/assets/dbz_amt.c games/dbz_budokai/assets/dbz_amo.c)
+target_include_directories(dbzassets PUBLIC games)
+add_executable(dbz-assets-tests tests/formats/test_dbz_assets.c)
+target_link_libraries(dbz-assets-tests PRIVATE dbzassets ps2texpack ps2engine)
+set_target_properties(dbz-assets-tests PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME dbz-assets COMMAND dbz-assets-tests)
+add_executable(ps2-mods-tests tests/formats/test_mods.c)
+target_link_libraries(ps2-mods-tests PRIVATE ps2mods ps2texpack)
+add_test(NAME mods COMMAND ps2-mods-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # Phase 5.2: SDL3 presentation window (DEC-007).
 find_package(SDL3 CONFIG)
@@ -438,6 +457,12 @@ if(SDL3_FOUND)
   target_link_libraries(ps2-audio-tests PRIVATE ps2audio)
   add_test(NAME audio COMMAND ps2-audio-tests)
   set_tests_properties(audio PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+  # DEC-101: mods of the mods folder, for the launcher and the game host
+  add_library(ps2modsscan STATIC engine/platform/ps2_mods_scan.c)
+  target_link_libraries(ps2modsscan PUBLIC ps2mods ps2texpack SDL3::SDL3)
+  add_executable(ps2-mods-scan-tests tests/formats/test_mods_scan.c)
+  target_link_libraries(ps2-mods-scan-tests PRIVATE ps2modsscan)
+  add_test(NAME mods-scan COMMAND ps2-mods-scan-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 else()
   message(STATUS "SDL3 not found: presentation window not built")
 endif()
@@ -452,9 +477,9 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
   add_executable(ps2-game engine/host/ps2_runner.c games/dbz_budokai/dbz_graft.c)
   target_include_directories(ps2-game PRIVATE games)
   target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
-                             PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS)
+                             PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS PS2_RUNNER_MODS)
   target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2gpu ps2live
-                        ps2hostinput ps2audio ${CMAKE_DL_LIBS})
+                        ps2hostinput ps2audio ps2modsscan ${CMAKE_DL_LIBS})
   if(UNIX)
     target_link_libraries(ps2-game PRIVATE m) # dbz_graft.c draws a few digits
   endif()
@@ -479,7 +504,7 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
   endif()
   add_executable(ps2-launcher launcher/ps2_launcher.c launcher/launcher_core.c)
   target_compile_definitions(ps2-launcher PRIVATE PS2_VERSION="${PS2_VERSION}" PS2_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-  target_link_libraries(ps2-launcher PRIVATE ps2engine ps2packformats SDL3::SDL3)
+  target_link_libraries(ps2-launcher PRIVATE ps2engine ps2packformats ps2modsscan SDL3::SDL3)
   set_target_properties(ps2-launcher PROPERTIES LINKER_LANGUAGE CXX)
   ps2_win_app(ps2-launcher)
   if(WIN32)
@@ -496,6 +521,31 @@ add_executable(ps2-launcher-tests tests/launcher/test_launcher.c launcher/launch
 target_include_directories(ps2-launcher-tests PRIVATE launcher)
 target_link_libraries(ps2-launcher-tests PRIVATE ps2packformats)
 add_test(NAME launcher COMMAND ps2-launcher-tests)
+
+# DEC-102: DBZ Studio, the modding tool (Qt 6 Widgets): textures, AFS
+# archives, models, HD upscaling into a mod, mod editor. Optional: built only
+# when Qt 6 is found (PS2_BUILD_STUDIO=OFF to skip it).
+option(PS2_BUILD_STUDIO "Build DBZ Studio (needs Qt 6 Widgets and Concurrent)" ON)
+if(PS2_BUILD_STUDIO AND TARGET ps2modsscan)
+  find_package(Qt6 QUIET COMPONENTS Widgets Concurrent)
+  if(Qt6_FOUND)
+    add_executable(dbz-studio tools/dbz-studio/main.cpp tools/dbz-studio/studio_window.cpp tools/dbz-studio/game_data.cpp
+                   tools/dbz-studio/mod_store.cpp)
+    set_target_properties(dbz-studio PROPERTIES AUTOMOC ON)
+    target_link_libraries(dbz-studio PRIVATE dbzassets ps2modsscan ps2texpack ps2engine Qt6::Widgets Qt6::Concurrent)
+    ps2_win_app(dbz-studio)
+    add_executable(dbz-studio-tests tests/tools/test_dbz_studio.cpp tools/dbz-studio/game_data.cpp tools/dbz-studio/mod_store.cpp)
+    target_include_directories(dbz-studio-tests PRIVATE tools/dbz-studio)
+    target_link_libraries(dbz-studio-tests PRIVATE dbzassets ps2modsscan ps2texpack ps2engine Qt6::Gui)
+    add_test(NAME dbz-studio COMMAND dbz-studio-tests)
+    set_tests_properties(dbz-studio PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;ASAN_OPTIONS=detect_leaks=0")
+    if(WIN32)
+      set_target_properties(dbz-studio PROPERTIES WIN32_EXECUTABLE ON)
+    endif()
+  else()
+    message(STATUS "Qt 6 not found: DBZ Studio not built")
+  endif()
+endif()
 
 # Real-game validation (needs PS2_TEST_ISO_SLPS25174, skipped otherwise).
 if(Python3_FOUND)

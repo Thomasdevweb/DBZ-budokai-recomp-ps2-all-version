@@ -174,7 +174,7 @@ struct Ps2Gpu {
         uint64_t last_pic = 0; // last picture it was drawn in
     };
     std::vector<Rep> reps;
-    std::unordered_map<uint64_t, int32_t> rep_of;  // name -> index in reps (-1: unreadable)
+    std::unordered_map<uint64_t, int32_t> rep_of;  // name -> index in reps (-1: unreadable, -2: no room)
     std::unordered_set<uint64_t> exported;
     // pictures each texture (by name) was used in, for the export: counted
     // by content, as menus send the same picture again every frame
@@ -385,11 +385,15 @@ int32_t add_rep(Ps2Gpu* gp, uint64_t name, const uint8_t* px, uint32_t w, uint32
             idx = static_cast<int32_t>(gp->reps.size());
             gp->reps.push_back({off, w, h, name, gp->pictures});
             ++gp->pack_stats.loaded;
-        } else if (gp->up_n) {
-            gp->rep_compact = true; // DEC-096: room made at the next picture
-        } else if (!gp->rep_full_reported) {
-            gp->rep_full_reported = true;
-            std::fprintf(stderr, "texture pack: more than 256 MiB of replacements, the next textures stay the originals\n");
+        } else {
+            // DEC-096, DEC-102: room made at the next picture (pack and mod
+            // textures too: an 8K pack fills 256 MiB with a few dozen
+            // textures); the ones dropped are loaded again when drawn again
+            gp->rep_compact = true;
+            if (!gp->up_n && !gp->rep_full_reported) {
+                gp->rep_full_reported = true;
+                std::fprintf(stderr, "texture pack: 256 MiB of replacements reached, the unused ones are dropped\n");
+            }
         }
     }
     return idx;
@@ -402,6 +406,7 @@ int32_t load_rep(Ps2Gpu* gp, uint64_t name) {
     uint32_t w = 0, h = 0;
     uint8_t* px = ps2_texpack_load(gp->pack, name, &w, &h);
     int32_t idx = add_rep(gp, name, px, w, h);
+    if (idx < 0 && px) idx = -2; // no room: tried again after the next compaction (DEC-102)
     std::free(px);
     gp->rep_of[name] = idx;
     return idx;
@@ -479,7 +484,7 @@ void compact_reps(Ps2Gpu* gp) {
         reps.push_back(k);
     }
     for (const auto& [name, idx] : gp->rep_of)
-        if (idx < 0) rep_of.emplace(name, -1); // unreadable pack entries stay so
+        if (idx == -1) rep_of.emplace(name, -1); // unreadable pack entries stay so (-2, no room: loaded again)
     gp->pack_stats.compacted_out += gp->reps.size() - reps.size();
     gp->reps.swap(reps);
     gp->rep_of.swap(rep_of);

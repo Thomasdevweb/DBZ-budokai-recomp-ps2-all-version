@@ -113,29 +113,13 @@ static void packs(void) {
     CHECK(r.export_textures == 1);
     lc_settings_read(&r, "iso=/a.iso\n");
     CHECK(r.export_textures == 0 && r.pack[0] == 0); /* older launcher.ini: original textures */
-    /* DEC-096: HD textures */
-    CHECK(r.upscale == 0 && r.upscale_digital == 0);
-    char env[32];
-    CHECK(lc_upscale_env(&r, env, sizeof env) == 0 && env[0] == 0);
-    s.upscale = 6;
-    s.upscale_digital = 1;
-    lc_settings_write(&s, t, sizeof t);
-    lc_settings_read(&r, t);
-    CHECK(r.upscale == 6 && r.upscale_digital == 1);
-    CHECK(lc_upscale_env(&r, env, sizeof env) == 1);
-    CHECK_STR(env, "6,digital");
-    s.upscale_digital = 0;
-    s.upscale = 2;
-    lc_settings_write(&s, t, sizeof t);
-    lc_settings_read(&r, t);
-    CHECK(lc_upscale_env(&r, env, sizeof env) == 1);
-    CHECK_STR(env, "2,standard");
-    lc_settings_read(&r, "upscale=9\n");
-    CHECK(r.upscale == 0);
-    lc_settings_read(&r, "upscale=1\n");
-    CHECK(r.upscale == 0);
-    lc_settings_read(&r, "upscale=44\n");
-    CHECK(r.upscale == 0);
+    /* DEC-101: the HD textures of DEC-096 are no longer a launcher setting:
+     * an older launcher.ini with them still reads, and they are not written back */
+    lc_settings_read(&r, "iso=/a.iso\nupscale=6\nupscale_style=digital\nexport_textures=1\n");
+    CHECK_STR(r.iso, "/a.iso");
+    CHECK(r.export_textures == 1);
+    lc_settings_write(&r, t, sizeof t);
+    CHECK(strstr(t, "upscale") == NULL);
     CHECK(lc_entry_wanted_ext("Pack.ZIP", 0, "zip"));
     CHECK(!lc_entry_wanted_ext("Pack.iso", 0, "zip"));
     CHECK(!lc_entry_wanted_ext(".zip", 0, "zip"));

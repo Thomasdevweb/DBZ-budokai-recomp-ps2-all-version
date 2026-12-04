@@ -12,16 +12,29 @@
 #define MAX_FILE ((size_t)1 << 31)       /* pack size read into memory */
 #define MAX_PNG ((size_t)256 << 20)      /* one PNG entry */
 #define MAX_LIST ((size_t)4 << 20)       /* textures.txt */
+#define MAX_SOURCES 128
 
 /* prio 0: named by textures.txt, 1: by the file's own name */
-typedef struct Entry { uint64_t hash; uint32_t index, prio; } Entry;
+typedef struct Entry { uint64_t hash; uint32_t source, index, prio; } Entry;
 
-struct Ps2TexPack {
-    uint8_t* data;
+/* DEC-101: a pack is made of sources, earlier ones first: a .zip (a whole
+ * pack, or the textures folder of a zipped mod) or a folder of a mod */
+typedef struct Source {
+    uint8_t* data;          /* .zip in memory */
     size_t size;
     Ps2Zip zip;
-    Entry* e;  /* sorted by hash */
-    uint32_t n;
+    size_t prefix_len;      /* entries under "<prefix>/" only (0: all) */
+    char* prefix;
+    char* dir;              /* folder source: dir and its files */
+    char** files;
+    uint32_t nfiles;
+} Source;
+
+struct Ps2TexPack {
+    Source src[MAX_SOURCES];
+    uint32_t nsrc;
+    Entry* e;  /* sorted by hash, one per hash */
+    uint32_t n, cap;
     uint32_t bad;
 };
 
@@ -59,18 +72,70 @@ static int name_hash(const char* name, uint64_t* h) {
     return hex16(b, h);
 }
 
+/* number of files of a source and the name of file i, relative to the
+ * source's root (the prefix of a zip removed); NULL if not in the source */
+static uint32_t src_count(const Source* s) { return s->dir ? s->nfiles : s->zip.count; }
+static const char* src_name(const Source* s, uint32_t i) {
+    if (s->dir) return s->files[i];
+    const Ps2ZipEntry* e = &s->zip.entries[i];
+    if (e->is_dir) return NULL;
+    if (!s->prefix_len) return e->name;
+    if (strncmp(e->name, s->prefix, s->prefix_len) != 0 || e->name[s->prefix_len] != '/') return NULL;
+    return e->name + s->prefix_len + 1;
+}
+
+static uint8_t* read_file(const char* path, size_t max, size_t* size) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    uint8_t* d = NULL;
+    long sz;
+    if (fseek(f, 0, SEEK_END) == 0 && (sz = ftell(f)) >= 0 && (size_t)sz <= max && fseek(f, 0, SEEK_SET) == 0) {
+        d = malloc((size_t)sz ? (size_t)sz : 1);
+        if (d && fread(d, 1, (size_t)sz, f) != (size_t)sz) { free(d); d = NULL; }
+        if (d) *size = (size_t)sz;
+    }
+    fclose(f);
+    return d;
+}
+
+static uint8_t* src_read(const Source* s, uint32_t i, size_t max, size_t* size) {
+    if (s->dir) {
+        char p[2400];
+        snprintf(p, sizeof p, "%s/%s", s->dir, s->files[i]);
+        return read_file(p, max, size);
+    }
+    uint8_t* d = ps2_zip_extract(&s->zip, i, max);
+    if (d) *size = s->zip.entries[i].size;
+    return d;
+}
+
+static int add_entry(Ps2TexPack* p, uint64_t h, uint32_t src, uint32_t idx, uint32_t prio) {
+    if (p->n == p->cap) {
+        uint32_t nc = p->cap ? p->cap * 2 : 256;
+        Entry* ne = realloc(p->e, (size_t)nc * sizeof *ne);
+        if (!ne) return 0;
+        p->e = ne;
+        p->cap = nc;
+    }
+    p->e[p->n++] = (Entry){h, src, idx, prio};
+    return 1;
+}
+
 /* DEC-085: textures.txt (at the root of the pack) names the file of a
  * texture freely: one "<16 hex> = <path in the pack>.png" per line, '#'
  * starts a comment. A file may serve several textures. Bad lines are
  * reported (8 at most) and skipped. Returns the entries added. */
-static uint32_t read_list(Ps2TexPack* p, const char* path) {
-    uint32_t li = p->zip.count;
-    for (uint32_t i = 0; i < p->zip.count; ++i)
-        if (!p->zip.entries[i].is_dir && strcmp(p->zip.entries[i].name, "textures.txt") == 0) li = i;
-    if (li == p->zip.count) return 0;
-    uint8_t* text = ps2_zip_extract(&p->zip, li, MAX_LIST);
-    if (!text) { fprintf(stderr, "texture pack %s: textures.txt unreadable\n", path); return 0; }
-    size_t size = p->zip.entries[li].size;
+static uint32_t read_list(Ps2TexPack* p, uint32_t si, const char* label) {
+    const Source* sr = &p->src[si];
+    uint32_t cnt = src_count(sr), li = cnt;
+    for (uint32_t i = 0; i < cnt; ++i) {
+        const char* nm = src_name(sr, i);
+        if (nm && strcmp(nm, "textures.txt") == 0) li = i;
+    }
+    if (li == cnt) return 0;
+    size_t size = 0;
+    uint8_t* text = src_read(sr, li, MAX_LIST, &size);
+    if (!text) { fprintf(stderr, "texture pack %s: textures.txt unreadable\n", label); return 0; }
     uint32_t added = 0, bad = 0, line = 0;
     for (size_t s = 0; s < size;) {
         size_t e = s;
@@ -92,23 +157,22 @@ static uint32_t read_list(Ps2TexPack* p, const char* path) {
         char* f = a + 16;
         while (*f == ' ' || *f == '\t') ++f;
         int ok = l > 16 && hex16(a, &h) && (a[16] == ' ' || a[16] == '\t' || a[16] == '=') && *f == '=';
-        uint32_t idx = p->zip.count;
+        uint32_t idx = cnt;
         if (ok) {
             ++f;
             while (*f == ' ' || *f == '\t') ++f;
             ok = is_png(f, strlen(f));
-            for (uint32_t i = 0; ok && i < p->zip.count; ++i)
-                if (!p->zip.entries[i].is_dir && strcmp(p->zip.entries[i].name, f) == 0) { idx = i; break; }
-            ok = ok && idx < p->zip.count;
+            for (uint32_t i = 0; ok && i < cnt; ++i) {
+                const char* nm = src_name(sr, i);
+                if (nm && strcmp(nm, f) == 0) { idx = i; break; }
+            }
+            ok = ok && idx < cnt;
         }
         if (!ok) {
-            if (bad++ < 8) fprintf(stderr, "texture pack %s: textures.txt line %u ignored\n", path, line);
+            if (bad++ < 8) fprintf(stderr, "texture pack %s: textures.txt line %u ignored\n", label, line);
             continue;
         }
-        p->e[p->n].hash = h;
-        p->e[p->n].index = idx;
-        p->e[p->n].prio = 0;
-        ++p->n;
+        if (!add_entry(p, h, si, idx, 0)) break;
         ++added;
     }
     free(text);
@@ -118,55 +182,106 @@ static uint32_t read_list(Ps2TexPack* p, const char* path) {
 static int cmp_entry(const void* a, const void* b) {
     const Entry *x = a, *y = b;
     if (x->hash != y->hash) return x->hash < y->hash ? -1 : 1;
+    if (x->source != y->source) return x->source < y->source ? -1 : 1;
     if (x->prio != y->prio) return x->prio < y->prio ? -1 : 1;
     return x->index < y->index ? -1 : x->index > y->index;
 }
 
-Ps2TexPack* ps2_texpack_open(const char* path, char* err, size_t err_size) {
-    FILE* f = fopen(path, "rb");
-    if (!f) { snprintf(err, err_size, "cannot open %s", path); return NULL; }
-    Ps2TexPack* p = calloc(1, sizeof *p);
-    if (!p) { fclose(f); return NULL; }
-    if (fseek(f, 0, SEEK_END) != 0) goto io;
-    long sz = ftell(f);
-    if (sz <= 0 || (size_t)sz > MAX_FILE || fseek(f, 0, SEEK_SET) != 0) goto io;
-    p->size = (size_t)sz;
-    p->data = malloc(p->size);
-    if (!p->data || fread(p->data, 1, p->size, f) != p->size) goto io;
-    fclose(f);
-    f = NULL;
-    if (!ps2_zip_open(&p->zip, p->data, p->size)) { snprintf(err, err_size, "%s: not a readable .zip", path); goto fail; }
-    /* room for every entry, and for every line textures.txt may hold (a
-     * valid line has more than 16 characters) */
-    size_t cap = (size_t)p->zip.count + MAX_LIST / 17 + 2;
-    p->e = calloc(cap, sizeof *p->e);
-    if (!p->e) goto fail;
-    (void)read_list(p, path);
-    for (uint32_t i = 0; i < p->zip.count; ++i) {
+/* names of source si added, then the whole list sorted again: one entry per
+ * name, earlier sources first, then textures.txt, then the first file */
+static uint32_t index_source(Ps2TexPack* p, uint32_t si, const char* label) {
+    uint32_t before = p->n;
+    (void)read_list(p, si, label);
+    const Source* sr = &p->src[si];
+    for (uint32_t i = 0; i < src_count(sr); ++i) {
         uint64_t h;
-        if (!p->zip.entries[i].is_dir && name_hash(p->zip.entries[i].name, &h)) { p->e[p->n].hash = h; p->e[p->n].index = i; p->e[p->n].prio = 1; ++p->n; }
+        const char* nm = src_name(sr, i);
+        if (nm && name_hash(nm, &h) && !add_entry(p, h, si, i, 1)) break;
     }
-    if (!p->n) { snprintf(err, err_size, "%s: no texture (<16 hex digits>.png, or textures.txt)", path); goto fail; }
+    uint32_t added = p->n - before;
     qsort(p->e, p->n, sizeof *p->e, cmp_entry);
-    /* a name twice: textures.txt first, then the first entry of the archive */
     uint32_t k = 0;
     for (uint32_t i = 0; i < p->n; ++i)
         if (!k || p->e[k - 1].hash != p->e[i].hash) p->e[k++] = p->e[i];
     p->n = k;
+    return added;
+}
+
+static char* dup(const char* s) {
+    size_t n = strlen(s) + 1;
+    char* d = malloc(n);
+    if (d) memcpy(d, s, n);
+    return d;
+}
+
+Ps2TexPack* ps2_texpack_new(void) { return calloc(1, sizeof(Ps2TexPack)); }
+
+uint32_t ps2_texpack_add_zip(Ps2TexPack* p, const char* path, const char* prefix, char* err, size_t err_size) {
+    if (p->nsrc == MAX_SOURCES) { snprintf(err, err_size, "%s: too many packs", path); return 0; }
+    Source* s = &p->src[p->nsrc];
+    memset(s, 0, sizeof *s);
+    s->data = read_file(path, MAX_FILE, &s->size);
+    if (!s->data) { snprintf(err, err_size, "cannot read %s", path); return 0; }
+    if (!ps2_zip_open(&s->zip, s->data, s->size)) {
+        snprintf(err, err_size, "%s: not a readable .zip", path);
+        free(s->data);
+        memset(s, 0, sizeof *s);
+        return 0;
+    }
+    if (prefix && prefix[0]) {
+        s->prefix = dup(prefix);
+        s->prefix_len = strlen(prefix);
+        while (s->prefix && s->prefix_len && s->prefix[s->prefix_len - 1] == '/') s->prefix[--s->prefix_len] = 0;
+    }
+    ++p->nsrc;
+    uint32_t added = index_source(p, p->nsrc - 1, path);
+    if (!added) snprintf(err, err_size, "%s: no texture (<16 hex digits>.png, or textures.txt)", path);
+    return added;
+}
+
+uint32_t ps2_texpack_add_dir(Ps2TexPack* p, const char* dir, const char* const* files, uint32_t n, char* err, size_t err_size) {
+    if (p->nsrc == MAX_SOURCES) { snprintf(err, err_size, "%s: too many packs", dir); return 0; }
+    Source* s = &p->src[p->nsrc];
+    memset(s, 0, sizeof *s);
+    s->dir = dup(dir);
+    s->files = calloc(n ? n : 1, sizeof *s->files);
+    if (!s->dir || !s->files) goto oom;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!(s->files[i] = dup(files[i]))) goto oom;
+        ++s->nfiles;
+    }
+    ++p->nsrc;
+    uint32_t added = index_source(p, p->nsrc - 1, dir);
+    if (!added) snprintf(err, err_size, "%s: no texture (<16 hex digits>.png, or textures.txt)", dir);
+    return added;
+oom:
+    for (uint32_t i = 0; i < s->nfiles; ++i) free(s->files[i]);
+    free(s->files);
+    free(s->dir);
+    memset(s, 0, sizeof *s);
+    snprintf(err, err_size, "out of memory");
+    return 0;
+}
+
+Ps2TexPack* ps2_texpack_open(const char* path, char* err, size_t err_size) {
+    Ps2TexPack* p = ps2_texpack_new();
+    if (!p) { snprintf(err, err_size, "out of memory"); return NULL; }
+    if (!ps2_texpack_add_zip(p, path, NULL, err, err_size)) { ps2_texpack_close(p); return NULL; }
     return p;
-io:
-    snprintf(err, err_size, "cannot read %s", path);
-fail:
-    if (f) fclose(f);
-    ps2_texpack_close(p);
-    return NULL;
 }
 
 void ps2_texpack_close(Ps2TexPack* p) {
     if (!p) return;
-    ps2_zip_close(&p->zip);
+    for (uint32_t k = 0; k < p->nsrc; ++k) {
+        Source* s = &p->src[k];
+        ps2_zip_close(&s->zip);
+        free(s->data);
+        free(s->prefix);
+        for (uint32_t i = 0; i < s->nfiles; ++i) free(s->files[i]);
+        free(s->files);
+        free(s->dir);
+    }
     free(p->e);
-    free(p->data);
     free(p);
 }
 
@@ -187,10 +302,13 @@ int ps2_texpack_has(const Ps2TexPack* p, uint64_t hash) { return p && find(p, ha
 uint8_t* ps2_texpack_load(Ps2TexPack* p, uint64_t hash, uint32_t* w, uint32_t* h) {
     const Entry* e = p ? find(p, hash) : NULL;
     if (!e) return NULL;
-    uint8_t* file = ps2_zip_extract(&p->zip, e->index, MAX_PNG);
+    const Source* s = &p->src[e->source];
+    size_t size = 0;
+    uint8_t* file = src_read(s, e->index, MAX_PNG, &size);
     uint8_t* rgba = NULL;
-    if (!file || !ps2_png_read(file, p->zip.entries[e->index].size, &rgba, w, h)) {
-        if (p->bad++ < 8) fprintf(stderr, "texture pack: %s unreadable (kept the original)\n", p->zip.entries[e->index].name);
+    if (!file || !ps2_png_read(file, size, &rgba, w, h)) {
+        const char* nm = src_name(s, e->index);
+        if (p->bad++ < 8) fprintf(stderr, "texture pack: %s unreadable (kept the original)\n", nm ? nm : "?");
         free(file);
         return NULL;
     }

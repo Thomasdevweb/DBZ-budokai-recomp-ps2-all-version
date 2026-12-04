@@ -46,7 +46,12 @@
  * PS2_RUNNER_SCALE_AT=V:N,...: internal scale N from VBLANK V (tests of
  * the adaptive scale changes, DEC-070; worker threads only).
  * PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital]: HD textures, the game's
- * textures upscaled N times (2..8) on the host (DEC-096, GPU renderers).
+ * textures upscaled N times (2..8) on the host (DEC-096, GPU renderers;
+ * tests only since DEC-101: HD textures are made as mods by dbz-studio).
+ * PS2_RUNNER_MODS_DIR=dir, PS2_RUNNER_MODS_STATE=mods.ini: mods (DEC-101,
+ * runtime/ps2_mods.h): memory patches at each VBLANK, AFS files replaced on
+ * the disc, texture packs; PS2_RUNNER_GAME_ID=SLPS-25174: mods made for
+ * another game ("game" in mod.json) are skipped. Set by the launcher.
  * Built with -DPS2_RUNNER_GAMELIB (Linux), the module and the VU1 images are
  * not linked in: they are loaded at start from the shared library named by
  * PS2_RUNNER_GAMELIB (the game recompiled on the user's machine, DEC-063);
@@ -63,6 +68,11 @@
 #include "runtime/ps2_iop_pad.h"
 #ifdef PS2_RUNNER_DISC
 #include "iso/ps2_disc.h"
+#endif
+#ifdef PS2_RUNNER_MODS
+#include "platform/ps2_mods_scan.h" /* mods (DEC-101) */
+#endif
+#ifdef PS2_RUNNER_DISC
 #include "platform/ps2_mcard_store.h" /* memory card images (DEC-035) */
 #endif
 #include "runtime/ps2_kernel.h"
@@ -460,6 +470,33 @@ static void poke_vblank(Ps2Ctx* c) {
     for (uint32_t i = 0; i < n; ++i) memcpy(c->ram + addr[i], &val[i], 4);
 }
 
+#ifdef PS2_RUNNER_MODS
+/* DEC-101: the mods found at the start; patches of the enabled ones at each VBLANK */
+static Ps2Mod runner_mods[PS2_MODS_MAX];
+static uint32_t runner_nmods;
+static uint64_t mods_written;
+static Ps2ModDisc* mod_disc;
+
+static void mods_load(void) {
+    const char* dir = getenv("PS2_RUNNER_MODS_DIR");
+    if (!dir || !*dir) return;
+    const char* st = getenv("PS2_RUNNER_MODS_STATE");
+    char* state = st && *st ? ps2_mods_read_text(st, (size_t)1 << 20) : NULL;
+    runner_nmods = ps2_mods_scan(dir, runner_mods, PS2_MODS_MAX, state, stderr);
+    free(state);
+    const char* game = getenv("PS2_RUNNER_GAME_ID");
+    for (uint32_t i = 0; i < runner_nmods; ++i) {
+        Ps2Mod* m = &runner_mods[i];
+        if (m->enabled && m->game[0] && game && *game && strcmp(m->game, game) != 0) {
+            fprintf(stderr, "runner: mod %s is made for %s, not %s: not used\n", m->id, m->game, game);
+            m->enabled = 0;
+        }
+        fprintf(stderr, "runner: mod %s \"%s\" %s%s (patches=%u files=%u textures=%s)\n", m->id, m->name, m->enabled ? "on" : "off",
+                m->scope == PS2_MOD_SCOPE_GAME ? ", game" : "", m->patches, m->files, m->legacy_pack ? "zip" : m->textures[0] ? m->textures : "-");
+    }
+}
+#endif
+
 #ifdef PS2_RUNNER_GRAFTS
 /* DEC-076: the game's グラフィクス screen reads and changes the window's
  * settings (written to display.ini by ps2_live like F11). Called from the
@@ -539,6 +576,9 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
     RunnerFrames* f = (RunnerFrames*)user;
     uint64_t n = f->k->vblank_count;
     poke_vblank(c);
+#ifdef PS2_RUNNER_MODS
+    if (runner_nmods) mods_written += ps2_mods_patch(runner_mods, runner_nmods, c->ram, PS2_RAM_SIZE);
+#endif
 #ifdef PS2_RUNNER_GRAFTS
     if (grafts) dbz_graft_vblank(c);
 #endif
@@ -772,6 +812,26 @@ int main(int argc, char** argv) {
         }
         iop.disc = (Ps2IopDisc){disc, disc_find, disc_read};
     }
+#ifdef PS2_RUNNER_MODS
+    /* DEC-101: files of the enabled mods replace AFS entries of the disc
+     * (read through an overlay; the image is never written) */
+    mods_load();
+    for (uint32_t i = 0; i < runner_nmods; ++i) {
+        Ps2Mod* m = &runner_mods[i];
+        for (uint32_t fk = 0; m->enabled && fk < m->files; ++fk) {
+            if (!mod_disc && !(mod_disc = ps2_mod_disc_new(disc, disc_find, disc_read, ps2_disc_sectors(disc)))) break;
+            size_t sz = 0;
+            uint8_t* data = ps2_mod_read(m, m->file[fk].file, (size_t)512 << 20, &sz);
+            char merr[300];
+            if (!data) fprintf(stderr, "runner: mod %s: %s unreadable (file not replaced)\n", m->id, m->file[fk].file);
+            else if (!ps2_mod_disc_replace(mod_disc, m->file[fk].archive, m->file[fk].entry, data, (uint32_t)sz, merr, sizeof merr))
+                fprintf(stderr, "runner: mod %s: %s\n", m->id, merr);
+            else fprintf(stderr, "runner: mod %s: %s entry %u replaced (%zu bytes)\n", m->id, m->file[fk].archive, m->file[fk].entry, sz);
+            free(data);
+        }
+    }
+    if (mod_disc) iop.disc = (Ps2IopDisc){mod_disc, ps2_mod_disc_find, ps2_mod_disc_read};
+#endif
     /* memory card in port 0 (port 1 empty): PS2_RUNNER_MC_DIR, else the user's
      * data directory; a missing card0.ps2 is created formatted */
     Ps2McLock* mc_lock = NULL;
@@ -911,6 +971,16 @@ int main(int argc, char** argv) {
                     if (texpack) fprintf(stderr, "runner: texture pack %s (%u textures)\n", pk, ps2_texpack_count(texpack));
                     else fprintf(stderr, "runner: texture pack ignored: %s\n", perr);
                 }
+#ifdef PS2_RUNNER_MODS
+                /* DEC-101: textures of the enabled mods, after the pack above */
+                if (runner_nmods) {
+                    Ps2TexPack* mp = texpack ? texpack : ps2_texpack_new();
+                    uint32_t named = mp ? ps2_mods_add_textures(runner_mods, runner_nmods, mp, stderr) : 0;
+                    if (mp && !texpack && !ps2_texpack_count(mp)) { ps2_texpack_close(mp); mp = NULL; }
+                    texpack = mp;
+                    if (named) fprintf(stderr, "runner: mods textures %u (pack total %u)\n", named, ps2_texpack_count(texpack));
+                }
+#endif
                 if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
                 if (texpack || (ex && *ex)) ps2_gpu_set_texpack(vk, texpack, ex);
                 /* HD textures (DEC-096): PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital] */
@@ -1525,6 +1595,13 @@ int main(int argc, char** argv) {
 #ifdef PS2_RUNNER_VK
     ps2_gpu_destroy(vk);
     ps2_texpack_close(texpack);
+#endif
+#ifdef PS2_RUNNER_MODS
+    if (runner_nmods || mod_disc)
+        fprintf(stderr, "runner: mods found=%u values_written=%llu files_replaced=%u disc_reads_from_mods=%llu\n", runner_nmods,
+                (unsigned long long)mods_written, ps2_mod_disc_replaced(mod_disc), (unsigned long long)ps2_mod_disc_hits(mod_disc));
+    for (uint32_t i = 0; i < runner_nmods; ++i) ps2_mod_free(&runner_mods[i]);
+    ps2_mod_disc_free(mod_disc);
 #endif
     ps2_sw_destroy(sw);
     free(vram);

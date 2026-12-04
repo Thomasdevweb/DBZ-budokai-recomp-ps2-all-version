@@ -116,7 +116,12 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | Fichier | Rôle |
 |---|---|
 | `games/dbz_budokai/dbz_graft.c/.h` | **Greffes natives** propres à DBZ Budokai : page « グラフィクス » ajoutée au menu 画面設定 du jeu (format, 30/60 i/s, plein écran, taille, résolution, filtre, V-sync, HDR, rendu), entrée EXIT de l'écran titre (DEC-097), caméra 16:9 / 16:10 |
-| `launcher/ps2_launcher.c` | Le lanceur (fenêtre, manette, onglets Jouer / Manette / Mods) |
+| `launcher/ps2_launcher.c` | Le lanceur (fenêtre, manette, onglets Jouer / Manette / Mods : activer, importer, retirer des mods) |
+| `engine/runtime/ps2_mods.c/.h` | **Mods** (DEC-101) : lecture de `mod.json`, valeurs écrites en mémoire, couche disque des fichiers AFS remplacés |
+| `engine/formats/ps2_json.c/.h` | Petit lecteur JSON borné (mods) |
+| `engine/platform/ps2_mods_scan.c/.h` | Liste des mods du dossier `mods` (dossiers et .zip) et de leurs textures, pour le lanceur et le jeu |
+| `games/dbz_budokai/assets/dbz_amt.c`, `dbz_amo.c` | Formats du jeu (DEC-102) : textures #AMT (décodage, nom de pack), modèles #AMO, paquets #AMB |
+| `tools/dbz-studio/` | **DBZ Studio** (Qt 6, DEC-102) : archives AFS, textures en PNG, agrandissement HD en mod, modèles 3D, éditeur de mods |
 | `launcher/launcher_core.c` | Logique du lanceur sans fenêtre (chemins, `.ini`, packs) — testée par `tests/launcher/` |
 | `scripts/play_game.py` | Recompiler + lancer depuis les sources (développeur) |
 | `scripts/package_steamdeck.py` | Fabrique le paquet Linux / Steam Deck (.tar.gz, .deb, .rpm, **AppImage**) |
@@ -198,8 +203,8 @@ Quand le jeu affiche lui-même コンティニュー, EXIT devient la 4e entrée
 ### 3.4 ter Textures HD (DEC-096)
 
 - `engine/graphics/ps2_upscale.c` : l'algorithme. Dans le style « art numérique », `0.75f / n` (largeur de la transition d'un contour) et le seuil `con - 20.0f` (contraste à partir duquel un contour est rendu net) sont les deux réglages ; vérifier avec `ctest -R upscale` ;
-- `engine/graphics/ps2_gpu.cpp:370` : `kRepMaxWords`, 256 Mio de textures agrandies au plus ; `ps2_gpu_set_upscale` (ligne ~1581) ;
-- lanceur : onglet Mods, clés `upscale` et `upscale_style` de `launcher.ini` (`launcher/launcher_core.c:126-148`).
+- `engine/graphics/ps2_gpu.cpp:370` : `kRepMaxWords`, 256 Mio de textures de remplacement au plus ; `ps2_gpu_set_upscale` (ligne ~1586) ;
+- lanceur : l'agrandissement automatique n'y est plus proposé (DEC-101) ; le moteur le garde pour les tests (`PS2_RUNNER_TEXTURE_UPSCALE`). Les textures HD se font maintenant avec DBZ Studio, page Agrandissement HD (§3.6 bis), qui écrit un mod.
 
 ### 3.5 Touches clavier par défaut
 
@@ -220,6 +225,15 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
   0123456789abcdef = goku/visage_hd.png
   ```
 - `MAX_LIST` (ligne 14) : taille maximale de `textures.txt` (4 Mo).
+
+### 3.6 bis Mods et DBZ Studio (DEC-101, DEC-102)
+
+- Format de `mod.json` : commentaire en tête de `engine/runtime/ps2_mods.h` ; lecture dans `ps2_mod_parse` (`engine/runtime/ps2_mods.c:96`), limites `PS2_MOD_MAX_*` dans le `.h`.
+- Valeurs écrites à chaque VBLANK : `ps2_mods_patch` (`ps2_mods.c:233`), appelé par `runner_vblank` (`engine/host/ps2_runner.c:580`) ; chargement des mods : `mods_load` (`ps2_runner.c:480`).
+- Fichiers d'AFS remplacés : `ps2_mod_disc_replace` (`ps2_mods.c:375`). Un fichier doit tenir à la place de l'original (le jeu plante si une entrée est déplacée, ISSUE-117).
+- Mémoire des textures de remplacement (256 Mo, libération des non affichées) : `add_rep` / `load_rep` (`engine/graphics/ps2_gpu.cpp:374`, `:403`).
+- DBZ Studio : préréglages d'agrandissement `kPresets` (`tools/dbz-studio/studio_window.cpp:69`), côté maximum `kMaxSide` (`:62`), création du mod HD `makeHdMod` (`:846`), remplacement d'une texture `replaceTextureInMod` (`:704`), d'une entrée d'archive `replaceEntryInMod` (`:485`). Lancer : `build/dbz-studio`. Captures sans écran : `DBZ_STUDIO_SCREENSHOTS=<dossier> QT_QPA_PLATFORM=offscreen build/dbz-studio`.
+- Nom de pack d'une texture du disque : `dbz_amt_pack_name` (`games/dbz_budokai/assets/dbz_amt.c:92`).
 
 ### 3.7 Mémoire GPU réservée aux images de rendu
 
@@ -267,6 +281,8 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 098 | Brouillard du GS ; grandes images remplies après recopie du GPU | Signalement de l'utilisateur : trait noir dans l'intro, ciel noir contre Raditz (non reproduits) ; journal : 38 millions de primitives avec brouillard ignorées | Formule du manuel dans `gs_draw.frag` et `ps2_gs_sw.c`, F par sommet dans `Vertex.f` ; `hd_missing` + `resolve` avant de remplir une grande image (`ps2_gpu.cpp`) ; `PS2_RUNNER_SCALE_AT` pour les tests |
 | 099 | Rendu AUTO : jamais plus de lignes que l'écran ; NATIVE retiré | Demande de l'utilisateur : console native en 640 × 480, échelle qui ne suit pas la résolution choisie, chutes d'i/s sur le Steam Deck | `ps2_window_auto_scale` (`engine/platform/ps2_window.c:178`) : plus grand N avec N × 448 ≤ hauteur ; `ps2_live_display` (`engine/platform/ps2_live.c:80`) repart de 4x quand la résolution change ; ligne レンダリング : AUTO, x2, x3, x4 (`dbz_graft.c`, `graft_get` / `graft_set` de `ps2_runner.c`) |
 | 100 | Réglage mono / stéréo (スピーカー) | Plantage du jeu en changeant l'option son | AMSOUND 0x1c (`engine/runtime/ps2_iop_am.c`, `case 0x1c`) → `ps2_hsyn_set_output_mode` (`engine/runtime/ps2_hsyn.c`) ; en mono `voice_pan` / `midi_pan` centrent la voix |
+| 101 | Système de mods | Demande : mods décrits par un JSON (nom, gestion jeu / launcher, comportement), plus d'agrandissement dans le launcher | `mod.json` lu par `engine/runtime/ps2_mods.c` ; valeurs en mémoire, textures, fichiers AFS à leur place ; écran Mods du launcher ; libération des textures de remplacement aussi pour les packs (`ps2_gpu.cpp`) |
+| 102 | DBZ Studio et formats du jeu | Demande : outil graphique pour textures, archives, modèles, agrandissement HD et mods | `tools/dbz-studio/` (Qt 6) ; formats #AMT / #AMO / #AMB dans `games/dbz_budokai/assets/` ; conversion des modèles pas encore faite (ISSUE-116) |
 
 ---
 

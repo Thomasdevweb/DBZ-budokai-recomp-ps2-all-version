@@ -31,6 +31,8 @@
  * (DEC-001). */
 #include "launcher_core.h"
 #include "iso/ps2_disc.h"
+#include "formats/ps2_zip.h"
+#include "platform/ps2_mods_scan.h" /* mods (DEC-101) */
 
 #include <SDL3/SDL.h>
 
@@ -584,22 +586,21 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     data_path(p, padu, sizeof padu, "gamecontrollerdb.txt");
     if (is_file(padu)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_PAD_DB_USER", padu, false);
     if (set_pad && *set_pad) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_PAD", set_pad, true); /* DEC-072 */
-    /* DEC-073: the chosen texture pack, and the export of the game's textures */
-    static char packf[LC_PATH], texdir[LC_PATH];
-    if (set->pack[0]) {
-        char mods[LC_PATH];
-        data_path(p, mods, sizeof mods, "mods");
-        lc_join(packf, sizeof packf, mods, set->pack);
-        if (is_file(packf)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_PACK", packf, true);
+    /* DEC-101: mods of <data>/mods, switched on / off in <data>/mods.ini;
+     * DEC-073: the export of the game's textures */
+    static char modsd[LC_PATH], modst[LC_PATH], texdir[LC_PATH];
+    data_path(p, modsd, sizeof modsd, "mods");
+    data_path(p, modst, sizeof modst, "mods.ini");
+    if (is_dir(modsd)) {
+        SDL_SetEnvironmentVariable(env, "PS2_RUNNER_MODS_DIR", modsd, true);
+        SDL_SetEnvironmentVariable(env, "PS2_RUNNER_MODS_STATE", modst, true);
     }
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAME_ID", "SLPS-25174", true);
     if (set->export_textures) {
         data_path(p, texdir, sizeof texdir, "textures");
         SDL_CreateDirectory(texdir);
         SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_EXPORT", texdir, true);
     }
-    /* DEC-096: HD textures, upscaled by the game's renderer */
-    static char upenv[32];
-    if (lc_upscale_env(set, upenv, sizeof upenv)) SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_UPSCALE", upenv, true);
     char lf[LC_PATH];
     data_path(p, lf, sizeof lf, "game.log");
     if (g_log) SDL_CloseIO(g_log);
@@ -713,10 +714,10 @@ typedef struct Ui {
     int npads;
     SDL_JoystickID pressed;
     Uint64 pressed_at;
-    /* mods screen (DEC-073): texture packs copied into <data>/mods */
-    char mods[64][256];
-    int nmods;
-    int pick_zip;            /* the picker looks for a pack (.zip), not the ISO */
+    /* mods screen (DEC-101): the mods of <data>/mods (folders and .zip) */
+    Ps2Mod mods[PS2_MODS_MAX];
+    int nmods, mods_on_count;
+    int pick_zip;            /* the picker looks for a mod (.zip), not the ISO */
     void (*snap_next)(void* user, SDL_Renderer* r); /* scripted test drive only */
     void* snap_user;
 } Ui;
@@ -824,57 +825,99 @@ static void play(Ui* u) {
     u->screen = S_GAME;
 }
 
-/* texture packs in <data>/mods (DEC-073) */
-static SDL_EnumerationResult mods_cb(void* user, const char* dirname, const char* fname) {
-    (void)dirname;
-    Ui* u = (Ui*)user;
-    if (u->nmods < 64 && lc_entry_wanted_ext(fname, 0, "zip")) snprintf(u->mods[u->nmods++], sizeof u->mods[0], "%s", fname);
-    return SDL_ENUM_CONTINUE;
-}
-static int mods_cmp(const void* a, const void* b) { return SDL_strcasecmp((const char*)a, (const char*)b); }
-static void list_mods(Ui* u) {
-    char dir[LC_PATH];
-    data_path(&u->paths, dir, sizeof dir, "mods");
+/* DEC-101: the mods of <data>/mods, switched on / off in <data>/mods.ini */
+static void free_mods(Ui* u) {
+    for (int i = 0; i < u->nmods; ++i) ps2_mod_free(&u->mods[i]);
     u->nmods = 0;
-    if (is_dir(dir)) SDL_EnumerateDirectory(dir, mods_cb, u);
-    qsort(u->mods, (size_t)u->nmods, sizeof u->mods[0], mods_cmp);
+}
+static void list_mods(Ui* u) {
+    char dir[LC_PATH], st[LC_PATH];
+    data_path(&u->paths, dir, sizeof dir, "mods");
+    data_path(&u->paths, st, sizeof st, "mods.ini");
+    free_mods(u);
+    char* state = load_text(st);
+    if (is_dir(dir)) u->nmods = (int)ps2_mods_scan(dir, u->mods, PS2_MODS_MAX, state, NULL);
+    SDL_free(state);
+}
+static void save_mods(Ui* u) {
+    char st[LC_PATH], t[PS2_MODS_MAX * (PS2_MOD_ID_MAX + 4) + 64];
+    data_path(&u->paths, st, sizeof st, "mods.ini");
+    if (ps2_mods_state_write(u->mods, (uint32_t)u->nmods, t, sizeof t)) save_text(st, t);
+}
+/* DEC-101: the pack chosen by an older launcher (launcher.ini pack=) is
+ * switched on once in mods.ini, then forgotten */
+static void migrate_pack(Ui* u) {
+    if (!u->set.pack[0]) return;
+    list_mods(u);
+    char root[LC_PATH], dir[LC_PATH];
+    data_path(&u->paths, dir, sizeof dir, "mods");
+    snprintf(root, sizeof root, "%s/%s", dir, u->set.pack);
+    for (int i = 0; i < u->nmods; ++i)
+        if (u->mods[i].legacy_pack && strcmp(u->mods[i].root, root) == 0) u->mods[i].enabled = 1;
+    save_mods(u);
+    u->set.pack[0] = 0;
+    save_settings(u);
+}
+static int mods_on(Ui* u) {
+    list_mods(u);
+    int n = 0;
+    for (int i = 0; i < u->nmods; ++i) n += u->mods[i].enabled;
+    return n;
 }
 static void open_mods(Ui* u, int sel) {
     list_mods(u);
     u->screen = S_MODS;
-    u->sel = sel;
-    if (sel < 0) { /* on the pack in use */
-        u->sel = 0;
-        for (int i = 0; i < u->nmods; ++i)
-            if (strcmp(u->mods[i], u->set.pack) == 0) u->sel = i + 1;
-    }
+    u->sel = sel < 0 ? 0 : sel;
+}
+/* 1 if the .zip has a mod.json at its root (a mod), 0 if not, -1 if unreadable */
+static int zip_is_mod(const uint8_t* data, size_t size) {
+    Ps2Zip z;
+    if (!ps2_zip_open(&z, data, size)) return -1;
+    int found = 0;
+    for (uint32_t i = 0; i < z.count; ++i) found |= !z.entries[i].is_dir && strcmp(z.entries[i].name, "mod.json") == 0;
+    ps2_zip_close(&z);
+    return found;
 }
 /* a .zip chosen in the picker, the desktop dialog or dropped on the window:
- * checked, copied into <data>/mods (the player's file is left as it is),
- * then used */
+ * checked (a mod.json that reads, or textures named as the export names
+ * them), copied into <data>/mods (the player's file is left as it is),
+ * then switched on */
 static void import_pack(Ui* u, const char* path) {
-    char name[256], dir[LC_PATH], dst[LC_PATH], m[160];
+    char name[256], dir[LC_PATH], dst[LC_PATH], m[200];
     u->pick_zip = 0;
-    if (!lc_pack_file_name(path, name, sizeof name)) { open_mods(u, -1); message(u, S_MODS, "Ce fichier ne convient pas (un .zip est attendu).", path, NULL); return; }
+    if (!lc_pack_file_name(path, name, sizeof name)) { open_mods(u, 0); message(u, S_MODS, "Ce fichier ne convient pas (un .zip est attendu).", path, NULL); return; }
     size_t size = 0;
     void* data = SDL_LoadFile(path, &size);
-    int n = data ? lc_pack_textures((const uint8_t*)data, size) : -1;
+    int is_mod = data ? zip_is_mod((const uint8_t*)data, size) : -1;
+    int n = data && is_mod == 0 ? lc_pack_textures((const uint8_t*)data, size) : 0;
     SDL_free(data);
-    open_mods(u, -1);
-    if (n < 0) { message(u, S_MODS, "Ce .zip est illisible.", path, NULL); return; }
-    if (n == 0) {
-        message(u, S_MODS, "Ce .zip ne contient aucune texture du jeu.",
+    open_mods(u, 0);
+    if (is_mod < 0) { message(u, S_MODS, "Ce .zip est illisible.", path, NULL); return; }
+    if (!is_mod && n == 0) {
+        message(u, S_MODS, "Ce .zip n'est pas un mod (pas de mod.json) et ne contient aucune texture du jeu.",
                 "Noms attendus : ceux de l'export (16 chiffres), suivis ou non de _mots libres, ou un textures.txt.", path);
         return;
     }
     data_path(&u->paths, dir, sizeof dir, "mods");
     SDL_CreateDirectory(dir);
     lc_join(dst, sizeof dst, dir, name);
-    if (strcmp(dst, path) != 0 && !SDL_CopyFile(path, dst)) { message(u, S_MODS, "Copie du pack impossible.", SDL_GetError(), dst); return; }
-    snprintf(u->set.pack, sizeof u->set.pack, "%s", name);
-    save_settings(u);
-    open_mods(u, -1);
-    snprintf(m, sizeof m, "Pack ajoute et choisi : %d textures.", n);
+    if (strcmp(dst, path) != 0 && !SDL_CopyFile(path, dst)) { message(u, S_MODS, "Copie du mod impossible.", SDL_GetError(), dst); return; }
+    list_mods(u);
+    int found = -1;
+    for (int i = 0; i < u->nmods; ++i)
+        if (strcmp(u->mods[i].root + strlen(dir) + 1, name) == 0) found = i;
+    if (found < 0) {
+        SDL_RemovePath(dst);
+        open_mods(u, 0);
+        message(u, S_MODS, "Ce mod n'a pas ete accepte (mod.json invalide ou id deja utilise).",
+                "Ouvre-le avec dbz-studio pour voir l'erreur.", name);
+        return;
+    }
+    u->mods[found].enabled = 1;
+    save_mods(u);
+    open_mods(u, found);
+    if (is_mod) snprintf(m, sizeof m, "Mod ajoute et active : %s.", u->mods[found].name);
+    else snprintf(m, sizeof m, "Pack ajoute et active : %d textures.", n);
     message(u, S_MODS, m, name, "Il s'applique au prochain lancement du jeu.");
 }
 
@@ -976,36 +1019,31 @@ static void act(Ui* u, int a) {
         break;
     }
     case S_MODS: {
-        int n = u->nmods + 5; /* originals, packs, add, export, HD textures (DEC-096), their style */
-        int hd = u->nmods + 3;
+        int n = u->nmods + 2; /* the mods, add a .zip, export of the textures */
         if (a == A_UP) u->sel = (u->sel + n - 1) % n;
         else if (a == A_DOWN) u->sel = (u->sel + 1) % n;
-        else if (u->sel == hd && (a == A_OK || a == A_RIGHT || a == A_LEFT)) {
-            /* off, x2 .. x8 */
-            int v = u->set.upscale >= 2 && u->set.upscale <= 8 ? u->set.upscale - 1 : 0;
-            v = (v + (a == A_LEFT ? 7 : 1)) % 8;
-            u->set.upscale = v ? v + 1 : 0;
-            save_settings(u);
-        } else if (u->sel == hd + 1 && (a == A_OK || a == A_RIGHT || a == A_LEFT)) {
-            u->set.upscale_digital = !u->set.upscale_digital;
-            save_settings(u);
-        } else if (a == A_OK) {
-            if (u->sel == 0) { u->set.pack[0] = 0; save_settings(u); }
-            else if (u->sel <= u->nmods) { snprintf(u->set.pack, sizeof u->set.pack, "%s", u->mods[u->sel - 1]); save_settings(u); }
-            else if (u->sel == u->nmods + 1) {
+        else if (a == A_OK || ((a == A_LEFT || a == A_RIGHT) && u->sel < u->nmods)) {
+            if (u->sel < u->nmods) {
+                Ps2Mod* md = &u->mods[u->sel];
+                md->enabled = !md->enabled;
+                save_mods(u);
+            } else if (u->sel == u->nmods) {
                 u->pick_zip = 1;
                 u->screen = S_PICK;
                 open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME));
             } else { u->set.export_textures = !u->set.export_textures; save_settings(u); }
-        } else if (a == A_DESKTOP && u->sel >= 1 && u->sel <= u->nmods) {
-            /* removes the launcher's copy (the player's own file is elsewhere) */
-            char dir[LC_PATH], f[LC_PATH];
-            data_path(&u->paths, dir, sizeof dir, "mods");
-            lc_join(f, sizeof f, dir, u->mods[u->sel - 1]);
-            if (strcmp(u->set.pack, u->mods[u->sel - 1]) == 0) { u->set.pack[0] = 0; save_settings(u); }
-            SDL_RemovePath(f);
-            open_mods(u, u->sel - 1);
-        } else if (a == A_BACK || a == A_QUIT) { u->screen = S_HOME; u->sel = 3; }
+        } else if (a == A_DESKTOP && u->sel < u->nmods) {
+            /* a .zip: the launcher's copy removed (the player's own file is
+             * elsewhere); a folder is left to the player (never removed here) */
+            Ps2Mod* md = &u->mods[u->sel];
+            if (md->zipped) {
+                SDL_RemovePath(md->root);
+                open_mods(u, u->sel > 0 ? u->sel - 1 : 0);
+            } else {
+                message(u, S_MODS, "Ce mod est un dossier : le lanceur ne le supprime pas.", "Desactive-le, ou supprime le dossier toi-meme :",
+                        md->root);
+            }
+        } else if (a == A_BACK || a == A_QUIT) { u->screen = S_HOME; u->sel = 3; u->mods_on_count = mods_on(u); }
         break;
     }
     case S_MESSAGE:
@@ -1086,11 +1124,7 @@ static void draw(Ui* u) {
         char padline[200];
         snprintf(padline, sizeof padline, "Manette : %s", u->set.pad[0] ? u->set.pad_name : "automatique");
         char modline[300];
-        char hdpart[64] = "";
-        if (u->set.upscale >= 2)
-            snprintf(hdpart, sizeof hdpart, ", textures HD x%d (%s)", u->set.upscale, u->set.upscale_digital ? "art numerique" : "art standard");
-        snprintf(modline, sizeof modline, "Mods : %s%s%s", u->set.pack[0] ? u->set.pack : "textures originales", hdpart,
-                 u->set.export_textures ? " (export des textures)" : "");
+        snprintf(modline, sizeof modline, "Mods : %d actif(s)%s", u->mods_on_count, u->set.export_textures ? " (export des textures)" : "");
         /* DEC-084: the renderer is chosen in the game (画面設定 > グラフィクス) */
         const char* const items[] = {"Jouer", "Choisir l'ISO", padline, modline, "Recompiler", "Quitter"};
         for (int i = 0; i < 6; ++i) {
@@ -1149,44 +1183,48 @@ static void draw(Ui* u) {
     }
     case S_MODS: {
         color(&p, 200, 205, 215);
-        text(&p, 2, 4, "Mods : packs de textures de la communaute");
+        text(&p, 2, 4, "Mods (textures, fichiers du jeu, valeurs en memoire)");
         color(&p, 120, 130, 150);
-        text_fit(&p, 2, 5, "Un pack remplace les textures qu'il contient ; les autres restent d'origine.", cols);
-        int vis = rows - 13, total = u->nmods + 5;
+        text_fit(&p, 2, 5, "Crees avec dbz-studio ou telecharges ; [x] = actif au prochain lancement.", cols);
+        int vis = rows - 14, total = u->nmods + 2;
         if (vis < 3) vis = 3;
         int top = u->sel >= vis ? u->sel - vis + 1 : 0;
         for (int r = 0; r < vis && top + r < total; ++r) {
             int i = top + r;
             char line[400];
             int chosen = 0;
-            if (i == 0) { snprintf(line, sizeof line, "Textures originales (aucun pack)"); chosen = !u->set.pack[0]; }
-            else if (i <= u->nmods) { snprintf(line, sizeof line, "%s", u->mods[i - 1]); chosen = strcmp(u->set.pack, u->mods[i - 1]) == 0; }
-            else if (i == u->nmods + 1) snprintf(line, sizeof line, "Ajouter un pack (.zip)...");
-            else if (i == u->nmods + 2) snprintf(line, sizeof line, "Exporter les textures du jeu pour creer un pack : %s", u->set.export_textures ? "oui" : "non");
-            else if (i == u->nmods + 3) {
-                /* DEC-096 */
-                if (u->set.upscale >= 2) snprintf(line, sizeof line, "Textures haute definition : x%d  (< >)", u->set.upscale);
-                else snprintf(line, sizeof line, "Textures haute definition : non  (< >)");
-            } else snprintf(line, sizeof line, "Rendu des textures HD : %s", u->set.upscale_digital ? "art numerique (contours nets)" : "art standard (doux)");
+            if (i < u->nmods) {
+                const Ps2Mod* md = &u->mods[i];
+                snprintf(line, sizeof line, "%s%s%s  [%s]", md->name, md->version[0] ? " v" : "", md->version,
+                         md->scope == PS2_MOD_SCOPE_GAME ? "jeu + lanceur" : "lanceur");
+                chosen = md->enabled;
+            } else if (i == u->nmods) snprintf(line, sizeof line, "Ajouter un mod ou un pack (.zip)...");
+            else snprintf(line, sizeof line, "Exporter les textures du jeu pour creer un pack : %s", u->set.export_textures ? "oui" : "non");
             if (i == u->sel) color(&p, 255, 170, 40);
             else if (chosen) color(&p, 140, 220, 140);
             else color(&p, 200, 205, 215);
-            if (i <= u->nmods) text(&p, 4, 7.0f + 1.5f * (float)r, chosen ? "[x]" : "[ ]");
+            if (i < u->nmods) text(&p, 4, 7.0f + 1.5f * (float)r, chosen ? "[x]" : "[ ]");
             text_fit(&p, 8, 7.0f + 1.5f * (float)r, line, cols - 6);
             if (i == u->sel) text(&p, 2, 7.0f + 1.5f * (float)r, ">");
         }
         color(&p, 120, 130, 150);
-        if (u->set.export_textures) {
+        if (u->sel < u->nmods) {
+            const Ps2Mod* md = &u->mods[u->sel];
+            char l[700];
+            snprintf(l, sizeof l, "%s%s%s", md->description[0] ? md->description : "(sans description)", md->author[0] ? "  -  par " : "",
+                     md->author);
+            text_fit(&p, 2, (float)rows - 5, l, cols);
+            snprintf(l, sizeof l, "%u valeur(s) en memoire, %u fichier(s) remplace(s), textures : %s", md->patches, md->files,
+                     md->legacy_pack || md->textures[0] ? "oui" : "non");
+            text_fit(&p, 2, (float)rows - 4, l, cols);
+        } else if (u->set.export_textures) {
             char dir[LC_PATH], l[LC_PATH + 32];
             data_path(&u->paths, dir, sizeof dir, "textures");
             snprintf(l, sizeof l, "Textures exportees dans : %s", dir);
             text_fit(&p, 2, (float)rows - 4, l, cols);
         }
-        if (u->sel >= u->nmods + 3)
-            text_fit(&p, 2, (float)rows - 5,
-                     "Textures HD : agrandies par le moteur (sans IA). Rendu x2+ conseille.", cols);
         text_fit(&p, 2, (float)rows - 3, "Un .zip peut aussi etre glisse sur cette fenetre.", cols);
-        text(&p, 2, (float)rows - 2, "A: choisir  X: retirer le pack  B: retour");
+        text(&p, 2, (float)rows - 2, "A: activer / desactiver  X: retirer un .zip  B: retour");
         break;
     }
     case S_PADS: {
@@ -1322,6 +1360,8 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
     char* t = load_text(f);
     if (t) lc_settings_read(&u.set, t);
     SDL_free(t);
+    migrate_pack(&u); /* DEC-101 */
+    u.mods_on_count = mods_on(&u);
     if (iso_arg) snprintf(u.set.iso, sizeof u.set.iso, "%s", iso_arg);
     const char* deck = getenv("SteamDeck");
     SDL_WindowFlags fl = SDL_WINDOW_RESIZABLE | (deck && deck[0] == '1' ? SDL_WINDOW_FULLSCREEN : 0);

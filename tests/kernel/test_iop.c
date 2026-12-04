@@ -634,7 +634,7 @@ static void f_main_j(Ps2Ctx* cc) {
  * allocation, a 3-block BD sent through the two buffers across 240 Hz ticks,
  * the bank handed to MODHSYN, assignment; 1: buffer number 2; 2: bank 16 at
  * 0x17; 3: BD one byte past the end of SPU2 memory; 4: bank 16 at 0x1b;
- * 5: function 0x1c; 6: negative BD size (signed compare in the module) */
+ * 5: function 0x1e (not written; 0x1c is, DEC-100); 6: negative BD size (signed compare in the module) */
 static int bd_case;
 static void fill_iop(uint32_t a, uint32_t n, uint8_t seed) {
     uint8_t* b = ps2_iop_mem(&iop, a, n);
@@ -671,7 +671,7 @@ static void f_main_j2(Ps2Ctx* cc) {
     CHECK(b0 + PS2_AM_BD_BLOCK <= b1 || b1 + PS2_AM_BD_BLOCK <= b0);
     CHECK_EQ(a->tick_period, (uint64_t)PS2_EE_HZ * 4167u / 1000000u);
     CHECK(a->next_tick > c.clock);
-    if (bd_case == 5) call(asd, abuf, 0x1c, 0, 0);
+    if (bd_case == 5) call(asd, abuf, 0x1e, 0, 0);
     if (bd_case == 1) { st(XDATA, 2); st(XDATA + 4, 0x100); call(asd, abuf, 0x1a, 8, 16); }
     if (bd_case == 2) am_req(asd, abuf, 0x17, 16, 0x100, 0, 0);
     if (bd_case == 3) {                         /* bank 0 at 0x1faef0 + 0x5010 = 0x1fff00: 0x101 bytes pass 2 MiB by one */
@@ -810,7 +810,7 @@ static void f_main_j2(Ps2Ctx* cc) {
 /* J3: AMSOUND sound-effect sequences, functions 4 and 5 (DEC-033). sq_case 0:
  * block allocated, ports reset, data attached and the previous one freed,
  * refused while a BD is in transfer; 1: group 7 at 4; 2: group 7 at 5;
- * 3: function 0x1c (not written); 4: a reply asked of 0x1d (NULL in the
+ * 3: function 0x1e (not written); 4: a reply asked of 0x1d (NULL in the
  * module); 5: same for 0x21; 6: 0x14 with a sequence id other than 0 / -1;
  * 7: a reply asked of 0x14; 8: a reply asked of 0x1f; 9: group 7 at 8; 10, 11: a
  * reply asked of 8 (one sequence; a group with its notes cut); 12: a reply asked of 0x0f; 13, 14: groups 7 and -1 at 0x0a; 15, 16: groups 7 and -2 at 9; 17, 18: a reply asked of 9 (one group, all);
@@ -828,7 +828,7 @@ static void f_main_j3(Ps2Ctx* cc) {
     call(asd, abuf, 1, 0, 0);
     if (sq_case == 1) am_req(asd, abuf, 4, 7, 0x100, 0, 0);
     if (sq_case == 2) { st(XDATA, 7); st(XDATA + 12, 0x1000); call(asd, abuf, 5, 0x10, 0); }
-    if (sq_case == 3) call(asd, abuf, 0x1c, 0, 0);
+    if (sq_case == 3) call(asd, abuf, 0x1e, 0, 0);
     if (sq_case == 4) call(asd, abuf, 0x1d, 2, 4);
     if (sq_case == 5) call(asd, abuf, 0x21, 4, 4);
     if (sq_case == 6) { st(XDATA, 1); call(asd, abuf, 0x14, 8, 0); }
@@ -2677,7 +2677,7 @@ int main(void) {
     }
 
     static const struct { uint32_t fno; const char* what; } bd_fault[7] = {
-        {0, NULL}, {0x1a, "buffer number"}, {0x17, "bank number"}, {0x18, "outside SPU2 memory"}, {0x1b, "bank number"}, {0x1c, "not implemented"}, {0x18, "outside SPU2 memory"}};
+        {0, NULL}, {0x1a, "buffer number"}, {0x17, "bank number"}, {0x18, "outside SPU2 memory"}, {0x1b, "bank number"}, {0x1e, "not implemented"}, {0x18, "outside SPU2 memory"}};
     for (bd_case = 0; bd_case <= 6; ++bd_case) {
         CHECK_EQ(run(F_MAIN_J2), bd_case ? PS2_FAULT_IOP : PS2_FAULT_EXIT);
         if (bd_case) {
@@ -2690,7 +2690,7 @@ int main(void) {
     }
 
     static const struct { uint32_t fno; const char* what; } sq_fault[21] = {
-        {0, NULL}, {4, "sequence group"}, {5, "sequence group"}, {0x1c, "not implemented"}, {0x1d, "NULL buffer"},
+        {0, NULL}, {4, "sequence group"}, {5, "sequence group"}, {0x1e, "not implemented"}, {0x1d, "NULL buffer"},
         {0x21, "NULL buffer"}, {0x14, "MIDI sequence id"}, {0x14, "NULL buffer"}, {0x1f, "NULL buffer"}, {8, "sequence group"}, {8, "NULL buffer"}, {8, "NULL buffer"}, {0x0f, "NULL buffer"},
         {0x0a, "sequence group"}, {0x0a, "sequence group"},
         {9, "sequence group"}, {9, "sequence group"}, {9, "NULL buffer"}, {9, "NULL buffer"},

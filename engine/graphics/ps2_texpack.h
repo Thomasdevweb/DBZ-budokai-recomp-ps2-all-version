@@ -37,6 +37,16 @@ typedef struct Ps2TexPack Ps2TexPack;
 /* Pack in a .zip; NULL (message in err) if it cannot be read or names no
  * texture. The file is read into memory once. */
 Ps2TexPack* ps2_texpack_open(const char* zip_path, char* err, size_t err_size);
+/* DEC-101: a pack made of several sources (one per mod), the first added
+ * winning when two name the same texture. An empty pack, then: */
+Ps2TexPack* ps2_texpack_new(void);
+/* a .zip, only its entries under "<prefix>/" when prefix is not empty
+ * (textures.txt then at "<prefix>/textures.txt", paths relative to it); */
+uint32_t ps2_texpack_add_zip(Ps2TexPack* p, const char* zip_path, const char* prefix, char* err, size_t err_size);
+/* a folder and its files (paths relative to dir, '/' separators, listed by
+ * the caller; textures.txt among them is read). Both return the names added
+ * (0: none, reason in err; the source is kept, it names nothing). */
+uint32_t ps2_texpack_add_dir(Ps2TexPack* p, const char* dir, const char* const* files, uint32_t n, char* err, size_t err_size);
 void ps2_texpack_close(Ps2TexPack* p);
 /* Entries ("<name>.png") of the pack. */
 uint32_t ps2_texpack_count(const Ps2TexPack* p);
