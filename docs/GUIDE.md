@@ -193,9 +193,9 @@ Exemple : pour espacer davantage les lignes, passez `24.0f` à `25.0f` — véri
 
 ### 3.4 bis Entrée EXIT de l'écran titre (DEC-097)
 
-`games/dbz_budokai/dbz_graft.c` : `patches` (ligne ~943) donne le texte, la hauteur des capitales et l'épaisseur du trait de « EXIT » et de sa description « EXIT THE GAME » ; `title_setup` (ligne ~1204) ajoute l'entrée, `title_menu` (ligne ~1246) ferme le jeu par le rappel `graft_quit` de `engine/host/ps2_runner.c:524`. Exemple : pour « QUIT », remplacez `"EXIT"` par `"QUIT"` et ajoutez la lettre Q dans `letter_hit` (traits en coordonnées d'une case de 18 lignes).
+`games/dbz_budokai/dbz_graft.c` : `patches` (ligne ~942) donne le texte, la hauteur des capitales et l'épaisseur du trait de « EXIT » et de sa description « EXIT THE GAME » ; `title_setup` (ligne ~1219) ajoute l'entrée, `title_menu` (ligne ~1261) ferme le jeu par le rappel `graft_quit` de `engine/host/ps2_runner.c:561`. Exemple : pour « QUIT », remplacez `"EXIT"` par `"QUIT"` et ajoutez la lettre Q dans `letter_hit` (traits en coordonnées d'une case de 18 lignes).
 
-Quand le jeu affiche lui-même コンティニュー, EXIT devient la 4e entrée : `item4_data` (ligne ~1088) écrit texture et cadres dans le remplissage du fichier de l'écran titre (constantes `X_*` juste au-dessus : `X_H` = hauteur de la texture, position y 303 de l'entrée et 298 de Puar), `item4_create` (ligne ~1145) crée les deux tâches, `title_moved` (ligne ~1229) place barre, Puar et description, `item4_watch` (ligne ~1191) les retire quand le jeu change d'écran. Essai : `PS2_RUNNER_POKE=005e7c30=1` force le cas コンティニュー.
+Quand le jeu affiche lui-même コンティニュー, EXIT devient la 4e entrée : `item4_data` (ligne ~1099) écrit texture et cadres dans le remplissage du fichier de l'écran titre, quelle que soit l'adresse où le jeu l'a lu (`title_ama`, d'après le pointeur 0x5ea454 ; constantes `*_OFF` et `X_*` juste au-dessus : `X_H` = hauteur de la texture, position y 303 de l'entrée et 298 de Puar), `item4_create` (ligne ~1159) crée les deux tâches, `title_moved` (ligne ~1244) place barre, Puar et description, `item4_watch` (ligne ~1206) les retire quand le jeu change d'écran. Essai : `PS2_RUNNER_POKE=005e7c30=1` force le cas コンティニュー (fichier à 0x795000) ; le vrai cas (fichier ailleurs) s'obtient par ロードゲーム, puis croix dans le menu principal.
 
 ### 3.4 quater Brouillard du GS (DEC-098)
 
@@ -285,6 +285,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 101 | Système de mods | Demande : mods décrits par un JSON (nom, gestion jeu / launcher, comportement), plus d'agrandissement dans le launcher | `mod.json` lu par `engine/runtime/ps2_mods.c` ; valeurs en mémoire, textures, fichiers AFS à leur place ; écran Mods du launcher ; libération des textures de remplacement aussi pour les packs (`ps2_gpu.cpp`) |
 | 102 | DBZ Studio et formats du jeu | Demande : outil graphique pour textures, archives, modèles, agrandissement HD et mods | `tools/dbz-studio/` (Qt 6) ; formats #AMT / #AMO / #AMB dans `games/dbz_budokai/assets/` ; conversion des modèles pas encore faite (ISSUE-116) |
 | 103 | Paquets de DBZ Studio | Demande : construire et publier l'outil à part | `scripts/package_studio.sh` (Podman, Qt compilé), release `studio-v*` ; version `DBZ_STUDIO_VERSION` dans `CMakeLists.txt` |
+| 097 ter | EXIT en 4ᵉ entrée dans le vrai cas コンティニュー | Signalement : pas d'EXIT après un retour du menu principal | Fichier de l'écran titre relu à une autre adresse : adresses de `item4_*` relatives à `title_ama` (`dbz_graft.c`) |
 
 ---
 

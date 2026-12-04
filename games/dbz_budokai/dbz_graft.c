@@ -1022,10 +1022,13 @@ static int exit_textures(Ps2Ctx* c, int on) {
 
 /* ---- EXIT as a fourth entry, after the game's own コンティニュー (DEC-097)
  *
- * The title's file (!AMA sprites at 0x795000, #AMT textures at 0x797840) is
- * read into a buffer that ends at 0x814800; its last texture ends at
- * 0x814060: the 1952 bytes between are the file's padding, zero, used by
- * nothing. They receive a fourth entry: the EXIT texture (144 x 20 after
+ * The title's file (!AMA sprites at its start, #AMT textures at + 0x2840)
+ * is read into a buffer 0x7f800 bytes long; its last texture ends at
+ * + 0x7f060: the 1952 bytes between are the file's padding, zero, used by
+ * nothing. The game reads the file at 0x795000 after the boot, but
+ * elsewhere when it comes back from the main menu (0x962940 seen): every
+ * address below is taken from the file's place at the time (title_ama, the
+ * game's pointer 0x5ea454). They receive a fourth entry: the EXIT texture (144 x 20 after
  * its 0x20-byte VIF / GIF header, palette of コンティニュー), its #AMT header (index 11: the slot after the 11
  * offsets of the table is free), an !AMA entry copied from コンティニュー's
  * with its own two frame records (texture 11, 38 lines lower: 303). The two
@@ -1037,10 +1040,15 @@ static int exit_textures(Ps2Ctx* c, int on) {
  * description shows texture 2 redrawn as EXIT THE GAME. The two tasks are
  * ended (task + 0x1c = -1, as 0x153720 does; no destructor) when the game
  * ends コンティニュー's. */
-#define AMA_TITLE 0x00795000u
-#define AMT_TITLE 0x00797840u
-#define PAD_LO 0x00814060u   /* end of the last texture */
-#define PAD_HI 0x00814800u   /* end of the file's buffer */
+static uint32_t title_ama; /* the title's file in memory (its !AMA) */
+#define TITLE_AMA_PTR 0x005ea454u
+#define AMA_TITLE title_ama
+#define AMT_OFF 0x2840u
+#define PAD_LO_OFF 0x7f060u /* end of the last texture */
+#define PAD_HI_OFF 0x7f800u /* end of the file's buffer */
+#define AMT_TITLE (title_ama + AMT_OFF)
+#define PAD_LO (title_ama + PAD_LO_OFF)
+#define PAD_HI (title_ama + PAD_HI_OFF)
 #define X_H 20u               /* 144 x 20: the text's 15 lines, and it fits */
 #define X_SIZE (144u * X_H / 2u)
 #define X_DMA PAD_LO          /* VIF DIRECT + GIFtag IMAGE before the pixels, as each texture */
@@ -1053,12 +1061,15 @@ static int exit_textures(Ps2Ctx* c, int on) {
  * entry 13 + its index (+0x3c, the cursor): for EXIT, an index whose
  * "entry" lies here, only its word +0x34 read (entries are 0x40 apart from
  * 0x795010) */
-#define X_PUAR_E 0x00814710u
-#define X_PUAR_K ((X_PUAR_E - (AMA_TITLE + 0x10u)) / 0x40u - 13u)
+#define X_PUAR_OFF 0x7f710u
+#define X_PUAR_E (title_ama + X_PUAR_OFF)
+#define X_PUAR_K ((X_PUAR_OFF - 0x10u) / 0x40u - 13u)
 #define X_PUAR_FR (X_PUAR_E + 0x50u) /* its frame record, 0x20 */
 #define X_END (X_PUAR_FR + 0x20u)
-_Static_assert(X_FRB + 0x30u <= X_PUAR_E && (X_PUAR_E - (AMA_TITLE + 0x10u)) % 0x40u == 0, "Puar's entry after the others, aligned");
-_Static_assert(X_END <= PAD_HI, "the fourth entry fits in the padding");
+#define X_FRB_END_OFF (PAD_LO_OFF + 0x20u + X_SIZE + 0x30u + 0x40u + 0x20u + 0x30u)
+#define X_IMAGE_SIZE (X_PUAR_OFF + 0x50u + 0x20u - PAD_LO_OFF)
+_Static_assert(X_FRB_END_OFF <= X_PUAR_OFF && (X_PUAR_OFF - 0x10u) % 0x40u == 0, "Puar's entry after the others, aligned");
+_Static_assert(PAD_LO_OFF + X_IMAGE_SIZE <= PAD_HI_OFF, "the fourth entry fits in the padding");
 #define X_INDEX 11u
 #define F_OBJ_CREATE 0x001535d0u /* (task fn, destructor, id, 2, 0x20000, name) */
 #define F_OBJ_OFFSET 0x00155200u /* (dst, position, origin): the bar's place */
@@ -1070,9 +1081,10 @@ _Static_assert(X_END <= PAD_HI, "the fourth entry fits in the padding");
 
 static struct {
     uint32_t a, b, follow, follow_fn; /* our two tasks; コンティニュー's # CTRL # and its function */
+    uint32_t ama;                     /* the entry's !AMA record (X_AMA when made) */
     int alive;
 } item4;
-static uint8_t x_image[X_END - PAD_LO];
+static uint8_t x_image[X_IMAGE_SIZE];
 static int x_image_ok;
 
 static int x_free(Ps2Ctx* c) {
@@ -1085,8 +1097,11 @@ static int x_free(Ps2Ctx* c) {
 /* the title's file as analysed, and its padding free: the fourth entry's
  * data written there */
 static int item4_data(Ps2Ctx* c) {
+    uint32_t at = rd32(c, TITLE_AMA_PTR);
+    if (at < 0x00100000u || at > PS2_RAM_SIZE - PAD_HI_OFF || (at & 0xfu)) return 0;
+    title_ama = at;
     if (memcmp(mem(c, AMA_TITLE), "!AMA", 4) != 0 || rd32(c, AMA_TITLE + 8) != 0x18 || rd32(c, TITLE_ITEMS) != AMT_TITLE ||
-        rd32(c, 0x005ea454u) != AMA_TITLE || memcmp(mem(c, AMT_TITLE), "#AMT", 4) != 0 || rd32(c, AMT_TITLE + 0x10) != 11 ||
+        rd32(c, TITLE_AMA_PTR) != AMA_TITLE || memcmp(mem(c, AMT_TITLE), "#AMT", 4) != 0 || rd32(c, AMT_TITLE + 0x10) != 11 ||
         (rd32(c, AMT_TITLE + 0x20 + 4 * X_INDEX) != 0 && rd32(c, AMT_TITLE + 0x20 + 4 * X_INDEX) != X_AMT - AMT_TITLE))
         return 0; /* slot 11: free, or ours (the file still loaded) */
     uint32_t last = AMT_TITLE + rd32(c, AMT_TITLE + 0x20 + 4 * 10);
@@ -1175,6 +1190,7 @@ static int item4_create(Ps2Ctx* c) {
     wr32(c, b + 0x60, a);
     item4.a = a;
     item4.b = b;
+    item4.ama = X_AMA;
     item4.follow = rd32(c, SLOT(3));
     item4.follow_fn = item4.follow ? rd32(c, item4.follow + 0x1c) : 0;
     item4.alive = 1;
@@ -1183,7 +1199,7 @@ static int item4_create(Ps2Ctx* c) {
 
 static int item4_ours(Ps2Ctx* c) {
     return item4.alive && rd32(c, item4.b + 0x1c) == F_ITEM_CTRL && rd32(c, item4.b + 0x60) == item4.a &&
-           rd32(c, item4.b + 0x44) == X_AMA && rd32(c, item4.a + 0x1c) == F_ITEM_DISP && rd32(c, item4.a + 0x38) == X_AMA;
+           rd32(c, item4.b + 0x44) == item4.ama && rd32(c, item4.a + 0x1c) == F_ITEM_DISP && rd32(c, item4.a + 0x38) == item4.ama;
 }
 
 /* at each VBLANK: the entry ends with コンティニュー */
@@ -1231,7 +1247,7 @@ static void title_moved(Ps2Ctx* c) {
     if (title_exit != 2 || rd32(c, task + 0x1c) != F_TITLE_MENU || !item4_ours(c)) return;
     uint32_t bar = rd32(c, SLOT(4)), help = rd32(c, HELP_OBJ);
     if (rd32(c, task + T_CURSOR) == 3) {
-        uint32_t entries = rd32(c, rd32(c, 0x005ea454u) + 0xc);
+        uint32_t entries = rd32(c, rd32(c, TITLE_AMA_PTR) + 0xc);
         const int32_t a[3] = {(int32_t)(rd32(c, bar + 0x60) + 0x60), (int32_t)(X_FRA + 0x10), (int32_t)(rd32(c, entries + 0x34) + 0x10)};
         if (bar && entries) call(c, F_OBJ_OFFSET, 3, a);
         if (help && exit_texture(c, 1, 1)) wr32(c, help + 0x38, EXIT_ITEM);
