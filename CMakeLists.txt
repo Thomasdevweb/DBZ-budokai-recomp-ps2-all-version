@@ -532,6 +532,8 @@ if(PS2_BUILD_STUDIO AND TARGET ps2modsscan)
     add_executable(dbz-studio tools/dbz-studio/main.cpp tools/dbz-studio/studio_window.cpp tools/dbz-studio/game_data.cpp
                    tools/dbz-studio/mod_store.cpp)
     set_target_properties(dbz-studio PROPERTIES AUTOMOC ON)
+    set(DBZ_STUDIO_VERSION "0.1.0") # DEC-103: released on its own (tags studio-v*)
+    target_compile_definitions(dbz-studio PRIVATE DBZ_STUDIO_VERSION="${DBZ_STUDIO_VERSION}")
     target_link_libraries(dbz-studio PRIVATE dbzassets ps2modsscan ps2texpack ps2engine Qt6::Widgets Qt6::Concurrent)
     ps2_win_app(dbz-studio)
     add_executable(dbz-studio-tests tests/tools/test_dbz_studio.cpp tools/dbz-studio/game_data.cpp tools/dbz-studio/mod_store.cpp)

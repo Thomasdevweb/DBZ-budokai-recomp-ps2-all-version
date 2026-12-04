@@ -165,7 +165,10 @@ private:
 // ---- window
 
 StudioWindow::StudioWindow(QWidget* parent) : QMainWindow(parent), data_(std::make_unique<GameData>()), store_(studioModsDir()) {
-    setWindowTitle(QStringLiteral("DBZ Studio — Dragon Ball Z Budokai (SLPS-25174)"));
+#ifndef DBZ_STUDIO_VERSION
+#define DBZ_STUDIO_VERSION "dev"
+#endif
+    setWindowTitle(QStringLiteral("DBZ Studio %1 — Dragon Ball Z Budokai (SLPS-25174)").arg(QLatin1String(DBZ_STUDIO_VERSION)));
     resize(1360, 860);
     auto* central = new QWidget;
     auto* row = new QHBoxLayout(central);
