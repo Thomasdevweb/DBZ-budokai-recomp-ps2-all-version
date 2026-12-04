@@ -47,6 +47,7 @@ public:
     bool interlock() const override { return interlock_; }
     uint32_t max_dim() const override { return max_dim_; }
     uint32_t max_viewport() const override { return max_viewport_; }
+    size_t max_storage() const override { return max_storage_; }
 
     Image* make_image(uint32_t w, uint32_t h) override;
     void free_image(Image* im) override;
@@ -91,6 +92,7 @@ private:
     std::string name_;
     bool interlock_ = false;
     uint32_t max_dim_ = 4096, max_viewport_ = 4096;
+    size_t max_storage_ = size_t{128} << 20;
 
     Buffer stages_[ST_COUNT];
     Buffer bufs_[B_COUNT];
@@ -579,6 +581,7 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
         vkGetPhysicalDeviceProperties(phys_, &pr);
         max_dim_ = std::min({pr.limits.maxImageDimension2D, pr.limits.maxFramebufferWidth, pr.limits.maxFramebufferHeight});
         max_viewport_ = std::min(pr.limits.maxViewportDimensions[0], pr.limits.maxViewportDimensions[1]);
+        max_storage_ = pr.limits.maxStorageBufferRange; // lavapipe: 128 MiB
     }
     vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, nullptr);
     std::vector<VkQueueFamilyProperties> fam(n);

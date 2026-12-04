@@ -244,6 +244,24 @@ static const TrxTable* trx_table(uint32_t psm) {
     }
     return psm == PS2_PSMCT32 ? &t32 : psm == PS2_PSMT8 ? &t8 : psm == PS2_PSMT4 ? &t4 : NULL;
 }
+void ps2_gs_read_row(const uint32_t* vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x0, uint32_t y, uint32_t n, uint32_t* out) {
+    const TrxTable* t = trx_table(psm);
+    if (!t || bp >= 16384u) {
+        for (uint32_t k = 0; k < n; ++k) out[k] = ps2_gs_read_pixel(vram, psm, bp, bw, x0 + k, y);
+        return;
+    }
+    /* the addresses of trx_fast (FR : mêmes adresses que les transferts rapides) */
+    const uint32_t bwp = bw >> t->half_bw, xm = (1u << t->xsh) - 1u, ym = (1u << t->ysh) - 1u, wrap = PS2_GS_VRAM_BYTES * 2u - 1u;
+    y &= 2047u;
+    const uint32_t row = (y >> t->ysh) * bwp;
+    const uint16_t* off = t->off + ((y & ym) << t->xsh);
+    for (uint32_t k = 0; k < n; ++k) {
+        uint32_t x = (x0 + k) & 2047u;
+        uint32_t nib = ((bp + (row + (x >> t->xsh)) * 32u) * 512u + off[x & xm]) & wrap;
+        out[k] = (vram[nib >> 3] >> ((nib & 7u) * 4u)) & t->mask;
+    }
+}
+
 /* Writes whole pixels from d while the transfer is active; returns the
  * bytes used (a multiple of the pixel size; PSMT4: both nibbles of a byte,
  * the second one dropped if the transfer ends after the first, as in the

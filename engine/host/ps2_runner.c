@@ -43,6 +43,10 @@
  * PS2_RUNNER_TEXTURE_PACK=file.zip: textures replaced by a community pack,
  * PS2_RUNNER_TEXTURE_EXPORT=dir: textures written to dir as <name>.png to
  * make packs (DEC-073, Vulkan renderer only; set by the launcher).
+ * PS2_RUNNER_TEXTURE_CACHE_MB=N: memory for the pack's decoded textures
+ * (ISSUE-120; default a quarter of the RAM). PS2_RUNNER_TEXTURE_WAIT=1:
+ * start the game once the pack is decoded (tests that must not depend on
+ * how fast the background decoding goes).
  * PS2_RUNNER_SCALE_AT=V:N,...: internal scale N from VBLANK V (tests of
  * the adaptive scale changes, DEC-070; worker threads only).
  * PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital]: HD textures, the game's
@@ -986,7 +990,16 @@ int main(int argc, char** argv) {
                 }
 #endif
                 if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
+                const char* tcm = getenv("PS2_RUNNER_TEXTURE_CACHE_MB");
+                if (tcm && *tcm) ps2_gpu_set_texpack_cache(vk, (size_t)strtoull(tcm, NULL, 10) << 20, 0);
                 if (texpack || (ex && *ex)) ps2_gpu_set_texpack(vk, texpack, ex);
+                const char* tw = getenv("PS2_RUNNER_TEXTURE_WAIT");
+                if (texpack && tw && *tw == '1') {
+                    ps2_gpu_texpack_wait(vk);
+                    Ps2GpuPackStats ts = ps2_gpu_pack_stats(vk);
+                    fprintf(stderr, "runner: texture pack decoded before start: %llu textures, %llu MiB%s\n", (unsigned long long)ts.preloaded,
+                            (unsigned long long)(ts.cache_bytes >> 20), ts.preload_full ? " (memory budget reached)" : "");
+                }
                 /* HD textures (DEC-096): PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital] */
                 const char* up = getenv("PS2_RUNNER_TEXTURE_UPSCALE");
                 if (up && *up) {
@@ -1578,6 +1591,11 @@ int main(int argc, char** argv) {
                         (unsigned long long)ps.exported, (unsigned long long)ps.render_targets, (unsigned long long)ps.upscale_asked,
                         (unsigned long long)ps.upscaled, (unsigned long long)ps.upscale_dropped, (unsigned long long)ps.compactions,
                         (unsigned long long)ps.compacted_out);
+            if (texpack)
+                fprintf(stderr, "runner: texture cache preloaded=%llu on_demand=%llu not_ready=%llu evicted=%llu mib=%llu preload_left=%llu%s\n",
+                        (unsigned long long)ps.preloaded, (unsigned long long)ps.on_demand, (unsigned long long)ps.not_ready,
+                        (unsigned long long)ps.cache_evicted, (unsigned long long)(ps.cache_bytes >> 20), (unsigned long long)ps.preload_left,
+                        ps.preload_full ? " budget_full" : "");
         }
 #endif
         if (sw) {

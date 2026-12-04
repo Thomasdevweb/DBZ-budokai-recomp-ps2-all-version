@@ -131,8 +131,27 @@ typedef struct Ps2GpuPackStats {
     uint64_t upscale_dropped; /* upscaled while the replacements were full (asked again later) */
     uint64_t compactions;     /* replacements not drawn for 2 s dropped to make room */
     uint64_t compacted_out;   /* replacements dropped that way */
+    /* ISSUE-120: the pack's texture cache */
+    uint64_t preloaded;       /* PNG files decoded in the background from the start */
+    uint64_t on_demand;       /* decoded because the game drew them before the preload did */
+    uint64_t not_ready;       /* look-ups that found the replacement not decoded yet (original drawn) */
+    uint64_t cache_evicted;   /* decoded textures dropped to stay within the memory budget */
+    uint64_t cache_bytes;     /* decoded bytes held */
+    uint64_t preload_left;    /* entries the preload has not reached */
+    int preload_full;         /* preload stopped at the memory budget */
 } Ps2GpuPackStats;
 Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
+/* ISSUE-120: the pack's PNG files are never decoded while drawing. Worker
+ * threads (below the game's priority) decode the whole pack into memory
+ * from ps2_gpu_set_texpack on, up to a budget; a texture drawn before it is
+ * ready is drawn from the original meanwhile (it is decoded first in line).
+ * When the budget is full, the decoded textures drawn least recently make
+ * room. budget: bytes (0: a quarter of the RAM), workers (0: from the
+ * number of host threads); applies to the next ps2_gpu_set_texpack. */
+void ps2_gpu_set_texpack_cache(Ps2Gpu* g, size_t budget, int workers);
+/* Blocks until the preload (within the budget) and every texture asked
+ * for are decoded: tests, and runs that must not depend on timing. */
+void ps2_gpu_texpack_wait(Ps2Gpu* g);
 
 /* HD textures (DEC-096, the launcher's option): factor 2..8 (0: off), style
  * PS2_UPSCALE_STANDARD / _DIGITAL (graphics/ps2_upscale.h). A texture used in

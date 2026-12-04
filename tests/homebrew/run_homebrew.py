@@ -147,7 +147,7 @@ def main():
             vk_obj = None
             if use_vk:  # renderer core and its Vulkan backend (DEC-079)
                 vk_obj = []
-                for n in ("ps2_gpu", "ps2_gpu_vk"):
+                for n in ("ps2_gpu", "ps2_gpu_vk", "ps2_texcache"):  # + pack texture cache (ISSUE-120)
                     o = os.path.join(tmp, n + ".o")
                     if not os.path.exists(o):
                         run([cxx, "-std=c++20", "-O1", "-DPS2_GPU_HAVE_VULKAN", "-I" + os.path.join(src, "engine"), "-I" + shader_dir,

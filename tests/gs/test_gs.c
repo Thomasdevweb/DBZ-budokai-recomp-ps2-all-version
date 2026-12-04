@@ -1277,11 +1277,32 @@ static void fuzz(void) {
     CHECK(1);
 }
 
+/* ISSUE-120: rows read at once (texture pack names) give what
+ * ps2_gs_read_pixel gives, for every format, odd widths, wrap-around */
+static void read_rows(void) {
+    uint32_t seed = 12345u;
+    for (uint32_t i = 0; i < PS2_GS_VRAM_WORDS; ++i) { seed = seed * 1664525u + 1013904223u; vram[i] = seed; }
+    static const uint32_t psms[] = {PS2_PSMCT32, PS2_PSMT8, PS2_PSMT4, PS2_PSMCT16, PS2_PSMT8H, PS2_PSMCT24};
+    int ok = 1;
+    uint32_t rowv[300];
+    for (int k = 0; k < 6 && ok; ++k)
+        for (int r = 0; r < 400 && ok; ++r) {
+            seed = seed * 1664525u + 1013904223u;
+            uint32_t bp = seed >> 18, bw = (seed >> 4) & 63u, x0 = (seed * 7u) % 2100u, y = (seed * 13u) % 2100u, n = 1 + (seed >> 9) % 300u;
+            ps2_gs_read_row(vram, psms[k], bp, bw, x0, y, n, rowv);
+            for (uint32_t i = 0; i < n; ++i)
+                if (rowv[i] != ps2_gs_read_pixel(vram, psms[k], bp, bw, x0 + i, y)) { ok = 0; break; }
+        }
+    CHECK(ok);
+    memset(vram, 0, PS2_GS_VRAM_WORDS * 4u);
+}
+
 int main(void) {
     vram = calloc(PS2_GS_VRAM_WORDS, 4);
     ctx.ram = calloc(PS2_RAM_SIZE, 1);
     if (!vram || !ctx.ram) return 2;
     layout();
+    read_rows();
     transfers();
     transfers_fast();
     transfers_read();

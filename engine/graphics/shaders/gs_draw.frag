@@ -54,7 +54,8 @@ struct Prim {
     int spy0, spy1, spv0, spv1;
     uint clut;   // CLUT version (index of a 512-halfword table in the Clut buffer)
     uint hd;     // DEC-069: texture read from hdtex at GS pixel (bits 0-11, 12-23) when bit 31 is set (larger pass only)
-    uint rep_off; // DEC-073: texture pack replacement at word rep_off of Rep,
+    uint rep_off; // DEC-073: texture pack replacement at word (rep_off & 0x7ffffff) of Rep,
+                  // ISSUE-120: followed by (rep_off >> 27) smaller levels (mipmaps)
     uint rep_wh;  // rep_wh = width | height << 16 (0: none)
     uint rep_zo;  // DEC-078: texel area of the original it covers: u0 | v0 << 16,
     uint rep_zs;  // width | height << 16
@@ -228,8 +229,11 @@ int hd_wrap(int c, uint mode, uint size_log2, uint mn, uint mx, int s) {
 }
 
 // ---- texture pack replacement (DEC-073) ----
-uvec4 rep_texel(Prim p, int x, int y) {
-    uint c = rep[p.rep_off + uint(y) * (p.rep_wh & 0xffffu) + uint(x)];
+// derivatives of v_stq.xy / v_stq.z per image pixel, taken at the start of
+// main (uniform control flow): level of detail of the replacements
+vec2 g_tdx, g_tdy;
+uvec4 rep_texel(uint off, int w, int x, int y) {
+    uint c = rep[off + uint(y) * uint(w) + uint(x)];
     return uvec4(c & 255u, (c >> 8) & 255u, (c >> 16) & 255u, c >> 24);
 }
 // CLAMP modes on a replacement texel index: REPEAT over the whole picture,
@@ -239,10 +243,24 @@ int rep_wrap(int c, uint mode, int size, float s, uint mn, uint mx) {
     if (mode == 1u) return clamp(c, 0, size - 1);
     return clamp(c, int(floor(float(mn) * s)), min(int(ceil(float(mx + 1u) * s)) - 1, size - 1));
 }
-// t: position in original texels (fractional). The replacement covers the
-// area rep_zo / rep_zs of the original (the whole 2^TW x 2^TH texture, or
-// the part a sprite reads: DEC-078) with its own number of texels.
-uvec4 rep_sample(Prim p, vec2 t, bool linear) {
+// bilinear sample of a level (rw x rh texels at off, s texels per original texel)
+vec4 rep_bilinear(uint off, int rw, int rh, vec2 s, vec2 r, uvec2 wm, uvec4 reg) {
+    r -= 0.5;
+    ivec2 i = ivec2(floor(r));
+    vec2 f = r - vec2(i);
+    int x0 = rep_wrap(i.x, wm.x, rw, s.x, reg.x, reg.y), x1 = rep_wrap(i.x + 1, wm.x, rw, s.x, reg.x, reg.y);
+    int y0 = rep_wrap(i.y, wm.y, rh, s.y, reg.z, reg.w), y1 = rep_wrap(i.y + 1, wm.y, rh, s.y, reg.z, reg.w);
+    return mix(mix(vec4(rep_texel(off, rw, x0, y0)), vec4(rep_texel(off, rw, x1, y0)), f.x),
+               mix(vec4(rep_texel(off, rw, x0, y1)), vec4(rep_texel(off, rw, x1, y1)), f.x), f.y);
+}
+// t: position in original texels (fractional), dx / dy its change per image
+// pixel. The replacement covers the area rep_zo / rep_zs of the original
+// (the whole 2^TW x 2^TH texture, or the part a sprite reads: DEC-078) with
+// its own number of texels. ISSUE-120: when it is shown smaller than its
+// size (more than one of its texels per pixel), its nearest smaller level is
+// read: reading a 2048 x 2048 picture texel by texel for a small
+// character took 9 times the GPU time of the original textures.
+uvec4 rep_sample(Prim p, vec2 t, vec2 dx, vec2 dy, bool linear) {
     uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
     int rw = int(p.rep_wh & 0xffffu), rh = int(p.rep_wh >> 16);
     uint zw = p.rep_zs & 0xffffu, zh = p.rep_zs >> 16;
@@ -254,18 +272,34 @@ uvec4 rep_sample(Prim p, vec2 t, bool linear) {
         wms = 1u;
         wmt = 1u;
     }
-    vec2 r = (t - vec2(float(p.rep_zo & 0xffffu), float(p.rep_zo >> 16))) * s;
-    if (!linear && s.x <= 1.0 && s.y <= 1.0) {
-        ivec2 i = ivec2(floor(r));
-        return rep_texel(p, rep_wrap(i.x, wms, rw, s.x, minu, maxu), rep_wrap(i.y, wmt, rh, s.y, minv, maxv));
+    uint off = p.rep_off & 0x7ffffffu;
+    int levels = int(p.rep_off >> 27);
+    vec2 t0 = t - vec2(float(p.rep_zo & 0xffffu), float(p.rep_zo >> 16));
+    vec2 r = t0 * s;
+    float lod = 0.0;
+    if (levels > 0) {
+        float rho = max(length(dx * s), length(dy * s)); // texels of the replacement per pixel
+        if (rho > 1.0 && rho < 65536.0) lod = min(log2(rho), float(levels));
     }
-    r -= 0.5;
-    ivec2 i = ivec2(floor(r));
-    vec2 f = r - vec2(i);
-    int x0 = rep_wrap(i.x, wms, rw, s.x, minu, maxu), x1 = rep_wrap(i.x + 1, wms, rw, s.x, minu, maxu);
-    int y0 = rep_wrap(i.y, wmt, rh, s.y, minv, maxv), y1 = rep_wrap(i.y + 1, wmt, rh, s.y, minv, maxv);
-    vec4 c = mix(mix(vec4(rep_texel(p, x0, y0)), vec4(rep_texel(p, x1, y0)), f.x),
-                 mix(vec4(rep_texel(p, x0, y1)), vec4(rep_texel(p, x1, y1)), f.x), f.y);
+    if (lod <= 0.0) {
+        if (!linear && s.x <= 1.0 && s.y <= 1.0) {
+            ivec2 i = ivec2(floor(r));
+            return rep_texel(off, rw, rep_wrap(i.x, wms, rw, s.x, minu, maxu), rep_wrap(i.y, wmt, rh, s.y, minv, maxv));
+        }
+        vec4 c = rep_bilinear(off, rw, rh, s, r, uvec2(wms, wmt), uvec4(minu, maxu, minv, maxv));
+        return uvec4(clamp(floor(c + 0.5), 0.0, 255.0));
+    }
+    // nearest level, read bilinear (as GL_LINEAR_MIPMAP_NEAREST): blending
+    // two levels cost 50 % more GPU time in fights for little difference
+    int l0 = int(floor(lod + 0.5));
+    int lw = rw, lh = rh;
+    for (int l = 0; l < l0; ++l) { // level l0: after the larger ones
+        off += uint(lw) * uint(lh);
+        lw = max(lw >> 1, 1);
+        lh = max(lh >> 1, 1);
+    }
+    vec2 ls = vec2(float(lw) / float(zw), float(lh) / float(zh));
+    vec4 c = rep_bilinear(off, lw, lh, ls, t0 * ls, uvec2(wms, wmt), uvec4(minu, maxu, minv, maxv));
     return uvec4(clamp(floor(c + 0.5), 0.0, 255.0));
 }
 
@@ -299,18 +333,25 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
     uint minu = (p.c0 >> 4) & 1023u, maxu = (p.c0 >> 14) & 1023u, minv = p.c1 & 1023u, maxv = (p.c1 >> 10) & 1023u;
     if (p.rep_wh != 0u) {
         // position in texels at the precision of this pass (DEC-073)
-        vec2 t;
+        vec2 t, dx, dy; // and its change per image pixel (ISSUE-120)
         if ((p.flags & F_SPRITE_UV) != 0u) {
             vec2 x16 = vec2(xy) * 16.0 / vec2(pc.scale);
             t.x = p.spx1 == p.spx0 ? float(p.spu0) : float(p.spu0) + (x16.x - float(p.spx0)) * float(p.spu1 - p.spu0) / float(p.spx1 - p.spx0);
             t.y = p.spy1 == p.spy0 ? float(p.spv0) : float(p.spv0) + (x16.y - float(p.spy0)) * float(p.spv1 - p.spv0) / float(p.spy1 - p.spy0);
             t /= 16.0;
+            dx = vec2(p.spx1 == p.spx0 ? 0.0 : float(p.spu1 - p.spu0) / (float(p.spx1 - p.spx0) * float(pc.scale.x)), 0.0);
+            dy = vec2(0.0, p.spy1 == p.spy0 ? 0.0 : float(p.spv1 - p.spv0) / (float(p.spy1 - p.spy0) * float(pc.scale.y)));
         } else if ((p.flags & F_FST) != 0u) {
             t = v_stq.xy;
+            dx = g_tdx;
+            dy = g_tdy;
         } else {
-            t = v_stq.xy / v_stq.z * vec2(float(1 << tw), float(1 << th));
+            vec2 size = vec2(float(1 << tw), float(1 << th));
+            t = v_stq.xy / v_stq.z * size;
+            dx = g_tdx * size;
+            dy = g_tdy * size;
         }
-        return rep_sample(p, t, linear);
+        return rep_sample(p, t, dx, dy, linear);
     }
     if ((p.hd & 0x80000000u) != 0u && (pc.scale.x != 1u || pc.scale.y != 1u)) {
         // the same position in 1/16 larger texels: more precise than u16 * s
@@ -449,6 +490,10 @@ void draw() {
 }
 
 void main() {
+    // ISSUE-120: here, before any branch (derivatives need uniform control flow)
+    vec2 tq = v_stq.xy / v_stq.z;
+    g_tdx = dFdx(tq);
+    g_tdy = dFdy(tq);
 #ifdef PS2_INTERLOCK
     beginInvocationInterlockARB();
     draw();

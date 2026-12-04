@@ -1376,6 +1376,7 @@ static void texture_pack(void) {
     CHECK(pack != NULL);
     if (!pack) return;
     ps2_gpu_set_texpack(vk, pack, NULL);
+    ps2_gpu_texpack_wait(vk); /* ISSUE-120: decoded by worker threads, preloaded */
     ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
     tsprite(0, 0, 16, 16, 0, 0, 4 * 16, 4 * 16, 0);
     flush();
@@ -1446,6 +1447,7 @@ static void texture_pack_zone(void) {
     CHECK(pack != NULL);
     if (!pack) return;
     ps2_gpu_set_texpack(vk, pack, NULL);
+    ps2_gpu_texpack_wait(vk);
     ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
     tsprite(60, 0, 68, 8, 2 * 16, 2 * 16, 4 * 16, 4 * 16, 0); /* texels 2..4 drawn 4 times larger */
     /* the whole texture is another name: the original */
@@ -1458,6 +1460,64 @@ static void texture_pack_zone(void) {
     ps2_gpu_set_texpack(vk, NULL, NULL);
     ps2_texpack_close(pack);
     remove("vk_texpack_zone.zip"); /* DEC-104: read from the file until closed */
+}
+
+/* ISSUE-120: a replacement not decoded yet leaves the original drawn (the
+ * renderer never decodes a PNG itself), the replacement once it is ready;
+ * drawn smaller than its size, its smaller levels are read. Replacement
+ * 16 x 16 for a 4 x 4 texture: columns 6..9 black, the others white. */
+static void texture_pack_async_mips(void) {
+    clear();
+    tex_env();
+    for (uint32_t y = 0; y < 4; ++y)
+        for (uint32_t x = 0; x < 4; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, 0x80000000u | (x * 4 + y + 3) * 0x050302u);
+    gs.changed(gs.user, TBP, TBP + 32);
+    const uint64_t t0 = tex0v(PS2_PSMCT32, 1, 2, 2, 1, 1, 0, 0, 0); /* 4 x 4, TCC, DECAL */
+    uint8_t px[4 * 4 * 4];
+    CHECK(ps2_texpack_decode(&gs, t0, TEXA, NULL, px));
+    uint64_t name = ps2_texpack_hash(px, 4, 4);
+    uint8_t big[16 * 16 * 4];
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x < 16; ++x) {
+            uint8_t* q = big + (y * 16 + x) * 4;
+            q[0] = q[1] = q[2] = x >= 6 && x <= 9 ? 0 : 255;
+            q[3] = 255;
+        }
+    size_t sz = 0;
+    uint8_t* png = ps2_png_write(big, 16, 16, &sz);
+    char entry[64];
+    snprintf(entry, sizeof entry, "%016llx.png", (unsigned long long)name);
+    zip1("vk_texpack_mips.zip", entry, png, sz);
+    free(png);
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open("vk_texpack_mips.zip", err, sizeof err);
+    CHECK(pack != NULL);
+    if (!pack) return;
+    /* a budget of one byte: the preload keeps nothing, so the first draw
+     * surely finds the replacement not ready */
+    ps2_gpu_set_texpack_cache(vk, 1, 1);
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    Ps2GpuPackStats before = ps2_gpu_pack_stats(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(80, 0, 96, 16, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(80, 0), 0x80000000u | 3u * 0x050302u); /* the original texel (0, 0) */
+    ps2_gpu_texpack_wait(vk);
+    tsprite(100, 0, 116, 16, 0, 0, 4 * 16, 4 * 16, 0); /* 4 times larger: level 0, as before */
+    flush();
+    CHECK_EQ(*pix(100, 0), 0x80ffffffu);
+    CHECK_EQ(*pix(107, 3), 0x80000000u);
+    CHECK_EQ(*pix(111, 3), 0x80ffffffu);
+    tsprite(120, 0, 122, 2, 0, 0, 4 * 16, 4 * 16, 0); /* 2 times smaller: 8 replacement texels per pixel, level 3 */
+    flush();
+    uint32_t c = *pix(120, 0), g = c & 255u;
+    CHECK(g > 150 && g < 230 && (c >> 8 & 255u) == g && (c >> 24) == 0x80u); /* grey: black columns averaged in */
+    Ps2GpuPackStats st = ps2_gpu_pack_stats(vk);
+    CHECK(st.not_ready > before.not_ready && st.on_demand == 1 && st.loaded == before.loaded + 1);
+    ps2_gpu_set_texpack(vk, NULL, NULL);
+    ps2_gpu_set_texpack_cache(vk, 0, 0);
+    ps2_texpack_close(pack);
+    remove("vk_texpack_mips.zip");
 }
 #endif
 
@@ -1503,6 +1563,7 @@ int main(int argc, char** argv) {
         hd_sliver();
         texture_pack();
         texture_pack_zone();
+        texture_pack_async_mips();
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);

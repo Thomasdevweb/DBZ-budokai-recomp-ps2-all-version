@@ -50,10 +50,14 @@ uint32_t ps2_texpack_add_dir(Ps2TexPack* p, const char* dir, const char* const* 
 void ps2_texpack_close(Ps2TexPack* p);
 /* Entries ("<name>.png") of the pack. */
 uint32_t ps2_texpack_count(const Ps2TexPack* p);
+/* ISSUE-120: name of entry i (0 <= i < count), in increasing order; the
+ * texture cache preloads them all. */
+uint64_t ps2_texpack_name(const Ps2TexPack* p, uint32_t i);
 /* 1 if the pack replaces texture `hash`. */
 int ps2_texpack_has(const Ps2TexPack* p, uint64_t hash);
 /* The replacement as 8-bit RGBA (GS alpha scale, 0x80 = opaque), malloc'd;
- * NULL if missing or unreadable (counted, reported once). */
+ * NULL if missing or unreadable (counted, reported once). May be called
+ * from several threads at once (ISSUE-120: the texture cache's workers). */
 uint8_t* ps2_texpack_load(Ps2TexPack* p, uint64_t hash, uint32_t* w, uint32_t* h);
 
 /* Texture decoded as the GS reads it: 2^tw x 2^th RGBA texels. clut: the

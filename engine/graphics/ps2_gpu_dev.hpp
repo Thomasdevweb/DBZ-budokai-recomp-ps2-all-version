@@ -90,6 +90,7 @@ public:
     virtual bool interlock() const = 0;       // ordered pixel interlock: groups may overlap
     virtual uint32_t max_dim() const = 0;     // largest image side
     virtual uint32_t max_viewport() const = 0;
+    virtual size_t max_storage() const = 0;   // ISSUE-120: largest storage buffer a shader may read
     // OpenGL: makes the context current on the calling thread (every entry
     // point of the core brackets its work with these); others: nothing
     virtual void acquire() {}

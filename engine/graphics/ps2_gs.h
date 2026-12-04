@@ -291,6 +291,9 @@ uint32_t ps2_gs_clut_entry(const Ps2Gs* gs, uint64_t tex0, uint32_t index);
 /* Word index holding the pixel (0 if the PSM is undefined). */
 uint32_t ps2_gs_word(uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y);
 uint32_t ps2_gs_read_pixel(const uint32_t* vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y);
+/* ISSUE-120: n pixels of row y from x0, as ps2_gs_read_pixel gives them
+ * (whole rows of PSMCT32 / PSMT8 / PSMT4 through the transfer tables). */
+void ps2_gs_read_row(const uint32_t* vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x0, uint32_t y, uint32_t n, uint32_t* out);
 void ps2_gs_write_pixel(uint32_t* vram, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t v);
 
 /* Local->host transfer (TRXDIR = 1, DEC-050): writes up to `qwords`

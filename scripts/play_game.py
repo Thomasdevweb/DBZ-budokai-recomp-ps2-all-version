@@ -166,7 +166,7 @@ def main():
         run([cxx, "-std=c++20", "-O2", "-I" + eng, "-c", os.path.join(SRC, f), "-o", objs[-1]])
     libs = [x for x in sdl if not x.startswith("-I")]
     if use_vk:
-        for n in ("ps2_gpu", "ps2_gpu_vk"):  # renderer core and its Vulkan backend (DEC-079)
+        for n in ("ps2_gpu", "ps2_gpu_vk", "ps2_texcache"):  # renderer core, its Vulkan backend (DEC-079), pack cache (ISSUE-120)
             objs.append(p(n + ".o"))
             run([cxx, "-std=c++20", "-O2", "-DPS2_GPU_HAVE_VULKAN", "-I" + eng, "-I" + os.path.join(a.tools, "shaders"), "-c",
                  os.path.join(eng, "graphics", n + ".cpp"), "-o", objs[-1]])

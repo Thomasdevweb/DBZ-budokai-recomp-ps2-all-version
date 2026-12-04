@@ -83,6 +83,7 @@ public:
     bool interlock() const override { return interlock_; }
     uint32_t max_dim() const override { return max_dim_; }
     uint32_t max_viewport() const override { return max_viewport_; }
+    size_t max_storage() const override { return max_storage_; }
     void acquire() override;
     void release() override;
 
@@ -113,6 +114,7 @@ private:
     std::string name_;
     bool interlock_ = false;
     uint32_t max_dim_ = 4096, max_viewport_ = 4096;
+    size_t max_storage_ = size_t{16} << 20; // GL 4.3 minimum
     GLuint prog_ = 0, vao_ = 0, draw_fbo_ = 0, read_fbo_ = 0, ubo_ = 0;
     GLuint bufs_[B_COUNT] = {};
     size_t buf_size_[B_COUNT] = {};
@@ -372,6 +374,9 @@ bool GlDev::init(const DevOptions& opt, char* err, size_t err_size) {
     gl_.GetIntegerv(GL_MAX_VIEWPORT_DIMS, vp);
     max_dim_ = static_cast<uint32_t>(std::max(0, std::min({tex, fw, fh})));
     max_viewport_ = static_cast<uint32_t>(std::max(0, std::min({vp[0], vp[1], fw, fh})));
+    GLint ssbo = 0; // ISSUE-120 (Mesa: 128 MiB; a value past 2 GiB may read negative)
+    gl_.GetIntegerv(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &ssbo);
+    max_storage_ = ssbo < 0 ? size_t{1} << 31 : std::max<size_t>(static_cast<size_t>(ssbo), size_t{16} << 20);
     if (max_dim_ < kDim || max_viewport_ < kDim) return set_err("OpenGL limits below 2048");
 
     std::string log;

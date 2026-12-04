@@ -104,15 +104,28 @@ int ps2_png_read(const uint8_t* d, size_t size, uint8_t** rgba, uint32_t* w, uin
             uint8_t* c = line + 1;
             int f = line[0];
             if (f > 4) { free(raw); free(out); goto done; }
-            for (size_t x = 0; x < stride; ++x) {
-                int a = x >= bpp ? c[x - bpp] : 0, b = prev ? prev[x] : 0, cc = (prev && x >= bpp) ? prev[x - bpp] : 0;
-                int p = f == 0 ? 0 : f == 1 ? a : f == 2 ? b : f == 3 ? (a + b) / 2 : paeth(a, b, cc);
-                c[x] = (uint8_t)(c[x] + p);
+            /* one loop per filter (ISSUE-120: the per-byte switch was a fifth of a texture's time);
+             * FR : une boucle par filtre, sans test par octet */
+            size_t x = 0;
+            switch (f) {
+            case 1: for (x = bpp; x < stride; ++x) c[x] = (uint8_t)(c[x] + c[x - bpp]); break;
+            case 2: if (prev) for (; x < stride; ++x) c[x] = (uint8_t)(c[x] + prev[x]); break;
+            case 3:
+                for (; x < bpp && x < stride; ++x) c[x] = (uint8_t)(c[x] + (prev ? prev[x] : 0) / 2);
+                for (; x < stride; ++x) c[x] = (uint8_t)(c[x] + ((prev ? prev[x] : 0) + c[x - bpp]) / 2);
+                break;
+            case 4:
+                for (; x < bpp && x < stride; ++x) c[x] = (uint8_t)(c[x] + paeth(0, prev ? prev[x] : 0, 0));
+                if (prev) for (; x < stride; ++x) c[x] = (uint8_t)(c[x] + paeth(c[x - bpp], prev[x], prev[x - bpp]));
+                else for (; x < stride; ++x) c[x] = (uint8_t)(c[x] + paeth(c[x - bpp], 0, 0));
+                break;
+            default: break;
             }
         }
         for (uint32_t y = 0; y < height; ++y) {
             const uint8_t* c = raw + y * (stride + 1) + 1;
             uint8_t* o = out + (size_t)y * width * 4;
+            if (ctype == 6) { memcpy(o, c, (size_t)width * 4); continue; } /* RGBA 8 bits: the line as it is */
             for (uint32_t x = 0; x < width; ++x, o += 4) {
                 if (depth < 8) { /* grey or palette, packed most significant first */
                     uint32_t per = 8u / (uint32_t)depth;

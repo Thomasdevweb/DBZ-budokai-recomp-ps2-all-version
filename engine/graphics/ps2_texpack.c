@@ -293,6 +293,8 @@ static const Entry* find(const Ps2TexPack* p, uint64_t h) {
 
 int ps2_texpack_has(const Ps2TexPack* p, uint64_t hash) { return p && find(p, hash) != NULL; }
 
+uint64_t ps2_texpack_name(const Ps2TexPack* p, uint32_t i) { return p && i < p->n ? p->e[i].hash : 0; }
+
 uint8_t* ps2_texpack_load(Ps2TexPack* p, uint64_t hash, uint32_t* w, uint32_t* h) {
     const Entry* e = p ? find(p, hash) : NULL;
     if (!e) return NULL;
@@ -302,7 +304,7 @@ uint8_t* ps2_texpack_load(Ps2TexPack* p, uint64_t hash, uint32_t* w, uint32_t* h
     uint8_t* rgba = NULL;
     if (!file || !ps2_png_read(file, size, &rgba, w, h)) {
         const char* nm = src_name(s, e->index);
-        if (p->bad++ < 8) fprintf(stderr, "texture pack: %s unreadable (kept the original)\n", nm ? nm : "?");
+        if (__atomic_fetch_add(&p->bad, 1u, __ATOMIC_RELAXED) < 8) fprintf(stderr, "texture pack: %s unreadable (kept the original)\n", nm ? nm : "?");
         free(file);
         return NULL;
     }
@@ -331,9 +333,11 @@ int ps2_texpack_decode(const Ps2Gs* gs, uint64_t tex0, uint64_t texa, const uint
     const int pal = psm == PS2_PSMT8 || psm == PS2_PSMT4 || psm == PS2_PSMT8H || psm == PS2_PSMT4HL || psm == PS2_PSMT4HH;
     const uint32_t ta0 = bitsof(texa, 0, 8), aem = bitsof(texa, 15, 1);
     uint8_t* o = rgba;
-    for (uint32_t y = 0; y < (1u << th); ++y)
+    uint32_t row[1024];
+    for (uint32_t y = 0; y < (1u << th); ++y) {
+        ps2_gs_read_row(gs->vram, psm, tbp, tbw, 0, y, 1u << tw, row); /* ISSUE-120: a row at once */
         for (uint32_t x = 0; x < (1u << tw); ++x, o += 4) {
-            uint32_t raw = ps2_gs_read_pixel(gs->vram, psm, tbp, tbw, x, y);
+            uint32_t raw = row[x];
             uint32_t fmt = psm;
             if (pal) {
                 if (cpsm == 0) {
@@ -355,6 +359,7 @@ int ps2_texpack_decode(const Ps2Gs* gs, uint64_t tex0, uint64_t texa, const uint
                 rgba16(raw & 0xffffu, texa, o);
             }
         }
+    }
     return 1;
 }
 

@@ -68,6 +68,8 @@ public:
     bool interlock() const override { return interlock_; }
     uint32_t max_dim() const override { return D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
     uint32_t max_viewport() const override { return D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
+    // ISSUE-120: buffers up to 128 MiB on every Direct3D 11 device
+    size_t max_storage() const override { return size_t{128} << 20; }
 
     Image* make_image(uint32_t w, uint32_t h) override;
     void free_image(Image* im) override;
