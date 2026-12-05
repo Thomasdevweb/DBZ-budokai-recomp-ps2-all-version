@@ -117,6 +117,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | Fichier | Rôle |
 |---|---|
 | `games/dbz_budokai/dbz_graft.c/.h` | **Greffes natives** propres à DBZ Budokai : page « グラフィクス » ajoutée au menu 画面設定 du jeu (format, 30/60 i/s, plein écran, taille, résolution, filtre, V-sync, HDR, rendu), entrée EXIT de l'écran titre (DEC-097), caméra 16:9 / 16:10 |
+| `games/dbz_budokai/dbz_texplaces.c/.h` | Noms des images des packs désignées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`) : originaux lus dans `/USR/DATA_JP.AFS` au lancement (DEC-107) |
 | `launcher/ps2_launcher.c` | Le lanceur (fenêtre, manette, onglets Jouer / Manette / Mods : activer, importer, retirer des mods) |
 | `engine/runtime/ps2_mods.c/.h` | **Mods** (DEC-101) : lecture de `mod.json`, valeurs écrites en mémoire, couche disque des fichiers AFS remplacés |
 | `engine/formats/ps2_json.c/.h` | Petit lecteur JSON borné (mods) |
@@ -236,6 +237,7 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 - Valeurs écrites à chaque VBLANK : `ps2_mods_patch` (`ps2_mods.c:233`), appelé par `runner_vblank` (`engine/host/ps2_runner.c:580`) ; chargement des mods : `mods_load` (`ps2_runner.c:480`).
 - Fichiers d'AFS remplacés : `ps2_mod_disc_replace` (`ps2_mods.c:375`). Un fichier doit tenir à la place de l'original (le jeu plante si une entrée est déplacée, ISSUE-117).
 - Mémoire des textures de remplacement (256 Mo, libération des non affichées) : `add_rep` / `load_rep` (`engine/graphics/ps2_gpu.cpp:392`, `:428`).
+- Images d'un pack nommées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`, DEC-107) : nommées au lancement par `dbz_texplaces_name` (`games/dbz_budokai/dbz_texplaces.c`), dessinées sur leur zone par `pack_area` (`engine/graphics/ps2_gpu.cpp:636`) ; ligne `runner: texture pack: N textures named by their place on the disc`.
 - Décodage des PNG d'un pack (DEC-106) : `engine/graphics/ps2_texcache.cpp`, sur des threads à part ; tout le pack est préchargé en mémoire au lancement, dans la limite d'un quart de la RAM (`auto_budget`, ligne ~87 ; `PS2_RUNNER_TEXTURE_CACHE_MB=N` pour une autre limite) ; nombre de threads : `auto_workers` (ligne ~103). Une texture pas encore prête est dessinée avec l'original quelques images. Niveaux réduits (mipmaps) faits par `mip_chain`, lus par `rep_sample` dans `gs_draw.frag` (~ligne 263).
 - DBZ Studio : préréglages d'agrandissement `kPresets` (`tools/dbz-studio/studio_window.cpp:69`), côté maximum `kMaxSide` (`:62`), création du mod HD `makeHdMod` (`:846`), remplacement d'une texture `replaceTextureInMod` (`:704`), d'une entrée d'archive `replaceEntryInMod` (`:485`). Lancer : `build/dbz-studio`. Captures sans écran : `DBZ_STUDIO_SCREENSHOTS=<dossier> QT_QPA_PLATFORM=offscreen build/dbz-studio`.
 - Nom de pack d'une texture du disque : `dbz_amt_pack_name` (`games/dbz_budokai/assets/dbz_amt.c:92`).
@@ -295,6 +297,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 104 | .zip lus sur le disque | Demande : pack HD x4 de 4,1 Go activé dans le launcher sans extraire le zip ; place prise par un gros fichier | `ps2_zip_open_file` (répertoire seul en mémoire, ZIP64) dans `engine/formats/ps2_zip.c` ; `ps2_texpack_add_zip`, `ps2_mod_read` ; import du launcher par lien physique (`link_or_copy`, `ps2_launcher.c`) |
 | 105 | Résolution gardée, traits en haute résolution, OFF et DYNAMIC | Vidéo de l'utilisateur : rendu qui saute (image pixelisée) dans les cinématiques avec le pack HD, traits sur la boule de cristal et les personnages | `on_prim` (`engine/graphics/ps2_gpu.cpp:753`) garde les triangles plus fins qu'un pixel de la console pour le dessin agrandi ; `auto_scale` et la baisse automatique (`ps2_live.c`) ; `internal_scale = off`, `dynamic_scale` (`ps2_window.c`) ; lignes レンダリング (OFF) et DYNAMIC (`dbz_graft.c`) |
 | 106 | Pack de textures sans à-coups | Demande : charger toutes les images du pack HD, garder la fréquence choisie dans les cinématiques et les combats | `engine/graphics/ps2_texcache.cpp` (threads de décodage, préchargement, `mip_chain`) ; `rep_sample` dans `gs_draw.frag` (niveau réduit) ; `texture_rep` (`last_rep`) dans `ps2_gpu.cpp` ; `ps2_gs_read_row` (`ps2_gs.c`) ; DEFLATE par table (`ps2_inflate.c`) |
+| 107 | Images de menu des packs | Images du mode histoire, de l'écran titre et des personnages pas remplacées | `games/dbz_budokai/dbz_texplaces.c` (originaux lus sur le disque) ; `ps2_texpack_places` / `ps2_texpack_name_places` (`ps2_texpack.c`) ; `pack_area` (`engine/graphics/ps2_gpu.cpp:636`) |
 
 ---
 

@@ -60,12 +60,38 @@ int ps2_texpack_has(const Ps2TexPack* p, uint64_t hash);
  * from several threads at once (ISSUE-120: the texture cache's workers). */
 uint8_t* ps2_texpack_load(Ps2TexPack* p, uint64_t hash, uint32_t* w, uint32_t* h);
 
+/* ISSUE-119: PNG files named by their place on the disc instead of a hash,
+ * "<folder>/e<entry>_0x<offset>_t<texture>.png" (DBZ Studio, DEC-102: the
+ * textures whose stored size is not the GS size). The game's own code
+ * (it knows its disc) reads the original of each, names it and gives the
+ * names back with ps2_texpack_name_places. */
+typedef struct Ps2TexPlace {
+    char archive[32];  /* folder: the archive's file name without ".AFS" */
+    uint32_t entry;    /* entry of the archive */
+    uint32_t offset;   /* offset of the texture archive in the entry */
+    uint32_t texture;  /* texture in it */
+} Ps2TexPlace;
+/* Area of a texture that a named place covers: the stored w x h pixels at
+ * the top left of a 2^tw x 2^th texture. */
+typedef struct Ps2TexRect { uint32_t tw, th, w, h; } Ps2TexRect;
+uint32_t ps2_texpack_places(const Ps2TexPack* p);
+int ps2_texpack_place(const Ps2TexPack* p, uint32_t i, Ps2TexPlace* out);
+/* names[i] (0: not found) = ps2_texpack_hash_rect of the w x h stored
+ * pixels of place i, rects[i] its area: the places become entries (after
+ * the names written in the pack). Call once, before the pack is used;
+ * the places are then forgotten. Returns the entries added. */
+uint32_t ps2_texpack_name_places(Ps2TexPack* p, const uint64_t* names, const Ps2TexRect* rects);
+/* The distinct areas of the named places, sorted by tw, th, w, h. */
+const Ps2TexRect* ps2_texpack_rects(const Ps2TexPack* p, uint32_t* n);
 /* Texture decoded as the GS reads it: 2^tw x 2^th RGBA texels. clut: the
  * 512 halfwords of the CLUT for paletted formats (NULL: gs->clut). Returns
  * 0 if the format is not a texture format. */
 int ps2_texpack_decode(const Ps2Gs* gs, uint64_t tex0, uint64_t texa, const uint16_t* clut, uint8_t* rgba);
 /* Name of a decoded texture. */
 uint64_t ps2_texpack_hash(const uint8_t* rgba, uint32_t w, uint32_t h);
+/* ISSUE-119: name of the w x h texels at the top left of a picture whose
+ * rows are `stride` texels apart (the same as ps2_texpack_hash of them). */
+uint64_t ps2_texpack_hash_rect(const uint8_t* rgba, uint32_t stride, uint32_t w, uint32_t h);
 /* Writes <dir>/<16 hex>.png (alpha doubled) unless it exists; 1 if written. */
 int ps2_texpack_export(const char* dir, uint64_t hash, const uint8_t* rgba, uint32_t w, uint32_t h);
 

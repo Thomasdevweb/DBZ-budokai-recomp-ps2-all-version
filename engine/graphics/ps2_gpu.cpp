@@ -150,7 +150,12 @@ struct Ps2Gpu {
     std::vector<uint8_t> page_rt;      // page last written by drawing (render target): not named
     std::vector<uint64_t> page_hash;   // hash of each page's words, valid while page_hashed == page_gen
     std::vector<uint64_t> page_hashed;
-    std::unordered_map<uint64_t, uint64_t> raw_names; // TEX0/TEXA/CLUT + page words -> name (no decoding)
+    // ISSUE-119: own: the name of what the primitive reads (export); name:
+    // the pack's picture drawn, area: the part of the texture it covers
+    // (0: the primitive's own zone)
+    struct RawName { uint64_t own = 0, name = 0, area = 0; };
+    std::unordered_map<uint64_t, RawName> raw_names; // TEX0/TEXA/CLUT + page words -> names (no decoding)
+    std::vector<Ps2TexRect> pack_rects;              // ISSUE-119: areas of the pack's pictures named by their place
     uint64_t pictures = 0;
     uint64_t clut_hash = 0, clut_hash_seen = UINT64_MAX;
     struct TexKey {
@@ -167,6 +172,8 @@ struct Ps2Gpu {
     };
     struct TexEntry {
         uint64_t stamp = 0, name = 0, last_picture = UINT64_MAX;
+        uint64_t own = 0;  // ISSUE-119: name of what the primitive reads (export), name: the pack's picture
+        uint64_t area = 0; // ISSUE-119: part of the texture the pack's picture covers (0: the primitive's zone)
         uint32_t pictures = 0;
         int32_t rep = -1;      // index in reps, -1: original
         bool exported = false;
@@ -181,6 +188,7 @@ struct Ps2Gpu {
         uint64_t gen = 0, pictures = 0, tex0 = 0, texa = 0, clut_loads = 0, zone = 0;
         uint32_t first = 0, last = 0;
         int32_t rep = -1;
+        uint64_t area = 0;
     } last_rep;
     struct Rep {
         uint32_t off, w, h;
@@ -619,10 +627,48 @@ const uint8_t* texture_texels(Ps2Gpu* gp, const Ps2GsPrim* p, const Ps2Gpu::TexK
     return gp->zone_buf.data();
 }
 
+// ISSUE-119: a texture not named in the pack by the zone it reads may be
+// there whole (packs made from the disc, DEC-102: a sprite reads part of
+// an atlas) or by the pixels stored at its top left (DBZ Studio's places:
+// the GS size is larger than the picture, the rest of the texture is
+// whatever memory follows). 1 and the pack's name and the area it covers
+// (zone format) when found.
+bool pack_area(Ps2Gpu* gp, const Ps2GsPrim* p, Ps2Gpu::TexKey key, uint32_t first, uint32_t last, uint64_t* name, uint64_t* area) {
+    uint32_t tw = field(p->tex0, 26, 4), th = field(p->tex0, 30, 4), tex_w = 1u << tw, tex_h = 1u << th;
+    auto lo = std::lower_bound(gp->pack_rects.begin(), gp->pack_rects.end(), Ps2TexRect{tw, th, 0, 0},
+                               [](const Ps2TexRect& a, const Ps2TexRect& b) { return a.tw != b.tw ? a.tw < b.tw : a.th < b.th; });
+    bool rects = lo != gp->pack_rects.end() && lo->tw == tw && lo->th == th;
+    if (!key.zone && !rects) return false;
+    const uint8_t* px = decode_texture(gp, p, key, first, last);
+    if (!px) return false;
+    if (key.zone) {
+        uint64_t n = ps2_texpack_hash(px, tex_w, tex_h);
+        if (ps2_texpack_has(gp->pack, n)) {
+            *name = n;
+            *area = uint64_t{tex_w} << 32 | uint64_t{tex_h} << 48;
+            return true;
+        }
+    }
+    // the zone read must lie in the stored pixels (a triangle, zone 0, reads
+    // where its UVs say: assumed in them)
+    uint32_t zu = static_cast<uint32_t>(key.zone & 0xffffu) + static_cast<uint32_t>(key.zone >> 32 & 0xffffu);
+    uint32_t zv = static_cast<uint32_t>(key.zone >> 16 & 0xffffu) + static_cast<uint32_t>(key.zone >> 48);
+    for (auto it = lo; rects && it != gp->pack_rects.end() && it->tw == tw && it->th == th; ++it) {
+        if (it->w > tex_w || it->h > tex_h || (key.zone && (zu > it->w || zv > it->h))) continue;
+        uint64_t n = ps2_texpack_hash_rect(px, tex_w, it->w, it->h);
+        if (ps2_texpack_has(gp->pack, n)) {
+            *name = n;
+            *area = uint64_t{it->w} << 32 | uint64_t{it->h} << 48;
+            return true;
+        }
+    }
+    return false;
+}
+
 // Name of the texture of a primitive (pack and export), replacement index
 // into reps or -1. first..last: the 8 KiB pages it reads (wrapped).
 // zone: the area named (prim_zone), 0 for the whole texture.
-int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t last, uint64_t zone) {
+int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t last, uint64_t zone, uint64_t* area) {
     // ISSUE-120: the primitives of a model come one after the other with the
     // same texture (9 500 look-ups per picture in a fight, 3 ms): the last
     // answer stands while no page changed (gen), in the same picture
@@ -630,6 +676,7 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
     if (lr.valid && lr.gen == gp->gen && lr.pictures == gp->pictures && lr.tex0 == p->tex0 && lr.texa == p->texa &&
         lr.clut_loads == gp->gs->clut_loads && lr.zone == zone && lr.first == first && lr.last == last) {
         if (lr.rep >= 0) ++gp->pack_stats.replaced_prims;
+        *area = lr.area;
         return lr.rep;
     }
     lr.valid = false;
@@ -670,14 +717,17 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
         e.stamp = ++gp->gen;
         auto rn = gp->raw_names.find(raw);
         if (rn != gp->raw_names.end()) {
-            e.name = rn->second;
+            e.own = rn->second.own;
+            e.name = rn->second.name;
+            e.area = rn->second.area;
         } else {
             uint32_t w, h;
             const uint8_t* px = texture_texels(gp, p, key, first, last, &w, &h);
             if (!px) return -1;
-            e.name = ps2_texpack_hash(px, w, h);
+            e.own = e.name = ps2_texpack_hash(px, w, h);
+            if (gp->pack && !ps2_texpack_has(gp->pack, e.name)) pack_area(gp, p, key, first, last, &e.name, &e.area);
             if (gp->raw_names.size() > 262144) gp->raw_names.clear();
-            gp->raw_names[raw] = e.name;
+            gp->raw_names[raw] = Ps2Gpu::RawName{e.own, e.name, e.area};
             ++gp->pack_stats.named;
         }
         ++gp->pack_stats.lookups;
@@ -689,7 +739,7 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
                 e.wait_gen = gp->tcache->ready_gen();
             }
         }
-        e.exported = gp->export_dir.empty() || gp->exported.count(e.name);
+        e.exported = gp->export_dir.empty() || gp->exported.count(e.own);
     } else if (e.waiting && gp->tcache->ready_gen() != e.wait_gen) {
         // ISSUE-120: a texture became ready since: this one perhaps
         e.wait_gen = gp->tcache->ready_gen();
@@ -718,10 +768,10 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
     // textures to upscale (DEC-096).
     if (!e.exported || up_want) {
         if (gp->seen.size() > 262144) gp->seen.clear();
-        Ps2Gpu::Seen& sn = gp->seen[e.name];
+        Ps2Gpu::Seen& sn = gp->seen[e.own]; // (own == name when not replaced)
         if (sn.last_picture != gp->pictures) { sn.last_picture = gp->pictures; ++sn.pictures; }
     }
-    if (up_want && gp->seen[e.name].pictures >= 3) {
+    if (up_want && gp->seen[e.own].pictures >= 3) {
         e.up_done = true;
         if (gp->up_asked.size() < (size_t{1} << 20) && gp->up_asked.insert(e.name).second) {
             uint32_t w, h;
@@ -737,16 +787,17 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
             }
         }
     }
-    if (!e.exported && gp->seen[e.name].pictures >= 3) {
+    if (!e.exported && gp->seen[e.own].pictures >= 3) {
         e.exported = true;
-        gp->exported.insert(e.name);
+        gp->exported.insert(e.own);
         uint32_t w, h;
         const uint8_t* px = texture_texels(gp, p, key, first, last, &w, &h);
-        if (px && ps2_texpack_export(gp->export_dir.c_str(), e.name, px, w, h)) ++gp->pack_stats.exported;
+        if (px && ps2_texpack_export(gp->export_dir.c_str(), e.own, px, w, h)) ++gp->pack_stats.exported;
     }
     if (e.rep >= 0) ++gp->pack_stats.replaced_prims;
     if (!e.waiting && !up_want && e.exported && !gp->up_n) // nothing left to do for it in this picture
-        lr = Ps2Gpu::LastRep{true, gp->gen, gp->pictures, p->tex0, p->texa, gp->gs->clut_loads, zone, first, last, e.rep};
+        lr = Ps2Gpu::LastRep{true, gp->gen, gp->pictures, p->tex0, p->texa, gp->gs->clut_loads, zone, first, last, e.rep, e.area};
+    *area = e.area;
     return e.rep;
 }
 
@@ -872,7 +923,9 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         // texture pack (DEC-073); REGION_REPEAT keeps the original
         if (!gp->page_gen.empty() && field(p->clamp, 0, 2) != 3 && field(p->clamp, 2, 2) != 3) {
             uint64_t zone = prim_zone(p);
-            int32_t ri = texture_rep(gp, p, first, lastp, zone);
+            uint64_t area = 0;
+            int32_t ri = texture_rep(gp, p, first, lastp, zone, &area);
+            if (area) zone = area; // ISSUE-119: the pack's picture covers another part of the texture
             if (ri >= 0) {
                 r.rep_off = gp->reps[static_cast<size_t>(ri)].off | gp->reps[static_cast<size_t>(ri)].levels << 27; // ISSUE-120
                 r.rep_wh = gp->reps[static_cast<size_t>(ri)].w | gp->reps[static_cast<size_t>(ri)].h << 16;
@@ -1642,6 +1695,12 @@ void ps2_gpu_set_texpack(Ps2Gpu* gp, Ps2TexPack* pack, const char* export_dir) {
     gp->tcache.reset(); // workers stopped before the old pack is closed
     gp->pack = pack;
     if (pack) gp->tcache = std::make_unique<TexCache>(pack, gp->tc_budget, gp->tc_workers, true);
+    gp->pack_rects.clear();
+    if (pack) {
+        uint32_t nr = 0;
+        const Ps2TexRect* r = ps2_texpack_rects(pack, &nr);
+        gp->pack_rects.assign(r, r + nr); // sorted by tw, th
+    }
     gp->export_dir = export_dir ? export_dir : "";
     gp->tex_names.clear();
     gp->last_rep.valid = false;

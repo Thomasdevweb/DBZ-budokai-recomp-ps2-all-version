@@ -1519,6 +1519,80 @@ static void texture_pack_async_mips(void) {
     ps2_texpack_close(pack);
     remove("vk_texpack_mips.zip");
 }
+
+/* ISSUE-119: a pack's picture of the pixels stored at the top left of a
+ * texture (DBZ Studio's "<ARCHIVE>/e<entry>_0x<offset>_t<texture>.png",
+ * named by the game's code from the disc) covers that area, whatever part
+ * of it a sprite reads; a picture of the whole texture replaces a sprite
+ * that reads part of it. 4 x 4 texture; area 2 x 2 replaced by 8 x 8:
+ * columns 0..3 white, 4..7 black. */
+static void texture_pack_areas(void) {
+    clear();
+    tex_env();
+    for (uint32_t y = 0; y < 4; ++y)
+        for (uint32_t x = 0; x < 4; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, 0x80000000u | (x * 4 + y + 3) * 0x050302u);
+    gs.changed(gs.user, TBP, TBP + 32);
+    const uint64_t t0 = tex0v(PS2_PSMCT32, 1, 2, 2, 1, 1, 0, 0, 0); /* 4 x 4, TCC, DECAL */
+    uint8_t px[4 * 4 * 4];
+    CHECK(ps2_texpack_decode(&gs, t0, TEXA, NULL, px));
+    uint8_t pic[8 * 8 * 4];
+    for (int i = 0; i < 64; ++i) {
+        uint8_t v = (i % 8) < 4 ? 255 : 0;
+        pic[i * 4] = pic[i * 4 + 1] = pic[i * 4 + 2] = v;
+        pic[i * 4 + 3] = 255;
+    }
+    size_t sz = 0;
+    uint8_t* png = ps2_png_write(pic, 8, 8, &sz);
+    zip1("vk_texpack_area.zip", "DATA_JP/e0001_0x20_t003_goku.png", png, sz);
+    free(png);
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open("vk_texpack_area.zip", err, sizeof err);
+    CHECK(pack != NULL);
+    if (!pack) return;
+    Ps2TexPlace w;
+    CHECK(ps2_texpack_places(pack) == 1 && ps2_texpack_count(pack) == 0);
+    CHECK(ps2_texpack_place(pack, 0, &w) && strcmp(w.archive, "DATA_JP") == 0 && w.entry == 1 && w.offset == 0x20 && w.texture == 3);
+    uint64_t name = ps2_texpack_hash_rect(px, 4, 2, 2);
+    Ps2TexRect r = {2, 2, 2, 2};
+    CHECK(ps2_texpack_name_places(pack, &name, &r) == 1 && ps2_texpack_count(pack) == 1 && ps2_texpack_places(pack) == 0);
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    ps2_gpu_texpack_wait(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    /* the sprite reads texels (0..2, 0..1): its own name is not in the pack */
+    tsprite(0, 40, 8, 44, 0, 0, 2 * 16, 1 * 16, 0);
+    /* texels (2..4, 0..2): past the stored area, the original */
+    tsprite(10, 40, 18, 48, 2 * 16, 0, 4 * 16, 2 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(1, 41), 0x80ffffffu);
+    CHECK_EQ(*pix(6, 41), 0x80000000u);
+    CHECK_EQ(*pix(10, 40), 0x80000000u | (2u * 4 + 0 + 3) * 0x050302u);
+    ps2_gpu_set_texpack(vk, NULL, NULL);
+    ps2_texpack_close(pack);
+    remove("vk_texpack_area.zip");
+    /* the whole texture in the pack, a sprite reading texels (2..4, 2..4) */
+    uint8_t grey[16 * 16 * 4];
+    for (int i = 0; i < 256; ++i) {
+        grey[i * 4] = grey[i * 4 + 1] = grey[i * 4 + 2] = 0x60;
+        grey[i * 4 + 3] = 255;
+    }
+    png = ps2_png_write(grey, 16, 16, &sz);
+    char entry[64];
+    snprintf(entry, sizeof entry, "%016llx.png", (unsigned long long)ps2_texpack_hash(px, 4, 4));
+    zip1("vk_texpack_whole.zip", entry, png, sz);
+    free(png);
+    pack = ps2_texpack_open("vk_texpack_whole.zip", err, sizeof err);
+    CHECK(pack != NULL);
+    if (!pack) return;
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    ps2_gpu_texpack_wait(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(20, 40, 28, 48, 2 * 16, 2 * 16, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(22, 42), 0x80606060u);
+    ps2_gpu_set_texpack(vk, NULL, NULL);
+    ps2_texpack_close(pack);
+    remove("vk_texpack_whole.zip");
+}
 #endif
 
 int main(int argc, char** argv) {
@@ -1564,6 +1638,7 @@ int main(int argc, char** argv) {
         texture_pack();
         texture_pack_zone();
         texture_pack_async_mips();
+        texture_pack_areas();
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);

@@ -27,11 +27,18 @@ typedef struct Source {
     uint32_t nfiles;
 } Source;
 
+/* ISSUE-119: a PNG named by its place on the disc, not by a hash */
+typedef struct Place { uint32_t source, index; Ps2TexPlace where; } Place;
+
 struct Ps2TexPack {
     Source src[MAX_SOURCES];
     uint32_t nsrc;
     Entry* e;  /* sorted by hash, one per hash */
     uint32_t n, cap;
+    Place* pl; /* named by their place, until ps2_texpack_name_places */
+    uint32_t npl, plcap;
+    Ps2TexRect* rect; /* distinct areas of the named places */
+    uint32_t nrect;
     uint32_t bad;
 };
 
@@ -67,6 +74,56 @@ static int name_hash(const char* name, uint64_t* h) {
     if (n < 20 || !is_png(b, n)) return 0;
     if (n > 20 && b[16] != '_' && b[16] != '-' && b[16] != ' ' && b[16] != '.') return 0;
     return hex16(b, h);
+}
+
+/* ISSUE-119: "<folder>/e<entry>_0x<offset>_t<texture>.png" (DBZ Studio's
+ * name for a texture it cannot name by hash; words may follow as above):
+ * folder = archive on the disc without ".AFS"; a file at the root of the
+ * source takes the source's own folder (a mod's "textures": "DATA_JP").
+ * 1 if parsed. */
+static int name_place(const char* name, const char* root, Ps2TexPlace* w) {
+    const char* b = strrchr(name, '/');
+    const char* f;
+    size_t fl;
+    if (b) {
+        f = b;
+        while (f > name && f[-1] != '/') --f;
+        fl = (size_t)(b - f);
+    } else {
+        if (!root) return 0;
+        b = name - 1;
+        size_t rl = strlen(root);
+        while (rl && (root[rl - 1] == '/' || root[rl - 1] == '\\')) --rl;
+        f = root + rl;
+        while (f > root && f[-1] != '/' && f[-1] != '\\') --f;
+        fl = (size_t)(root + rl - f);
+    }
+    size_t n = strlen(b + 1);
+    if (fl == 0 || fl >= sizeof w->archive || !is_png(b + 1, n)) return 0;
+    const char* c = b + 1;
+    unsigned long long v[3];
+    const char* pre[3] = {"e", "_0x", "_t"};
+    for (int k = 0; k < 3; ++k) {
+        size_t pl = strlen(pre[k]);
+        if (strncmp(c, pre[k], pl) != 0) return 0;
+        c += pl;
+        int base = k == 1 ? 16 : 10, digits = 0;
+        v[k] = 0;
+        for (;; ++c, ++digits) {
+            int d = base == 16 ? hexval(*c) : (*c >= '0' && *c <= '9' ? *c - '0' : -1);
+            if (d < 0) break;
+            if (digits >= 9) return 0;
+            v[k] = v[k] * (unsigned)base + (unsigned)d;
+        }
+        if (!digits) return 0;
+    }
+    if (*c != '.' && *c != '_' && *c != '-' && *c != ' ') return 0;
+    memcpy(w->archive, f, fl);
+    w->archive[fl] = 0;
+    w->entry = (uint32_t)v[0];
+    w->offset = (uint32_t)v[1];
+    w->texture = (uint32_t)v[2];
+    return 1;
 }
 
 /* number of files of a source and the name of file i, relative to the
@@ -190,12 +247,26 @@ static uint32_t index_source(Ps2TexPack* p, uint32_t si, const char* label) {
     uint32_t before = p->n;
     (void)read_list(p, si, label);
     const Source* sr = &p->src[si];
+    uint32_t places = p->npl;
     for (uint32_t i = 0; i < src_count(sr); ++i) {
         uint64_t h;
+        Ps2TexPlace w;
         const char* nm = src_name(sr, i);
-        if (nm && name_hash(nm, &h) && !add_entry(p, h, si, i, 1)) break;
+        if (!nm) continue;
+        if (name_hash(nm, &h)) {
+            if (!add_entry(p, h, si, i, 1)) break;
+        } else if (name_place(nm, sr->dir ? sr->dir : sr->prefix, &w)) {
+            if (p->npl == p->plcap) {
+                uint32_t nc = p->plcap ? p->plcap * 2 : 256;
+                Place* np = realloc(p->pl, (size_t)nc * sizeof *np);
+                if (!np) break;
+                p->pl = np;
+                p->plcap = nc;
+            }
+            p->pl[p->npl++] = (Place){si, i, w};
+        }
     }
-    uint32_t added = p->n - before;
+    uint32_t added = p->n - before + (p->npl - places);
     qsort(p->e, p->n, sizeof *p->e, cmp_entry);
     uint32_t k = 0;
     for (uint32_t i = 0; i < p->n; ++i)
@@ -276,6 +347,8 @@ void ps2_texpack_close(Ps2TexPack* p) {
         free(s->dir);
     }
     free(p->e);
+    free(p->pl);
+    free(p->rect);
     free(p);
 }
 
@@ -294,6 +367,56 @@ static const Entry* find(const Ps2TexPack* p, uint64_t h) {
 int ps2_texpack_has(const Ps2TexPack* p, uint64_t hash) { return p && find(p, hash) != NULL; }
 
 uint64_t ps2_texpack_name(const Ps2TexPack* p, uint32_t i) { return p && i < p->n ? p->e[i].hash : 0; }
+
+uint32_t ps2_texpack_places(const Ps2TexPack* p) { return p ? p->npl : 0; }
+
+int ps2_texpack_place(const Ps2TexPack* p, uint32_t i, Ps2TexPlace* out) {
+    if (!p || i >= p->npl) return 0;
+    *out = p->pl[i].where;
+    return 1;
+}
+
+static int cmp_rect(const void* a, const void* b) {
+    const Ps2TexRect *x = a, *y = b;
+    if (x->tw != y->tw) return x->tw < y->tw ? -1 : 1;
+    if (x->th != y->th) return x->th < y->th ? -1 : 1;
+    if (x->w != y->w) return x->w < y->w ? -1 : 1;
+    return x->h < y->h ? -1 : x->h > y->h;
+}
+
+uint32_t ps2_texpack_name_places(Ps2TexPack* p, const uint64_t* names, const Ps2TexRect* rects) {
+    if (!p || !p->npl) return 0;
+    uint32_t added = 0, nr = p->nrect;
+    Ps2TexRect* r = realloc(p->rect, ((size_t)p->nrect + p->npl) * sizeof *r);
+    if (!r) return 0;
+    p->rect = r;
+    for (uint32_t i = 0; i < p->npl; ++i) {
+        if (!names[i]) continue;
+        /* prio 2: after the names written in the pack */
+        if (!add_entry(p, names[i], p->pl[i].source, p->pl[i].index, 2)) break;
+        r[nr++] = rects[i];
+        ++added;
+    }
+    qsort(p->e, p->n, sizeof *p->e, cmp_entry);
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < p->n; ++i)
+        if (!k || p->e[k - 1].hash != p->e[i].hash) p->e[k++] = p->e[i];
+    p->n = k;
+    qsort(r, nr, sizeof *r, cmp_rect);
+    k = 0;
+    for (uint32_t i = 0; i < nr; ++i)
+        if (!k || cmp_rect(&r[k - 1], &r[i]) != 0) r[k++] = r[i];
+    p->nrect = k;
+    free(p->pl);
+    p->pl = NULL;
+    p->npl = p->plcap = 0;
+    return added;
+}
+
+const Ps2TexRect* ps2_texpack_rects(const Ps2TexPack* p, uint32_t* n) {
+    *n = p ? p->nrect : 0;
+    return p ? p->rect : NULL;
+}
 
 uint8_t* ps2_texpack_load(Ps2TexPack* p, uint64_t hash, uint32_t* w, uint32_t* h) {
     const Entry* e = p ? find(p, hash) : NULL;
@@ -363,11 +486,16 @@ int ps2_texpack_decode(const Ps2Gs* gs, uint64_t tex0, uint64_t texa, const uint
     return 1;
 }
 
-uint64_t ps2_texpack_hash(const uint8_t* rgba, uint32_t w, uint32_t h) {
+uint64_t ps2_texpack_hash(const uint8_t* rgba, uint32_t w, uint32_t h) { return ps2_texpack_hash_rect(rgba, w, w, h); }
+
+uint64_t ps2_texpack_hash_rect(const uint8_t* rgba, uint32_t stride, uint32_t w, uint32_t h) {
     uint64_t x = 14695981039346656037ull;
     const uint8_t head[4] = {(uint8_t)w, (uint8_t)(w >> 8), (uint8_t)h, (uint8_t)(h >> 8)};
     for (int i = 0; i < 4; ++i) x = (x ^ head[i]) * 1099511628211ull;
-    for (size_t i = 0; i < (size_t)w * h * 4; ++i) x = (x ^ rgba[i]) * 1099511628211ull;
+    for (uint32_t y = 0; y < h; ++y) {
+        const uint8_t* row = rgba + (size_t)y * stride * 4;
+        for (size_t i = 0; i < (size_t)w * 4; ++i) x = (x ^ row[i]) * 1099511628211ull;
+    }
     return x;
 }
 

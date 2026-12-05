@@ -88,6 +88,9 @@
 #ifdef PS2_RUNNER_WINDOW
 #ifdef PS2_RUNNER_GRAFTS
 #include "dbz_budokai/dbz_graft.h" /* native grafts of SLPS-25174 (DEC-076) */
+#ifdef PS2_RUNNER_DISC
+#include "dbz_budokai/dbz_texplaces.h" /* pack PNGs named by their place on the disc (ISSUE-119) */
+#endif
 #endif
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
 #include "platform/ps2_window.h" /* display settings (DEC-062) */
@@ -988,6 +991,11 @@ int main(int argc, char** argv) {
                     texpack = mp;
                     if (named) fprintf(stderr, "runner: mods textures %u (pack total %u)\n", named, ps2_texpack_count(texpack));
                 }
+#endif
+#if defined(PS2_RUNNER_GRAFTS) && defined(PS2_RUNNER_DISC)
+                /* ISSUE-119: PNGs named by their place in the disc's archives
+                 * (menus, portraits): named from the originals on the disc */
+                if (texpack && ps2_texpack_places(texpack)) dbz_texplaces_name(disc, texpack, stderr);
 #endif
                 if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
                 const char* tcm = getenv("PS2_RUNNER_TEXTURE_CACHE_MB");
