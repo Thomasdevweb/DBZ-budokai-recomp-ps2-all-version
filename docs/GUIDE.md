@@ -200,7 +200,7 @@ Exemple : pour espacer davantage les lignes, passez `22.0f` à `23.0f` — véri
 
 ### 3.4 bis Entrée EXIT de l'écran titre (DEC-097)
 
-`games/dbz_budokai/dbz_graft.c` : `patches` (ligne ~942) donne le texte, la hauteur des capitales, l'épaisseur du trait et la position (`x` < 0 : texte centré) de « EXIT » et de sa description « EXIT THE GAME » ; `title_setup` (ligne ~1225) ajoute l'entrée, `title_menu` (ligne ~1267) ferme le jeu par le rappel `graft_quit` de `engine/host/ps2_runner.c:561`. Exemple : pour « QUIT », remplacez `"EXIT"` par `"QUIT"` et ajoutez la lettre Q dans `letter_hit` (traits en coordonnées d'une case de 18 lignes).
+`games/dbz_budokai/dbz_graft.c` : `patches` (ligne ~942) donne le texte, la hauteur des capitales, l'épaisseur du trait et la position (`x` < 0 : texte centré) de « EXIT » et de sa description « EXIT THE GAME » ; `title_setup` (ligne ~1225) ajoute l'entrée, `title_menu` (ligne ~1267) ferme le jeu par le rappel `graft_quit` de `engine/host/ps2_runner.c:590`. Exemple : pour « QUIT », remplacez `"EXIT"` par `"QUIT"` et ajoutez la lettre Q dans `letter_hit` (traits en coordonnées d'une case de 18 lignes).
 
 Quand le jeu affiche lui-même コンティニュー, EXIT devient la 4e entrée : `item4_data` (ligne ~1105) écrit texture et cadres dans le remplissage du fichier de l'écran titre, quelle que soit l'adresse où le jeu l'a lu (`title_ama`, d'après le pointeur 0x5ea454 ; constantes `*_OFF` et `X_*` juste au-dessus : `X_H` = hauteur de la texture, position y 303 de l'entrée et 298 de Puar), `item4_create` (ligne ~1165) crée les deux tâches, `title_moved` (ligne ~1250) place barre, Puar et description, `item4_watch` (ligne ~1212) les retire quand le jeu change d'écran. Essai : `PS2_RUNNER_POKE=005e7c30=1` force le cas コンティニュー (fichier à 0x795000) ; le vrai cas (fichier ailleurs) s'obtient par ロードゲーム, puis croix dans le menu principal.
 
@@ -237,7 +237,7 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 ### 3.6 bis Mods et DBZ Studio (DEC-101, DEC-102)
 
 - Format de `mod.json` : commentaire en tête de `engine/runtime/ps2_mods.h` ; lecture dans `ps2_mod_parse` (`engine/runtime/ps2_mods.c:96`), limites `PS2_MOD_MAX_*` dans le `.h`.
-- Valeurs écrites à chaque VBLANK : `ps2_mods_patch` (`ps2_mods.c:233`), appelé par `runner_vblank` (`engine/host/ps2_runner.c:580`) ; chargement des mods : `mods_load` (`ps2_runner.c:480`).
+- Valeurs écrites à chaque VBLANK : `ps2_mods_patch` (`ps2_mods.c:233`), appelé par `runner_vblank` (`engine/host/ps2_runner.c:632`) ; chargement des mods : `mods_load` (`ps2_runner.c:502`).
 - Fichiers d'AFS remplacés : `ps2_mod_disc_replace` (`ps2_mods.c:375`). Un fichier doit tenir à la place de l'original (le jeu plante si une entrée est déplacée, ISSUE-117).
 - Mémoire des textures de remplacement (256 Mo, libération des non affichées) : `add_rep` / `load_rep` (`engine/graphics/ps2_gpu.cpp:485`, `:521`).
 - Images d'un pack nommées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`, DEC-107) : nommées au lancement par `dbz_texplaces_name` (`games/dbz_budokai/dbz_texplaces.c`), dessinées sur leur zone par `pack_area` (`engine/graphics/ps2_gpu.cpp:721`) ; ligne `runner: texture pack: N textures named by their place on the disc`.
@@ -308,6 +308,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 111 | Android : programmes lancés avec posix_spawn | Erreur de l'utilisateur sur son téléphone : « libps2recomp.so: That operation is not supported » | `Proc` / `proc_start` (`launcher/ps2_launcher.c`, partie `PS2_LAUNCHER_SPAWN`) ; essai sur PC : compiler avec `-DPS2_LAUNCHER_SPAWN` |
 | 112 | Android : dessins regroupés par couches sans interlock de pixels | Vidéo de l'utilisateur (Galaxy S24 Ultra) : 10 à 14 images/s dans les menus | `layer_for` / `order_layers` (`engine/graphics/ps2_gpu.cpp:325`, `:349`) ; taille des cases : `kLayerShift` (`:111`) ; essai sur PC : `PS2_VK_NO_INTERLOCK=1` (ligne `runner: render … groups=`) |
 | 113 | Android : journaux lisibles sur le téléphone | Demande : pas de PC sous la main pour lire `game.log` dans le dossier privé de l'app | `export_logs` (`launcher/ps2_launcher.c:319`, appelée dans la boucle de `run_ui`) ; dossier et noms de fichiers en tête de la fonction ; essai sur PC : compiler avec `-DPS2_LAUNCHER_LOG_EXPORT` |
+| 114 | Bilan de vitesse toutes les 10 s dans le journal du jeu | Le jeu Android est tué sans écrire sa ligne finale `runner: live` | `live_report` (`engine/host/ps2_runner.c:614`, appelée dans `runner_vblank`) ; période : `PS2_RUNNER_STATS_EVERY` (600 par défaut sous Android) |
 
 ---
 

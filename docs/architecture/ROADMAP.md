@@ -89,3 +89,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : rendu sans interlock de pixels (GPU de téléphone) : passes de dessin regroupées par couches, ÷ 7,5 sur PC, images identiques au bit près (DEC-112) ; vitesse sur le téléphone à mesurer ⚠
 - 2026-12-05 : Android : `build.log` et `game.log` copiés dans `Download/DBZ-Budokai` pour les lire sans ordinateur (DEC-113) ; testé sur PC, téléphone à confirmer ⚠
 - 2026-12-05 : release v0.0.62 (pré-version, commit aa9b971) : APK Android seul, DEC-112 (rendu par couches) et DEC-113 (journaux dans Download) ; paquets PC inchangés (v0.0.60)
+- 2026-12-05 : journal du téléphone reçu : Adreno 750 sans interlock de pixels (cause de DEC-112 confirmée) ; bilan de vitesse écrit toutes les 10 s sous Android (DEC-114) ; testé sur PC

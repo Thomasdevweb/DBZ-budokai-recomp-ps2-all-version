@@ -601,6 +601,34 @@ static int quit_by_menu(void) {
 #endif
 }
 
+#ifdef PS2_RUNNER_WINDOW
+/* DEC-114: a report every stats_every VBLANKs (PS2_RUNNER_STATS_EVERY; 600 =
+ * about 10 s by default on Android, where the game is killed without reaching
+ * the final "runner: live" line). vblanks_per_s = game speed (59.94 NTSC is
+ * full speed), fps = pictures shown per second.
+ * FR : bilan toutes les stats_every VBLANK (600, environ 10 s, par defaut sur
+ * Android, ou le jeu est tue sans ecrire la ligne finale "runner: live").
+ * vblanks_per_s = vitesse du jeu (59,94 en NTSC = pleine vitesse), fps =
+ * images montrees par seconde. */
+static uint64_t stats_every;
+static void live_report(Ps2Live* l, uint64_t n) {
+    static Ps2LiveStats prev;
+    static uint64_t prev_ns, prev_n;
+    const Ps2LiveStats s = ps2_live_stats(l);
+    const uint64_t now = ps2_live_now_ns();
+    if (prev_ns && now > prev_ns) {
+        const double sec = (double)(now - prev_ns) / 1e9;
+        fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f late=%llu stalls=%llu black=%llu scale=%d\n",
+                (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.frames - prev.frames) / sec,
+                (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
+                (unsigned long long)(s.black - prev.black), s.scale);
+    }
+    prev = s;
+    prev_ns = now;
+    prev_n = n;
+}
+#endif
+
 static void runner_vblank(Ps2Ctx* c, void* user) {
     RunnerFrames* f = (RunnerFrames*)user;
     uint64_t n = f->k->vblank_count;
@@ -613,6 +641,9 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
 #endif
 #ifdef PS2_RUNNER_DISC
     card_poll(&rcard, n);
+#endif
+#ifdef PS2_RUNNER_WINDOW
+    if (f->live && stats_every && n % stats_every == 0) live_report(f->live, n);
 #endif
     if (!f->want) return;
     if (f->hw->pipe) {
@@ -1105,6 +1136,11 @@ int main(int argc, char** argv) {
         else {
             frames.want = 1;
             fprintf(stderr, "runner: presentation %s\n", ps2_live_driver(frames.live));
+            const char* se = getenv("PS2_RUNNER_STATS_EVERY"); /* DEC-114 */
+#if defined(__ANDROID__)
+            stats_every = 600;
+#endif
+            if (se && *se) stats_every = strtoull(se, NULL, 10);
         }
         /* PS2_RUNNER_DISPLAY=file: display settings (window size, fullscreen,
          * filter, integer scaling; ps2_display_parse) */

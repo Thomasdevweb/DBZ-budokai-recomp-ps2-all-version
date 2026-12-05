@@ -323,6 +323,8 @@ void ps2_live_hold(Ps2Live* l) {
     }
 }
 
+uint64_t ps2_live_now_ns(void) { return SDL_GetTicksNS(); }
+
 Ps2LiveStats ps2_live_stats(const Ps2Live* l) {
     Ps2LiveStats s = l->st;
     s.scale = l->scale;

@@ -106,6 +106,9 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
 /* Keeps showing the last picture until the window is closed. */
 void ps2_live_hold(Ps2Live* l);
 Ps2LiveStats ps2_live_stats(const Ps2Live* l);
+/* Monotonic clock in ns (SDL_GetTicksNS), for the periodic report (DEC-114).
+ * FR : horloge monotone en ns, pour le bilan periodique (DEC-114). */
+uint64_t ps2_live_now_ns(void);
 
 /* Schedule (exposed for tests): time of frame n after start, in ns. */
 uint64_t ps2_live_frame_ns(uint64_t n, int pal);
