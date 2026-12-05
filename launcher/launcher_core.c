@@ -238,6 +238,26 @@ static int texture_name(const char* b) {
     return 1;
 }
 
+/* DEC-107: a picture named by its place on the disc, as DBZ Studio exports
+ * the textures without a hash name: "e<entry>_0x<offset>_t<texture>.png",
+ * then nothing or "_ - space ." and free words (rule of ps2_texpack.c
+ * name_place; the folder, the archive's name, is checked by the game) */
+static int place_name(const char* b) {
+    size_t n = strlen(b);
+    if (n < 4 || !ends_with(b, "png") || b[n - 4] != '.') return 0;
+    static const char* const pre[3] = {"e", "_0x", "_t"};
+    const char* c = b;
+    for (int k = 0; k < 3; ++k) {
+        size_t pl = strlen(pre[k]);
+        if (strncmp(c, pre[k], pl) != 0) return 0;
+        c += pl;
+        int digits = 0;
+        while (k == 1 ? isxdigit((unsigned char)*c) : isdigit((unsigned char)*c)) { ++c; ++digits; }
+        if (digits == 0 || digits > 9) return 0;
+    }
+    return *c == '.' || *c == '_' || *c == '-' || *c == ' ';
+}
+
 static int pack_textures(Ps2Zip* z0) {
     Ps2Zip z = *z0;
     int n = 0;
@@ -245,7 +265,7 @@ static int pack_textures(Ps2Zip* z0) {
         const char* b = strrchr(z.entries[i].name, '/');
         b = b ? b + 1 : z.entries[i].name;
         if (z.entries[i].is_dir) continue;
-        if (texture_name(b)) {
+        if (texture_name(b) || place_name(b)) {
             ++n;
         } else if (strcmp(z.entries[i].name, "textures.txt") == 0) {
             /* lines that start with a name (checked fully by the game) */

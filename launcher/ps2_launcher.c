@@ -1111,7 +1111,7 @@ static void import_pack(Ui* u, const char* path) {
     if (is_mod < 0) { message(u, S_MODS, "Ce .zip est illisible.", path, NULL); return; }
     if (!is_mod && n == 0) {
         message(u, S_MODS, "Ce .zip n'est pas un mod (pas de mod.json) et ne contient aucune texture du jeu.",
-                "Noms attendus : ceux de l'export (16 chiffres), suivis ou non de _mots libres, ou un textures.txt.", path);
+                "Noms attendus : ceux de l'export (16 chiffres) ou de DBZ Studio (eNNNN_0x..._tNNN.png), ou un textures.txt.", path);
         return;
     }
     data_path(&u->paths, dir, sizeof dir, "mods");
@@ -1558,10 +1558,11 @@ static int action_of(const SDL_Event* e) {
 }
 
 /* PS2_LAUNCHER_SCRIPT=a,b,...: test drive of the window, one step per
- * frame: up down left right ok back places quit, wait (10 frames), snap
+ * frame: up down left right ok back places quit, wait (10 frames), snap,
+ * tap@X:Y (a click at window pixel X, Y), snap
  * (picture written as PS2_LAUNCHER_SNAP_DIR/NN.bmp). The script ends the
  * launcher after its last step. Not meant for players. */
-typedef struct Script { char steps[64][16]; int n, at, wait, snaps; const char* dir; } Script;
+typedef struct Script { char steps[64][16]; int n, at, wait, snaps; const char* dir; SDL_WindowID win; } Script;
 static void script_load(Script* s) {
     memset(s, 0, sizeof *s);
     const char* v = getenv("PS2_LAUNCHER_SCRIPT");
@@ -1594,6 +1595,23 @@ static int script_step(Script* s, int* action, int* snap) {
         if (strcmp(st, names[i]) == 0) *action = i;
     if (strcmp(st, "wait") == 0) s->wait = 10;
     if (strcmp(st, "snap") == 0) *snap = 1;
+    /* tap@X:Y: a press and a release of the left button at window pixel X, Y,
+     * through SDL's event queue (the path of a real click or tap, DEC-109) */
+    int tx, ty;
+    if (sscanf(st, "tap@%d:%d", &tx, &ty) == 2) {
+        for (int k = 0; k < 2; ++k) {
+            SDL_Event e;
+            SDL_zero(e);
+            e.type = k == 0 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+            e.button.windowID = s->win;
+            e.button.button = SDL_BUTTON_LEFT;
+            e.button.down = k == 0;
+            e.button.clicks = 1;
+            e.button.x = (float)tx;
+            e.button.y = (float)ty;
+            SDL_PushEvent(&e);
+        }
+    }
     return 0;
 }
 
@@ -1631,6 +1649,7 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
     int quit = 0;
     Script sc;
     script_load(&sc);
+    sc.win = SDL_GetWindowID(u.win);
     while (!quit) {
         int sa = A_NONE, ssnap = 0;
         if (u.screen != S_GAME && script_step(&sc, &sa, &ssnap)) break; /* paused while the game runs */

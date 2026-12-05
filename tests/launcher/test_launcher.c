@@ -134,8 +134,11 @@ static void packs(void) {
     /* DEC-085: words after the name; no separator is not a name; an empty
      * textures.txt names nothing */
     static const char* const names[] = {"textures/0123456789abcdef.png", "readme.txt", "x/0123456789abcdeg.png",
-                                        "a/0123456789abcdef_goku face.PNG", "0123456789abcdefx.png", "textures.txt"};
-    enum { N = 6 };
+                                        "a/0123456789abcdef_goku face.PNG", "0123456789abcdefx.png", "textures.txt",
+                                        /* DEC-107: names by place on the disc (2 counted) */
+                                        "DATA_JP/e0012_0x40_t3.png", "DATA_JP/e12_0xzz_t3.png", "e1_0xA0_t0_goku.PNG",
+                                        "DATA_JP/e1_0x10_t2x.png"};
+    enum { N = 10 };
     static uint8_t z[2048];
     size_t o = 0, off[N], cd;
     for (int i = 0; i < N; ++i) {
@@ -167,7 +170,7 @@ static void packs(void) {
     z[o + 16] = (uint8_t)cd;
     z[o + 17] = (uint8_t)(cd >> 8);
     o += 22;
-    CHECK(lc_pack_textures(z, o) == 2);
+    CHECK(lc_pack_textures(z, o) == 4);
     CHECK(lc_pack_textures(z, 10) == -1);
     /* DEC-104: the same archive checked on disk, without reading it whole */
     const char* path = "test_launcher_pack.tmp";
@@ -175,7 +178,7 @@ static void packs(void) {
     CHECK(f && fwrite(z, 1, o, f) == o);
     if (f) fclose(f);
     int manifest = -1;
-    CHECK(lc_pack_textures_file(path, &manifest) == 2);
+    CHECK(lc_pack_textures_file(path, &manifest) == 4);
     CHECK(manifest == 0);
     CHECK(lc_pack_textures_file("no_such_pack.zip", NULL) == -1);
     remove(path);
