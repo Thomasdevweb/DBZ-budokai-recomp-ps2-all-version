@@ -29,12 +29,32 @@
  *
  * Nothing here executes PS2 code: the game runs in ps2-game, natively
  * (DEC-001). */
+/* DEC-111: kill() and the rest of POSIX for the posix_spawn processes */
+#if (defined(__ANDROID__) || defined(PS2_LAUNCHER_SPAWN)) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "launcher_core.h"
 #include "iso/ps2_disc.h"
 #include "formats/ps2_zip.h"
 #include "platform/ps2_mods_scan.h" /* mods (DEC-101) */
 
 #include <SDL3/SDL.h>
+/* DEC-111: SDL3 has no process support on Android (SDL_CreateProcess
+ * answers "That operation is not supported"): the launcher starts its
+ * programs with posix_spawn there (bionic, API 28+). PS2_LAUNCHER_SPAWN
+ * selects the same code on Linux, for tests. */
+#if defined(__ANDROID__) && !defined(PS2_LAUNCHER_SPAWN)
+#define PS2_LAUNCHER_SPAWN 1
+#endif
+#ifdef PS2_LAUNCHER_SPAWN
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #if defined(__ANDROID__)
 #include <SDL3/SDL_main.h> /* main is the library's SDL_main, run by LauncherActivity (DEC-109) */
 #include <dlfcn.h>
@@ -305,7 +325,13 @@ static void remove_build_dir(const char* dir) {
 /* ------------------------------------------------------------ processes -- */
 
 typedef struct Proc {
+#ifdef PS2_LAUNCHER_SPAWN
+    void* p;   /* non-NULL while running (points at the Proc itself) */
+    pid_t pid;
+    int fd;    /* read end of the output pipe, -1 if none */
+#else
     SDL_Process* p;
+#endif
     char label[96];
     char last[160]; /* last output line */
     size_t last_len;
@@ -313,9 +339,7 @@ typedef struct Proc {
 
 static SDL_IOStream* g_log; /* build.log or game.log */
 
-static int proc_start(Proc* pr, const char* const argv[], SDL_Environment* env, const char* label, int to_log) {
-    memset(pr, 0, sizeof *pr);
-    snprintf(pr->label, sizeof pr->label, "%s", label);
+static void proc_note(Proc* pr, const char* const argv[]) {
     if (g_log) {
         char line[2048];
         int n = snprintf(line, sizeof line, "+");
@@ -323,6 +347,101 @@ static int proc_start(Proc* pr, const char* const argv[], SDL_Environment* env, 
         SDL_WriteIO(g_log, line, strlen(line));
         SDL_WriteIO(g_log, "\n", 1);
     }
+    (void)pr;
+}
+
+/* output bytes to the log; keeps the last line */
+static void proc_output(Proc* pr, const char* buf, size_t n) {
+    if (g_log) SDL_WriteIO(g_log, buf, n);
+    for (size_t i = 0; i < n; ++i) {
+        if (buf[i] == '\n') { pr->last_len = 0; continue; } /* the line stays shown until the next one starts */
+        if (pr->last_len == 0) pr->last[0] = 0;
+        if (pr->last_len + 1 < sizeof pr->last) { pr->last[pr->last_len++] = buf[i]; pr->last[pr->last_len] = 0; }
+    }
+}
+
+#ifdef PS2_LAUNCHER_SPAWN
+static int proc_start(Proc* pr, const char* const argv[], SDL_Environment* env, const char* label, int to_log) {
+    memset(pr, 0, sizeof *pr);
+    pr->fd = -1;
+    snprintf(pr->label, sizeof pr->label, "%s", label);
+    proc_note(pr, argv);
+    int pipes[2] = {-1, -1};
+    if (to_log && pipe(pipes) != 0) {
+        snprintf(pr->last, sizeof pr->last, "%s: pipe: %s", argv[0], strerror(errno));
+        return 0;
+    }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    if (to_log) {
+        posix_spawn_file_actions_adddup2(&fa, pipes[1], 1);
+        posix_spawn_file_actions_adddup2(&fa, pipes[1], 2);
+        posix_spawn_file_actions_addclose(&fa, pipes[0]);
+        posix_spawn_file_actions_addclose(&fa, pipes[1]);
+    }
+    char** envp = env ? SDL_GetEnvironmentVariables(env) : NULL;
+    extern char** environ;
+    /* a bare name ("cc") is looked up in PATH, as SDL_CreateProcess does */
+    int rc = (strchr(argv[0], '/') ? posix_spawn : posix_spawnp)(&pr->pid, argv[0], &fa, NULL, (char* const*)argv,
+                                                                  envp ? envp : environ);
+    posix_spawn_file_actions_destroy(&fa);
+    SDL_free(envp);
+    if (to_log) close(pipes[1]);
+    if (rc != 0) {
+        if (to_log) close(pipes[0]);
+        snprintf(pr->last, sizeof pr->last, "%s: %s", argv[0], strerror(rc));
+        return 0;
+    }
+    if (to_log) {
+        pr->fd = pipes[0];
+        fcntl(pr->fd, F_SETFL, fcntl(pr->fd, F_GETFL) | O_NONBLOCK);
+        fcntl(pr->fd, F_SETFD, FD_CLOEXEC); /* not inherited by the next program */
+    }
+    pr->p = pr;
+    return 1;
+}
+
+static void proc_pump(Proc* pr) {
+    if (!pr->p || pr->fd < 0) return;
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(pr->fd, buf, sizeof buf);
+        if (n > 0) { proc_output(pr, buf, (size_t)n); continue; }
+        if (n < 0 && errno == EINTR) continue;
+        break; /* EAGAIN (nothing yet) or end */
+    }
+}
+
+static void proc_close(Proc* pr) {
+    if (pr->fd >= 0) close(pr->fd);
+    pr->fd = -1;
+    pr->p = NULL;
+}
+
+static int proc_done(Proc* pr, int* code) {
+    proc_pump(pr);
+    int st = 0;
+    pid_t r = waitpid(pr->pid, &st, WNOHANG);
+    if (r == 0 || (r < 0 && errno == EINTR)) return 0;
+    proc_pump(pr);
+    *code = r < 0 ? -1 : WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+    proc_close(pr);
+    return 1;
+}
+
+static void proc_kill(Proc* pr) {
+    if (!pr->p) return;
+    kill(pr->pid, SIGKILL);
+    int st;
+    while (waitpid(pr->pid, &st, 0) < 0 && errno == EINTR) {}
+    proc_close(pr);
+}
+#else
+static int proc_start(Proc* pr, const char* const argv[], SDL_Environment* env, const char* label, int to_log) {
+    memset(pr, 0, sizeof *pr);
+    snprintf(pr->label, sizeof pr->label, "%s", label);
+    proc_note(pr, argv);
     SDL_PropertiesID pp = SDL_CreateProperties();
     SDL_SetPointerProperty(pp, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, (void*)argv);
     if (env) SDL_SetPointerProperty(pp, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, env);
@@ -346,12 +465,7 @@ static void proc_pump(Proc* pr) {
     for (;;) {
         size_t n = SDL_ReadIO(out, buf, sizeof buf);
         if (n == 0) break;
-        if (g_log) SDL_WriteIO(g_log, buf, n);
-        for (size_t i = 0; i < n; ++i) {
-            if (buf[i] == '\n') { pr->last_len = 0; continue; } /* the line stays shown until the next one starts */
-            if (pr->last_len == 0) pr->last[0] = 0;
-            if (pr->last_len + 1 < sizeof pr->last) { pr->last[pr->last_len++] = buf[i]; pr->last[pr->last_len] = 0; }
-        }
+        proc_output(pr, buf, n);
     }
 }
 
@@ -375,6 +489,7 @@ static void proc_kill(Proc* pr) {
     SDL_DestroyProcess(pr->p);
     pr->p = NULL;
 }
+#endif
 
 #if defined(__ANDROID__)
 /* DEC-109: the check of a new game.so (ps2-game --check-lib elsewhere) in

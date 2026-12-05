@@ -125,6 +125,7 @@
 | ISSUE-122 | APK Android (DEC-109) jamais lancé sur un appareil : Zig sous le filtre seccomp des apps, programmes exécutés depuis le dossier des bibliothèques, accès à tous les fichiers, pilotes Vulkan 1.3 des téléphones non vérifiés | Moyenne | à essayer sur un téléphone arm64 (Android 10+) ; journal du lanceur dans `build.log`, du jeu dans `game.log` (stockage de l'app) | Ouvert ⚠ |
 | ISSUE-123 | Android : commandes tactiles du jeu jamais essayées sur un téléphone (tailles, menus au stick sans croix directionnelle) | Faible | boutons à l'écran sans manette implémentés et testés sur PC (DEC-110) | Ouvert |
 | ISSUE-124 | Android : croix = valider hors combat (DEC-110) ; menu pause et écrans pendant un combat non vérifiés (peuvent garder rond = valider), première image d'un combat encore échangée | Faible | parties scriptées : menus jusqu'au combat à la croix, combat reconnu (2 411 images sans échange) | Ouvert |
+| ISSUE-125 | Android v0.0.60 : le lanceur ne pouvait lancer aucun programme (« That operation is not supported », SDL3 sans processus sous Android) | Haute | posix_spawn sous Android (DEC-111), testé sur PC ; à confirmer sur le téléphone | Corrigé (non vérifié sur appareil) |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 
 ## Règles
