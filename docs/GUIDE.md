@@ -313,6 +313,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 116 | Android : le jeu copie son journal dans Download | Le lanceur, en pause pendant la partie, copiait le journal trop tôt | `export_log` (`engine/host/ps2_runner.c:622`), appelée par `live_report`, à l'arrêt et à la fin ; chemin donné par le lanceur (`PS2_ANDROID_LOG_EXPORT`, `launcher/ps2_launcher.c`, fonction de lancement du jeu) |
 | 117 | Banc de mesure (1 % low, CPU, RAM, trous du son) | Audit de performance : comparer chaque optimisation à une référence | `ps2_live_bench` (`engine/platform/ps2_live.c:304`) ; `PS2_RUNNER_BENCH` ; résultats et méthode dans `docs/technical/PERFORMANCE_AUDIT.md` |
 | 118 | Android : variables en arguments, journal du lanceur | Émulateur Android (traduction ARM64) : le lanceur s'arrêtait sans message | `ps2_android_take_env` (`engine/platform/ps2_android_args.h`) ; `android_log_setup` (`launcher/ps2_launcher.c`, avant `main`) ; `getArguments` des deux activités (`android/java/…`) |
+| 119 | Relance de la compilation pour un processeur générique | `-march=native` plante sous un traducteur ARM (émulateur Android) | `lc_use_generic_cpu` (`launcher/launcher_core.c`) ; relance dans `build_tick` (`launcher/ps2_launcher.c`) |
 
 ---
 

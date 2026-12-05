@@ -1787,3 +1787,11 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - L'émulateur exécute le code arm64 par traduction, sur la RTX 5060 : ses performances ne représentent pas un téléphone (Adreno, Mali).
   - Le jeu n'y a pas été lancé, faute d'ISO.
   - Le texte du lanceur est minuscule en portrait sur un écran de téléphone (ISSUE-128).
+
+## DEC-119 — Lanceur : nouvel essai pour un processeur générique si -march=native échoue
+
+- **Date :** 2026-12-05. **Statut :** Implémenté et testé (test `launcher`, 169 vérifications) ; dans l'émulateur, la relance a bien lieu mais ne suffit pas (voir les limites).
+- **Problème :** dans l'émulateur Android, la première compilation par Zig s'arrête sur SIGILL (code 132). Sous la traduction ARM64, la détection du processeur (`-march=native`, même `zig targets`) exécute des instructions que le traducteur refuse.
+- **Décision :** si une compilation échoue alors que `-march=native` est utilisé, toutes les parties sont relancées une fois avec un processeur générique (`-mcpu=generic` sur ARM, `-march=x86-64` sur PC). La relance est notée dans `build.log` et dans le journal du lanceur. Sur un appareil où `-march=native` marche, rien ne change.
+- **Résultat dans l'émulateur :** la relance a lieu, mais Zig plante encore (SIGSEGV, reproduit à la main avec `-mcpu=generic`). Le traducteur ARM de Google ne sait pas exécuter le compilateur. Ce n'est pas un défaut de l'application : la même recompilation passe sur le Galaxy S24 Ultra de l'utilisateur.
+- **Limites ⚠ :** recompilation et jeu toujours non essayés dans l'émulateur. Piste : un APK x86_64 pour l'émulateur, avec Zig, le lanceur et le jeu natifs, sans traduction ; il resterait non représentatif des performances d'un téléphone.
