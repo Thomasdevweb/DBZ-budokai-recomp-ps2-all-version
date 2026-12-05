@@ -86,5 +86,6 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : release v0.0.60 (pré-version, commit 1917535) : résolution native (DEC-108), version bêta Android avec boutons tactiles et G = valider (DEC-109, DEC-110), DYNAMIC désactivé par défaut ; paquet Linux essayé jusqu'à l'écran titre (images identiques au bit près à la version de développement) ; APK jamais installé sur un téléphone ⚠
 - 2026-12-05 : Android : le lanceur démarre ses programmes avec posix_spawn (SDL3 n'en a pas sous Android : erreur « That operation is not supported » signalée par l'utilisateur) (DEC-111). Recompilation complète testée sur PC avec ce code ; téléphone à confirmer ⚠
 - 2026-12-05 : release v0.0.61 (pré-version, commit 9d6d897) : APK Android seul, correction DEC-111 ; paquets PC inchangés (v0.0.60)
+- 2026-12-05 : release v0.0.62 (pré-version, commit aa9b971) : APK Android seul, DEC-112 (rendu par couches) et DEC-113 (journaux dans Download) ; paquets PC inchangés (v0.0.60)
 - 2026-12-05 : rendu sans interlock de pixels (GPU de téléphone) : passes de dessin regroupées par couches, ÷ 7,5 sur PC, images identiques au bit près (DEC-112) ; vitesse sur le téléphone à mesurer ⚠
 - 2026-12-05 : Android : `build.log` et `game.log` copiés dans `Download/DBZ-Budokai` pour les lire sans ordinateur (DEC-113) ; testé sur PC, téléphone à confirmer ⚠
