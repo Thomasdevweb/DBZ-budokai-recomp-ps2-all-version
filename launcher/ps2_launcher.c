@@ -1920,7 +1920,46 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
     return 0;
 }
 
+#if defined(__ANDROID__)
+/* DEC-118: an app's stderr goes nowhere on Android; the launcher's messages
+ * go to logcat and to Download/DBZ-Budokai/launcher-log.txt (readable on the
+ * phone) / FR : les messages du lanceur vont dans logcat et dans un fichier
+ * lisible sur le telephone */
+static int log_read_fd = -1;
+static int SDLCALL log_pump(void* user) {
+    FILE* f = (FILE*)user;
+    char buf[1024];
+    ssize_t n;
+    while ((n = read(log_read_fd, buf, sizeof buf - 1)) > 0) {
+        buf[n] = 0;
+        SDL_Log("%s", buf);
+        if (f) { fputs(buf, f); fflush(f); }
+    }
+    return 0;
+}
+static void android_log_setup(void) {
+    int fd[2];
+    if (pipe(fd) != 0) return;
+    char dl[LC_PATH], dir[LC_PATH], path[LC_PATH];
+    lc_join(dl, sizeof dl, home_folder(), "Download");
+    lc_join(dir, sizeof dir, dl, "DBZ-Budokai");
+    SDL_CreateDirectory(dir);
+    lc_join(path, sizeof path, dir, "launcher-log.txt");
+    FILE* f = fopen(path, "w"); /* NULL without the storage permission yet: logcat only */
+    log_read_fd = fd[0];
+    dup2(fd[1], STDERR_FILENO);
+    close(fd[1]);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    SDL_Thread* t = SDL_CreateThread(log_pump, "log", f);
+    if (t) SDL_DetachThread(t);
+}
+#endif
+
 int main(int argc, char** argv) {
+#if defined(__ANDROID__)
+    android_log_setup();
+    fprintf(stderr, "ps2-launcher: %s started\n", PS2_VERSION);
+#endif
     const char* iso = NULL;
     int mode = 0; /* 0 window, 1 build, 2 toolchain check */
     for (int i = 1; i < argc; ++i) {
