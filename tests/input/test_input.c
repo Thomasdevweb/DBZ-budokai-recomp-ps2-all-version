@@ -29,6 +29,26 @@ int main(void) {
 
     /* nothing held */
     clear(); apply(); only(0, -1, 0);
+
+    {   /* DEC-110: circle and cross exchanged, with their pressures; twice = unchanged */
+        Ps2Ds2Input in;
+        memset(&in, 0, sizeof in);
+        in.buttons = PS2_DS2_CIRCLE | PS2_DS2_START;
+        in.pressure[PS2_DS2_P_CIRCLE] = 0xff;
+        in.pressure[PS2_DS2_P_SQUARE] = 0x40;
+        ps2_input_swap_confirm(&in);
+        CHECK_EQ(in.buttons, PS2_DS2_CROSS | PS2_DS2_START);
+        CHECK_EQ(in.pressure[PS2_DS2_P_CROSS], 0xff);
+        CHECK_EQ(in.pressure[PS2_DS2_P_CIRCLE], 0);
+        CHECK_EQ(in.pressure[PS2_DS2_P_SQUARE], 0x40);
+        in.buttons |= PS2_DS2_CIRCLE; /* both held */
+        ps2_input_swap_confirm(&in);
+        CHECK_EQ(in.buttons, PS2_DS2_CROSS | PS2_DS2_CIRCLE | PS2_DS2_START);
+        in.buttons = PS2_DS2_CROSS;
+        ps2_input_swap_confirm(&in);
+        ps2_input_swap_confirm(&in);
+        CHECK_EQ(in.buttons, PS2_DS2_CROSS);
+    }
     clear(); h.gamepad = 1; apply(); only(0, -1, 0);
 
     /* default keyboard (USB HID usage IDs) and gamepad buttons, one at a time */

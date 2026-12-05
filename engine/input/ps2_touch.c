@@ -7,7 +7,7 @@
 /* host button of each control (-1: trigger or stick) */
 static const int kButton[PS2_TOUCH_CONTROLS] = {
     PS2_HOST_LSHOULDER, -1, PS2_HOST_BACK, PS2_HOST_START, PS2_HOST_RSHOULDER, -1,
-    PS2_HOST_NORTH, PS2_HOST_WEST, PS2_HOST_EAST, PS2_HOST_SOUTH, -1};
+    PS2_HOST_NORTH, PS2_HOST_WEST, PS2_HOST_SOUTH, PS2_HOST_EAST, -1};
 static const char* const kLabel[PS2_TOUCH_CONTROLS] = {
     "L1", "L2", "SELECT", "START", "R1", "R2", "K", "P", "G", "E", ""};
 
@@ -49,8 +49,8 @@ void ps2_touch_layout(Ps2Touch* t, int width, int height) {
     float fx = w - m - d - fr * 1.2f, fy = h - m - d - fr * 1.2f;
     disc(&t->c[PS2_TOUCH_K], fx, fy - d, fr);
     disc(&t->c[PS2_TOUCH_P], fx - d, fy, fr);
-    disc(&t->c[PS2_TOUCH_G], fx + d, fy, fr);
-    disc(&t->c[PS2_TOUCH_E], fx, fy + d, fr);
+    disc(&t->c[PS2_TOUCH_G], fx, fy + d, fr);
+    disc(&t->c[PS2_TOUCH_E], fx + d, fy, fr);
     for (int i = 0; i < PS2_TOUCH_CONTROLS; ++i) t->c[i].label = kLabel[i];
 }
 

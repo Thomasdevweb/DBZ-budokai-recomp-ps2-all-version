@@ -282,7 +282,7 @@ int main(void) {
     CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1);
     CHECK_EQ(ps2_window_present(w, rgba, 128, 112), 1); /* size change: new texture */
     CHECK_EQ(ps2_window_present(w, rgba, 0, 0), 0);
-    {   /* DEC-110: a finger on G (circle) through SDL's events, then hidden by a gamepad */
+    {   /* DEC-110: a finger on G (cross) through SDL's events, then hidden by a gamepad */
         int ow = 0, oh = 0;
         ps2_window_output_size(w, &ow, &oh);
         Ps2Touch t;
@@ -297,7 +297,7 @@ int main(void) {
         CHECK_EQ(ps2_window_poll(w), 1);
         uint64_t st = ps2_window_touch_state();
         CHECK_EQ((int)(st >> 63), 1);
-        CHECK_EQ((uint32_t)(st & 0xffffu), 1u << PS2_HOST_EAST);
+        CHECK_EQ((uint32_t)(st & 0xffffu), 1u << PS2_HOST_SOUTH);
         CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1); /* drawn with G held */
         ps2_window_touch_gamepad(1);                        /* gamepad connected: hidden, released */
         CHECK_EQ(ps2_window_poll(w), 1);

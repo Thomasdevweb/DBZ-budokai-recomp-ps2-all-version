@@ -1,7 +1,7 @@
 /* FR : Test des commandes tactiles : disposition, doigts, correspondance vers la manette DS2. */
 /* On-screen touch controls (DEC-110): every control is found at its place,
- * gives the right DualShock 2 button through the default mapping (G circle,
- * E cross, P square, K triangle, L2 / R2 full pressure), the stick follows
+ * gives the right DualShock 2 button through the default mapping (G cross,
+ * E circle, P square, K triangle, L2 / R2 full pressure), the stick follows
  * its finger, several fingers at once, sliding, release, and a real gamepad
  * wins over the touch controls. */
 #include "input/ps2_touch.h"
@@ -37,7 +37,7 @@ static void test_each(int w, int h) {
         {PS2_TOUCH_L1, PS2_DS2_L1}, {PS2_TOUCH_L2, PS2_DS2_L2}, {PS2_TOUCH_SELECT, PS2_DS2_SELECT},
         {PS2_TOUCH_START, PS2_DS2_START}, {PS2_TOUCH_R1, PS2_DS2_R1}, {PS2_TOUCH_R2, PS2_DS2_R2},
         {PS2_TOUCH_K, PS2_DS2_TRIANGLE}, {PS2_TOUCH_P, PS2_DS2_SQUARE},
-        {PS2_TOUCH_G, PS2_DS2_CIRCLE}, {PS2_TOUCH_E, PS2_DS2_CROSS},
+        {PS2_TOUCH_G, PS2_DS2_CROSS}, {PS2_TOUCH_E, PS2_DS2_CIRCLE},
     };
     Ps2Touch t;
     ps2_touch_layout(&t, w, h);
@@ -59,9 +59,10 @@ static void test_each(int w, int h) {
     }
     /* letters of the face buttons */
     CHECK(!strcmp(t.c[PS2_TOUCH_G].label, "G") && !strcmp(t.c[PS2_TOUCH_E].label, "E"));
-    /* diamond: K above, E below, P left, G right */
-    CHECK(t.c[PS2_TOUCH_K].y < t.c[PS2_TOUCH_G].y && t.c[PS2_TOUCH_E].y > t.c[PS2_TOUCH_G].y);
-    CHECK(t.c[PS2_TOUCH_P].x < t.c[PS2_TOUCH_K].x && t.c[PS2_TOUCH_G].x > t.c[PS2_TOUCH_K].x);
+    /* diamond: K above, G below, P left, E right */
+    CHECK(t.c[PS2_TOUCH_K].y < t.c[PS2_TOUCH_E].y && t.c[PS2_TOUCH_G].y > t.c[PS2_TOUCH_E].y);
+    CHECK(t.c[PS2_TOUCH_P].x < t.c[PS2_TOUCH_K].x && t.c[PS2_TOUCH_E].x > t.c[PS2_TOUCH_K].x);
+    CHECK(t.c[PS2_TOUCH_G].x == t.c[PS2_TOUCH_K].x && t.c[PS2_TOUCH_E].y == t.c[PS2_TOUCH_P].y);
     /* stick on the left half, face buttons on the right, top row on top */
     CHECK(t.c[PS2_TOUCH_STICK].x < w / 2 && t.c[PS2_TOUCH_K].x > w / 2);
     CHECK(t.c[PS2_TOUCH_L1].y + t.c[PS2_TOUCH_L1].h < t.c[PS2_TOUCH_K].y - t.c[PS2_TOUCH_K].r);
@@ -88,11 +89,11 @@ static void test_stick_and_fingers(void) {
     ps2_touch_down(&t, 2, t.c[PS2_TOUCH_G].x, t.c[PS2_TOUCH_G].y);
     ps2_touch_down(&t, 3, t.c[PS2_TOUCH_L2].x + 1, t.c[PS2_TOUCH_L2].y + 1);
     o = apply(ps2_touch_pack(&t));
-    CHECK(o.buttons == (PS2_DS2_CIRCLE | PS2_DS2_L2) && o.lx < 0x80);
-    /* finger 2 slides from G to E: circle released, cross pressed */
+    CHECK(o.buttons == (PS2_DS2_CROSS | PS2_DS2_L2) && o.lx < 0x80);
+    /* finger 2 slides from G to E: cross released, circle pressed */
     ps2_touch_move(&t, 2, t.c[PS2_TOUCH_E].x, t.c[PS2_TOUCH_E].y);
     o = apply(ps2_touch_pack(&t));
-    CHECK(o.buttons == (PS2_DS2_CROSS | PS2_DS2_L2));
+    CHECK(o.buttons == (PS2_DS2_CIRCLE | PS2_DS2_L2));
     /* the stick finger moving over the buttons keeps the stick */
     ps2_touch_move(&t, 1, t.c[PS2_TOUCH_START].x + 2, t.c[PS2_TOUCH_START].y + 2);
     o = apply(ps2_touch_pack(&t));
@@ -100,7 +101,7 @@ static void test_stick_and_fingers(void) {
     /* stick released: centred */
     ps2_touch_up(&t, 1);
     o = apply(ps2_touch_pack(&t));
-    CHECK(o.lx == 0x80 && o.ly == 0x80 && o.buttons == (PS2_DS2_CROSS | PS2_DS2_L2));
+    CHECK(o.lx == 0x80 && o.ly == 0x80 && o.buttons == (PS2_DS2_CIRCLE | PS2_DS2_L2));
     /* a finger landing on the stick zone while another holds it does nothing */
     ps2_touch_down(&t, 4, s->x, s->y);
     ps2_touch_down(&t, 5, s->x + s->r, s->y);

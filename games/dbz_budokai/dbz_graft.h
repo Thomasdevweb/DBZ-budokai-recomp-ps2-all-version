@@ -69,6 +69,13 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* host);
 /* At each VBLANK: in 16:9 / 16:10, widens the game's camera (ISSUE-099). */
 void dbz_graft_vblank(Ps2Ctx* c);
 
+/* DEC-110: 1 while a fight runs (its input function ran in the last 2
+ * VBLANKs), 0 in the menus, the title and the story scenes, or when the
+ * grafts are not installed. */
+int dbz_graft_in_fight(void);
+/* VBLANKs in which the fight's input ran (diagnostics). */
+uint64_t dbz_graft_fight_vblanks(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -92,9 +92,11 @@ static const struct {
     {0x0021fd50u, 0x0021fdc8u, 0x8d2d5cf5eec36a64ull}, {0x0021fe90u, 0x00220480u, 0x8489ad7a4b8974c7ull},
     {0x00220480u, 0x00220900u, 0x4e6dce3176987b42ull}, {0x00220ab0u, 0x00220c40u, 0x67862328e4a59ee0ull},
     {0x00221470u, 0x00221650u, 0x226a3f6c0399f5a9ull}, {0x001535d0u, 0x00153720u, 0x13b9c91157de84beull},
+    /* the fight's update (DEC-110) */
+    {0x0019c3e0u, 0x0019c820u, 0x699ac0eafb8caa80ull},
 };
 
-enum { O_SETUP, O_MENU, O_TITLE_SETUP, O_TITLE_MENU, O_TITLE_MOVED, O_COUNT };
+enum { O_SETUP, O_MENU, O_TITLE_SETUP, O_TITLE_MENU, O_TITLE_MOVED, O_FIGHT_INPUT, O_COUNT };
 static Ps2Fn orig[O_COUNT];
 static Ps2FuncEntry* table;
 static DbzHost host;
@@ -1314,8 +1316,32 @@ static void fight_aid(Ps2Ctx* c) {
     if (hp2 > 0.0f) wr32(c, FIGHTER_2, 0); /* 0 at once: a knock-out without a hit */
 }
 
+/* DEC-110: the fight reads the player's buttons each frame through
+ * 0x194a00 (with 0x1945b0, called by 0x193850; found by tracing every read
+ * of the pad blocks 0x4ea560 + port * 0xb8 during a scripted run: never
+ * read in the menus, the title or the story scenes). Those are direct calls
+ * (no table entry to override); their caller 0x19c3e0 is the fight's update
+ * task (both fighter blocks, 0x6600 apart), called through a pointer each
+ * fight frame: its VBLANK is kept, so the host can tell a fight from a
+ * menu. */
+#define F_FIGHT_INPUT 0x0019c3e0u
+static volatile uint64_t graft_vblanks, fight_vblank = UINT64_MAX;
+static uint64_t fight_calls;
+uint64_t dbz_graft_fight_vblanks(void) { return fight_calls; }
+static void fight_input(Ps2Ctx* c) {
+    if (fight_vblank != graft_vblanks) ++fight_calls;
+    fight_vblank = graft_vblanks;
+    orig[O_FIGHT_INPUT](c);
+}
+
+int dbz_graft_in_fight(void) {
+    uint64_t f = fight_vblank;
+    return table && f != UINT64_MAX && graft_vblanks - f <= 2;
+}
+
 void dbz_graft_vblank(Ps2Ctx* c) {
     if (!table) return;
+    ++graft_vblanks;
     fight_aid(c);
     item4_watch(c);
     if (have_host) { /* display.ini is read after the install */
@@ -1350,7 +1376,7 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
         if (fnv(c->ram + expected[i].lo, expected[i].hi - expected[i].lo) != expected[i].fnv) return 0;
     const Ps2Override ov[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu},
                                      {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu},
-                                     {F_TITLE_MOVED, title_moved}};
+                                     {F_TITLE_MOVED, title_moved}, {F_FIGHT_INPUT, fight_input}};
     Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, O_COUNT, orig);
     if (!t) return 0;
     for (int i = 0; i < O_COUNT; ++i)

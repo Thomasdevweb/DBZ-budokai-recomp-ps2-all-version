@@ -7,10 +7,12 @@
  *
  *   top:          L1 L2      SELECT START      R1 R2
  *   bottom left:  analog stick (left stick)
- *   bottom right: K (top), P (left), G (right), E (bottom)
+ *   bottom right: K (top), P (left), E (right), G (bottom)
  *
- * G is circle (confirm in the game's menus), E is cross (cancel), P is
- * square, K is triangle. L2 and R2 are full triggers. The letters are drawn
+ * At the places of the DualShock's buttons, as the game's own letters: G
+ * (guard) is cross, E (energy) is circle, P (punch) square, K (kick)
+ * triangle. dbz_graft.c makes cross confirm and circle cancel in the
+ * menus (DEC-110), so G confirms and E cancels. L2 and R2 are full triggers. The letters are drawn
  * by the window with its own font; no art of the game is used.
  *
  * Several fingers at once (up to PS2_TOUCH_FINGERS). A finger that lands on

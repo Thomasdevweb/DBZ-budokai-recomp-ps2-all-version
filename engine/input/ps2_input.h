@@ -59,6 +59,9 @@ typedef struct Ps2InputMap {
 void ps2_input_map_default(Ps2InputMap* m);
 /* Host snapshot to DualShock 2 input. */
 void ps2_input_apply(const Ps2InputMap* m, const Ps2HostState* h, Ps2Ds2Input* out);
+/* Circle and cross exchanged, buttons and pressures (DEC-110: cross
+ * confirms in the menus of a Japanese game). */
+void ps2_input_swap_confirm(Ps2Ds2Input* in);
 /* One stick axis: -32768 -> 0x00, 0 -> 0x80, 32767 -> 0xff. */
 uint8_t ps2_input_axis(int16_t v);
 /* Motor state of the DualShock 2 as gamepad rumble strengths (0..0xffff):

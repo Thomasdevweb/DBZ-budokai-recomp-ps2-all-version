@@ -95,6 +95,7 @@
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
 #include "platform/ps2_window.h" /* display settings (DEC-062) */
 #endif
+#include "input/ps2_input.h" /* ps2_input_swap_confirm (DEC-110) */
 #ifdef PS2_RUNNER_INPUT
 #include "platform/ps2_host_input.h" /* host keyboard and gamepad -> DualShock 2 (DEC-027) */
 #include "input/ps2_touch.h" /* on-screen touch controls (DEC-110) */
@@ -705,6 +706,26 @@ static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
             ++presses_applied;
         }
 }
+#ifdef PS2_RUNNER_GRAFTS
+/* DEC-110: circle and cross exchanged outside the fights */
+static void (*confirm_inner)(void* user, int port, struct Ps2Ds2* d);
+static void* confirm_inner_user;
+static uint64_t confirm_swapped;
+static uint8_t confirm_was[2]; /* the state left swapped at the last call, per port */
+static void runner_pad_confirm(void* user, int port, struct Ps2Ds2* d) {
+    (void)user;
+    int p = port & 1;
+    /* back to the inner state first: an inner callback that leaves the
+     * state as it is (no host input) must not see it swapped */
+    if (confirm_was[p]) ps2_input_swap_confirm(&d->in);
+    confirm_inner(confirm_inner_user, port, d);
+    confirm_was[p] = !dbz_graft_in_fight();
+    if (confirm_was[p]) {
+        ps2_input_swap_confirm(&d->in);
+        ++confirm_swapped;
+    }
+}
+#endif
 static int parse_presses(const char* spec) {
     static const struct { const char* name; uint16_t bit; } names[] = {
         {"select", PS2_DS2_SELECT}, {"start", PS2_DS2_START}, {"up", PS2_DS2_UP}, {"right", PS2_DS2_RIGHT},
@@ -1191,6 +1212,27 @@ int main(int argc, char** argv) {
             iop.pad_input_user = NULL;
         }
     }
+#ifdef PS2_RUNNER_GRAFTS
+    {
+        /* DEC-110 (Android for now): cross confirms and circle cancels in
+         * the menus, as G (cross) and E (circle) on the game's own button
+         * letters; fights keep the game's buttons. DBZ_CONFIRM_CROSS=1 / 0
+         * turns it on / off on any platform. */
+        int on = 0;
+#ifdef __ANDROID__
+        on = 1;
+#endif
+        const char* e = getenv("DBZ_CONFIRM_CROSS");
+        if (e && *e) on = atoi(e) != 0;
+        if (on && grafts && iop.pad_input) {
+            confirm_inner = iop.pad_input;
+            confirm_inner_user = iop.pad_input_user;
+            iop.pad_input = runner_pad_confirm;
+            iop.pad_input_user = NULL;
+            fprintf(stderr, "runner: cross confirms, circle cancels in the menus (DEC-110)\n");
+        }
+    }
+#endif
     {
         const char* lim = getenv("PS2_RUNNER_VBLANKS");
         vblank_limit = lim ? strtoull(lim, NULL, 10) : 0;
@@ -1355,6 +1397,9 @@ int main(int argc, char** argv) {
                     d->ds2[0].small_motor, d->ds2[0].large_motor);
         }
         if (npresses) fprintf(stderr, "runner: presses scripted=%d applied=%llu\n", npresses, (unsigned long long)presses_applied);
+#ifdef PS2_RUNNER_GRAFTS
+        if (confirm_inner) fprintf(stderr, "runner: confirm cross: swapped=%llu fight_vblanks=%llu\n", (unsigned long long)confirm_swapped, (unsigned long long)dbz_graft_fight_vblanks());
+#endif
         if (iop.audio_out) {
             fprintf(stderr, "runner: audio frames=%llu wav=%d", (unsigned long long)raud.frames, raud.wav != NULL);
 #ifdef PS2_RUNNER_AUDIO

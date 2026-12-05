@@ -127,3 +127,11 @@ size_t ps2_input_guess_mapping(const char* guid, const char* name, int buttons, 
     out[n] = 0;
     return n;
 }
+
+void ps2_input_swap_confirm(Ps2Ds2Input* in) {
+    uint16_t b = in->buttons, o = b & PS2_DS2_CIRCLE, x = b & PS2_DS2_CROSS;
+    in->buttons = (uint16_t)((b & ~(PS2_DS2_CIRCLE | PS2_DS2_CROSS)) | (o ? PS2_DS2_CROSS : 0) | (x ? PS2_DS2_CIRCLE : 0));
+    uint8_t p = in->pressure[PS2_DS2_P_CIRCLE];
+    in->pressure[PS2_DS2_P_CIRCLE] = in->pressure[PS2_DS2_P_CROSS];
+    in->pressure[PS2_DS2_P_CROSS] = p;
+}
