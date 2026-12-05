@@ -1771,3 +1771,19 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   Le script de partie cadencée (4 min, combat compris) reste hors dépôt (`~/.cache/ps2-bench/bench.sh`, décrit dans l'audit).
 - **Tests :** 4 chemins mesurés (Vulkan avec et sans interlock, OpenGL, lavapipe). Deux pièges du banc ont été trouvés et écartés : présentation llvmpipe sous le pilote `offscreen`, périphérique son `dummy` trop rapide (vérifié par un programme de test : 48 200 à 48 500 échantillons/s, contre 47 991 à 48 000 et 0 trou sur PipeWire). ctest 36/36 (hors vu-game / game-boot).
 - **Limites ⚠ :** pas de GPU autre que NVIDIA sur la machine de mesure ; pas de Windows ni de Steam Deck ; mesures hors écran (pas de vraie VSync).
+
+## DEC-118 — Android : journal du lanceur et variables passées en arguments (émulateur Android)
+
+- **Date :** 2026-12-05. **Statut :** Testé dans l'émulateur Android (le lanceur s'ouvre) ; recompilation et jeu dans l'émulateur non essayés (ISO absente de la machine) ⚠.
+- **Contexte :** l'utilisateur a autorisé le téléchargement de l'émulateur Android (dépôt officiel `dl.google.com`) : émulateur 37.3.10, platform-tools r37.0.3, image Android 14 « Google APIs » x86_64 avec traduction ARM64 (`libndk_translation`). Tout est hors dépôt, dans `~/.cache/ps2-android/sdk` ; l'appareil virtuel (8 Go, 6 cœurs, 1080 × 2340, Vulkan relayé vers la RTX 5060) est dans `~/.cache/ps2-android/avd` ; le script de démarrage est `~/.cache/ps2-android/emu.sh`.
+- **Problèmes :**
+  1. L'APK s'arrêtait 20 ms après son ouverture, sans aucun message : sous Android, la sortie d'erreur d'une application ne va nulle part.
+  2. Une fois les messages visibles : « dossiers de l'application inconnus ». Sous un traducteur ARM, le code arm64 a sa propre bibliothèque C et ne voit pas les variables posées par Java avec `Os.setenv`. Le lanceur et le jeu en dépendent (`PS2_ANDROID_*`, `PS2_RUNNER_*`).
+- **Décision :**
+  - Les deux activités passent aussi leurs variables en arguments `--env=NOM=VALEUR`. `ps2_android_take_env` (`engine/platform/ps2_android_args.h`) les pose et les retire, au début du `main` du lanceur et du runner. Cela marche sur tous les appareils, traduits ou non.
+  - Les messages du lanceur Android vont dans logcat (`__android_log_write`, étiquette `ps2-launcher`) et dans `Download/DBZ-Budokai/launcher-log.txt`. Il ne faut pas passer par `SDL_Log` : il réécrit dans stderr, ce qui ferait une boucle.
+- **Tests :** dans l'émulateur, le lanceur s'ouvre et s'affiche (capture), et son journal est écrit. Le build PC est inchangé (le code est réservé à Android).
+- **Limites ⚠ :**
+  - L'émulateur exécute le code arm64 par traduction, sur la RTX 5060 : ses performances ne représentent pas un téléphone (Adreno, Mali).
+  - Le jeu n'y a pas été lancé, faute d'ISO.
+  - Le texte du lanceur est minuscule en portrait sur un écran de téléphone (ISSUE-128).

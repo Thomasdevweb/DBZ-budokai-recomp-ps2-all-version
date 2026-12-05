@@ -96,3 +96,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : Android : le jeu copie lui-même son journal dans `Download/DBZ-Budokai` toutes les 10 s et à l'arrêt (DEC-116) ; testé sur PC
 - 2026-12-05 : release v0.0.65 (pré-version, commit c54c65a) : APK Android seul, journal copié par le jeu (DEC-116) ; paquets PC inchangés (v0.0.60)
 - 2026-12-05 : audit de performance, banc de mesure reproductible (1 % low, CPU, RAM, trous du son) et références sur 4 chemins de rendu (DEC-117, `docs/technical/PERFORMANCE_AUDIT.md`) ; chemin sans interlock identifié comme goulot des téléphones (ISSUE-127)
+- 2026-12-05 : émulateur Android installé (Android 14 x86_64, traduction ARM64) ; le lanceur s'y ouvre après DEC-118 (variables passées en arguments, journal du lanceur) ; jeu non lancé faute d'ISO ⚠
