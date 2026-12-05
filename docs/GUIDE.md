@@ -105,6 +105,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | `engine/graphics/ps2_texcache.cpp` | Cache des textures d'un pack : PNG décodés sur des threads à part, préchargement, niveaux réduits (DEC-106) |
 | `engine/graphics/ps2_upscale.c` | Textures HD : agrandissement x2 à x8, « art numérique » ou « art standard » (DEC-096) |
 | `engine/input/ps2_ds2.c`, `ps2_input.c` | DualShock 2 présentée au jeu + correspondance clavier/manette |
+| `engine/input/ps2_touch.c` | Commandes tactiles à l'écran (DEC-110) : place des boutons, doigts, état manette ; dessinées par `ps2_window.c` (`touch_draw`) |
 | `engine/platform/ps2_window.c` | Fenêtre SDL3, `display.ini`, mise à l'échelle, plein écran, VSync, HDR (DEC-095) |
 | `engine/platform/ps2_live.c` | Boucle d'affichage, cadence 60/30 i/s **jamais plus vite que le temps réel** |
 | `engine/platform/ps2_audio.c` | Sortie son SDL3 |
@@ -145,7 +146,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 
 ### 3.1 Ajouter une taille de fenêtre
 
-`games/dbz_budokai/dbz_graft.c:77` et `engine/platform/ps2_window.c:193` (`kSizes`) : **les deux listes doivent rester identiques**, triées par surface (24 tailles depuis DEC-095, de 640×480 à 3840×2160).
+`games/dbz_budokai/dbz_graft.c:77` et `engine/platform/ps2_window.c:319` (`kSizes`) : **les deux listes doivent rester identiques**, triées par surface (24 tailles depuis DEC-095, de 640×480 à 3840×2160).
 
 ```c
 const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {
@@ -185,7 +186,7 @@ hdr = 0                # 1 : HDR si l'écran l'est (DEC-095), sinon SDR
 
 Pour ajouter une clé : ajoutez un `else if (!strcmp(key, "maclé"))` dans cette fonction, le champ correspondant dans `Ps2WindowOptions` (`ps2_window.h`), et son écriture côté lanceur (`launcher/launcher_core.c:316`, section « display.ini keys »).
 
-Les noms acceptés sont dans `engine/platform/ps2_window.c:41` (formats) et `:54` (rendus).
+Les noms acceptés sont dans `engine/platform/ps2_window.c:150` (formats) et `:163` (rendus).
 
 ### 3.4 Lignes de la page « グラフィクス » du menu du jeu
 
@@ -303,6 +304,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 107 | Images de menu des packs | Images du mode histoire, de l'écran titre et des personnages pas remplacées | `games/dbz_budokai/dbz_texplaces.c` (originaux lus sur le disque) ; `ps2_texpack_places` / `ps2_texpack_name_places` (`ps2_texpack.c`) ; `pack_area` (`engine/graphics/ps2_gpu.cpp:662`) |
 | 108 | Résolution native | Demande : résolution du jeu = celle de la fenêtre ou du plein écran (1280 × 800 sur le Steam Deck), plus de x2 / x3 / x4 | `struct Scale`, `native_scale`, `on_picture` (`engine/graphics/ps2_gpu.cpp:1336`) ; `den` et `hd_up` dans `gs_draw.vert` / `gs_draw.frag` ; `auto_scale` (`ps2_live.c`) ; `ps2_window_picture_size` (`ps2_window.c`) ; レンダリング NATIVE / OFF (`dbz_graft.c`) |
 | 109 | APK bêta Android | Demande : lanceur et jeu recompilé pour Android en APK, icône provisoire fournie | `engine/platform/ps2_fiber.c` (changement de pile arm64) ; `android/` (activités) ; `#if defined(__ANDROID__)` dans `launcher/ps2_launcher.c`, `launcher_core.c`, `engine/host/ps2_runner.c` ; bibliothèques partagées dans `CMakeLists.txt` ; `scripts/package_android.sh` |
+| 110 | Boutons tactiles Android, pas de baisse automatique par défaut | Demande : boutons transparents à l'écran quand aucune manette n'est branchée (L1 L2, SELECT START, R1 R2, stick gauche, G P K E) ; rendu qui « saute » | Place et taille des boutons : `ps2_touch_layout` (`engine/input/ps2_touch.c:33`, constantes en tête du fichier) ; bouton de chaque commande : `kButton` (`:8`) ; dessin et doigts : `touch_draw` / `touch_event` (`engine/platform/ps2_window.c`) ; masqués si une manette est branchée : `runner_pad_input` (`engine/host/ps2_runner.c`) ; `PS2_RUNNER_TOUCH=1` les montre sur PC |
 
 ---
 
