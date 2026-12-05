@@ -87,3 +87,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : Android : le lanceur démarre ses programmes avec posix_spawn (SDL3 n'en a pas sous Android : erreur « That operation is not supported » signalée par l'utilisateur) (DEC-111). Recompilation complète testée sur PC avec ce code ; téléphone à confirmer ⚠
 - 2026-12-05 : release v0.0.61 (pré-version, commit 9d6d897) : APK Android seul, correction DEC-111 ; paquets PC inchangés (v0.0.60)
 - 2026-12-05 : rendu sans interlock de pixels (GPU de téléphone) : passes de dessin regroupées par couches, ÷ 7,5 sur PC, images identiques au bit près (DEC-112) ; vitesse sur le téléphone à mesurer ⚠
+- 2026-12-05 : Android : `build.log` et `game.log` copiés dans `Download/DBZ-Budokai` pour les lire sans ordinateur (DEC-113) ; testé sur PC, téléphone à confirmer ⚠

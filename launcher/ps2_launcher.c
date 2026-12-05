@@ -308,6 +308,42 @@ static char* load_text(const char* path) {
 
 static int save_text(const char* path, const char* text) { return SDL_SaveFile(path, text, strlen(text)) ? 1 : 0; }
 
+#if defined(__ANDROID__) || defined(PS2_LAUNCHER_LOG_EXPORT)
+/* DEC-113: build.log and game.log are in the app's private folder, out of
+ * reach on a phone without a computer. A copy goes to the shared storage,
+ * Download/DBZ-Budokai/ (build-log.txt, game-log.txt: a file manager opens
+ * them), whenever the original changed; at most every 2 s, while the
+ * launcher runs (it is paused while the game plays: copied on return).
+ * PS2_LAUNCHER_LOG_EXPORT: the same on a PC, for tests (under $HOME).
+ * FR : copie des journaux dans Download/DBZ-Budokai, lisibles sur le téléphone. */
+static void export_logs(const Paths* p) {
+    static Uint64 last;
+    static Sint64 seen[2];
+    Uint64 now = SDL_GetTicks();
+    if (last && now - last < 2000) return;
+    last = now;
+    static const char* const from[2] = {"build.log", "game.log"};
+    static const char* const to[2] = {"build-log.txt", "game-log.txt"};
+    char dir[LC_PATH], dl[LC_PATH];
+    lc_join(dl, sizeof dl, home_folder(), "Download");
+    lc_join(dir, sizeof dir, dl, "DBZ-Budokai");
+    for (int i = 0; i < 2; ++i) {
+        char src[LC_PATH], dst[LC_PATH];
+        data_path(p, src, sizeof src, from[i]);
+        SDL_PathInfo in;
+        if (!SDL_GetPathInfo(src, &in) || in.type != SDL_PATHTYPE_FILE) continue;
+        Sint64 key = in.modify_time ^ (Sint64)in.size;
+        if (key == seen[i]) continue;
+        size_t n = 0;
+        void* data = SDL_LoadFile(src, &n);
+        if (!data) continue;
+        lc_join(dst, sizeof dst, dir, to[i]);
+        if (SDL_CreateDirectory(dir) && SDL_SaveFile(dst, data, n)) seen[i] = key; /* else tried again later */
+        SDL_free(data);
+    }
+}
+#endif
+
 /* removes a folder this launcher created (only files and one level of it) */
 static SDL_EnumerationResult rm_cb(void* u, const char* dirname, const char* fname) {
     (void)u;
@@ -1767,6 +1803,9 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
     sc.win = SDL_GetWindowID(u.win);
     while (!quit) {
         int sa = A_NONE, ssnap = 0;
+#if defined(__ANDROID__) || defined(PS2_LAUNCHER_LOG_EXPORT)
+        export_logs(paths);
+#endif
         if (u.screen != S_GAME && script_step(&sc, &sa, &ssnap)) break; /* paused while the game runs */
         if (sa != A_NONE && u.screen != S_GAME) act(&u, sa);
         SDL_Event e;
@@ -1829,7 +1868,11 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
             } else if (u.b.state == B_FAILED) {
                 build_end(&u.b);
                 char lf[LC_PATH];
+#if defined(__ANDROID__)
+                snprintf(lf, sizeof lf, "Journal : Download/DBZ-Budokai/build-log.txt"); /* DEC-113 */
+#else
                 data_path(&u.paths, lf, sizeof lf, "build.log");
+#endif
                 message(&u, S_HOME, "La compilation a echoue.", u.b.error, lf);
             }
         }
