@@ -93,3 +93,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : release v0.0.63 (pré-version, commit 7f89931) : APK Android seul, bilan de vitesse périodique (DEC-114) ; paquets PC inchangés (v0.0.60)
 - 2026-12-05 : bilan de vitesse complété par le temps d'attente du jeu, des fils VIF1/VU1 et GS, et du GPU (DEC-115) ; testé sur PC
 - 2026-12-05 : release v0.0.64 (pré-version, commit d5522ac) : APK Android seul, bilan détaillé du temps (DEC-115) ; paquets PC inchangés (v0.0.60)
+- 2026-12-05 : Android : le jeu copie lui-même son journal dans `Download/DBZ-Budokai` toutes les 10 s et à l'arrêt (DEC-116) ; testé sur PC

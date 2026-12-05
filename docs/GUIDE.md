@@ -237,7 +237,7 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 ### 3.6 bis Mods et DBZ Studio (DEC-101, DEC-102)
 
 - Format de `mod.json` : commentaire en tête de `engine/runtime/ps2_mods.h` ; lecture dans `ps2_mod_parse` (`engine/runtime/ps2_mods.c:96`), limites `PS2_MOD_MAX_*` dans le `.h`.
-- Valeurs écrites à chaque VBLANK : `ps2_mods_patch` (`ps2_mods.c:233`), appelé par `runner_vblank` (`engine/host/ps2_runner.c:656`) ; chargement des mods : `mods_load` (`ps2_runner.c:502`).
+- Valeurs écrites à chaque VBLANK : `ps2_mods_patch` (`ps2_mods.c:233`), appelé par `runner_vblank` (`engine/host/ps2_runner.c:678`) ; chargement des mods : `mods_load` (`ps2_runner.c:502`).
 - Fichiers d'AFS remplacés : `ps2_mod_disc_replace` (`ps2_mods.c:375`). Un fichier doit tenir à la place de l'original (le jeu plante si une entrée est déplacée, ISSUE-117).
 - Mémoire des textures de remplacement (256 Mo, libération des non affichées) : `add_rep` / `load_rep` (`engine/graphics/ps2_gpu.cpp:485`, `:521`).
 - Images d'un pack nommées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`, DEC-107) : nommées au lancement par `dbz_texplaces_name` (`games/dbz_budokai/dbz_texplaces.c`), dessinées sur leur zone par `pack_area` (`engine/graphics/ps2_gpu.cpp:721`) ; ligne `runner: texture pack: N textures named by their place on the disc`.
@@ -308,8 +308,9 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 111 | Android : programmes lancés avec posix_spawn | Erreur de l'utilisateur sur son téléphone : « libps2recomp.so: That operation is not supported » | `Proc` / `proc_start` (`launcher/ps2_launcher.c`, partie `PS2_LAUNCHER_SPAWN`) ; essai sur PC : compiler avec `-DPS2_LAUNCHER_SPAWN` |
 | 112 | Android : dessins regroupés par couches sans interlock de pixels | Vidéo de l'utilisateur (Galaxy S24 Ultra) : 10 à 14 images/s dans les menus | `layer_for` / `order_layers` (`engine/graphics/ps2_gpu.cpp:325`, `:349`) ; taille des cases : `kLayerShift` (`:111`) ; essai sur PC : `PS2_VK_NO_INTERLOCK=1` (ligne `runner: render … groups=`) |
 | 113 | Android : journaux lisibles sur le téléphone | Demande : pas de PC sous la main pour lire `game.log` dans le dossier privé de l'app | `export_logs` (`launcher/ps2_launcher.c:319`, appelée dans la boucle de `run_ui`) ; dossier et noms de fichiers en tête de la fonction ; essai sur PC : compiler avec `-DPS2_LAUNCHER_LOG_EXPORT` |
-| 114 | Bilan de vitesse toutes les 10 s dans le journal du jeu | Le jeu Android est tué sans écrire sa ligne finale `runner: live` | `live_report` (`engine/host/ps2_runner.c:625`, appelée dans `runner_vblank`) ; période : `PS2_RUNNER_STATS_EVERY` (600 par défaut sous Android) |
+| 114 | Bilan de vitesse toutes les 10 s dans le journal du jeu | Le jeu Android est tué sans écrire sa ligne finale `runner: live` | `live_report` (`engine/host/ps2_runner.c:646`, appelée dans `runner_vblank`) ; période : `PS2_RUNNER_STATS_EVERY` (600 par défaut sous Android) |
 | 115 | Où passe le temps (jeu, fils VIF1/VU1 et GS, GPU) | Savoir ce qui freine sur le téléphone | `ms_per_s` dans `live_report` (même endroit) ; attente du GPU : `Dev::run` (`engine/graphics/ps2_gpu_dev.hpp`) ; attente des fils : `idle_ns` dans `ring_next` (`engine/runtime/ps2_pipe.c`) ; horloge `ps2_now_ns` (`engine/platform/ps2_thread.h`) |
+| 116 | Android : le jeu copie son journal dans Download | Le lanceur, en pause pendant la partie, copiait le journal trop tôt | `export_log` (`engine/host/ps2_runner.c:619`), appelée par `live_report`, à l'arrêt et à la fin ; chemin donné par le lanceur (`PS2_ANDROID_LOG_EXPORT`, `launcher/ps2_launcher.c`, fonction de lancement du jeu) |
 
 ---
 

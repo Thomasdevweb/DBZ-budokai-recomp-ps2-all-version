@@ -939,6 +939,17 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     /* DEC-109: the game writes its own journal (no pipe between activities) */
     (void)exe;
     SDL_SetEnvironmentVariable(env, "PS2_ANDROID_LOG", lf, true);
+    {
+        /* DEC-116: the game copies its journal to shared storage itself (the
+         * launcher is paused while it plays) / FR : le jeu copie lui-meme son
+         * journal dans Download (le lanceur est en pause pendant la partie) */
+        char dl[LC_PATH], dir[LC_PATH], dst[LC_PATH];
+        lc_join(dl, sizeof dl, home_folder(), "Download");
+        lc_join(dir, sizeof dir, dl, "DBZ-Budokai");
+        SDL_CreateDirectory(dir);
+        lc_join(dst, sizeof dst, dir, "game-log.txt");
+        SDL_SetEnvironmentVariable(env, "PS2_ANDROID_LOG_EXPORT", dst, true);
+    }
     const char* gargs[] = {img, entry, ppm, NULL};
     ok = android_start_game(gargs, env, err, err_size);
     SDL_DestroyEnvironment(env);

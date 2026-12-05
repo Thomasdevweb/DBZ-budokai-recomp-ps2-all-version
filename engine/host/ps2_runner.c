@@ -612,6 +612,27 @@ static uint64_t ee_wait_ns; /* DEC-115: game thread waiting for the GS thread */
  * vblanks_per_s = vitesse du jeu (59,94 en NTSC = pleine vitesse), fps =
  * images montrees par seconde. */
 static uint64_t stats_every;
+/* DEC-116: Android: copy of the journal in shared storage (PS2_ANDROID_LOG
+ * -> PS2_ANDROID_LOG_EXPORT), refreshed with each report: the launcher,
+ * paused while the game runs, cannot do it / FR : copie du journal dans
+ * Download a chaque bilan (le lanceur est en pause pendant la partie) */
+static void export_log(void) {
+    const char* src = getenv("PS2_ANDROID_LOG");
+    const char* dst = getenv("PS2_ANDROID_LOG_EXPORT");
+    if (!src || !*src || !dst || !*dst) return;
+    fflush(stderr);
+    FILE* in = fopen(src, "rb");
+    if (!in) return;
+    FILE* out = fopen(dst, "wb");
+    if (out) {
+        char buf[16384];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, in)) > 0)
+            if (fwrite(buf, 1, n, out) != n) break;
+        fclose(out);
+    }
+    fclose(in);
+}
 /* DEC-115: where the time goes, in ms per second of the period:
  * ee_wait = game thread waiting for the GS thread (one picture ahead at most),
  * vif_idle / gs_idle = worker threads with nothing to do, gpu = GS thread
@@ -643,6 +664,7 @@ static void live_report(RunnerFrames* f, uint64_t n) {
                 (double)(gpu - prev_gpu) / ms);
         fflush(stderr);
     }
+    export_log();
     prev = s;
     prev_ns = now;
     prev_n = n;
@@ -1336,6 +1358,9 @@ int main(int argc, char** argv) {
         /* ISSUE-101: a game that hangs is closed by the player; game.log then
          * says where each thread waits */
         fprintf(stderr, "runner: stopped by the user at VBLANK %llu\n", (unsigned long long)k.vblank_count);
+#ifdef PS2_RUNNER_WINDOW
+        export_log(); /* DEC-116: before the teardown, which Android may cut short */
+#endif
         dump_threads(&c, &k);
         status = 5;
     } else {
@@ -1778,5 +1803,8 @@ int main(int argc, char** argv) {
     ps2_sw_destroy(sw);
     free(vram);
     free(c.ram);
+#ifdef PS2_RUNNER_WINDOW
+    export_log(); /* DEC-116 */
+#endif
     return status;
 }
