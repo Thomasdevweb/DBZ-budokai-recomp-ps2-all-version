@@ -159,6 +159,21 @@ int lc_compiler(const char* zig_path, const char* cc_env, const char* prefix[2])
     return 1;
 }
 
+/* DEC-119: -march=native unless lc_use_generic_cpu was called (Zig's
+ * detection of the processor stops on SIGILL under an ARM translator, as in
+ * the Android emulator) / FR : processeur generique si la detection echoue */
+static const char* cpu_flag = "-march=native";
+static int cpu_generic;
+void lc_use_generic_cpu(void) {
+    cpu_generic = 1;
+#if defined(__aarch64__) || defined(__ANDROID__)
+    cpu_flag = "-mcpu=generic";
+#else
+    cpu_flag = "-march=x86-64";
+#endif
+}
+int lc_generic_cpu(void) { return cpu_generic; }
+
 int lc_compile_args(const char* const prefix[], int nprefix, const char* include_dir, const char* src, const char* obj,
                     char* storage, size_t storage_size, const char* argv[LC_MAX_ARGS]) {
     /* -fvisibility=hidden: only the tables marked PS2_EXPORT leave the
@@ -168,19 +183,19 @@ int lc_compile_args(const char* const prefix[], int nprefix, const char* include
      * (VU vector float: -19 % on the VU1 thread). -ffp-contract=off: no
      * fused multiply-add, the float results stay those of the PS2 model. */
 #ifdef _WIN32
-    static const char* const flags[] = {"-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off"}; /* PE: exports are the dllexport tables */
+    static const char* const flags[] = {"-std=c11", "-O2", "-w", "CPU", "-ffp-contract=off"}; /* PE: exports are the dllexport tables */
 #elif defined(__ANDROID__)
     /* DEC-109: the bundled Zig on the phone; musl's headers (same types as
      * bionic on arm64: the runtime headers use stddef, stdint, string only) */
-    static const char* const flags[] = {"-target", "aarch64-linux-musl", "-std=c11", "-O2", "-w", "-march=native",
+    static const char* const flags[] = {"-target", "aarch64-linux-musl", "-std=c11", "-O2", "-w", "CPU",
                                         "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"};
 #else
-    static const char* const flags[] = {"-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"};
+    static const char* const flags[] = {"-std=c11", "-O2", "-w", "CPU", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"};
 #endif
     if (snprintf(storage, storage_size, "-I%s", include_dir) >= (int)storage_size) return 0;
     int n = 0;
     for (int i = 0; i < nprefix; ++i) argv[n++] = prefix[i];
-    for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i) argv[n++] = flags[i];
+    for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i) argv[n++] = strcmp(flags[i], "CPU") == 0 ? cpu_flag : flags[i];
     argv[n++] = storage;
     argv[n++] = "-c";
     argv[n++] = src;

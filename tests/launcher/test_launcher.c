@@ -225,6 +225,14 @@ static void commands(void) {
     CHECK(argv[n] == NULL);
     char tiny[8];
     CHECK(lc_compile_args(zig, 2, "/pkg/include", "a", "b", tiny, sizeof tiny, argv) == 0);
+    /* DEC-119: after a failed -march=native, a generic processor; the rest unchanged */
+    CHECK(lc_generic_cpu() == 0);
+    lc_use_generic_cpu();
+    CHECK(lc_generic_cpu() == 1);
+    CHECK(lc_compile_args(zig, 2, "/pkg/include", "m.0.c", "m.0.c.o", st, sizeof st, argv) == nwant);
+    CHECK_STR(argv[5], "-march=x86-64");
+    CHECK_STR(argv[4], "-w");
+    CHECK_STR(argv[6], "-ffp-contract=off");
 
     const char* objs[] = {"a.o", "b.o", "c.o"};
     const char* largv[16];

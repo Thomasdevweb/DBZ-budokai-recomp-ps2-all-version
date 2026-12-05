@@ -100,6 +100,10 @@ int lc_compiler(const char* zig_path, const char* cc_env, const char* prefix[2])
 /* Arguments (NULL-terminated) to compile one generated C file to a
  * position-independent object, or to link the objects into the library.
  * The pointers refer to the given strings; storage holds the -I option. */
+/* DEC-119: compile for a generic processor from now on (-march=native
+ * failed); lc_generic_cpu: 1 once chosen */
+void lc_use_generic_cpu(void);
+int lc_generic_cpu(void);
 int lc_compile_args(const char* const prefix[], int nprefix, const char* include_dir, const char* src, const char* obj,
                     char* storage, size_t storage_size, const char* argv[LC_MAX_ARGS]);
 /* host_lib: import library of ps2-game.exe the game library links against

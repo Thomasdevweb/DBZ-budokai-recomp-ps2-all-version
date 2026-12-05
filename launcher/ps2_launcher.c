@@ -750,6 +750,23 @@ static void build_tick(const Paths* p, Build* b) {
         int code;
         if (!pr->p || !proc_done(pr, &code)) continue;
         --b->running;
+        if (code != 0 && b->state == B_COMPILE && !lc_generic_cpu()) {
+            /* DEC-119: once, for every part again with a generic processor */
+            fprintf(stderr, "ps2-launcher: compilation failed with -march=native (code %d), again for a generic processor\n", code);
+            if (g_log) {
+                static const char msg[] = "# -march=native a echoue : nouvel essai pour un processeur generique (DEC-119)\n";
+                SDL_WriteIO(g_log, msg, sizeof msg - 1);
+            }
+            lc_use_generic_cpu();
+            stop_all(b);
+            b->running = 0;
+            b->next_unit = 0;
+            b->units_done = 0;
+            for (int k = 0; k < MAX_JOBS; ++k) b->unit_of[k] = -1;
+            b->state = B_COMPILE;
+            start_units(p, b);
+            return;
+        }
         if (code != 0) {
             fail(b, "echec (%s): voir build.log%s", pr->label, "");
             snprintf(b->status, sizeof b->status, "%s", pr->last);
