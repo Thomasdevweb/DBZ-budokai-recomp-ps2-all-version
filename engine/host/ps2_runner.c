@@ -105,6 +105,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ANDROID__)
+/* DEC-109: libps2game.so; main becomes SDL_main, run by GameActivity
+ * (and by the launcher for --check-lib) */
+#include <SDL3/SDL_main.h>
+#include <unistd.h>
+#endif
 
 #ifdef PS2_RUNNER_GAMELIB
 /* game module and VU1 images from a shared library (DEC-063): game.so
@@ -782,6 +788,15 @@ static int load_image(uint8_t* ram, const char* path) {
 }
 
 int main(int argc, char** argv) {
+#if defined(__ANDROID__)
+    /* DEC-109: an app's stdout / stderr go nowhere: the journal is the file
+     * the launcher names (PS2_ANDROID_LOG, its game.log) */
+    const char* alog = getenv("PS2_ANDROID_LOG");
+    if (alog && *alog && freopen(alog, "w", stderr)) {
+        setvbuf(stderr, NULL, _IOLBF, 0);
+        dup2(fileno(stderr), fileno(stdout));
+    }
+#endif
 #ifdef PS2_RUNNER_GAMELIB
     /* --check-lib: loads PS2_RUNNER_GAMELIB (every symbol resolved now) and
      * stops: the launcher's check of a freshly built library and toolchain */

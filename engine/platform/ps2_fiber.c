@@ -68,16 +68,31 @@ void ps2_fiber_destroy(Ps2Fiber* f) {
 }
 
 #elif !defined(__linux__)
-#error "ps2_fiber.c: fibers exist for Linux (ucontext) and Windows (Fibers API) only"
+#error "ps2_fiber.c: fibers exist for Linux (ucontext), Android / musl on arm64 (assembly) and Windows (Fibers API) only"
 #else
+
+/* Android's bionic and musl have no getcontext / makecontext / swapcontext:
+ * on arm64 the switch is a few lines of assembly (DEC-109). It saves what
+ * the AAPCS64 asks a callee to keep (x19-x30, d8-d15) on the running stack
+ * and loads the other fiber's stack pointer.
+ * FR : bionic (Android) et musl n'ont pas ucontext : changement de pile en
+ * assembleur arm64, registres conservés par l'appelé sauvegardés sur la pile. */
 #define _GNU_SOURCE
 #include "platform/ps2_fiber.h"
 
 #include <stdint.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <string.h>
+#include <unistd.h> /* defines __GLIBC__ on glibc */
+#if defined(__aarch64__) && (defined(__ANDROID__) || !defined(__GLIBC__))
+#define PS2_FIBER_ASM 1
+#elif defined(__ANDROID__) || !defined(__GLIBC__)
+#error "ps2_fiber.c: no ucontext here and no assembly switch for this processor"
+#endif
+#ifndef PS2_FIBER_ASM
 #include <ucontext.h>
-#include <unistd.h>
+#endif
 
 #if defined(__SANITIZE_ADDRESS__)
 #define PS2_FIBER_ASAN 1
@@ -91,7 +106,11 @@ void ps2_fiber_destroy(Ps2Fiber* f) {
 #endif
 
 struct Ps2Fiber {
+#ifdef PS2_FIBER_ASM
+    void* sp;           /* saved stack pointer (frame of ps2_fiber_asm_switch) */
+#else
     ucontext_t uc;
+#endif
     void* map;          /* mmap'ed region (guard page + stack), NULL for the main fiber */
     size_t map_size;
     const void* bottom; /* usable stack, for ASan */
@@ -120,13 +139,83 @@ static void after_switch(void* fake) {
 #endif
 }
 
+#ifdef PS2_FIBER_ASM
+/* frame: x19..x30 (96 bytes) then d8..d15 (64 bytes) */
+#define FRAME 160
+void ps2_fiber_asm_switch(void** save_sp, void* load_sp);
+void ps2_fiber_asm_start(void);
+__asm__(".text\n"
+        ".p2align 2\n"
+        ".globl ps2_fiber_asm_switch\n"
+        ".hidden ps2_fiber_asm_switch\n"
+        ".type ps2_fiber_asm_switch, %function\n"
+        "ps2_fiber_asm_switch:\n"
+        "  sub sp, sp, #160\n"
+        "  stp x19, x20, [sp, #0]\n"
+        "  stp x21, x22, [sp, #16]\n"
+        "  stp x23, x24, [sp, #32]\n"
+        "  stp x25, x26, [sp, #48]\n"
+        "  stp x27, x28, [sp, #64]\n"
+        "  stp x29, x30, [sp, #80]\n"
+        "  stp d8, d9, [sp, #96]\n"
+        "  stp d10, d11, [sp, #112]\n"
+        "  stp d12, d13, [sp, #128]\n"
+        "  stp d14, d15, [sp, #144]\n"
+        "  mov x2, sp\n"
+        "  str x2, [x0]\n"
+        "  mov sp, x1\n"
+        "  ldp x19, x20, [sp, #0]\n"
+        "  ldp x21, x22, [sp, #16]\n"
+        "  ldp x23, x24, [sp, #32]\n"
+        "  ldp x25, x26, [sp, #48]\n"
+        "  ldp x27, x28, [sp, #64]\n"
+        "  ldp x29, x30, [sp, #80]\n"
+        "  ldp d8, d9, [sp, #96]\n"
+        "  ldp d10, d11, [sp, #112]\n"
+        "  ldp d12, d13, [sp, #128]\n"
+        "  ldp d14, d15, [sp, #144]\n"
+        "  add sp, sp, #160\n"
+        "  ret\n"
+        ".size ps2_fiber_asm_switch, .-ps2_fiber_asm_switch\n"
+        /* first switch to a fiber: x19 holds it (see arm) */
+        ".p2align 2\n"
+        ".globl ps2_fiber_asm_start\n"
+        ".hidden ps2_fiber_asm_start\n"
+        ".type ps2_fiber_asm_start, %function\n"
+        "ps2_fiber_asm_start:\n"
+        "  mov x0, x19\n"
+        "  bl ps2_fiber_asm_entry\n"
+        "  brk #0\n"
+        ".size ps2_fiber_asm_start, .-ps2_fiber_asm_start\n");
+#endif
+
+#ifndef PS2_FIBER_ASM
 static void trampoline(unsigned hi, unsigned lo) {
     Ps2Fiber* f = (Ps2Fiber*)(uintptr_t)(((uint64_t)hi << 32) | lo);
     after_switch(NULL);
     f->fn(f->arg);
     abort(); /* fn must not return */
 }
+#endif
 
+#ifdef PS2_FIBER_ASM
+void ps2_fiber_asm_entry(Ps2Fiber* f);
+__attribute__((visibility("hidden"))) void ps2_fiber_asm_entry(Ps2Fiber* f) {
+    after_switch(NULL);
+    f->fn(f->arg);
+    abort(); /* fn must not return */
+}
+static void arm(Ps2Fiber* f) {
+    /* a frame as ps2_fiber_asm_switch leaves it, at the top of the stack:
+     * x19 = the fiber, x29 = 0 (end of the frame chain), x30 = start */
+    uintptr_t top = ((uintptr_t)f->bottom + f->size) & ~(uintptr_t)15;
+    uint64_t* frame = (uint64_t*)(top - FRAME);
+    memset(frame, 0, FRAME);
+    frame[0] = (uint64_t)(uintptr_t)f;
+    frame[11] = (uint64_t)(uintptr_t)ps2_fiber_asm_start;
+    f->sp = frame;
+}
+#else
 static void arm(Ps2Fiber* f) {
     getcontext(&f->uc);
     f->uc.uc_stack.ss_sp = (void*)f->bottom;
@@ -135,6 +224,7 @@ static void arm(Ps2Fiber* f) {
     uint64_t p = (uint64_t)(uintptr_t)f;
     makecontext(&f->uc, (void (*)(void))trampoline, 2, (unsigned)(p >> 32), (unsigned)p);
 }
+#endif
 
 Ps2Fiber* ps2_fiber_create(size_t stack_bytes, void (*fn)(void*), void* arg) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
@@ -166,7 +256,11 @@ void ps2_fiber_switch(Ps2Fiber* from, Ps2Fiber* to, int final) {
     (void)final;
 #endif
     came_from = from;
+#ifdef PS2_FIBER_ASM
+    ps2_fiber_asm_switch(&from->sp, to->sp);
+#else
     swapcontext(&from->uc, &to->uc);
+#endif
     after_switch(fake);
 }
 

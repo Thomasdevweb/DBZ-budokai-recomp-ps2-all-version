@@ -19,6 +19,20 @@
 #define LC_EXE ""
 #define LC_GAMELIB "game.so"
 #endif
+/* The tools next to the launcher. DEC-109: on Android they are executables
+ * packaged as lib*.so in the app's native library folder (the only place an
+ * app may run programs from), and the game host is the library libps2game.so
+ * started by the game's activity. */
+#if defined(__ANDROID__)
+#define LC_TOOL_RECOMP "libps2recomp.so"
+#define LC_TOOL_VURECOMP "libps2vurecomp.so"
+#define LC_TOOL_GAME "libps2game.so"
+#define LC_TOOL_ZIG "libzig.so"
+#else
+#define LC_TOOL_RECOMP "ps2-recomp" LC_EXE
+#define LC_TOOL_VURECOMP "ps2-vurecomp" LC_EXE
+#define LC_TOOL_GAME "ps2-game" LC_EXE
+#endif
 
 #ifdef __cplusplus
 extern "C" {

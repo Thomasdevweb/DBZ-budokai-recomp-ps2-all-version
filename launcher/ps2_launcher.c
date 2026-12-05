@@ -35,6 +35,11 @@
 #include "platform/ps2_mods_scan.h" /* mods (DEC-101) */
 
 #include <SDL3/SDL.h>
+#if defined(__ANDROID__)
+#include <SDL3/SDL_main.h> /* main is the library's SDL_main, run by LauncherActivity (DEC-109) */
+#include <dlfcn.h>
+#include <jni.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -68,6 +73,7 @@ typedef struct Paths {
     char tools[LC_PATH];   /* ps2-recomp, ps2-vurecomp, ps2-game */
     char include[LC_PATH]; /* engine headers the generated C includes */
     char zig[LC_PATH];     /* bundled Zig, or empty */
+    char zig_lib[LC_PATH]; /* Android: Zig's library folder (ZIG_LIB_DIR); empty elsewhere */
     char host_lib[LC_PATH]; /* Windows: import library of ps2-game.exe; empty elsewhere */
     char data[LC_PATH];    /* per-user data */
 } Paths;
@@ -133,8 +139,106 @@ static void migrate_data(const char* data) {
     }
 }
 
+/* first folder of the ISO / mod picker */
+static const char* home_folder(void) {
+#if defined(__ANDROID__)
+    const char* s = getenv("PS2_ANDROID_STORAGE"); /* shared storage, set by LauncherActivity */
+    return s && *s ? s : "/storage/emulated/0";
+#else
+    return SDL_GetUserFolder(SDL_FOLDER_HOME);
+#endif
+}
+
+#if defined(__ANDROID__)
+static char* load_text(const char* path);
+static int save_text(const char* path, const char* text);
+
+/* removes a folder this launcher made, with what it holds (depth levels) */
+static void remove_tree(const char* dir, int depth);
+static SDL_EnumerationResult rmt_cb(void* u, const char* dirname, const char* fname) {
+    char p[LC_PATH];
+    snprintf(p, sizeof p, "%s%s", dirname, fname);
+    remove_tree(p, (int)(intptr_t)u);
+    return SDL_ENUM_CONTINUE;
+}
+static void remove_tree(const char* path, int depth) {
+    SDL_PathInfo i;
+    if (!SDL_GetPathInfo(path, &i)) return;
+    if (i.type == SDL_PATHTYPE_DIRECTORY && depth > 0) SDL_EnumerateDirectory(path, rmt_cb, (void*)(intptr_t)(depth - 1));
+    SDL_RemovePath(path);
+}
+
+/* DEC-109: the engine headers and Zig's library travel in the APK
+ * (assets/toolchain/...): copied to <data>/toolchain once per APK (its size
+ * and date in toolchain/.stamp). Names are checked (ps2_zip_safe_name). */
+static int extract_toolchain(const char* apk, const char* dir, char* err, size_t err_size) {
+    static const char prefix[] = "assets/toolchain/";
+    SDL_PathInfo ai;
+    if (!SDL_GetPathInfo(apk, &ai)) { snprintf(err, err_size, "APK introuvable: %s", apk); return 0; }
+    char want[160], sf[LC_PATH];
+    snprintf(want, sizeof want, "%s %llu %lld\n", PS2_VERSION, (unsigned long long)ai.size, (long long)ai.modify_time);
+    lc_join(sf, sizeof sf, dir, ".stamp");
+    char* have = load_text(sf);
+    int same = have && strcmp(have, want) == 0;
+    SDL_free(have);
+    if (same) return 1;
+    remove_tree(dir, 16);
+    Ps2Zip z;
+    if (!ps2_zip_open_file(&z, apk)) { snprintf(err, err_size, "APK illisible: %s", apk); return 0; }
+    int ok = SDL_CreateDirectory(dir), files = 0;
+    for (uint32_t i = 0; ok && i < z.count; ++i) {
+        const Ps2ZipEntry* e = &z.entries[i];
+        if (strncmp(e->name, prefix, sizeof prefix - 1) != 0 || e->is_dir) continue;
+        const char* rel = e->name + sizeof prefix - 1;
+        char out[LC_PATH], parent[LC_PATH];
+        if (!ps2_zip_safe_name(rel) || !lc_join(out, sizeof out, dir, rel)) { ok = 0; break; }
+        snprintf(parent, sizeof parent, "%s", out);
+        lc_parent(parent);
+        uint8_t* data = ps2_zip_extract(&z, i, (size_t)64 << 20);
+        ok = data && SDL_CreateDirectory(parent) && SDL_SaveFile(out, data, e->size);
+        free(data);
+        if (!ok) snprintf(err, err_size, "extraction de %s impossible", rel);
+        ++files;
+    }
+    ps2_zip_close(&z);
+    if (ok && files == 0) { snprintf(err, err_size, "pas de chaine de compilation dans l'APK"); ok = 0; }
+    if (ok && !save_text(sf, want)) { snprintf(err, err_size, "ecriture de %s impossible", sf); ok = 0; }
+    return ok;
+}
+#endif
+
 static int find_paths(Paths* p, char* err, size_t err_size) {
     memset(p, 0, sizeof *p);
+#if defined(__ANDROID__)
+    /* DEC-109: folders given by LauncherActivity before SDL starts */
+    const char* libdir = getenv("PS2_ANDROID_LIBDIR");
+    const char* apk = getenv("PS2_ANDROID_APK");
+    if (!libdir || !*libdir || !apk || !*apk) { snprintf(err, err_size, "dossiers de l'application inconnus"); return 0; }
+    snprintf(p->tools, sizeof p->tools, "%s", libdir);
+    strip_slash(p->tools);
+    snprintf(p->base, sizeof p->base, "%s", p->tools);
+    static const char* const need[] = {LC_TOOL_RECOMP, LC_TOOL_VURECOMP, LC_TOOL_GAME, LC_TOOL_ZIG};
+    char t[LC_PATH];
+    for (int i = 0; i < 4; ++i) {
+        lc_join(t, sizeof t, p->tools, need[i]);
+        if (!is_file(t)) { snprintf(err, err_size, "outil manquant: %s", t); return 0; }
+    }
+    lc_join(p->host_lib, sizeof p->host_lib, p->tools, LC_TOOL_GAME); /* game.so needs libps2game.so by name */
+    lc_join(p->zig, sizeof p->zig, p->tools, LC_TOOL_ZIG);
+    char* d = SDL_GetPrefPath("", "dbz-budokai-recomp"); /* the app's own storage: game.so may be loaded from it */
+    if (!d) { snprintf(err, err_size, "dossier de donnees: %s", SDL_GetError()); return 0; }
+    snprintf(p->data, sizeof p->data, "%s", d);
+    SDL_free(d);
+    strip_slash(p->data);
+    char tc[LC_PATH];
+    lc_join(tc, sizeof tc, p->data, "toolchain");
+    if (!extract_toolchain(apk, tc, err, err_size)) return 0;
+    lc_join(p->include, sizeof p->include, tc, "include");
+    lc_join(p->zig_lib, sizeof p->zig_lib, tc, "zig-lib");
+    lc_join(t, sizeof t, p->include, "runtime/ps2_runtime.h");
+    if (!is_file(t)) { snprintf(err, err_size, "en-tetes du moteur introuvables: %s", p->include); return 0; }
+    return 1;
+#else
     const char* b = SDL_GetBasePath();
     if (!b) { snprintf(err, err_size, "dossier du lanceur introuvable: %s", SDL_GetError()); return 0; }
     snprintf(p->base, sizeof p->base, "%s", b);
@@ -142,11 +246,11 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     char t[LC_PATH];
     /* package layout: bin/ next to the launcher; build tree: same folder */
     lc_join(p->tools, sizeof p->tools, p->base, "bin");
-    lc_join(t, sizeof t, p->tools, "ps2-game" LC_EXE);
+    lc_join(t, sizeof t, p->tools, LC_TOOL_GAME);
     if (!is_file(t)) snprintf(p->tools, sizeof p->tools, "%s", p->base);
     const char* et = getenv("PS2_LAUNCHER_TOOLS");
     if (et && *et) snprintf(p->tools, sizeof p->tools, "%s", et);
-    static const char* const need[] = {"ps2-recomp" LC_EXE, "ps2-vurecomp" LC_EXE, "ps2-game" LC_EXE};
+    static const char* const need[] = {LC_TOOL_RECOMP, LC_TOOL_VURECOMP, LC_TOOL_GAME};
     for (int i = 0; i < 3; ++i) {
         lc_join(t, sizeof t, p->tools, need[i]);
         if (!is_file(t)) { snprintf(err, err_size, "outil manquant: %s", t); return 0; }
@@ -171,6 +275,7 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     strip_slash(p->data);
     migrate_data(p->data);
     return 1;
+#endif
 }
 
 static void data_path(const Paths* p, char* out, size_t n, const char* name) { lc_join(out, n, p->data, name); }
@@ -271,6 +376,66 @@ static void proc_kill(Proc* pr) {
     pr->p = NULL;
 }
 
+#if defined(__ANDROID__)
+/* DEC-109: the check of a new game.so (ps2-game --check-lib elsewhere) in
+ * this process: libps2game.so loaded, its SDL_main run with --check-lib,
+ * which loads game.so (every symbol resolved) and returns at once. No game
+ * code runs. Both libraries stay loaded (the game starts in another process). */
+static int android_check_lib(const Paths* p, const char* so) {
+    char host[LC_PATH];
+    lc_join(host, sizeof host, p->tools, LC_TOOL_GAME);
+    void* h = dlopen(host, RTLD_NOW);
+    if (!h) { fprintf(stderr, "ps2-launcher: %s: %s\n", host, dlerror()); return 0; }
+    int (*run)(int, char**) = (int (*)(int, char**))dlsym(h, "SDL_main");
+    if (!run) { fprintf(stderr, "ps2-launcher: SDL_main absent de %s\n", host); return 0; }
+    setenv("PS2_RUNNER_GAMELIB", so, 1);
+    char a0[] = "ps2-game", a1[] = "--check-lib";
+    char* av[] = {a0, a1, NULL};
+    return run(2, av) == 0;
+}
+
+/* DEC-109: the game runs in GameActivity (process ":game"), started by
+ * LauncherActivity.startGame(args, env): its arguments and the PS2_*
+ * variables of env ("NAME=value"), set there before libps2game.so starts. */
+static int android_start_game(const char* const* args, SDL_Environment* env, char* err, size_t err_size) {
+    JNIEnv* j = (JNIEnv*)SDL_GetAndroidJNIEnv();
+    jobject act = (jobject)SDL_GetAndroidActivity();
+    if (!j || !act) { snprintf(err, err_size, "activite Android introuvable: %s", SDL_GetError()); return 0; }
+    jclass cls = (*j)->GetObjectClass(j, act);
+    jmethodID m = (*j)->GetMethodID(j, cls, "startGame", "([Ljava/lang/String;[Ljava/lang/String;)V");
+    jclass str = (*j)->FindClass(j, "java/lang/String");
+    int ok = m && str;
+    char** vars = SDL_GetEnvironmentVariables(env);
+    jsize na = 0, nv = 0;
+    while (args[na]) ++na;
+    for (int i = 0; vars && vars[i]; ++i) nv += strncmp(vars[i], "PS2_", 4) == 0;
+    jobjectArray ja = ok ? (*j)->NewObjectArray(j, na, str, NULL) : NULL;
+    jobjectArray je = ok ? (*j)->NewObjectArray(j, nv, str, NULL) : NULL;
+    ok = ja && je;
+    for (jsize i = 0; ok && i < na; ++i) {
+        jstring v = (*j)->NewStringUTF(j, args[i]);
+        (*j)->SetObjectArrayElement(j, ja, i, v);
+        (*j)->DeleteLocalRef(j, v);
+    }
+    for (int i = 0, k = 0; ok && vars && vars[i]; ++i) {
+        if (strncmp(vars[i], "PS2_", 4) != 0) continue;
+        jstring v = (*j)->NewStringUTF(j, vars[i]);
+        (*j)->SetObjectArrayElement(j, je, k++, v);
+        (*j)->DeleteLocalRef(j, v);
+    }
+    if (ok) (*j)->CallVoidMethod(j, act, m, ja, je);
+    if ((*j)->ExceptionCheck(j)) { (*j)->ExceptionDescribe(j); (*j)->ExceptionClear(j); ok = 0; }
+    if (!ok) snprintf(err, err_size, "LauncherActivity.startGame a echoue");
+    SDL_free(vars);
+    if (ja) (*j)->DeleteLocalRef(j, ja);
+    if (je) (*j)->DeleteLocalRef(j, je);
+    if (str) (*j)->DeleteLocalRef(j, str);
+    (*j)->DeleteLocalRef(j, cls);
+    (*j)->DeleteLocalRef(j, act);
+    return ok;
+}
+#endif
+
 /* ---------------------------------------------------------------- build -- */
 
 enum { B_IDLE, B_RECOMP, B_COMPILE, B_LINK, B_CHECK, B_DONE, B_FAILED };
@@ -296,7 +461,7 @@ typedef struct Build {
 } Build;
 
 static void tools_stamp(const Paths* p, LcStamp* s) {
-    static const char* const t[] = {"ps2-recomp" LC_EXE, "ps2-vurecomp" LC_EXE, "ps2-game" LC_EXE};
+    static const char* const t[] = {LC_TOOL_RECOMP, LC_TOOL_VURECOMP, LC_TOOL_GAME};
     for (int i = 0; i < 3; ++i) {
         char f[LC_PATH];
         SDL_PathInfo info;
@@ -378,11 +543,12 @@ static void build_start(const Paths* p, Build* b, const char* iso) {
     data_path(p, zc, sizeof zc, "zig-cache");
     SDL_SetEnvironmentVariable(b->env, "ZIG_GLOBAL_CACHE_DIR", zc, true);
     SDL_SetEnvironmentVariable(b->env, "ZIG_LOCAL_CACHE_DIR", zc, true);
+    if (p->zig_lib[0]) SDL_SetEnvironmentVariable(b->env, "ZIG_LIB_DIR", p->zig_lib, true); /* DEC-109 */
     /* 1. both recompilers at once */
     static char recomp[LC_PATH], vurecomp[LC_PATH], out_m[LC_PATH], out_v[LC_PATH], img[LC_PATH], rep[LC_PATH], vrep[LC_PATH];
     static char sp_m[8], sp_v[8];
-    lc_join(recomp, sizeof recomp, p->tools, "ps2-recomp" LC_EXE);
-    lc_join(vurecomp, sizeof vurecomp, p->tools, "ps2-vurecomp" LC_EXE);
+    lc_join(recomp, sizeof recomp, p->tools, LC_TOOL_RECOMP);
+    lc_join(vurecomp, sizeof vurecomp, p->tools, LC_TOOL_VURECOMP);
     lc_join(out_m, sizeof out_m, b->work, "module.c");
     lc_join(out_v, sizeof out_v, b->work, "vu1.c");
     lc_join(img, sizeof img, b->work, "image.bin");
@@ -472,12 +638,17 @@ static void build_tick(const Paths* p, Build* b) {
         }
     } else if (b->state == B_LINK && b->running == 0) {
         static char game[LC_PATH], so[LC_PATH];
-        lc_join(game, sizeof game, p->tools, "ps2-game" LC_EXE);
+        lc_join(game, sizeof game, p->tools, LC_TOOL_GAME);
         lc_join(so, sizeof so, b->work, LC_GAMELIB);
+#if defined(__ANDROID__)
+        (void)game;
+        if (!android_check_lib(p, so)) { fail(b, "verification de %s: symboles manquants%s", so, ""); return; }
+#else
         SDL_SetEnvironmentVariable(b->env, "PS2_RUNNER_GAMELIB", so, true);
         const char* argv[] = {game, "--check-lib", NULL};
         if (!proc_start(&b->run[0], argv, b->env, "verification de " LC_GAMELIB, 1)) { fail(b, "%s%s", b->run[0].last, ""); return; }
         b->running = 1;
+#endif
         b->state = B_CHECK;
         snprintf(b->status, sizeof b->status, "Verification de la bibliotheque...");
     } else if (b->state == B_CHECK && b->running == 0) {
@@ -548,6 +719,12 @@ static void display_defaults(const Paths* p) {
     data_path(p, disp, sizeof disp, "display.ini");
     if (is_file(disp)) return;
     /* Steam sets SteamDeck=1 in Game Mode: fullscreen at the panel size */
+#if defined(__ANDROID__)
+    /* DEC-109: the whole screen; DYNAMIC on (phones: the native size may be
+     * more than the GPU draws at 60 frames/s) */
+    save_text(disp, "window = 1280x720\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\ndynamic_scale = 1\n");
+    return;
+#endif
     const char* deck = getenv("SteamDeck");
     save_text(disp, deck && deck[0] == '1' ? "window = 1280x800\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\n"
                                            : "window = 1440x1080\nfullscreen = 0\nfilter = sharp\ninteger_scale = 0\n");
@@ -564,7 +741,7 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     SDL_free(rep);
     if (!ok) { snprintf(err, err_size, "rapport de recompilation illisible: %s", f); return 0; }
     static char exe[LC_PATH], img[LC_PATH], ppm[LC_PATH], so[LC_PATH], save[LC_PATH], disp[LC_PATH];
-    lc_join(exe, sizeof exe, p->tools, "ps2-game" LC_EXE);
+    lc_join(exe, sizeof exe, p->tools, LC_TOOL_GAME);
     data_path(p, img, sizeof img, "game/image.bin");
     data_path(p, ppm, sizeof ppm, "last.ppm");
     data_path(p, so, sizeof so, "game/" LC_GAMELIB);
@@ -606,6 +783,16 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     char lf[LC_PATH];
     data_path(p, lf, sizeof lf, "game.log");
     if (g_log) SDL_CloseIO(g_log);
+    g_log = NULL;
+#if defined(__ANDROID__)
+    /* DEC-109: the game writes its own journal (no pipe between activities) */
+    (void)exe;
+    SDL_SetEnvironmentVariable(env, "PS2_ANDROID_LOG", lf, true);
+    const char* gargs[] = {img, entry, ppm, NULL};
+    ok = android_start_game(gargs, env, err, err_size);
+    SDL_DestroyEnvironment(env);
+    return ok;
+#endif
     g_log = SDL_IOFromFile(lf, "w");
     const char* argv[] = {exe, img, entry, ppm, NULL};
     ok = proc_start(game, argv, env, "jeu", 1);
@@ -644,7 +831,7 @@ static int check_toolchain(const Paths* p) {
     lc_join(src, sizeof src, dir, "m.c");
     lc_join(obj, sizeof obj, dir, "m.c.o");
     lc_join(so, sizeof so, dir, LC_GAMELIB);
-    lc_join(game, sizeof game, p->tools, "ps2-game" LC_EXE);
+    lc_join(game, sizeof game, p->tools, LC_TOOL_GAME);
     static const char text[] =
         "#include \"runtime/ps2_runtime.h\"\n#include \"runtime/ps2_vu1.h\"\n"
         "#ifdef _WIN32\n#define PS2_EXPORT __declspec(dllexport)\n#else\n"
@@ -667,6 +854,7 @@ static int check_toolchain(const Paths* p) {
     data_path(p, zc, sizeof zc, "zig-cache");
     SDL_SetEnvironmentVariable(env, "ZIG_GLOBAL_CACHE_DIR", zc, true);
     SDL_SetEnvironmentVariable(env, "ZIG_LOCAL_CACHE_DIR", zc, true);
+    if (p->zig_lib[0]) SDL_SetEnvironmentVariable(env, "ZIG_LIB_DIR", p->zig_lib, true); /* DEC-109 */
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAMELIB", so, true);
     char inc[LC_PATH + 4];
     const char* a1[LC_MAX_ARGS];
@@ -677,7 +865,12 @@ static int check_toolchain(const Paths* p) {
     const char* a3[] = {game, "--check-lib", NULL};
     const char* const* steps[] = {a1, a2, a3};
     int rc = 0;
-    for (int s = 0; s < 3 && rc == 0; ++s) {
+#if defined(__ANDROID__)
+    const int nsteps = 2; /* DEC-109: the third one in this process */
+#else
+    const int nsteps = 3;
+#endif
+    for (int s = 0; s < nsteps && rc == 0; ++s) {
         Proc pr;
         if (!proc_start(&pr, steps[s], env, "check", 0)) { fprintf(stderr, "ps2-launcher: %s\n", pr.last); rc = 1; break; }
         int code = 0;
@@ -685,6 +878,9 @@ static int check_toolchain(const Paths* p) {
         if (code != 0) { fprintf(stderr, "ps2-launcher: step %d failed (exit %d)\n", s + 1, code); rc = 1; }
     }
     SDL_DestroyEnvironment(env);
+#if defined(__ANDROID__)
+    if (rc == 0 && !android_check_lib(p, so)) { fprintf(stderr, "ps2-launcher: step 3 failed\n"); rc = 1; }
+#endif
     printf(rc == 0 ? "chaine de compilation: OK\n" : "chaine de compilation: ECHEC\n");
     return rc;
 }
@@ -720,6 +916,11 @@ typedef struct Ui {
     Ps2Mod mods[PS2_MODS_MAX];
     int nmods, mods_on_count;
     int pick_zip;            /* the picker looks for a mod (.zip), not the ISO */
+    /* rows a click or a tap may choose (DEC-109): text row, height in rows, index */
+    float hit_row[64], hit_tall[64];
+    int hit_idx[64], nhits;
+    float drag_y;            /* pointer held: last row step, in render units */
+    int down, dragged;
     void (*snap_next)(void* user, SDL_Renderer* r); /* scripted test drive only */
     void* snap_user;
 } Ui;
@@ -771,9 +972,15 @@ static void open_folder(Ui* u, const char* path) {
 /* places the picker cycles through (Y / Tab): home, downloads, SD cards
  * (Linux) or the drives C: to Z: (Windows) */
 static void next_place(Ui* u) {
-    const char* home = SDL_GetUserFolder(SDL_FOLDER_HOME);
+    const char* home = home_folder();
     const char* dl = SDL_GetUserFolder(SDL_FOLDER_DOWNLOADS);
-#ifdef _WIN32
+#if defined(__ANDROID__)
+    static char dl_a[LC_PATH];
+    lc_join(dl_a, sizeof dl_a, home, "Download");
+    const char* places[] = {home, dl_a, "/storage"}; /* shared storage, downloads, SD cards */
+    const int np = 3;
+    (void)dl;
+#elif defined(_WIN32)
     static char drives[24][4];
     const char* places[2 + 24] = {home, dl};
     for (int i = 0; i < 24; ++i) {
@@ -819,10 +1026,13 @@ static void start_build(Ui* u, int play) {
 }
 
 static void play(Ui* u) {
-    if (!u->set.iso[0] || !is_file(u->set.iso)) { u->screen = S_PICK; open_folder(u, u->set.folder[0] ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME)); return; }
+    if (!u->set.iso[0] || !is_file(u->set.iso)) { u->screen = S_PICK; open_folder(u, u->set.folder[0] ? u->set.folder : home_folder()); return; }
     if (!build_is_current(&u->paths, u->set.iso)) { start_build(u, 1); return; }
     char err[512];
     if (!game_launch(&u->paths, &u->set, &u->game, err, sizeof err)) { message(u, S_HOME, "Le jeu n'a pas pu demarrer.", err, NULL); return; }
+#if defined(__ANDROID__)
+    return; /* DEC-109: GameActivity is in front; this screen comes back when it ends */
+#endif
     SDL_HideWindow(u->win);
     u->screen = S_GAME;
 }
@@ -960,7 +1170,7 @@ static void act(Ui* u, int a) {
             if (u->sel == 0) play(u);
             else if (u->sel == 1) {
                 u->screen = S_PICK;
-                open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME));
+                open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : home_folder());
             } else if (u->sel == 2) {
                 u->screen = S_PADS;
                 u->sel = 0;
@@ -984,6 +1194,9 @@ static void act(Ui* u, int a) {
         else if (a == A_RIGHT) u->sel = u->sel + 10 < n ? u->sel + 10 : n - 1;
         else if (a == A_PLACES) next_place(u);
         else if (a == A_DESKTOP) {
+#if defined(__ANDROID__)
+            break; /* DEC-109: Android's picker gives content:// names, not files the tools can open */
+#endif
             static const SDL_DialogFileFilter f[] = {{"Image de disque PS2", "iso;ISO"}}, fz[] = {{"Pack de textures", "zip;ZIP"}};
             SDL_ShowOpenFileDialog(dialog_cb, u, u->win, u->pick_zip ? fz : f, 1, u->folder, false);
         } else if (a == A_BACK) {
@@ -1036,7 +1249,7 @@ static void act(Ui* u, int a) {
             } else if (u->sel == u->nmods) {
                 u->pick_zip = 1;
                 u->screen = S_PICK;
-                open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : SDL_GetUserFolder(SDL_FOLDER_HOME));
+                open_folder(u, u->set.folder[0] && is_dir(u->set.folder) ? u->set.folder : home_folder());
             } else { u->set.export_textures = !u->set.export_textures; save_settings(u); }
         } else if (a == A_DESKTOP && u->sel < u->nmods) {
             /* a .zip: the launcher's copy removed (the player's own file is
@@ -1103,7 +1316,15 @@ static void text_fit(Pen* p, float col, float row, const char* s, int cols) {
     text(p, col, row, b);
 }
 
+static void hit(Ui* u, float row, float tall, int idx) {
+    if (u->nhits >= (int)(sizeof u->hit_idx / sizeof u->hit_idx[0])) return;
+    u->hit_row[u->nhits] = row;
+    u->hit_tall[u->nhits] = tall;
+    u->hit_idx[u->nhits++] = idx;
+}
+
 static void draw(Ui* u) {
+    u->nhits = 0;
     int ow = 0, oh = 0;
     SDL_GetRenderOutputSize(u->ren, &ow, &oh);
     /* about 80 columns and 40 rows at least: 2x on the Deck (1280x800) and at 1080p */
@@ -1137,6 +1358,7 @@ static void draw(Ui* u) {
             if (i == u->sel) { color(&p, 255, 170, 40); text(&p, 3, 9.0f + 1.5f * (float)i, ">"); }
             else color(&p, 200, 205, 215);
             text(&p, 5, 9.0f + 1.5f * (float)i, items[i]);
+            hit(u, 9.0f + 1.5f * (float)i, 1.5f, i);
         }
         color(&p, 120, 130, 150);
         text_fit(&p, 2, (float)rows - 3, "Donnees et sauvegardes :", cols);
@@ -1160,6 +1382,7 @@ static void draw(Ui* u) {
             else if (i > 0 && !u->ents[i - 1].is_dir) color(&p, 140, 220, 140);
             else color(&p, 200, 205, 215);
             text_fit(&p, 4, 6.0f + (float)r, line, cols - 2);
+            hit(u, 6.0f + (float)r, 1.0f, i);
             if (i == u->sel) text(&p, 2, 6.0f + (float)r, ">");
         }
         if (u->nents == 0) { color(&p, 120, 130, 150); text(&p, 4, 7, u->pick_zip ? "(aucun dossier ni fichier .zip ici)" : "(aucun dossier ni fichier .iso ici)"); }
@@ -1211,6 +1434,7 @@ static void draw(Ui* u) {
             else color(&p, 200, 205, 215);
             if (i < u->nmods) text(&p, 4, 7.0f + 1.5f * (float)r, chosen ? "[x]" : "[ ]");
             text_fit(&p, 8, 7.0f + 1.5f * (float)r, line, cols - 6);
+            hit(u, 7.0f + 1.5f * (float)r, 1.5f, i);
             if (i == u->sel) text(&p, 2, 7.0f + 1.5f * (float)r, ">");
         }
         color(&p, 120, 130, 150);
@@ -1258,6 +1482,7 @@ static void draw(Ui* u) {
             else color(&p, 200, 205, 215);
             text(&p, 4, 7.0f + 1.5f * (float)r, chosen ? "[x]" : "[ ]");
             text_fit(&p, 8, 7.0f + 1.5f * (float)r, line, cols - 6);
+            hit(u, 7.0f + 1.5f * (float)r, 1.5f, r);
             if (r == u->sel) text(&p, 2, 7.0f + 1.5f * (float)r, ">");
         }
         if (u->set.pad[0] && !saved_here) {
@@ -1287,6 +1512,20 @@ static void draw(Ui* u) {
     SDL_RenderPresent(u->ren);
 }
 
+/* a click or a tap (DEC-109: a phone has no keys): the first one on a row
+ * selects it, a second one on the selected row opens it (A); anywhere on a
+ * message, A. y in render units (rows of 10). */
+static void tap(Ui* u, float y) {
+    float row = y / 10.0f;
+    if (u->screen == S_MESSAGE) { act(u, A_OK); return; }
+    for (int i = 0; i < u->nhits; ++i)
+        if (row >= u->hit_row[i] - 0.25f && row < u->hit_row[i] + u->hit_tall[i] - 0.25f) {
+            if (u->sel == u->hit_idx[i]) act(u, A_OK);
+            else u->sel = u->hit_idx[i];
+            return;
+        }
+}
+
 static int action_of(const SDL_Event* e) {
     if (e->type == SDL_EVENT_KEY_DOWN) {
         switch (e->key.key) {
@@ -1295,7 +1534,7 @@ static int action_of(const SDL_Event* e) {
         case SDLK_LEFT: case SDLK_PAGEUP: return A_LEFT;
         case SDLK_RIGHT: case SDLK_PAGEDOWN: return A_RIGHT;
         case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: return A_OK;
-        case SDLK_BACKSPACE: return A_BACK;
+        case SDLK_BACKSPACE: case SDLK_AC_BACK: return A_BACK; /* AC_BACK: Android's back (DEC-109) */
         case SDLK_ESCAPE: return A_QUIT;
         case SDLK_TAB: return A_PLACES;
         case SDLK_O: return A_DESKTOP;
@@ -1423,6 +1662,25 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
                     else choose_iso(&u, path);
                 }
                 SDL_free(path);
+            } else if (u.screen != S_GAME && u.screen != S_BUILD &&
+                       (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP || e.type == SDL_EVENT_MOUSE_MOTION ||
+                        e.type == SDL_EVENT_MOUSE_WHEEL)) {
+                /* DEC-109: mouse and touch (Android turns a finger into the
+                 * mouse): tap = choose, drag or wheel = move in the list */
+                SDL_ConvertEventToRenderCoordinates(u.ren, &e);
+                if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+                    u.down = 1;
+                    u.dragged = 0;
+                    u.drag_y = e.button.y;
+                } else if (e.type == SDL_EVENT_MOUSE_MOTION && u.down) {
+                    while (e.motion.y - u.drag_y >= 10.0f) { act(&u, A_UP); u.drag_y += 10.0f; u.dragged = 1; }
+                    while (e.motion.y - u.drag_y <= -10.0f) { act(&u, A_DOWN); u.drag_y -= 10.0f; u.dragged = 1; }
+                } else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT && u.down) {
+                    u.down = 0;
+                    if (!u.dragged) tap(&u, e.button.y);
+                } else if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0.0f) {
+                    act(&u, e.wheel.y > 0 ? A_UP : A_DOWN);
+                }
             } else if (u.screen != S_GAME) {
                 int a = action_of(&e);
                 if (a != A_NONE) act(&u, a);

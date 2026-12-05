@@ -110,7 +110,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | `engine/platform/ps2_audio.c` | Sortie son SDL3 |
 | `engine/platform/ps2_host_input.c` | Lecture des manettes de l'hôte (Xbox, PlayStation, Deck…) |
 | `engine/platform/ps2_mcard_store.c` | Fichier `save/card0.ps2` sur le disque, écriture protégée |
-| `engine/platform/ps2_fiber.c`, `ps2_thread.h`, `file.cpp` | Fibres, fils, fichiers : parties propres à Windows / Linux |
+| `engine/platform/ps2_fiber.c`, `ps2_thread.h`, `file.cpp` | Fibres (dont arm64 Android, DEC-109), fils, fichiers : parties propres à Windows / Linux / Android |
 
 ### 2.4 Jeu, lanceur, scripts
 
@@ -129,6 +129,8 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 | `scripts/package_steamdeck.py` | Fabrique le paquet Linux / Steam Deck (.tar.gz, .deb, .rpm, **AppImage**) |
 | `scripts/package_windows.py` | Fabrique le paquet Windows (.zip) |
 | `scripts/package_local.sh` | Fabrique les deux paquets sur votre machine avec Podman (sans GitHub) |
+| `scripts/package_android.sh` | Fabrique l'**APK bêta Android** (DEC-109) avec Podman : `scripts/package_android.sh ~/.cache/ps2-android-pkg ICONE.png` ; seulement quand on le demande |
+| `android/` | Manifeste et activités Java de l'APK (`LauncherActivity`, `GameActivity`) |
 | `scripts/package_studio.sh`, `package_studio.py` | Fabrique les paquets de **DBZ Studio** à part (AppImage, .tar.gz, .zip Windows), Qt 6.8.3 compilé depuis ses sources (DEC-103) |
 | `scripts/llvm-mingw-x86_64.cmake` | Compilation Windows depuis Linux |
 | `.github/workflows/build.yml` | Build GitHub : **paquets joueurs uniquement** (DEC-087) |
@@ -254,8 +256,9 @@ Rendu NATIVE (AUTO) : `auto_scale` (`ps2_live.c:130`) envoie au rendu la taille 
 
 ### 3.9 Lanceur
 
-- `launcher/ps2_launcher.c` : écrans, onglets, boutons (`launcher.ini` lu ligne ~727) ;
+- `launcher/ps2_launcher.c` : écrans, onglets, boutons (`launcher.ini` lu ligne ~1604) ;
 - `launcher/launcher_core.c` : fonctions pures (`lc_join`, `lc_ini_get`, `lc_pack_textures`…) testées par `tests/launcher/test_launcher.c`.
+- Android (DEC-109) : chemins et chaîne de compilation du téléphone dans `find_paths` / `extract_toolchain`, lancement du jeu par `android_start_game` (appel Java `startGame`), vérification de `game.so` par `android_check_lib` ; options de Zig pour le téléphone dans `lc_compile_args` / `lc_link_args` (`launcher_core.c`) ; toucher et souris : `hit` (lignes cliquables, dans `draw`) et `tap`.
 
 ---
 
@@ -299,6 +302,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 106 | Pack de textures sans à-coups | Demande : charger toutes les images du pack HD, garder la fréquence choisie dans les cinématiques et les combats | `engine/graphics/ps2_texcache.cpp` (threads de décodage, préchargement, `mip_chain`) ; `rep_sample` dans `gs_draw.frag` (niveau réduit) ; `texture_rep` (`last_rep`) dans `ps2_gpu.cpp` ; `ps2_gs_read_row` (`ps2_gs.c`) ; DEFLATE par table (`ps2_inflate.c`) |
 | 107 | Images de menu des packs | Images du mode histoire, de l'écran titre et des personnages pas remplacées | `games/dbz_budokai/dbz_texplaces.c` (originaux lus sur le disque) ; `ps2_texpack_places` / `ps2_texpack_name_places` (`ps2_texpack.c`) ; `pack_area` (`engine/graphics/ps2_gpu.cpp:662`) |
 | 108 | Résolution native | Demande : résolution du jeu = celle de la fenêtre ou du plein écran (1280 × 800 sur le Steam Deck), plus de x2 / x3 / x4 | `struct Scale`, `native_scale`, `on_picture` (`engine/graphics/ps2_gpu.cpp:1336`) ; `den` et `hd_up` dans `gs_draw.vert` / `gs_draw.frag` ; `auto_scale` (`ps2_live.c`) ; `ps2_window_picture_size` (`ps2_window.c`) ; レンダリング NATIVE / OFF (`dbz_graft.c`) |
+| 109 | APK bêta Android | Demande : lanceur et jeu recompilé pour Android en APK, icône provisoire fournie | `engine/platform/ps2_fiber.c` (changement de pile arm64) ; `android/` (activités) ; `#if defined(__ANDROID__)` dans `launcher/ps2_launcher.c`, `launcher_core.c`, `engine/host/ps2_runner.c` ; bibliothèques partagées dans `CMakeLists.txt` ; `scripts/package_android.sh` |
 
 ---
 

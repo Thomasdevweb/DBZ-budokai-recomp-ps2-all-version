@@ -169,6 +169,11 @@ int lc_compile_args(const char* const prefix[], int nprefix, const char* include
      * fused multiply-add, the float results stay those of the PS2 model. */
 #ifdef _WIN32
     static const char* const flags[] = {"-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off"}; /* PE: exports are the dllexport tables */
+#elif defined(__ANDROID__)
+    /* DEC-109: the bundled Zig on the phone; musl's headers (same types as
+     * bionic on arm64: the runtime headers use stddef, stdint, string only) */
+    static const char* const flags[] = {"-target", "aarch64-linux-musl", "-std=c11", "-O2", "-w", "-march=native",
+                                        "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"};
 #else
     static const char* const flags[] = {"-std=c11", "-O2", "-w", "-march=native", "-ffp-contract=off", "-fPIC", "-fvisibility=hidden"};
 #endif
@@ -187,9 +192,18 @@ int lc_compile_args(const char* const prefix[], int nprefix, const char* include
 
 int lc_link_args(const char* const prefix[], int nprefix, const char* const objs[], int nobjs, const char* host_lib,
                  const char* out, const char* argv[], int max_args) {
-    if (nprefix + nobjs + (host_lib ? 5 : 4) > max_args) return 0;
+#if defined(__ANDROID__)
+    /* DEC-109: no C library of Zig's (bionic's, already in the process,
+     * resolves memcpy and the like); host_lib = libps2game.so, needed by name */
+    static const char* const extra[] = {"-target", "aarch64-linux-musl", "-nostdlib"};
+#else
+    static const char* const extra[1] = {NULL};
+#endif
+    const int nextra = (int)(sizeof extra / sizeof extra[0]) - (extra[0] == NULL);
+    if (nprefix + nextra + nobjs + (host_lib ? 5 : 4) > max_args) return 0;
     int n = 0;
     for (int i = 0; i < nprefix; ++i) argv[n++] = prefix[i];
+    for (int i = 0; i < nextra; ++i) argv[n++] = extra[i];
     argv[n++] = "-shared";
     for (int i = 0; i < nobjs; ++i) argv[n++] = objs[i];
     if (host_lib) argv[n++] = host_lib;
