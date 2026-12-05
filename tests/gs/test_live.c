@@ -39,6 +39,65 @@ static void key(SDL_Keycode k) {
     if (a_ != b_) { ++failures; printf("FAIL %s:%d: %s = %llu, expected %llu\n", __FILE__, __LINE__, #a, a_, b_); } } while (0)
 
 int main(void) {
+    /* DEC-120: pictures per second limit, shown pictures, cadence */
+    CHECK_EQ(ps2_live_cap_mhz(PS2_FPS_AUTO, 144000, 1), 144000u);
+    CHECK_EQ(ps2_live_cap_mhz(PS2_FPS_AUTO, 144000, 0), 0u);     /* VSync off: no limit */
+    CHECK_EQ(ps2_live_cap_mhz(PS2_FPS_AUTO, 0, 1), 0u);          /* refresh unknown */
+    CHECK_EQ(ps2_live_cap_mhz(PS2_FPS_MAX, 50000, 1), 0u);
+    CHECK_EQ(ps2_live_cap_mhz(30, 144000, 1), 30000u);
+    CHECK_EQ(ps2_live_cap_mhz(5, 144000, 0), 0u);                /* out of range */
+    {
+        struct { uint32_t game, cap, want; } cases[] = {
+            {59940, 0, 59940}, {59940, 144000, 59940}, {59940, 60000, 59940}, {59940, 59940, 59940},
+            {59940, 30000, 29970}, {50000, 25000, 25000}, {59940, 20000, 19980},
+            {59940, 50000, 50000}, {59940, 45000, 45000}, {50000, 30000, 30000}, {59940, 10000, 9990},
+        };
+        for (size_t c = 0; c < sizeof cases / sizeof cases[0]; ++c) {
+            /* 1000 s of the game's VBLANKs (in mHz units: game_mhz VBLANKs) */
+            uint64_t acc = 0, shown = 0, run = 0, max_run = 0, min_gap = ~0ull, last = 0, first = 1;
+            for (uint64_t n = 0; n < cases[c].game; ++n) {
+                if (ps2_live_pick(&acc, cases[c].game, cases[c].cap)) {
+                    ++shown;
+                    if (!first && n - last < min_gap) min_gap = n - last;
+                    last = n;
+                    first = 0;
+                    run = 0;
+                } else if (++run > max_run) max_run = run;
+            }
+            /* pictures shown per second within 0.1 % of the limit (or all) */
+            const uint64_t want = cases[c].want;
+            CHECK_EQ(shown + want / 1000u >= want && shown <= want + want / 1000u, 1);
+            /* spread evenly: never more than ceil(game / cap) - 1 left out
+             * in a row, and with a limit no two shown in a row below it */
+            if (cases[c].cap && cases[c].cap < cases[c].game) {
+                CHECK_EQ(max_run <= (cases[c].game + cases[c].cap - 1) / cases[c].cap, 1);
+                if (cases[c].cap * 2 <= cases[c].game) CHECK_EQ(min_gap >= 2, 1);
+            } else {
+                CHECK_EQ(max_run, 0u);
+            }
+        }
+    }
+    {
+        uint32_t k, slip;
+        CHECK_EQ(ps2_live_cadence(0, 59940, &k, &slip), PS2_CADENCE_UNKNOWN);
+        CHECK_EQ(ps2_live_cadence(60000, 59940, &k, &slip), PS2_CADENCE_EVEN);
+        CHECK_EQ(k, 1u); CHECK_EQ(slip, 16u);                    /* 1 / 0.06 Hz */
+        CHECK_EQ(ps2_live_cadence(59940, 59940, &k, &slip), PS2_CADENCE_EVEN);
+        CHECK_EQ(slip, 0u);
+        CHECK_EQ(ps2_live_cadence(120000, 59940, &k, &slip), PS2_CADENCE_EVEN);
+        CHECK_EQ(k, 2u);
+        CHECK_EQ(ps2_live_cadence(240000, 59940, &k, &slip), PS2_CADENCE_EVEN);
+        CHECK_EQ(k, 4u);
+        CHECK_EQ(ps2_live_cadence(144000, 59940, &k, &slip), PS2_CADENCE_UNEVEN);
+        CHECK_EQ(k, 2u);
+        CHECK_EQ(ps2_live_cadence(165000, 59940, &k, &slip), PS2_CADENCE_UNEVEN);
+        CHECK_EQ(ps2_live_cadence(75000, 59940, &k, &slip), PS2_CADENCE_UNEVEN);
+        CHECK_EQ(k, 1u);
+        CHECK_EQ(ps2_live_cadence(50000, 59940, &k, &slip), PS2_CADENCE_SLOWER);
+        CHECK_EQ(ps2_live_cadence(50000, 50000, &k, &slip), PS2_CADENCE_EVEN);
+        CHECK_EQ(ps2_live_cadence(100000, 50000, &k, &slip), PS2_CADENCE_EVEN);
+        CHECK_EQ(k, 2u);
+    }
     /* schedule: NTSC 60000/1001 Hz, PAL 50 Hz, from the frame number (no drift) */
     CHECK_EQ(ps2_live_frame_ns(0, 0), 0);
     CHECK_EQ(ps2_live_frame_ns(1, 0), 16683333u);

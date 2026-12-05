@@ -42,12 +42,23 @@ typedef struct Ps2DisplayOptions {
     int widescreen;      /* picture shape: PS2_ASPECT_* (DEC-076: the game's
                           * camera is widened, ISSUE-099; 16:10 for the
                           * Steam Deck's screen, DEC-084) */
-    int fps;             /* pictures shown per second: 60, or 30 (every
-                          * other one; the game itself still runs at 60) */
+    int fps;             /* DEC-120: most pictures shown per second, the
+                          * game itself always runs at the console's rate
+                          * (59.94 NTSC, 50 PAL): PS2_FPS_AUTO (default) the
+                          * screen's refresh when VSync is on (all the
+                          * game's pictures on a screen of 59.94 Hz or
+                          * more), 10..300, or PS2_FPS_MAX (no limit). No
+                          * picture is ever made up: above the game's rate
+                          * the limit changes nothing.
+                          * FR : limite d'images montrees par seconde ; le
+                          * jeu tourne toujours a la cadence de la console */
     int renderer;        /* DEC-079: PS2_RENDERER_*, the graphics API the
                           * game is drawn and shown with; read at start */
     int vsync;           /* DEC-084: 1 (default) each picture is shown at the
-                          * screen's refresh (no tearing) */
+                          * screen's refresh (no tearing); 0 off;
+                          * PS2_VSYNC_ADAPTIVE (DEC-120): a picture in time
+                          * waits for the refresh, a late one is shown at
+                          * once (may tear) where the driver offers it */
     int hdr;             /* DEC-095: 0 (default) or 1: shown on an HDR screen
                           * in HDR (scRGB), the brightest parts of the
                           * (SDR) picture spread into the screen's headroom;
@@ -63,17 +74,25 @@ void ps2_aspect_ratio(int aspect, int* w, int* h);
 enum { PS2_RENDERER_AUTO = 0, PS2_RENDERER_VULKAN, PS2_RENDERER_OPENGL, PS2_RENDERER_D3D11, PS2_RENDERER_CPU, PS2_RENDERER_COUNT };
 /* "auto", "vulkan", "opengl", "direct3d11", "cpu" (display.ini values) */
 const char* ps2_renderer_name(int renderer);
+/* DEC-120: fps values (display.ini "auto", "max") and adaptive VSync
+ * (display.ini "vsync = adaptive") */
+#define PS2_FPS_AUTO 0
+#define PS2_FPS_MAX (-1)
+#define PS2_FPS_MIN_CAP 10
+#define PS2_FPS_MAX_CAP 300
+#define PS2_VSYNC_ADAPTIVE 2
 /* internal_scale chosen from the window: ps2_window_auto_scale */
 #define PS2_SCALE_AUTO 0
 /* DEC-105: the console's resolution, chosen (display.ini "off") */
 #define PS2_SCALE_OFF (-1)
 /* 960x720 windowed, nearest, no integer scaling, internal scale auto, 4:3,
- * 60 pictures per second */
+ * pictures per second auto (DEC-120) */
 void ps2_display_defaults(Ps2DisplayOptions* o);
 /* Reads "key = value" lines (display.ini; '#' or ';' start a comment):
  * window = WIDTHxHEIGHT, fullscreen = 0|1, filter = nearest|linear|sharp,
  * integer_scale = 0|1, internal_scale = auto|off|1..4, aspect = 4:3|16:9|16:10,
- * fps = 60|30, renderer = auto|vulkan|opengl|direct3d11|cpu, vsync = 0|1,
+ * fps = auto|max|10..300, renderer = auto|vulkan|opengl|direct3d11|cpu,
+ * vsync = 0|1|adaptive,
  * hdr = 0|1, dynamic_scale = 0|1. Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
@@ -94,6 +113,12 @@ void ps2_window_destroy(Ps2Window* w);
 int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height);
 /* Turns the presentation's VSync on (default) or off. */
 void ps2_window_set_vsync(Ps2Window* w, int on);
+/* DEC-120: refresh rate of the window's screen in mHz (59940 = 59.94 Hz),
+ * 0 if SDL does not know it. FR : frequence de l'ecran de la fenetre. */
+uint32_t ps2_window_refresh_mhz(Ps2Window* w);
+/* DEC-120: VSync in effect: 0, 1 or PS2_VSYNC_ADAPTIVE (1 when adaptive
+ * was asked and the driver refused it). */
+int ps2_window_vsync_active(const Ps2Window* w);
 /* DEC-095: 1 when the pictures are shown in HDR now (hdr asked for, and the
  * renderer and the screen take it), else 0. */
 int ps2_window_hdr_active(const Ps2Window* w);

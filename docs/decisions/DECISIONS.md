@@ -1795,3 +1795,25 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Décision :** si une compilation échoue alors que `-march=native` est utilisé, toutes les parties sont relancées une fois avec un processeur générique (`-mcpu=generic` sur ARM, `-march=x86-64` sur PC). La relance est notée dans `build.log` et dans le journal du lanceur. Sur un appareil où `-march=native` marche, rien ne change.
 - **Résultat dans l'émulateur :** la relance a lieu, mais Zig plante encore (SIGSEGV, reproduit à la main avec `-mcpu=generic`). Le traducteur ARM de Google ne sait pas exécuter le compilateur. Ce n'est pas un défaut de l'application : la même recompilation passe sur le Galaxy S24 Ultra de l'utilisateur.
 - **Limites ⚠ :** recompilation et jeu toujours non essayés dans l'émulateur. Piste : un APK x86_64 pour l'émulateur, avec Zig, le lanceur et le jeu natifs, sans traduction ; il resterait non représentatif des performances d'un téléphone.
+
+## DEC-120 — Écrans rapides : limite d'images réglable, fréquence de l'écran, V-sync adaptative, sans image inventée
+
+- **Date :** 2026-12-05. **Statut :** Testé (tests `live` et `window`, parties de 1 et 4 min hors écran) ; jamais vu sur un écran à haute fréquence ni avec VRR ⚠.
+- **Choix de l'utilisateur :** dépasser 60 Hz par l'affichage, sans interpolation. Le jeu calcule toujours une image par VBLANK (59,94 par seconde en NTSC, 50 en PAL) et sa vitesse ne change jamais (CLAUDE.md §13).
+- **Décision :**
+  - `display.ini` `fps = auto | max | 10..300` (l'ancien `fps = 30 / 60` reste lu). C'est une **limite d'images montrées par seconde**, pas une vitesse :
+    - `auto` (par défaut) : avec V-sync, la fréquence de l'écran. Sur un écran de 60 Hz ou plus, toutes les images du jeu sont montrées. Sur un écran plus lent (50 Hz), une partie est sautée, sinon l'attente de la V-sync ralentirait le jeu lui-même (la présentation se fait sur le fil du jeu) ⚠ jamais essayé sur un écran de 50 Hz ;
+    - de 10 à 300 : au-dessus de 59,94, rien ne change, puisqu'aucune image n'est inventée. En dessous, les images montrées sont réparties régulièrement : une sur k quand la limite divise la cadence du jeu (30, 20, 25 en PAL…), sinon par un reste cumulé (45 : 3 sur 4) ;
+    - `max` : aucune limite.
+  - `vsync = 0 | 1 | adaptive` : en adaptative, une image en retard est montrée tout de suite (déchirure possible) au lieu d'attendre le rafraîchissement suivant. Si le pilote ne la propose pas, la V-sync normale reste active.
+  - Fréquence de l'écran lue par SDL (écran de la fenêtre, relue toutes les 2 s). Une ligne `live: screen … Hz, game … pictures/s, vsync …, limit …: …` dit comment les images tombent sur l'écran :
+    - **régulier** si l'écran est un multiple de la cadence du jeu à 0,5 % près (60, 120, 240 Hz). Écart des horloges : sur un écran de 60,000 Hz, une image reste un rafraîchissement de plus environ toutes les 16 s (59,94 contre 60) ; c'est inévitable sans accélérer le jeu ;
+    - **irrégulier sans VRR** sur 144 ou 165 Hz : les images restent alternativement 2 et 3 rafraîchissements. Seul un écran FreeSync / G-Sync (VRR) actif, ou une fréquence multiple (120, 240 Hz), les rend régulières.
+  - VRR : SDL ne permet ni de l'activer ni de le détecter. Le VRR est activé par le pilote et le bureau (souvent en plein écran). Le moteur présente déjà chaque image à son heure exacte (DEC-028) : avec VRR actif, l'écran suit ces 59,94 Hz.
+  - Bilan périodique : `fps=` compte maintenant les images réellement montrées ; nouveau champ `refresh=`.
+  - Page グラフィクス du jeu : la ligne 30/60 règle 30 ou `auto`. Une autre limite de `display.ini` (45, max…) est gardée tant que la ligne n'est pas changée. Même chose pour la V-sync adaptative tant que la ligne reste sur ON.
+- **Mesures** (RTX 5060, hors écran, `PERFORMANCE_AUDIT.md`) :
+  - `auto`, 4 min : 59,89 images/s, 1 % low 53,00, 6 images de plus de 25 ms, 161 s de processeur. La référence était 59,89 / 53,07 / 6 / 165 s : pas de régression.
+  - Limite 30 : 29,87 images/s ; limite 45 : 44,88. Dans les deux cas, le jeu garde 59,9 VBLANK/s.
+  - Les écrans du poste (Wayland) sont bien lus à 60,000 Hz ; hors écran, SDL ne connaît pas la fréquence (`refresh unknown`, aucune limite).
+- **Limites ⚠ :** aucun écran de 120, 144 Hz ni VRR ici ; Windows, Android et Steam Deck non essayés. La page グラフィクス ne propose pas encore les valeurs auto, max ou personnalisées : elles passent par `display.ini`.

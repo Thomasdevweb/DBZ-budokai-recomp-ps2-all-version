@@ -314,6 +314,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 117 | Banc de mesure (1 % low, CPU, RAM, trous du son) | Audit de performance : comparer chaque optimisation à une référence | `ps2_live_bench` (`engine/platform/ps2_live.c:304`) ; `PS2_RUNNER_BENCH` ; résultats et méthode dans `docs/technical/PERFORMANCE_AUDIT.md` |
 | 118 | Android : variables en arguments, journal du lanceur | Émulateur Android (traduction ARM64) : le lanceur s'arrêtait sans message | `ps2_android_take_env` (`engine/platform/ps2_android_args.h`) ; `android_log_setup` (`launcher/ps2_launcher.c`, avant `main`) ; `getArguments` des deux activités (`android/java/…`) |
 | 119 | Relance de la compilation pour un processeur générique | `-march=native` plante sous un traducteur ARM (émulateur Android) | `lc_use_generic_cpu` (`launcher/launcher_core.c`) ; relance dans `build_tick` (`launcher/ps2_launcher.c`) |
+| 120 | Limite d'images par seconde, fréquence de l'écran, V-sync adaptative | Écrans 120 / 144 / 240 Hz et VRR sans image inventée ni jeu accéléré | `ps2_live_pick`, `ps2_live_cap_mhz`, `ps2_live_cadence` (`engine/platform/ps2_live.c`) ; `ps2_window_refresh_mhz`, `set_vsync` (`engine/platform/ps2_window.c`) |
 
 ---
 

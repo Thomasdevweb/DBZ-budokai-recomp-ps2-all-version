@@ -20,6 +20,7 @@ struct Ps2Window {
     int mw, mh;
     Ps2DisplayOptions opt;
     int hdr_on;            /* DEC-095: renderer made with scRGB output, HDR screen */
+    int vsync_on;          /* DEC-120: VSync in effect (0, 1, PS2_VSYNC_ADAPTIVE) */
     int tex_hdr;           /* tex is RGBA64_FLOAT (HDR) */
     float peak;            /* HDR: brightest value, x SDR white */
     uint16_t lut[256];     /* HDR: ps2_window_hdr_curve(peak) */
@@ -140,7 +141,7 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->integer_scale = 0;
     o->internal_scale = PS2_SCALE_AUTO;
     o->widescreen = 0;
-    o->fps = 60;
+    o->fps = PS2_FPS_AUTO; /* DEC-120 */
     o->renderer = PS2_RENDERER_AUTO;
     o->vsync = 1;
     o->hdr = 0;
@@ -171,11 +172,15 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) 
     char sc[8];
     if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
     else snprintf(sc, sizeof sc, o->internal_scale == PS2_SCALE_OFF ? "off" : "auto");
+    char fps[8]; /* DEC-120 */
+    if (o->fps >= PS2_FPS_MIN_CAP && o->fps <= PS2_FPS_MAX_CAP) snprintf(fps, sizeof fps, "%d", o->fps);
+    else snprintf(fps, sizeof fps, o->fps == PS2_FPS_MAX ? "max" : "auto");
     snprintf(out, out_size,
-             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %d\nrenderer = %s\nvsync = %d\nhdr = %d\n"
+             "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %s\nrenderer = %s\nvsync = %s\nhdr = %d\n"
              "dynamic_scale = %d\n",
              o->width, o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc,
-             ps2_aspect_name(o->widescreen), o->fps == 30 ? 30 : 60, ps2_renderer_name(o->renderer), o->vsync ? 1 : 0, o->hdr ? 1 : 0,
+             ps2_aspect_name(o->widescreen), fps, ps2_renderer_name(o->renderer),
+             o->vsync == PS2_VSYNC_ADAPTIVE ? "adaptive" : o->vsync ? "1" : "0", o->hdr ? 1 : 0,
              o->dynamic_scale ? 1 : 0);
 }
 
@@ -212,9 +217,12 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
             o->widescreen = a;
             continue;
         }
-        if (!strcmp(key, "fps")) {
-            if (!strcmp(val, "60")) o->fps = 60;
-            else if (!strcmp(val, "30")) o->fps = 30;
+        if (!strcmp(key, "fps")) { /* DEC-120: auto, max or 10..300 */
+            char* e = NULL;
+            long v = strtol(val, &e, 10);
+            if (!strcmp(val, "auto")) o->fps = PS2_FPS_AUTO;
+            else if (!strcmp(val, "max") || !strcmp(val, "unlimited")) o->fps = PS2_FPS_MAX;
+            else if (e != val && !*e && v >= PS2_FPS_MIN_CAP && v <= PS2_FPS_MAX_CAP) o->fps = (int)v;
             else goto bad;
             continue;
         }
@@ -228,7 +236,8 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
         } else if (!strcmp(key, "fullscreen")) {
             if (!parse_bool(val, &o->fullscreen)) goto bad;
         } else if (!strcmp(key, "vsync")) {
-            if (!parse_bool(val, &o->vsync)) goto bad;
+            if (!strcmp(val, "adaptive")) o->vsync = PS2_VSYNC_ADAPTIVE; /* DEC-120 */
+            else if (!parse_bool(val, &o->vsync)) goto bad;
         } else if (!strcmp(key, "hdr")) {
             if (!parse_bool(val, &o->hdr)) goto bad;
         } else if (!strcmp(key, "dynamic_scale")) {
@@ -379,6 +388,8 @@ static SDL_Renderer* make_renderer(SDL_Window* win, int hdr, int vsync) {
         SDL_SetPointerProperty(p, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, win);
         if (named) SDL_SetStringProperty(p, SDL_PROP_RENDERER_CREATE_NAME_STRING, render_driver);
         if (hdr) SDL_SetNumberProperty(p, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB_LINEAR);
+        /* adaptive is asked for afterwards (set_vsync): a renderer is not
+         * refused for it */
         SDL_SetNumberProperty(p, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, vsync ? 1 : 0);
         r = SDL_CreateRendererWithProperties(p);
         SDL_DestroyProperties(p);
@@ -426,6 +437,30 @@ static void renderer_changed(Ps2Window* w) {
     ps2_window_hdr_curve(w->peak, w->lut);
 }
 
+/* DEC-120: VSync 0, 1 or adaptive (SDL_RENDERER_VSYNC_ADAPTIVE: a late
+ * picture is shown at once instead of waiting for the next refresh); 1 when
+ * the driver has no adaptive VSync. FR : V-sync adaptative si le pilote
+ * l'accepte, sinon V-sync normale. */
+static void set_vsync(Ps2Window* w, int v) {
+    if (v == PS2_VSYNC_ADAPTIVE && SDL_SetRenderVSync(w->ren, SDL_RENDERER_VSYNC_ADAPTIVE)) { w->vsync_on = v; return; }
+    v = v ? 1 : 0;
+    w->vsync_on = SDL_SetRenderVSync(w->ren, v) ? v : -1;
+    if (w->vsync_on < 0) {
+        int cur = 0;
+        w->vsync_on = SDL_GetRenderVSync(w->ren, &cur) ? (cur ? (cur == SDL_RENDERER_VSYNC_ADAPTIVE ? PS2_VSYNC_ADAPTIVE : 1) : 0) : v;
+    }
+}
+
+int ps2_window_vsync_active(const Ps2Window* w) { return w ? w->vsync_on : 0; }
+
+uint32_t ps2_window_refresh_mhz(Ps2Window* w) {
+    const SDL_DisplayMode* m = w ? SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w->win)) : NULL;
+    if (!m) return 0;
+    if (m->refresh_rate_numerator > 0 && m->refresh_rate_denominator > 0)
+        return (uint32_t)((uint64_t)m->refresh_rate_numerator * 1000u / (uint64_t)m->refresh_rate_denominator);
+    return m->refresh_rate > 0 ? (uint32_t)(m->refresh_rate * 1000.0f + 0.5f) : 0;
+}
+
 Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         if (err && err_size) snprintf(err, err_size, "SDL_Init: %s", SDL_GetError());
@@ -446,6 +481,7 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
     w->opt.width = width;
     w->opt.height = height;
     renderer_changed(w);
+    w->vsync_on = 1;
 #ifdef __ANDROID__
     w->touch_on = 1;
 #endif
@@ -478,7 +514,7 @@ const char* ps2_window_driver(const Ps2Window* w) {
 
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o) {
     int remake = (o->hdr != 0) != (w->opt.hdr != 0);
-    if (o->vsync != w->opt.vsync) SDL_SetRenderVSync(w->ren, o->vsync ? 1 : 0);
+    if (o->vsync != w->opt.vsync) set_vsync(w, o->vsync);
     w->opt = *o;
     if (remake) {
         /* HDR turned on or off: the renderer is made again (its output
@@ -495,6 +531,7 @@ void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o) {
             abort();
         }
         renderer_changed(w);
+        set_vsync(w, o->vsync); /* DEC-120: adaptive asked for again */
     }
     set_fullscreen(w, o->fullscreen);
     if (!o->fullscreen) {
@@ -608,7 +645,7 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     return SDL_RenderPresent(w->ren) ? 1 : 0;
 }
 
-void ps2_window_set_vsync(Ps2Window* w, int on) { SDL_SetRenderVSync(w->ren, on ? 1 : 0); }
+void ps2_window_set_vsync(Ps2Window* w, int on) { set_vsync(w, on); }
 
 int ps2_window_poll(Ps2Window* w) {
     SDL_Event e;

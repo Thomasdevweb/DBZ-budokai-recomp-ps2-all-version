@@ -37,6 +37,16 @@ Statut : **En développement**. Ce document rassemble les mesures de référence
 - VRAM : mémoire totale du GPU, bureau compris (≈ 277 Mio au repos).
 - Les quelques images de plus de 50 ms des chemins rapides tombent toutes pendant les chargements de l'intro (minute 1, pire 116 ms).
 
+## 3 bis. Limite d'images (DEC-120)
+
+| Réglage `fps` | Durée | Images/s montrées | 1 % low | VBLANK/s (vitesse du jeu) | CPU |
+|---|---|---|---|---|---|
+| auto (hors écran : aucune limite) | 4 min | 59,89 | 53,00 | 59,9 | 161 s |
+| 45 | 1 min | 44,88 | 25,93 ² | 59,9 | 22,4 s |
+| 30 | 1 min | 29,87 | 21,43 ² | 59,9 | 21,3 s |
+
+² La première minute contient les chargements de l'intro (pire 117 ms) ; ces chiffres ne se comparent qu'entre eux.
+
 ## 4. Constats
 
 1. **Le chemin sans interlock est le goulot principal sur téléphone.** Confirmé par le journal du Galaxy S24 Ultra (`Adreno (TM) 750 (no pixel interlock)`). Même sur une RTX 5060, il tombe à 20 à 40 images/s dans les menus et en combat. Le fil GS n'est jamais inactif (`gs_idle=0`) et passe 400 à 490 ms par seconde dans les envois au GPU (passes et barrières de DEC-042 / DEC-112). Le reste est le traitement des commandes sur le processeur.

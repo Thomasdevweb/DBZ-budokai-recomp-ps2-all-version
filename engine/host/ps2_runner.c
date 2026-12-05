@@ -64,6 +64,8 @@
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_pipe.h"
 #include "platform/ps2_thread.h"
+
+#include <stdatomic.h>
 #include "runtime/ps2_iop.h"
 #include "runtime/ps2_iop_cri.h"
 #include "runtime/ps2_iop_am.h"
@@ -538,7 +540,7 @@ static void graft_get(void* user, DbzSettings* s) {
 #endif
     s->aspect = o.widescreen >= 0 && o.widescreen < DBZ_ASPECT_COUNT ? o.widescreen : 0;
     s->renderer = o.renderer >= 0 && o.renderer < DBZ_RENDERER_COUNT ? o.renderer : 0;
-    s->fps30 = o.fps == 30;
+    s->fps30 = o.fps == 30; /* DEC-120: other limits show as 60 (no limit) */
     s->fullscreen = o.fullscreen;
     /* DEC-108: NATIVE (the picture drawn at its size on the screen) or OFF;
      * x2..x4 of an older display.ini show as NATIVE */
@@ -567,7 +569,10 @@ static void graft_set(void* user, const DbzSettings* s) {
     ps2_live_options(frames.live, &o);
     o.widescreen = s->aspect; /* PS2_ASPECT_* */
     o.renderer = s->renderer; /* DEC-084: read by the next start of the game */
-    o.fps = s->fps30 ? 30 : 60;
+    /* DEC-120: 30 or, from 30, auto; another limit of display.ini (45,
+     * max...) is kept while the row is not changed */
+    if (s->fps30) o.fps = 30;
+    else if (o.fps == 30) o.fps = PS2_FPS_AUTO;
     o.fullscreen = s->fullscreen;
     /* DEC-108: NATIVE (internal_scale = auto: the picture drawn at its size
      * on the screen) or OFF (DEC-105: the console's resolution); an x2..x4
@@ -576,7 +581,8 @@ static void graft_set(void* user, const DbzSettings* s) {
     else if (o.internal_scale == PS2_SCALE_OFF) o.internal_scale = PS2_SCALE_AUTO;
     o.dynamic_scale = s->dynamic;                                     /* DEC-105 */
     o.filter = s->filter;        /* PS2_FILTER_* */
-    o.vsync = s->vsync;
+    if (!s->vsync) o.vsync = 0;
+    else if (!o.vsync) o.vsync = 1; /* DEC-120: adaptive kept when on */
     o.hdr = s->hdr;
     if (s->size >= 0 && s->size < DBZ_SIZE_COUNT) {
         o.width = dbz_window_sizes[s->size][0];
@@ -605,16 +611,20 @@ static int quit_by_menu(void) {
 #endif
 }
 
+/* DEC-121: time spent reading the disc image (all reads, worst one), for
+ * the periodic report / FR : temps passe a lire l'image du disque */
+static _Atomic uint64_t disc_ns, disc_max_ns, disc_sectors;
 static uint64_t ee_wait_ns; /* DEC-115: game thread waiting for the GS thread */
 #ifdef PS2_RUNNER_WINDOW
 /* DEC-114: a report every stats_every VBLANKs (PS2_RUNNER_STATS_EVERY; 600 =
  * about 10 s by default on Android, where the game is killed without reaching
  * the final "runner: live" line). vblanks_per_s = game speed (59.94 NTSC is
- * full speed), fps = pictures shown per second.
+ * full speed), fps = pictures shown per second (DEC-120: after the fps
+ * limit), refresh = the screen's refresh in Hz (0: unknown).
  * FR : bilan toutes les stats_every VBLANK (600, environ 10 s, par defaut sur
  * Android, ou le jeu est tue sans ecrire la ligne finale "runner: live").
  * vblanks_per_s = vitesse du jeu (59,94 en NTSC = pleine vitesse), fps =
- * images montrees par seconde. */
+ * images montrees par seconde, refresh = frequence de l'ecran. */
 static uint64_t stats_every;
 /* DEC-116: Android: copy of the journal in shared storage (PS2_ANDROID_LOG
  * -> PS2_ANDROID_LOG_EXPORT), refreshed with each report: the launcher,
@@ -652,7 +662,7 @@ static Ps2Audio* report_audio; /* DEC-117: sound gaps per period */
 #endif
 static void live_report(RunnerFrames* f, uint64_t n) {
     static Ps2LiveStats prev;
-    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under;
+    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under, prev_disc, prev_sect;
     uint64_t under = 0;
 #ifdef PS2_RUNNER_AUDIO
     if (report_audio) under = ps2_audio_stats(report_audio).underruns;
@@ -666,13 +676,14 @@ static void live_report(RunnerFrames* f, uint64_t n) {
 #endif
     if (prev_ns && now > prev_ns) {
         const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
-        fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f late=%llu stalls=%llu black=%llu scale=%d"
-                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f | sound_gaps=%llu\n",
-                (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.frames - prev.frames) / sec,
+        fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f refresh=%.2f late=%llu stalls=%llu black=%llu scale=%d"
+                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu\n",
+                (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.shown - prev.shown) / sec, s.refresh_mhz / 1000.0,
                 (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
                 (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
                 f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0, f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0,
-                (double)(gpu - prev_gpu) / ms, (unsigned long long)(under - prev_under));
+                (double)(gpu - prev_gpu) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
+                (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under));
         fflush(stderr);
     }
     export_log();
@@ -684,6 +695,8 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     prev_gs = gs;
     prev_gpu = gpu;
     prev_under = under;
+    prev_disc = disc_ns;
+    prev_sect = disc_sectors;
 }
 #endif
 
@@ -759,7 +772,15 @@ static int env_off(const char* name) { const char* v = getenv(name); return v &&
 #endif
 #ifdef PS2_RUNNER_DISC
 static int disc_find(void* u, const char* path, uint32_t* lsn, uint32_t* size) { return ps2_disc_find((Ps2Disc*)u, path, lsn, size); }
-static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) { return ps2_disc_read((Ps2Disc*)u, lsn, n, out); }
+static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) {
+    const uint64_t t0 = ps2_now_ns();
+    const int r = ps2_disc_read((Ps2Disc*)u, lsn, n, out);
+    const uint64_t d = ps2_now_ns() - t0;
+    disc_ns += d;
+    disc_sectors += n;
+    if (d > disc_max_ns) disc_max_ns = d;
+    return r;
+}
 #endif
 /* PS2_RUNNER_VBLANKS=N: clean stop (PS2_FAULT_STOP) at the start of VBLANK N,
  * for programs that do not end (a game): a fixed, reproducible point.

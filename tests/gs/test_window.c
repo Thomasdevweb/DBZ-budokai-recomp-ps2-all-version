@@ -181,7 +181,7 @@ static void parse(void) {
     CHECK_EQ(o.internal_scale, 3);
     /* DEC-076: ratio and pictures per second (the game's グラフィクス screen) */
     ps2_display_defaults(&o);
-    CHECK_EQ(o.widescreen, 0); CHECK_EQ(o.fps, 60);
+    CHECK_EQ(o.widescreen, 0); CHECK_EQ(o.fps, PS2_FPS_AUTO); /* DEC-120 */
     CHECK_EQ(ps2_display_parse(&o, "aspect = 16:9\nfps = 30", err, sizeof err), 1);
     CHECK_EQ(o.widescreen, 1); CHECK_EQ(o.fps, 30);
     CHECK_EQ(ps2_display_parse(&o, "aspect = 4:3", err, sizeof err), 1);
@@ -198,8 +198,39 @@ static void parse(void) {
     CHECK_EQ(ps2_display_parse(&o, "vsync = 0", err, sizeof err), 1);
     CHECK_EQ(o.vsync, 0);
     CHECK_EQ(ps2_display_parse(&o, "vsync = 2", err, sizeof err), 0);
-    CHECK_EQ(ps2_display_parse(&o, "fps = 45", err, sizeof err), 0);
-    CHECK_EQ(o.fps, 30);
+    /* DEC-120: adaptive VSync; limit auto, max or 10..300 */
+    CHECK_EQ(ps2_display_parse(&o, "vsync = adaptive", err, sizeof err), 1);
+    CHECK_EQ(o.vsync, PS2_VSYNC_ADAPTIVE);
+    CHECK_EQ(ps2_display_parse(&o, "fps = 45", err, sizeof err), 1);
+    CHECK_EQ(o.fps, 45);
+    CHECK_EQ(ps2_display_parse(&o, "fps = max", err, sizeof err), 1);
+    CHECK_EQ(o.fps, PS2_FPS_MAX);
+    CHECK_EQ(ps2_display_parse(&o, "fps = 300", err, sizeof err), 1);
+    CHECK_EQ(o.fps, 300);
+    CHECK_EQ(ps2_display_parse(&o, "fps = auto", err, sizeof err), 1);
+    CHECK_EQ(o.fps, PS2_FPS_AUTO);
+    CHECK_EQ(ps2_display_parse(&o, "fps = 60", err, sizeof err), 1); /* older display.ini */
+    CHECK_EQ(o.fps, 60);
+    CHECK_EQ(ps2_display_parse(&o, "fps = 9", err, sizeof err), 0);
+    CHECK_EQ(ps2_display_parse(&o, "fps = 301", err, sizeof err), 0);
+    CHECK_EQ(ps2_display_parse(&o, "fps = 45x", err, sizeof err), 0);
+    CHECK_EQ(o.fps, 60);
+    {   /* written back the same */
+        static const int vals[] = {PS2_FPS_AUTO, PS2_FPS_MAX, 10, 144};
+        for (int i = 0; i < 4; ++i) {
+            Ps2DisplayOptions a, b;
+            ps2_display_defaults(&a);
+            a.fps = vals[i];
+            a.vsync = PS2_VSYNC_ADAPTIVE;
+            char t[512];
+            ps2_display_format(&a, t, sizeof t);
+            ps2_display_defaults(&b);
+            CHECK_EQ(ps2_display_parse(&b, t, err, sizeof err), 1);
+            CHECK_EQ(b.fps, vals[i]);
+            CHECK_EQ(b.vsync, PS2_VSYNC_ADAPTIVE);
+        }
+    }
+    ps2_display_parse(&o, "vsync = 0", err, sizeof err);
     o.width = 1280; o.height = 960; o.fullscreen = 1; o.filter = PS2_FILTER_LINEAR; o.integer_scale = 1; o.internal_scale = 4;
     o.widescreen = PS2_ASPECT_16_10; o.fps = 30; o.vsync = 0; o.hdr = 1;
     char text[512];

@@ -40,12 +40,89 @@ struct Ps2Live {
     size_t bench_n, bench_cap;
     uint64_t bench_last;
     int bench;
+    uint64_t pick_acc;     /* DEC-120: remainder of ps2_live_pick */
+    uint32_t refresh_mhz;  /* DEC-120: screen refresh, read again every 2 s */
+    uint64_t refresh_at;   /* frame of the next reading */
+    uint32_t told_refresh, told_cap, told_game; /* last presentation line written */
+    int told_vsync, told;
 };
 
 /* NTSC field rate 60000/1001 Hz ⚠ (nominal; the console's exact rate comes
  * from the GS clock), PAL 50 Hz */
 uint64_t ps2_live_frame_ns(uint64_t n, int pal) {
     return pal ? n * 20000000u : n * 1001u * 1000000u / 60u;
+}
+
+uint32_t ps2_live_game_mhz(int pal) { return pal ? 50000u : 59940u; }
+
+uint32_t ps2_live_cap_mhz(int fps, uint32_t refresh_mhz, int vsync) {
+    if (fps >= PS2_FPS_MIN_CAP && fps <= PS2_FPS_MAX_CAP) return (uint32_t)fps * 1000u;
+    if (fps == PS2_FPS_AUTO && vsync && refresh_mhz) return refresh_mhz;
+    return 0;
+}
+
+int ps2_live_pick(uint64_t* acc, uint32_t game_mhz, uint32_t cap_mhz) {
+    /* at or above the game's rate (1 % margin: a 59.94 Hz screen and 60 Hz
+     * ones show all): every picture, nothing is added */
+    if (!cap_mhz || !game_mhz || (uint64_t)cap_mhz * 100u >= (uint64_t)game_mhz * 99u) { *acc = 0; return 1; }
+    const uint32_t k = (game_mhz + cap_mhz / 2u) / cap_mhz;
+    const uint64_t err = (uint64_t)k * cap_mhz > game_mhz ? (uint64_t)k * cap_mhz - game_mhz : game_mhz - (uint64_t)k * cap_mhz;
+    if (k >= 2 && err * 100u <= game_mhz) {
+        /* whole divisor (30 of 59.94, 25 of 50, 20...): every k-th, evenly */
+        if (*acc >= k) *acc = 0;
+        return (*acc)++ == 0;
+    }
+    if (*acc > game_mhz) *acc = game_mhz;
+    *acc += cap_mhz;
+    if (*acc < game_mhz) return 0;
+    *acc -= game_mhz;
+    return 1;
+}
+
+int ps2_live_cadence(uint32_t refresh_mhz, uint32_t game_mhz, uint32_t* k, uint32_t* slip_s) {
+    *k = 0;
+    *slip_s = 0;
+    if (!refresh_mhz || !game_mhz) return PS2_CADENCE_UNKNOWN;
+    if ((uint64_t)refresh_mhz * 100u < (uint64_t)game_mhz * 99u) return PS2_CADENCE_SLOWER;
+    const uint32_t r = (refresh_mhz + game_mhz / 2u) / game_mhz;
+    const uint64_t near = (uint64_t)r * game_mhz;
+    const uint64_t diff = near > refresh_mhz ? near - refresh_mhz : refresh_mhz - near;
+    if (r >= 1 && diff * 200u <= near) {
+        *k = r;
+        /* pictures slots per second refresh / r against game pictures per
+         * second: they part by one picture every r / diff seconds */
+        *slip_s = diff ? (uint32_t)((uint64_t)r * 1000u / diff) : 0;
+        return PS2_CADENCE_EVEN;
+    }
+    *k = refresh_mhz / game_mhz;
+    return PS2_CADENCE_UNEVEN;
+}
+
+/* DEC-120: one line when the screen's refresh, the VSync, the limit or the
+ * game's rate change (start, window moved to another screen, PAL game) */
+static void tell(Ps2Live* l, uint32_t game_mhz) {
+    const int vs = ps2_window_vsync_active(l->win);
+    if (l->told && l->told_refresh == l->refresh_mhz && l->told_cap == l->st.cap_mhz && l->told_game == game_mhz && l->told_vsync == vs) return;
+    l->told = 1;
+    l->told_refresh = l->refresh_mhz;
+    l->told_cap = l->st.cap_mhz;
+    l->told_game = game_mhz;
+    l->told_vsync = vs;
+    char limit[32], how[256];
+    if (l->st.cap_mhz) snprintf(limit, sizeof limit, "%.2f", l->st.cap_mhz / 1000.0);
+    else snprintf(limit, sizeof limit, "none");
+    uint32_t k, slip;
+    const int c = ps2_live_cadence(l->refresh_mhz, game_mhz, &k, &slip);
+    if (!vs) snprintf(how, sizeof how, "VSync off: each picture shown when due, tearing possible");
+    else if (c == PS2_CADENCE_UNKNOWN) snprintf(how, sizeof how, "refresh unknown");
+    else if (c == PS2_CADENCE_SLOWER) snprintf(how, sizeof how, "screen slower than the game: some pictures left out, the game keeps its pace");
+    else if (c == PS2_CADENCE_UNEVEN)
+        snprintf(how, sizeof how, "uneven without VRR: pictures held %u or %u refreshes; even with FreeSync/G-Sync (VRR) or a screen at %.2f, %.2f Hz...",
+                 k, k + 1, 2 * game_mhz / 1000.0, 4 * game_mhz / 1000.0);
+    else if (slip) snprintf(how, sizeof how, "even, %u refresh(es) per picture, one held a refresh more or less about every %u s (clocks differ)", k, slip);
+    else snprintf(how, sizeof how, "even, %u refresh(es) per picture", k);
+    fprintf(stderr, "live: screen %.2f Hz, game %.2f pictures/s, vsync %s, limit %s: %s\n", l->refresh_mhz / 1000.0, game_mhz / 1000.0,
+            vs == PS2_VSYNC_ADAPTIVE ? "adaptive" : vs ? "on" : "off", limit, how);
 }
 
 uint64_t ps2_live_wait_ns(uint64_t* start, uint64_t now, uint64_t n, int pal, int* resynced) {
@@ -259,9 +336,20 @@ static int pace_and_show(Ps2Live* l, int pal) {
     save_settings(l);
     if (!l->waited) pace(l, pal);
     l->waited = 0;
-    /* 30 pictures per second (DEC-076): every other VBLANK is shown, the
-     * pace stays the game's 60 */
-    if (ps2_window_options(l->win).fps != 30 || !(l->n & 1u)) show(l);
+    /* DEC-120 (DEC-076's 30 generalised): the pictures shown are limited
+     * by the fps setting, or by the screen's refresh with VSync; the pace
+     * stays the game's (59.94 / 50) whatever the limit */
+    if (l->n >= l->refresh_at) {
+        l->refresh_mhz = ps2_window_refresh_mhz(l->win);
+        l->refresh_at = l->n + 120;
+    }
+    l->st.refresh_mhz = l->refresh_mhz;
+    l->st.cap_mhz = ps2_live_cap_mhz(ps2_window_options(l->win).fps, l->refresh_mhz, ps2_window_vsync_active(l->win));
+    tell(l, ps2_live_game_mhz(pal));
+    if (ps2_live_pick(&l->pick_acc, ps2_live_game_mhz(pal), l->st.cap_mhz)) {
+        show(l);
+        ++l->st.shown;
+    }
     ++l->n;
     ++l->st.frames;
     if (!l->w) ++l->st.black;
