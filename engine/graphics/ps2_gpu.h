@@ -82,6 +82,9 @@ Ps2GpuApi ps2_gpu_api(const Ps2Gpu* g);
 /* 1: overlapping primitives are ordered by the ordered pixel interlock (one draw per flush) */
 int ps2_gpu_interlock(const Ps2Gpu* g);
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
+/* Total ns spent running work on the device and waiting for it (DEC-115);
+ * safe to read from any thread. FR : temps total d'attente du GPU (DEC-115). */
+uint64_t ps2_gpu_submit_ns(const Ps2Gpu* g);
 
 /* Internal resolution (DEC-064). scale 1: GS resolution only (default).
  * scale 2..4: the frame buffers the PCRTC shows, and their Z buffers, are

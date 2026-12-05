@@ -91,3 +91,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : release v0.0.62 (pré-version, commit aa9b971) : APK Android seul, DEC-112 (rendu par couches) et DEC-113 (journaux dans Download) ; paquets PC inchangés (v0.0.60)
 - 2026-12-05 : journal du téléphone reçu : Adreno 750 sans interlock de pixels (cause de DEC-112 confirmée) ; bilan de vitesse écrit toutes les 10 s sous Android (DEC-114) ; testé sur PC
 - 2026-12-05 : release v0.0.63 (pré-version, commit 7f89931) : APK Android seul, bilan de vitesse périodique (DEC-114) ; paquets PC inchangés (v0.0.60)
+- 2026-12-05 : bilan de vitesse complété par le temps d'attente du jeu, des fils VIF1/VU1 et GS, et du GPU (DEC-115) ; testé sur PC

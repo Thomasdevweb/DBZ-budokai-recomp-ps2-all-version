@@ -1274,7 +1274,7 @@ void resolve(Ps2Gpu* gp, Target& t) {
     if (!stage) { t.valid = Rect{}; return; }
     d->begin();
     d->image_to_stage(t.img, r.x0, r.y0, r.w(), r.h(), st, 0, r.w());
-    if (!d->submit()) { // contents unknown: read again from local memory
+    if (!d->run()) { // contents unknown: read again from local memory
         t.valid = Rect{};
         return;
     }
@@ -1427,7 +1427,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     record_refresh(gp, *t, r, staged);
     gp->hd_stats.pages_at_picture += gp->hd_stats.pages_refreshed - before;
     gp->dev->image_to_stage(t->img, static_cast<int>(ix), static_cast<int>(iy), iw, ih, ST_READ, 0, iw);
-    if (!gp->dev->submit()) {
+    if (!gp->dev->run()) {
         std::fill(t->valid.begin(), t->valid.end(), 0);
         return 0;
     }
@@ -1745,7 +1745,7 @@ void draw_pending(Ps2Gpu* gp) {
         mark_pages(gp, fr.lo, fr.hi, 1);
         if (gp->uses_z) { BlockRange zr = target_blocks(zbp, gp->fbw, r); mark_pages(gp, zr.lo, zr.hi, 1); }
     }
-    if (d->submit()) {
+    if (d->run()) {
         // local memory receives it later (resolve), the larger images match
         // it from then on
         ft->dirty.add(r);
@@ -1784,6 +1784,8 @@ void ps2_gpu_flush(Ps2Gpu* gp) {
 const char* ps2_gpu_device_name(const Ps2Gpu* gp) { return gp->dev->name(); }
 Ps2GpuApi ps2_gpu_api(const Ps2Gpu* gp) { return gp->api; }
 int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
+uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }
+
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* gp) {
     Ps2RenderStats s = gp->stats;
     s.api_errors = gp->dev->api_errors;

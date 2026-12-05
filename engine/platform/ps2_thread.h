@@ -10,6 +10,7 @@
 #ifndef PS2_THREAD_H
 #define PS2_THREAD_H
 
+#include <stdint.h>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -45,9 +46,17 @@ static inline void ps2_cond_init(Ps2Cond* c) { InitializeConditionVariable(c); }
 static inline void ps2_cond_destroy(Ps2Cond* c) { (void)c; }
 static inline void ps2_cond_wait(Ps2Cond* c, Ps2Mutex* m) { SleepConditionVariableCS(c, m, INFINITE); }
 static inline void ps2_cond_broadcast(Ps2Cond* c) { WakeAllConditionVariable(c); }
+/* clock in ns for durations (DEC-115) / FR : horloge en ns */
+static inline uint64_t ps2_now_ns(void) {
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (uint64_t)((double)c.QuadPart * 1e9 / (double)f.QuadPart);
+}
 
 #else
 #include <pthread.h>
+#include <time.h>
 #include <stdlib.h>
 
 typedef pthread_t Ps2Thread;
@@ -78,6 +87,14 @@ static inline void ps2_cond_init(Ps2Cond* c) { pthread_cond_init(c, NULL); }
 static inline void ps2_cond_destroy(Ps2Cond* c) { pthread_cond_destroy(c); }
 static inline void ps2_cond_wait(Ps2Cond* c, Ps2Mutex* m) { pthread_cond_wait(c, m); }
 static inline void ps2_cond_broadcast(Ps2Cond* c) { pthread_cond_broadcast(c); }
+/* clock in ns for durations (DEC-115): C11 timespec_get (clock_gettime
+ * needs POSIX feature macros under -std=c11); a wall clock, so a time change
+ * during a run skews one measure / FR : horloge en ns pour des durees */
+static inline uint64_t ps2_now_ns(void) {
+    struct timespec t;
+    timespec_get(&t, TIME_UTC);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
 #endif
 
 #endif

@@ -86,6 +86,9 @@ typedef struct Ps2PipeStats {
     uint64_t records, syncs, sync_vif, waits_full, bytes;
 } Ps2PipeStats;
 Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p);
+/* Time the VIF1/VU1 and GS worker threads spent waiting for work, in ns
+ * (DEC-115; any thread). FR : temps d'attente des fils VIF1/VU1 et GS. */
+void ps2_pipe_idle_ns(Ps2Pipe* p, uint64_t* vif, uint64_t* gs);
 
 #ifdef __cplusplus
 }

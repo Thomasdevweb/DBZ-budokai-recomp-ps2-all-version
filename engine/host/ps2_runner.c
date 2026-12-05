@@ -601,6 +601,7 @@ static int quit_by_menu(void) {
 #endif
 }
 
+static uint64_t ee_wait_ns; /* DEC-115: game thread waiting for the GS thread */
 #ifdef PS2_RUNNER_WINDOW
 /* DEC-114: a report every stats_every VBLANKs (PS2_RUNNER_STATS_EVERY; 600 =
  * about 10 s by default on Android, where the game is killed without reaching
@@ -611,21 +612,44 @@ static int quit_by_menu(void) {
  * vblanks_per_s = vitesse du jeu (59,94 en NTSC = pleine vitesse), fps =
  * images montrees par seconde. */
 static uint64_t stats_every;
-static void live_report(Ps2Live* l, uint64_t n) {
+/* DEC-115: where the time goes, in ms per second of the period:
+ * ee_wait = game thread waiting for the GS thread (one picture ahead at most),
+ * vif_idle / gs_idle = worker threads with nothing to do, gpu = GS thread
+ * running work on the GPU and waiting for it (part of its busy time).
+ * FR : ou passe le temps, en ms par seconde : ee_wait = fil du jeu qui attend
+ * le fil GS, vif_idle / gs_idle = fils de travail sans rien a faire, gpu =
+ * fil GS qui attend le GPU (compris dans son temps occupe). */
+#ifdef PS2_RUNNER_VK
+static Ps2Gpu* report_gpu;
+#endif
+static void live_report(RunnerFrames* f, uint64_t n) {
     static Ps2LiveStats prev;
-    static uint64_t prev_ns, prev_n;
-    const Ps2LiveStats s = ps2_live_stats(l);
+    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu;
+    const Ps2LiveStats s = ps2_live_stats(f->live);
     const uint64_t now = ps2_live_now_ns();
+    uint64_t vif = 0, gs = 0, gpu = 0;
+    if (f->hw->pipe) ps2_pipe_idle_ns(f->hw->pipe, &vif, &gs);
+#ifdef PS2_RUNNER_VK
+    if (report_gpu) gpu = ps2_gpu_submit_ns(report_gpu);
+#endif
     if (prev_ns && now > prev_ns) {
-        const double sec = (double)(now - prev_ns) / 1e9;
-        fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f late=%llu stalls=%llu black=%llu scale=%d\n",
+        const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
+        fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f late=%llu stalls=%llu black=%llu scale=%d"
+                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f\n",
                 (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.frames - prev.frames) / sec,
                 (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
-                (unsigned long long)(s.black - prev.black), s.scale);
+                (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
+                f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0, f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0,
+                (double)(gpu - prev_gpu) / ms);
+        fflush(stderr);
     }
     prev = s;
     prev_ns = now;
     prev_n = n;
+    prev_ee = ee_wait_ns;
+    prev_vif = vif;
+    prev_gs = gs;
+    prev_gpu = gpu;
 }
 #endif
 
@@ -643,7 +667,7 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
     card_poll(&rcard, n);
 #endif
 #ifdef PS2_RUNNER_WINDOW
-    if (f->live && stats_every && n % stats_every == 0) live_report(f->live, n);
+    if (f->live && stats_every && n % stats_every == 0) live_report(f, n);
 #endif
     if (!f->want) return;
     if (f->hw->pipe) {
@@ -651,7 +675,11 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
         /* at most one VBLANK of work ahead of the GS: wait for the previous
          * picture (also what the window shows now) */
         ps2_mutex_lock(&f->m);
-        while (f->captured + 1 < n) ps2_cond_wait(&f->done, &f->m);
+        if (f->captured + 1 < n) {
+            const uint64_t t0 = ps2_now_ns();
+            while (f->captured + 1 < n) ps2_cond_wait(&f->done, &f->m);
+            ee_wait_ns += ps2_now_ns() - t0;
+        }
 #ifdef PS2_RUNNER_WINDOW
         /* wait for the display time first, outside the lock (the GS worker
          * keeps going and may finish this VBLANK's picture meanwhile), then
@@ -1037,6 +1065,9 @@ int main(int argc, char** argv) {
                 Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, noil && noil[0] == '1', order[a], 0};
                 char e[200];
                 vk = ps2_gpu_create(&vkopt, e, sizeof e);
+#ifdef PS2_RUNNER_WINDOW
+                report_gpu = vk; /* DEC-115 */
+#endif
                 if (!vk) {
                     snprintf(vkerr, sizeof vkerr, "%s: %s", ps2_gpu_api_name(order[a]), e);
                     fprintf(stderr, "runner: renderer %s unavailable (%s)\n", ps2_gpu_api_name(order[a]), e);

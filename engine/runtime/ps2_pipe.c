@@ -38,6 +38,7 @@ typedef struct Ring {
     Ps2Cond c;
     atomic_int cons_sleep, waiters, stop;
     uint64_t waits_full, records, bytes;
+    _Atomic uint64_t idle_ns; /* consumer: time waiting for records (DEC-115) */
 } Ring;
 
 static int ring_init(Ring* r) {
@@ -152,7 +153,9 @@ static Rec* ring_next(Ring* r) {
         if (atomic_load(&r->tail) == h) {
             ps2_mutex_lock(&r->m);
             atomic_store(&r->cons_sleep, 1);
+            const uint64_t t0 = ps2_now_ns();
             while (atomic_load(&r->tail) == h && !atomic_load(&r->stop)) ps2_cond_wait(&r->c, &r->m);
+            atomic_fetch_add_explicit(&r->idle_ns, ps2_now_ns() - t0, memory_order_relaxed);
             atomic_store(&r->cons_sleep, 0);
             ps2_mutex_unlock(&r->m);
             if (atomic_load(&r->tail) == h) return NULL; /* stopped */
@@ -434,6 +437,11 @@ uint32_t ps2_pipe_stream_at(const Ps2Pipe* p, uint64_t pos) {
 uint32_t ps2_pipe_stream_now(const Ps2Pipe* p) { return p->scan.events; }
 
 void ps2_pipe_keep(Ps2Pipe* p, uint64_t pos) { atomic_store_explicit(&p->keep, pos, memory_order_release); }
+
+void ps2_pipe_idle_ns(Ps2Pipe* p, uint64_t* vif, uint64_t* gs) {
+    *vif = atomic_load_explicit(&p->a.idle_ns, memory_order_relaxed);
+    *gs = atomic_load_explicit(&p->b.idle_ns, memory_order_relaxed);
+}
 
 Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p) {
     Ps2PipeStats s;

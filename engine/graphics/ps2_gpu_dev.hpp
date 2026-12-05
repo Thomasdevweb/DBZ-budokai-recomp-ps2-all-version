@@ -12,6 +12,8 @@
 #ifndef PS2_GPU_DEV_HPP
 #define PS2_GPU_DEV_HPP
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 
@@ -124,7 +126,18 @@ public:
     // sees the writes of the previous ones
     virtual void draw(const Pass& p, const Group* groups, size_t n) = 0;
     virtual bool submit() = 0; // runs the recorded work and waits; false on failure
+    // submit() timed (DEC-115): submit_ns = time spent running and waiting
+    // for the GPU, read by the periodic report from another thread
+    // FR : submit() chronometre (DEC-115) : temps passe a attendre le GPU
+    bool run() {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = submit();
+        submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                            std::memory_order_relaxed);
+        return ok;
+    }
 
+    std::atomic<uint64_t> submit_ns{0};
     uint64_t api_errors = 0;
     uint64_t validation_messages = 0;
 };
