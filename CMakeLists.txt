@@ -537,6 +537,7 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
     # DEC-109: libps2launcher.so, its main is SDL_main (LauncherActivity)
     add_library(ps2-launcher SHARED launcher/ps2_launcher.c launcher/launcher_core.c)
     set_target_properties(ps2-launcher PROPERTIES OUTPUT_NAME ps2launcher)
+    target_link_libraries(ps2-launcher PRIVATE log) # DEC-118: messages to logcat
   else()
     add_executable(ps2-launcher launcher/ps2_launcher.c launcher/launcher_core.c)
   endif()

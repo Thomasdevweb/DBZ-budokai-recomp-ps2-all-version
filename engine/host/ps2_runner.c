@@ -115,6 +115,7 @@
  * (and by the launcher for --check-lib) */
 #include <SDL3/SDL_main.h>
 #include <unistd.h>
+#include "platform/ps2_android_args.h"
 #endif
 
 #ifdef PS2_RUNNER_GAMELIB
@@ -908,6 +909,7 @@ static int load_image(uint8_t* ram, const char* path) {
 
 int main(int argc, char** argv) {
 #if defined(__ANDROID__)
+    argc = ps2_android_take_env(argc, argv); /* DEC-118: variables as arguments */
     /* DEC-109: an app's stdout / stderr go nowhere: the journal is the file
      * the launcher names (PS2_ANDROID_LOG, its game.log) */
     const char* alog = getenv("PS2_ANDROID_LOG");

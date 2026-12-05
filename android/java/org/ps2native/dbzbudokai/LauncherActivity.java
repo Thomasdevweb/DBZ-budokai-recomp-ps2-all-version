@@ -31,6 +31,15 @@ public class LauncherActivity extends SDLActivity {
         return new String[] {"SDL3", "ps2launcher"};
     }
 
+    // DEC-118: the same values as arguments (an ARM translator hides Os.setenv
+    // from the arm64 code)
+    @Override
+    protected String[] getArguments() {
+        return new String[] {"--env=PS2_ANDROID_LIBDIR=" + getApplicationInfo().nativeLibraryDir,
+                             "--env=PS2_ANDROID_APK=" + getApplicationInfo().sourceDir,
+                             "--env=PS2_ANDROID_STORAGE=" + Environment.getExternalStorageDirectory().getAbsolutePath()};
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         try {

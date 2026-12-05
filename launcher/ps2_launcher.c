@@ -37,6 +37,7 @@
 #include "iso/ps2_disc.h"
 #include "formats/ps2_zip.h"
 #include "platform/ps2_mods_scan.h" /* mods (DEC-101) */
+#include "platform/ps2_android_args.h" /* --env= arguments (DEC-118) */
 
 #include <SDL3/SDL.h>
 /* DEC-111: SDL3 has no process support on Android (SDL_CreateProcess
@@ -59,6 +60,7 @@
 #include <SDL3/SDL_main.h> /* main is the library's SDL_main, run by LauncherActivity (DEC-109) */
 #include <dlfcn.h>
 #include <jni.h>
+#include <android/log.h>
 #endif
 
 #include <stdio.h>
@@ -1932,7 +1934,7 @@ static int SDLCALL log_pump(void* user) {
     ssize_t n;
     while ((n = read(log_read_fd, buf, sizeof buf - 1)) > 0) {
         buf[n] = 0;
-        SDL_Log("%s", buf);
+        __android_log_write(ANDROID_LOG_INFO, "ps2-launcher", buf); /* not SDL_Log: it may write to stderr too */
         if (f) { fputs(buf, f); fflush(f); }
     }
     return 0;
@@ -1957,6 +1959,7 @@ static void android_log_setup(void) {
 
 int main(int argc, char** argv) {
 #if defined(__ANDROID__)
+    argc = ps2_android_take_env(argc, argv); /* before anything reads the variables */
     android_log_setup();
     fprintf(stderr, "ps2-launcher: %s started\n", PS2_VERSION);
 #endif

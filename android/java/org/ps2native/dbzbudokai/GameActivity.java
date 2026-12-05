@@ -23,8 +23,15 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
+        // DEC-118: the variables also as leading --env= arguments
         String[] a = getIntent().getStringArrayExtra("args");
-        return a != null ? a : new String[0];
+        String[] env = getIntent().getStringArrayExtra("env");
+        if (a == null) a = new String[0];
+        if (env == null) env = new String[0];
+        String[] all = new String[env.length + a.length];
+        for (int i = 0; i < env.length; ++i) all[i] = "--env=" + env[i];
+        System.arraycopy(a, 0, all, env.length, a.length);
+        return all;
     }
 
     @Override
