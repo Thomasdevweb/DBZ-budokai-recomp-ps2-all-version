@@ -34,6 +34,12 @@ struct Ps2Live {
      * are lost when the player's system kills the process, as on SteamOS) */
     uint32_t min_frames, min_late, min_big;
     uint64_t min_worst_ns, min_wait_ns, minutes;
+    /* DEC-117: benchmark, time between two pictures shown (us), kept when
+     * PS2_RUNNER_BENCH is set / FR : mesure, ecart entre deux images (us) */
+    uint32_t* bench_us;
+    size_t bench_n, bench_cap;
+    uint64_t bench_last;
+    int bench;
 };
 
 /* NTSC field rate 60000/1001 Hz ⚠ (nominal; the console's exact rate comes
@@ -59,6 +65,7 @@ Ps2Live* ps2_live_create(const char* title, int pace, char* err, size_t err_size
     l->win = ps2_window_create(title, 960, 720, err, err_size);
     if (!l->win) { free(l); return NULL; }
     l->pace = pace;
+    l->bench = getenv("PS2_RUNNER_BENCH") != NULL; /* DEC-117 */
     l->auto_cap = 4;
     l->native_frac = 8;
     /* DEC-084: VSync stays on while paced (display.ini vsync = 0 turns it
@@ -158,6 +165,7 @@ static void auto_scale(Ps2Live* l, int pal) {
 }
 
 void ps2_live_destroy(Ps2Live* l) {
+    if (l) free(l->bench_us);
     if (!l) return;
     ps2_window_destroy(l->win);
     free(l->rgba);
@@ -264,6 +272,57 @@ static void show(Ps2Live* l) {
     static const uint8_t black[4] = {0, 0, 0, 255};
     if (l->w) ps2_window_present(l->win, l->rgba, l->w, l->h);
     else ps2_window_present(l->win, black, 1, 1);
+    if (l->bench) { /* DEC-117 */
+        const uint64_t now = SDL_GetTicksNS();
+        if (l->bench_last) {
+            if (l->bench_n == l->bench_cap) {
+                size_t c = l->bench_cap ? 2 * l->bench_cap : 65536;
+                uint32_t* p = realloc(l->bench_us, c * sizeof *p);
+                if (p) { l->bench_us = p; l->bench_cap = c; }
+            }
+            const uint64_t us = (now - l->bench_last) / 1000u;
+            if (l->bench_n < l->bench_cap) l->bench_us[l->bench_n++] = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+        }
+        l->bench_last = now;
+    }
+}
+
+static int cmp_u32_desc(const void* a, const void* b) {
+    const uint32_t x = *(const uint32_t*)a, y = *(const uint32_t*)b;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* worst share of frame times, averaged, as pictures per second ("1 % low") */
+static double low_fps(const uint32_t* desc, size_t n, double share) {
+    size_t k = (size_t)((double)n * share);
+    if (k < 1) k = 1;
+    double sum = 0;
+    for (size_t i = 0; i < k; ++i) sum += desc[i];
+    return sum > 0 ? 1e6 * (double)k / sum : 0;
+}
+
+int ps2_live_bench(const Ps2Live* l, FILE* times, char* out, size_t out_size) {
+    if (!l->bench || l->bench_n < 2) return 0;
+    const size_t n = l->bench_n;
+    if (times)
+        for (size_t i = 0; i < n; ++i) fprintf(times, "%u\n", l->bench_us[i]);
+    uint32_t* d = malloc(n * sizeof *d);
+    if (!d) return 0;
+    memcpy(d, l->bench_us, n * sizeof *d);
+    qsort(d, n, sizeof *d, cmp_u32_desc);
+    double sum = 0;
+    size_t over25 = 0, over50 = 0;
+    for (size_t i = 0; i < n; ++i) {
+        sum += d[i];
+        over25 += d[i] > 25000u;
+        over50 += d[i] > 50000u;
+    }
+    snprintf(out, out_size, "pictures=%zu seconds=%.1f avg_fps=%.2f low1_fps=%.2f low01_fps=%.2f min_fps=%.2f "
+             "frame_ms_avg=%.2f p99_ms=%.2f max_ms=%.2f over25ms=%zu over50ms=%zu",
+             n, sum / 1e6, 1e6 * (double)n / sum, low_fps(d, n, 0.01), low_fps(d, n, 0.001), d[0] ? 1e6 / d[0] : 0.0,
+             sum / (double)n / 1000.0, d[n / 100] / 1000.0, d[0] / 1000.0, over25, over50);
+    free(d);
+    return 1;
 }
 
 int ps2_live_capture(Ps2Gs* gs, uint8_t** rgba, size_t* cap, uint32_t* w, uint32_t* h, uint32_t field) {

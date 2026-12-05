@@ -20,6 +20,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "graphics/ps2_gs.h"
 
@@ -109,6 +110,11 @@ Ps2LiveStats ps2_live_stats(const Ps2Live* l);
 /* Monotonic clock in ns (SDL_GetTicksNS), for the periodic report (DEC-114).
  * FR : horloge monotone en ns, pour le bilan periodique (DEC-114). */
 uint64_t ps2_live_now_ns(void);
+/* DEC-117 (PS2_RUNNER_BENCH set): summary of the time between pictures shown
+ * (average, 1 % and 0.1 % low, worst, frames over 25 / 50 ms) in out; each
+ * time in us, one per line, to times if not NULL. 0 without measures.
+ * FR : bilan des ecarts entre images (moyenne, 1 % low, 0,1 % low, pire). */
+int ps2_live_bench(const Ps2Live* l, FILE* times, char* out, size_t out_size);
 
 /* Schedule (exposed for tests): time of frame n after start, in ns. */
 uint64_t ps2_live_frame_ns(uint64_t n, int pal);

@@ -1758,3 +1758,16 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Décision :** le lanceur Android passe au jeu `PS2_ANDROID_LOG_EXPORT` = `Download/DBZ-Budokai/game-log.txt` (dossier créé d'avance) ; le runner recopie tout son journal à cet endroit à chaque bilan périodique (toutes les 10 s, DEC-114), à l'arrêt demandé par le joueur (avant la fermeture, qu'Android peut interrompre) et à la fin normale. La copie du lanceur (DEC-113) reste pour `build-log.txt` et en secours.
 - **Tests :** partie cadencée sur PC avec `PS2_ANDROID_LOG` = le fichier d'erreurs de la partie : copie identique à l'original à la fin, lignes `live period` comprises ; tests `launcher` et `homebrew-selftest` OK.
 - **Limites ⚠ :** droit d'écriture du processus du jeu (`:game`) dans Download non vérifié sur le téléphone (même application, même accès à tous les fichiers) ; si le jeu est tué, la copie a jusqu'à 10 s de retard.
+
+## DEC-117 — Banc de mesure reproductible et références de performance
+
+- **Date :** 2026-12-05. **Statut :** Implémenté et testé (mesures sur PC) ; références dans `docs/technical/PERFORMANCE_AUDIT.md`.
+- **Problème :** l'audit de performance demandé par l'utilisateur exige de comparer chaque optimisation à une référence enregistrée avant tout changement, avec la régularité des images (1 % low, temps par image) et pas seulement la moyenne.
+- **Décision :**
+  - `PS2_RUNNER_BENCH` : écarts entre images montrées, enregistrés dans `show` (`engine/platform/ps2_live.c`), résumés par `ps2_live_bench` (moyenne, 1 % low, 0,1 % low, pire image, images de plus de 25 / 50 ms), avec les valeurs brutes dans un fichier au besoin ;
+  - temps processeur et mémoire maximale du processus (`getrusage`, hors Windows) ;
+  - trous du son par période dans la ligne `live period` ;
+  - extensions Vulkan d'accès ordonné aux pixels écrites dans le journal.
+  Le script de partie cadencée (4 min, combat compris) reste hors dépôt (`~/.cache/ps2-bench/bench.sh`, décrit dans l'audit).
+- **Tests :** 4 chemins mesurés (Vulkan avec et sans interlock, OpenGL, lavapipe). Deux pièges du banc ont été trouvés et écartés : présentation llvmpipe sous le pilote `offscreen`, périphérique son `dummy` trop rapide (vérifié par un programme de test : 48 200 à 48 500 échantillons/s, contre 47 991 à 48 000 et 0 trou sur PipeWire). ctest 36/36 (hors vu-game / game-boot).
+- **Limites ⚠ :** pas de GPU autre que NVIDIA sur la machine de mesure ; pas de Windows ni de Steam Deck ; mesures hors écran (pas de vraie VSync).

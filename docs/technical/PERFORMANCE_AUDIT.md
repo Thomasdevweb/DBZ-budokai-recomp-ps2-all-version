@@ -1,0 +1,53 @@
+# Audit de performance — 2026-12-05
+
+Statut : **En développement**. Ce document rassemble les mesures de référence. Il sert de base de comparaison pour chaque optimisation : une optimisation n'est retenue que si elle améliore ces chiffres sans changer les images (sommes par image identiques) ni le son.
+
+## 1. Banc de mesure (DEC-117)
+
+- Variables du runner :
+  - `PS2_RUNNER_BENCH=1` (ou un fichier qui reçoit chaque écart en µs) écrit à la fin une ligne `runner: bench pictures= seconds= avg_fps= low1_fps= low01_fps= min_fps= frame_ms_avg= p99_ms= max_ms= over25ms= over50ms=`. Le « 1 % low » est la moyenne des 1 % d'écarts les plus longs, convertie en images par seconde ; même calcul pour le « 0,1 % low ».
+  - Ligne `runner: process cpu_user_s= cpu_sys_s= max_rss_mib=` (`getrusage` ; pas sous Windows).
+  - Toutes les `PS2_RUNNER_STATS_EVERY` VBLANK : `runner: live period … | ms_per_s ee_wait vif_idle gs_idle gpu | sound_gaps=` (DEC-114, DEC-115).
+  - Au démarrage, la ligne `ps2_gpu (Vulkan): api … extensions …` indique la version Vulkan et la présence des extensions d'accès ordonné aux pixels.
+- Script de référence (hors dépôt) : `~/.cache/ps2-bench/bench.sh NOM RENDU ECHELLE [VBLANK]`.
+  - Partie cadencée de 14 400 VBLANK (4 min) : intro, écran titre, menus, puis combat Gohan contre Vegeta à partir d'environ 3 min. Touches scriptées, carte mémoire de test.
+  - Son actif ; GPU mesuré par `nvidia-smi` toutes les 0,5 s.
+  - `GPU_PRESENT=1` : présentation par le GPU NVIDIA (sans cette variable, le pilote vidéo `offscreen` de SDL présente avec llvmpipe, sur le processeur).
+  - `LVP=1` : rendu par lavapipe (Vulkan exécuté par le processeur).
+- Machine : Ryzen 5 5600 (6 cœurs / 12 fils), 60 Go, RTX 5060 8 Go (pilote 595.99), Linux (Wayland). Aucun autre GPU matériel n'est présent : AMD, Intel, Adreno et Mali ne sont **pas mesurables ici** ⚠.
+
+## 2. Pièges de mesure constatés
+
+- **Présentation logicielle.** Avec `SDL_VIDEO_DRIVER=offscreen` seul, SDL affiche avec llvmpipe (12 fils à environ 19 % chacun). Vulkan semblait alors consommer 3,6 fois plus de processeur qu'OpenGL et prendre du retard en combat : c'était un effet du banc de test, pas du jeu. Toutes les références ci-dessous utilisent `GPU_PRESENT=1`.
+- **Périphérique son factice.** Le pilote `dummy` de SDL consomme 48 200 à 48 500 échantillons/s au lieu de 48 000, d'où environ 2 trous toutes les 10 s. Sur la vraie sortie (PipeWire, silence joué, 3 min) : 47 991 à 48 000 échantillons/s, file stable entre 4 000 et 4 800 échantillons, **0 trou**. Les compteurs `sound_gaps` du banc ne valent donc que comparés entre eux.
+- La production de son du jeu est exacte : 48 000 échantillons par seconde PS2 (demi-tampons de 512 échantillons cadencés sur l'horloge EE).
+
+## 3. Références (4 min, fenêtre 1920 × 1080, image 4:3)
+
+| Chemin | Résolution | FPS moy. | 1 % low | 0,1 % low | > 25 ms | CPU (s) | RSS max | VRAM max | GPU moy. |
+|---|---|---|---|---|---|---|---|---|---|
+| Vulkan + interlock (NVIDIA) | native 1440 × 1080 | 59,89 | 53,07 | 29,91 | 6 | 165 | 405 Mio | 430 Mio | 21 % |
+| OpenGL (NVIDIA) | native 1440 × 1080 | 59,89 | 51,60 | 26,04 | 8 | 199 | 384 Mio | 466 Mio | 22 % |
+| Vulkan + interlock (NVIDIA) | console | 59,89 | 52,99 | 28,51 | 6 | — ¹ | 426 Mio | 329 Mio | 5 % |
+| **Vulkan sans interlock** (chemin des téléphones, NVIDIA) | native 1440 × 1080 | **33,45** | **12,42** | 11,60 | **7 041** | 330 | 422 Mio | 563 Mio | 39 % |
+| lavapipe (GPU très faible) | console | 7,61 | 2,15 | 1,88 | 13 201 | 20 846 | 357 Mio | — | — |
+
+¹ Mesure faite avant la correction du banc (présentation llvmpipe).
+
+- VRAM : mémoire totale du GPU, bureau compris (≈ 277 Mio au repos).
+- Les quelques images de plus de 50 ms des chemins rapides tombent toutes pendant les chargements de l'intro (minute 1, pire 116 ms).
+
+## 4. Constats
+
+1. **Le chemin sans interlock est le goulot principal sur téléphone.** Confirmé par le journal du Galaxy S24 Ultra (`Adreno (TM) 750 (no pixel interlock)`). Même sur une RTX 5060, il tombe à 20 à 40 images/s dans les menus et en combat. Le fil GS n'est jamais inactif (`gs_idle=0`) et passe 400 à 490 ms par seconde dans les envois au GPU (passes et barrières de DEC-042 / DEC-112). Le reste est le traitement des commandes sur le processeur.
+2. **Piste :** `VK_EXT_rasterization_order_attachment_access` (ou sa version ARM) donne un accès ordonné aux pixels par « input attachment », en une seule passe, et elle est faite pour les GPU à tuiles. lavapipe l'a ; la RTX 5060 non. Sa présence sur l'Adreno 750 n'est **pas encore connue** ⚠ : le journal du téléphone l'indiquera (ligne `ps2_gpu (Vulkan): api`).
+3. **Chaque image fait un aller-retour GPU → mémoire centrale → GPU** : lecture de l'image (`ps2_gs_display_field`), puis envoi à la fenêtre SDL (`SDL_UpdateTexture`). Coût non chiffré à part ; à mesurer avant de changer.
+4. Sur PC, avec interlock, ni Vulkan ni OpenGL ne prennent de retard. Vulkan consomme environ 17 % de processeur de moins qu'OpenGL. Le GPU est utilisé à environ 21 %.
+5. Son sur PC : aucun trou sur la vraie sortie tant que les images sont à l'heure. Les trous apparaissent dès que le jeu passe sous 60 VBLANK/s (chemin sans interlock : 356 ; lavapipe : 123).
+
+## 5. Non mesuré ⚠
+
+- Windows (aucune machine Windows, pas de Wine) : D3D11 non testé.
+- Steam Deck (pas d'appareil).
+- GPU AMD, Intel, Mali, Adreno (hors journal du téléphone).
+- Vraie fenêtre avec VSync sur l'écran : les mesures se font hors écran pour ne pas déranger le bureau.

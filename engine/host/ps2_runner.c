@@ -107,6 +107,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <sys/resource.h> /* getrusage (DEC-117) */
+#endif
 #if defined(__ANDROID__)
 /* DEC-109: libps2game.so; main becomes SDL_main, run by GameActivity
  * (and by the launcher for --check-lib) */
@@ -643,9 +646,16 @@ static void export_log(void) {
 #ifdef PS2_RUNNER_VK
 static Ps2Gpu* report_gpu;
 #endif
+#ifdef PS2_RUNNER_AUDIO
+static Ps2Audio* report_audio; /* DEC-117: sound gaps per period */
+#endif
 static void live_report(RunnerFrames* f, uint64_t n) {
     static Ps2LiveStats prev;
-    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu;
+    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under;
+    uint64_t under = 0;
+#ifdef PS2_RUNNER_AUDIO
+    if (report_audio) under = ps2_audio_stats(report_audio).underruns;
+#endif
     const Ps2LiveStats s = ps2_live_stats(f->live);
     const uint64_t now = ps2_live_now_ns();
     uint64_t vif = 0, gs = 0, gpu = 0;
@@ -656,12 +666,12 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     if (prev_ns && now > prev_ns) {
         const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
         fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f late=%llu stalls=%llu black=%llu scale=%d"
-                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f\n",
+                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f | sound_gaps=%llu\n",
                 (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.frames - prev.frames) / sec,
                 (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
                 (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
                 f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0, f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0,
-                (double)(gpu - prev_gpu) / ms);
+                (double)(gpu - prev_gpu) / ms, (unsigned long long)(under - prev_under));
         fflush(stderr);
     }
     export_log();
@@ -672,6 +682,7 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     prev_vif = vif;
     prev_gs = gs;
     prev_gpu = gpu;
+    prev_under = under;
 }
 #endif
 
@@ -1017,6 +1028,9 @@ int main(int argc, char** argv) {
         if (!(off && off[0] == '0')) {
             const char* why = NULL;
             raud.host = ps2_audio_open(&why);
+#ifdef PS2_RUNNER_WINDOW
+            report_audio = raud.host;
+#endif
             if (!raud.host) fprintf(stderr, "runner: audio: %s\n", why ? why : "no device");
         }
         if (raud.host || raud.wav) {
@@ -1501,6 +1515,9 @@ int main(int argc, char** argv) {
                         (unsigned long long)as.frames_dropped, (unsigned long long)as.underruns, (unsigned long long)as.gaps);
                 ps2_audio_close(raud.host);
                 raud.host = NULL;
+#ifdef PS2_RUNNER_WINDOW
+                report_audio = NULL;
+#endif
             }
 #endif
             fprintf(stderr, "\n");
@@ -1731,6 +1748,24 @@ int main(int argc, char** argv) {
                 (unsigned long long)ls.frames, (unsigned long long)ls.black, (unsigned long long)ls.resyncs,
                 (unsigned long long)(ls.waited_ns / 1000000u), (unsigned long long)ls.late, (double)ls.late_max_ns / 1e6,
                 (unsigned long long)ls.late_max_frame, (unsigned long long)ls.late_big, (unsigned long long)ls.scale_downs, frames.closed, ls.scale, (unsigned long long)ls.scale_changes);
+        {
+            /* DEC-117: PS2_RUNNER_BENCH = 1, or a file for every frame time */
+            const char* bp = getenv("PS2_RUNNER_BENCH");
+            FILE* bt = bp && strcmp(bp, "1") != 0 ? fopen(bp, "w") : NULL;
+            char line[512];
+            if (ps2_live_bench(frames.live, bt, line, sizeof line)) fprintf(stderr, "runner: bench %s\n", line);
+            if (bt) fclose(bt);
+        }
+#if !defined(_WIN32)
+        {
+            /* DEC-117: processor time of all threads and peak memory */
+            struct rusage ru;
+            if (getrusage(RUSAGE_SELF, &ru) == 0)
+                fprintf(stderr, "runner: process cpu_user_s=%.1f cpu_sys_s=%.1f max_rss_mib=%.0f\n",
+                        (double)ru.ru_utime.tv_sec + (double)ru.ru_utime.tv_usec / 1e6, (double)ru.ru_stime.tv_sec + (double)ru.ru_stime.tv_usec / 1e6,
+                        (double)ru.ru_maxrss / 1024.0);
+        }
+#endif
         if (!frames.closed && !quit_by_menu() && !env_off("PS2_RUNNER_HOLD") && ps2_live_frame(frames.live, &gs, k.pal)) ps2_live_hold(frames.live); /* final picture */
         ps2_live_destroy(frames.live);
         frames.live = NULL;

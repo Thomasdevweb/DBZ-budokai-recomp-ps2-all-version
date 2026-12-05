@@ -602,6 +602,27 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     // ordered pixel interlock, if the device has it
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT il{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
     const char* il_ext = VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME;
+    {
+        // DEC-117: extensions that give ordered access to the pixels being
+        // drawn (alternatives to the interlock on phone GPUs), in the journal
+        // FR : extensions d'acces ordonne aux pixels (alternatives a l'interlock)
+        uint32_t m = 0;
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, nullptr);
+        std::vector<VkExtensionProperties> all(m);
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, all.data());
+        static const char* const wanted[] = {"VK_EXT_fragment_shader_interlock", "VK_EXT_rasterization_order_attachment_access",
+                                             "VK_ARM_rasterization_order_attachment_access", "VK_KHR_dynamic_rendering_local_read"};
+        VkPhysicalDeviceProperties pr{};
+        vkGetPhysicalDeviceProperties(phys_, &pr);
+        std::fprintf(stderr, "ps2_gpu (Vulkan): api %u.%u.%u driver 0x%x extensions %u:", VK_API_VERSION_MAJOR(pr.apiVersion),
+                     VK_API_VERSION_MINOR(pr.apiVersion), VK_API_VERSION_PATCH(pr.apiVersion), pr.driverVersion, m);
+        for (const char* w : wanted) {
+            bool has = false;
+            for (auto& e : all) has |= std::strcmp(e.extensionName, w) == 0;
+            std::fprintf(stderr, " %s=%d", w + 3, has ? 1 : 0);
+        }
+        std::fprintf(stderr, "\n");
+    }
     if (!opt.no_interlock) {
         vkEnumerateDeviceExtensionProperties(phys_, nullptr, &n, nullptr);
         std::vector<VkExtensionProperties> exts(n);
