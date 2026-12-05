@@ -108,6 +108,8 @@ struct Target {
     uint64_t used = 0;
 };
 constexpr size_t kTargetsMax = 6; // 16 MiB each
+constexpr int kLayerShift = 6;                       // DEC-112: tiles of 64 x 64 GS pixels
+constexpr int kLayerTiles = 2048 >> kLayerShift;     // per axis (GS coordinates < 2048)
 
 } // namespace
 
@@ -129,7 +131,22 @@ struct Ps2Gpu {
     std::vector<Vertex> verts;
     std::vector<PrimRec> prims;
     std::vector<Group> groups;
-    std::vector<Rect> group_boxes; // boxes of the current (last) group
+    // DEC-112, without the interlock: each primitive goes to the first
+    // layer after every earlier pending primitive its box overlaps; one draw
+    // per layer, in layer order. Two primitives of one layer never share a
+    // pixel, and of two that do, the earlier is in a lower layer: the same
+    // picture as one draw per run of non-overlapping primitives (DEC-042),
+    // with far fewer draws. Boxes kept in tiles of kLayerTile pixels.
+    // FR : sans l'interlock, chaque primitive va dans la première couche
+    // après toutes celles qu'elle recouvre ; un dessin par couche.
+    struct LayerBox { Rect box; uint32_t layer; };
+    std::vector<uint32_t> prim_layer;                  // layer of each pending primitive
+    uint32_t layers = 0;
+    std::vector<LayerBox> tile_boxes[kLayerTiles * kLayerTiles];
+    uint32_t tile_top[kLayerTiles * kLayerTiles] = {}; // highest layer in the tile + 1
+    std::vector<uint32_t> tiles_used;
+    std::vector<Vertex> verts_layered;                 // scratch of the flush
+    std::vector<uint32_t> layer_start;
     Rect area;                     // union of all boxes
     bool uses_z = false;
     bool uses_tex = false;
@@ -298,6 +315,48 @@ void push_vertex(Ps2Gpu* gp, float px, float py, const Ps2GsVertex& v, uint32_t 
     o.q = stq[2];
     o.f = static_cast<float>(v.f & 255u);
     gp->verts.push_back(o);
+}
+
+// DEC-112: layer of a primitive with this ordering box (no interlock): one
+// above the highest pending primitive whose box overlaps it, 0 if none.
+// Never more layers than DEC-042's runs: a primitive of run g overlaps
+// only primitives of runs below g, so by induction its layer is at most g.
+// FR : couche d'une primitive : une de plus que la plus haute qu'elle recouvre.
+uint32_t layer_for(Ps2Gpu* gp, const Rect& b) {
+    const int last = kLayerTiles - 1;
+    const int tx0 = std::clamp(b.x0 >> kLayerShift, 0, last), tx1 = std::clamp(b.x1 >> kLayerShift, 0, last);
+    const int ty0 = std::clamp(b.y0 >> kLayerShift, 0, last), ty1 = std::clamp(b.y1 >> kLayerShift, 0, last);
+    uint32_t l = 0;
+    for (int ty = ty0; ty <= ty1; ++ty)
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const int t = ty * kLayerTiles + tx;
+            if (gp->tile_top[t] <= l) continue; // nothing here can raise it
+            for (const auto& e : gp->tile_boxes[t])
+                if (e.layer >= l && e.box.overlaps(b)) l = e.layer + 1u;
+        }
+    for (int ty = ty0; ty <= ty1; ++ty)
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const int t = ty * kLayerTiles + tx;
+            if (gp->tile_boxes[t].empty()) gp->tiles_used.push_back(static_cast<uint32_t>(t));
+            gp->tile_boxes[t].push_back({b, l});
+            gp->tile_top[t] = std::max(gp->tile_top[t], l + 1u);
+        }
+    return l;
+}
+
+// DEC-112: vertices sorted by layer (stable: a primitive keeps its vertex
+// order), one group per layer
+void order_layers(Ps2Gpu* gp) {
+    const uint32_t n = gp->layers;
+    gp->layer_start.assign(n + 1u, 0);
+    for (const Vertex& v : gp->verts) ++gp->layer_start[gp->prim_layer[v.pid] + 1u];
+    for (uint32_t l = 0; l < n; ++l) gp->layer_start[l + 1u] += gp->layer_start[l];
+    gp->groups.clear();
+    for (uint32_t l = 0; l < n; ++l)
+        if (gp->layer_start[l + 1u] > gp->layer_start[l]) gp->groups.push_back({gp->layer_start[l], gp->layer_start[l + 1u] - gp->layer_start[l]});
+    gp->verts_layered.resize(gp->verts.size());
+    for (const Vertex& v : gp->verts) gp->verts_layered[gp->layer_start[gp->prim_layer[v.pid]]++] = v;
+    gp->verts.swap(gp->verts_layered);
 }
 
 float as_float(uint32_t bits) { float f; std::memcpy(&f, &bits, sizeof f); return f; }
@@ -1003,12 +1062,13 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         obox.x0 = std::max({static_cast<int>(std::floor(minx)), sc.x0, 0});
         obox.y0 = std::max({static_cast<int>(std::floor(miny)), sc.y0, 0});
     }
-    bool overlap = !gp->interlock && std::any_of(gp->group_boxes.begin(), gp->group_boxes.end(), [&](const Rect& b) { return b.overlaps(obox); });
-    if (gp->groups.empty() || overlap) {
-        gp->groups.push_back({static_cast<uint32_t>(gp->verts.size()), 0});
-        gp->group_boxes.clear();
+    if (gp->interlock) {
+        if (gp->groups.empty()) gp->groups.push_back({0, 0});
+    } else {
+        const uint32_t l = layer_for(gp, obox); // DEC-112
+        gp->prim_layer.push_back(l);
+        gp->layers = std::max(gp->layers, l + 1u);
     }
-    if (!gp->interlock) gp->group_boxes.push_back(obox);
     gp->area.add(box);
     uint32_t before = static_cast<uint32_t>(gp->verts.size());
     if (p->type == 6) {
@@ -1030,7 +1090,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
             push_vertex(gp, px[i], py[i], p->v[i], pid, c);
         }
     }
-    gp->groups.back().count += static_cast<uint32_t>(gp->verts.size()) - before;
+    if (gp->interlock) gp->groups.back().count += static_cast<uint32_t>(gp->verts.size()) - before;
     ++gp->stats.prims_drawn;
 }
 
@@ -1410,7 +1470,10 @@ void reset_pending(Ps2Gpu* gp) {
     gp->verts.clear();
     gp->prims.clear();
     gp->groups.clear();
-    gp->group_boxes.clear();
+    for (uint32_t t : gp->tiles_used) { gp->tile_boxes[t].clear(); gp->tile_top[t] = 0; }
+    gp->tiles_used.clear();
+    gp->prim_layer.clear();
+    gp->layers = 0;
     gp->area = Rect{};
     gp->uses_z = false;
     gp->uses_tex = false;
@@ -1519,6 +1582,7 @@ namespace {
 // (DEC-086: local memory is not updated here, see resolve).
 void draw_pending(Ps2Gpu* gp) {
     if (gp->prims.empty() || !gp->gs) { reset_pending(gp); return; }
+    if (!gp->interlock) order_layers(gp);
     Dev* d = gp->dev;
     ++gp->stats.flushes;
     const Rect r = gp->area;

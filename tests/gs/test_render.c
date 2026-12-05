@@ -478,6 +478,28 @@ static void ordering_and_flush(void) {
     Ps2RenderStats after = stats();
     CHECK_EQ(*pix(3, 3), 0x801e140au); /* 10 x (1, 2, 3) */
     if (kVulkan) CHECK_EQ(after.groups - before.groups, interlock() ? 1 : 10); /* interlock: one draw */
+    /* DEC-112 layers: three opaque sprites stacked at A, then three at B far
+     * away. Runs of non-overlapping primitives made 5 draws (A1 | A2 | A3 B1
+     * | B2 | B3); layers make 3 (A1 B1 | A2 B2 | A3 B3). The last of each
+     * stack must win. */
+    clear();
+    env();
+    before = stats();
+    sprite(0, 0, 0, 8, 8, 0x800000ffu, 0);
+    sprite(0, 2, 2, 8, 8, 0x8000ff00u, 0);
+    sprite(0, 4, 4, 8, 8, 0x80ff0000u, 0);
+    sprite(0, 32, 0, 40, 8, 0x80111111u, 0);
+    sprite(0, 32, 0, 38, 6, 0x80222222u, 0);
+    sprite(0, 32, 0, 36, 4, 0x80333333u, 0);
+    flush();
+    after = stats();
+    CHECK_EQ(*pix(1, 1), 0x800000ffu);
+    CHECK_EQ(*pix(3, 3), 0x8000ff00u);
+    CHECK_EQ(*pix(5, 5), 0x80ff0000u);
+    CHECK_EQ(*pix(39, 7), 0x80111111u);
+    CHECK_EQ(*pix(37, 5), 0x80222222u);
+    CHECK_EQ(*pix(33, 1), 0x80333333u);
+    if (kVulkan) CHECK_EQ(after.groups - before.groups, interlock() ? 1 : 3);
     /* order: 33 full overlapping opaque layers (sprite and triangles), the
      * last one drawn must win everywhere */
     clear();
