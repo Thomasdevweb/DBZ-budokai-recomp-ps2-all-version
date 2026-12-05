@@ -128,6 +128,10 @@ void ps2_window_fit_integer(int ww, int wh, uint32_t src_h, int* x, int* y, int*
 int ps2_window_auto_scale(int ww, int wh, uint32_t src_h);
 /* Size in pixels the pictures are presented at (window or screen). */
 void ps2_window_output_size(Ps2Window* w, int* ww, int* wh);
+/* Native resolution: size of the rectangle the picture is shown in (format
+ * and integer_scale of the options, src_h picture lines), as
+ * ps2_window_present places it; 0 x 0 if unknown. */
+void ps2_window_picture_size(Ps2Window* w, uint32_t src_h, int* pw, int* ph);
 /* Window sizes offered (DEC-069, list of DEC-095: the usual screen
  * resolutions), smallest first; the picture keeps its shape, bars on the
  * sides or above and below. ps2_window_size_count / ps2_window_size give

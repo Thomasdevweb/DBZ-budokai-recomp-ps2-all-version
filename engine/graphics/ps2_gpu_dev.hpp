@@ -55,10 +55,11 @@ static_assert(sizeof(Vertex) == 48, "vertex layout");
 // keep in sync with the push constant / uniform blocks of the shaders
 struct PushConstants {
     float ndc[2];      // 2 * scale / viewport size
-    uint32_t scale[2]; // image pixels per GS pixel
+    uint32_t scale[2]; // image pixels per den GS pixels
     uint32_t src[2];   // DEC-069: GS size of the larger texture source (0: none)
+    uint32_t den[2];   // native resolution: GS pixels of the ratio (1: integer scales)
 };
-static_assert(sizeof(PushConstants) == 24, "push constants");
+static_assert(sizeof(PushConstants) == 32, "push constants");
 
 // r32ui image; each backend derives its own
 struct Image {
@@ -113,9 +114,10 @@ public:
     virtual void stage_to_image(Stage s, size_t off, uint32_t row_len, Image* im, int x, int y, uint32_t w, uint32_t h) = 0;
     // rectangle of im -> stage words (readable after submit)
     virtual void image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) = 0;
-    // 64 x 32 GS pixels at stage words off (row length 64), drawn sx x sy
-    // times larger into dst at (x * sx, y * sy) (nearest: each word repeated)
-    virtual void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) = 0;
+    // 64 x 32 GS pixels at stage words off (row length 64), stretched over
+    // the w x h rectangle of dst at (x, y) (nearest: image pixel i reads GS
+    // pixel i * 64 / w; integer scales: each word repeated)
+    virtual void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) = 0;
     // same rectangle of src into dst
     virtual void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) = 0;
     // the groups in order (vertices of B_VERT); without interlock, each group

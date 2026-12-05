@@ -96,7 +96,7 @@ public:
     void begin() override { check("before begin"); }
     void stage_to_image(Stage s, size_t off, uint32_t row_len, Image* im, int x, int y, uint32_t w, uint32_t h) override;
     void image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) override;
-    void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) override;
+    void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
     bool submit() override;
@@ -223,20 +223,20 @@ void GlDev::image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stag
 
 // enlarged on the CPU (each word repeated sx x sy times), then uploaded:
 // exact, and a 64 x 32 page is at most 256 x 128 words
-void GlDev::stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) {
+void GlDev::stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) {
     const uint32_t* src = stages_[s].data() + off;
-    const uint32_t w = 64u * sx, h = 32u * sy;
+    if (!w || !h) return;
     scaled_.resize(size_t{w} * h);
     for (uint32_t row = 0; row < h; ++row) {
-        const uint32_t* line = src + size_t{row / sy} * 64u;
+        const uint32_t* line = src + size_t{row * 32u / h} * 64u;
         uint32_t* o = scaled_.data() + size_t{row} * w;
-        for (uint32_t col = 0; col < w; ++col) o[col] = line[col / sx];
+        for (uint32_t col = 0; col < w; ++col) o[col] = line[col * 64u / w];
     }
     sync();
     gl_.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
     gl_.PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     gl_.BindTexture(GL_TEXTURE_2D, G(dst)->tex);
-    gl_.TexSubImage2D(GL_TEXTURE_2D, 0, x * static_cast<int>(sx), y * static_cast<int>(sy), static_cast<GLsizei>(w), static_cast<GLsizei>(h),
+    gl_.TexSubImage2D(GL_TEXTURE_2D, 0, x, y, static_cast<GLsizei>(w), static_cast<GLsizei>(h),
                       GL_RED_INTEGER, GL_UNSIGNED_INT, scaled_.data());
     gl_.BindTexture(GL_TEXTURE_2D, 0);
 }

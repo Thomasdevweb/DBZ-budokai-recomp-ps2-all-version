@@ -196,6 +196,15 @@ void ps2_window_output_size(Ps2Window* w, int* ww, int* wh) {
     if (!SDL_GetRenderOutputSize(w->ren, ww, wh)) *ww = *wh = 0;
 }
 
+void ps2_window_picture_size(Ps2Window* w, uint32_t src_h, int* pw, int* ph) {
+    int ww, wh, x, y, rw, rh;
+    *pw = *ph = 0;
+    if (!SDL_GetRenderOutputSize(w->ren, &ww, &wh) || ww <= 0 || wh <= 0) return;
+    ps2_aspect_ratio(w->opt.widescreen, &rw, &rh);
+    if (w->opt.integer_scale) fit_integer(ww, wh, src_h, rw, rh, &x, &y, pw, ph);
+    else ps2_window_fit_ratio(ww, wh, rw, rh, &x, &y, pw, ph);
+}
+
 /* DEC-095: the resolutions a PC's display settings usually list, plus
  * 640 x 480, 960 x 720 (the default window) and 3840 x 2160; sorted by area */
 static const int kSizes[][2] = {{640, 480}, {800, 600}, {960, 720}, {1176, 664}, {1024, 768}, {1280, 720},

@@ -1118,6 +1118,54 @@ static void run_all(int only_textures) {
 static uint8_t hd_img[128 * 64 * 4], hd_ref[64 * 32 * 4];
 static const uint8_t* hd_px(const uint8_t* img, uint32_t w, uint32_t x, uint32_t y) { return &img[4 * (y * w + x)]; }
 static int is_rgb(const uint8_t* p, uint8_t r, uint8_t g, uint8_t b) { return p[0] == r && p[1] == g && p[2] == b; }
+/* DEC-108: native resolution. A 64 x 32 picture shown at 100 x 50 (scale
+ * 25/16 on both axes, not a whole number): the picture read back is 100 x
+ * 50; GS pixel x covers image pixels ceil(x * 25 / 16) onward (edges exact
+ * there); a textured sprite 1:1 shows, at image pixel i, the GS texel
+ * floor(i * 16 / 25) (nearest). Then back to the integer scales. */
+static void hd_native(void) {
+    clear();
+    env();
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+    static uint8_t img[100 * 50 * 4];
+    uint32_t w = 0, h = 0;
+    ps2_gpu_set_native(vk, 100, 50);
+    CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1); /* the PCRTC buffer becomes a larger image */
+    sprite(0, 0, 0, 32, 16, 0x000000ffu, 0);                    /* red */
+    flush();
+    CHECK_EQ(ps2_gs_display_field(&gs, img, 100 * 50, &w, &h, 0), 1);
+    CHECK_EQ(w, 100);
+    CHECK_EQ(h, 50);
+    /* up(32) = 50, up(16) = 25 */
+    CHECK(is_rgb(hd_px(img, 100, 0, 0), 255, 0, 0));
+    CHECK(is_rgb(hd_px(img, 100, 49, 24), 255, 0, 0));
+    CHECK(is_rgb(hd_px(img, 100, 50, 24), 0, 0, 0));
+    CHECK(is_rgb(hd_px(img, 100, 49, 25), 0, 0, 0));
+    tex_env();
+    fill_texture(PS2_PSMCT32, 1, 64, 64);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 1, 1, 0, 0, 0)); /* 64x64, RGBA, DECAL */
+    tsprite(0, 16, 64, 32, 0, 0, 64 << 4, 16 << 4, 0x80808080u);
+    flush();
+    CHECK_EQ(ps2_gs_display_field(&gs, img, 100 * 50, &w, &h, 0), 1);
+    int match = 1;
+    for (uint32_t y = 25; y < 50; ++y)
+        for (uint32_t x = 0; x < 100; ++x) {
+            uint32_t v = *pix(x * 16 / 25, y * 16 / 25); /* local memory: the GS result */
+            match &= is_rgb(hd_px(img, 100, x, y), (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16));
+        }
+    CHECK(match);
+    Ps2GpuHdStats st = ps2_gpu_hd_stats(vk);
+    CHECK_EQ(st.scale, 2); /* 25/16 shown rounded */
+    /* the integer scales again */
+    CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
+    CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1);
+    CHECK_EQ(w, 64); /* GS resolution: the PCRTC's own picture */
+    CHECK_EQ(h, 32);
+    ps2_gpu_set_native(vk, 0, 0);
+}
+
 static void hd_scale(void) {
     clear();
     env();
@@ -1633,6 +1681,7 @@ int main(int argc, char** argv) {
         ps2_gpu_attach(vk, &gs);
         run_all(only_textures);
         hd_scale();
+        hd_native();
         hd_scale_change();
         hd_sliver();
         texture_pack();

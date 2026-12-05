@@ -93,6 +93,13 @@ Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
  * called from any thread: applied at the next flush or picture. Returns the
  * scale that will be used (lowered to what the device supports). */
 int ps2_gpu_set_scale(Ps2Gpu* g, int scale);
+/* Native resolution: each picture the PCRTC shows is drawn at out_w x
+ * out_h, its size on the screen (scale out_w / picture width horizontally,
+ * out_h / picture lines vertically, not whole numbers; at least the
+ * console's resolution, lowered to what the device supports). 0 x 0, or
+ * ps2_gpu_set_scale: back to the integer scales.
+ * FR : résolution native : l'image est dessinée à sa taille à l'écran. */
+void ps2_gpu_set_native(Ps2Gpu* g, uint32_t out_w, uint32_t out_h);
 typedef struct Ps2GpuHdStats {
     int scale;                 /* scale in use */
     uint32_t targets;          /* larger images held */

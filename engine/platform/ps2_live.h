@@ -96,6 +96,10 @@ typedef struct Ps2LiveMenu {
                              * PS2_SCALE_OFF: the console's resolution, kept
                              * as that setting (DEC-105) */
     const char* save_path;
+    /* native resolution: with PS2_SCALE_AUTO, the picture is drawn at its
+     * size on the screen (w x h pixels; called when it changes); NULL: the
+     * integer scale AUTO of DEC-095 */
+    void (*set_native)(void* user, int w, int h);
 } Ps2LiveMenu;
 void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
 

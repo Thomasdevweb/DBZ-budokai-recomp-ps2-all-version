@@ -298,6 +298,8 @@ static const char* runner_renderer_setting(void) {
 }
 #ifdef PS2_RUNNER_VK
 static int runner_set_scale(void* user, int scale) { return ps2_gpu_set_scale((Ps2Gpu*)user, scale); }
+/* native resolution: the picture drawn at its size on the screen */
+static void runner_set_native(void* user, int w, int h) { ps2_gpu_set_native((Ps2Gpu*)user, (uint32_t)w, (uint32_t)h); }
 #endif
 
 /* field: CSR FIELD of the VBLANK shown (it toggles at each VBLANK start from 0) */
@@ -521,9 +523,9 @@ static void graft_get(void* user, DbzSettings* s) {
     s->renderer = o.renderer >= 0 && o.renderer < DBZ_RENDERER_COUNT ? o.renderer : 0;
     s->fps30 = o.fps == 30;
     s->fullscreen = o.fullscreen;
-    /* DEC-095: 0 = AUTO (follows the resolution) */
-    s->scale = o.internal_scale >= 2 && o.internal_scale <= 4 ? o.internal_scale - 1 : 0; /* DEC-099: x2..x4 = 1..3 */
-    if (o.internal_scale == PS2_SCALE_OFF) s->scale = DBZ_SCALE_OFF;                     /* DEC-105 */
+    /* DEC-108: NATIVE (the picture drawn at its size on the screen) or OFF;
+     * x2..x4 of an older display.ini show as NATIVE */
+    s->scale = o.internal_scale == PS2_SCALE_OFF ? DBZ_SCALE_OFF : 0;
     s->dynamic = o.dynamic_scale != 0;
     s->filter = o.filter >= 0 && o.filter < DBZ_FILTER_COUNT ? o.filter : 0;
     s->vsync = o.vsync != 0;
@@ -550,8 +552,11 @@ static void graft_set(void* user, const DbzSettings* s) {
     o.renderer = s->renderer; /* DEC-084: read by the next start of the game */
     o.fps = s->fps30 ? 30 : 60;
     o.fullscreen = s->fullscreen;
-    o.internal_scale = s->scale ? s->scale + 1 : PS2_SCALE_AUTO; /* DEC-099: AUTO, x2..x4; DEC-077: the 3D drawn larger; textures unchanged (DEC-084); 0 = AUTO (DEC-095) */
-    if (s->scale == DBZ_SCALE_OFF) o.internal_scale = PS2_SCALE_OFF;  /* DEC-105: the console's resolution */
+    /* DEC-108: NATIVE (internal_scale = auto: the picture drawn at its size
+     * on the screen) or OFF (DEC-105: the console's resolution); an x2..x4
+     * of display.ini is kept while the row is not changed */
+    if (s->scale == DBZ_SCALE_OFF) o.internal_scale = PS2_SCALE_OFF;
+    else if (o.internal_scale == PS2_SCALE_OFF) o.internal_scale = PS2_SCALE_AUTO;
     o.dynamic_scale = s->dynamic;                                     /* DEC-105 */
     o.filter = s->filter;        /* PS2_FILTER_* */
     o.vsync = s->vsync;
@@ -1095,7 +1100,9 @@ int main(int argc, char** argv) {
          * internal_scale 1..4, or auto: DEC-095, follows the resolution) */
         /* DEC-099: NATIVE is no longer offered there; an internal_scale = 1
          * written before is AUTO (the console's resolution up to 895 lines) */
-        if (!(sc && *sc)) want = runner_display_scale >= 2 && runner_display_scale <= 4 ? runner_display_scale : 0 /* PS2_SCALE_AUTO */;
+        /* DEC-108: x2..x4 are no longer offered: an older display.ini
+         * with one of them gets NATIVE (auto) */
+        if (!(sc && *sc)) want = 0 /* PS2_SCALE_AUTO: native resolution */;
         /* DEC-105: internal_scale = off: the console's resolution, kept */
         if (!(sc && *sc) && runner_display_scale == PS2_SCALE_OFF) want = PS2_SCALE_OFF;
 #endif
@@ -1117,14 +1124,14 @@ int main(int argc, char** argv) {
 #endif
 #ifdef PS2_RUNNER_WINDOW
         if (frames.live) {
-            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY")};
+            Ps2LiveMenu m = {NULL, NULL, want, getenv("PS2_RUNNER_DISPLAY"), NULL};
 #ifdef PS2_RUNNER_VK
 #ifdef PS2_RUNNER_GRAFTS
             const int scalable = grafts; /* レンダリング may change it while running */
 #else
             const int scalable = 0;
 #endif
-            if (vk && (want != 1 || scalable)) { m.user = vk; m.set_scale = runner_set_scale; }
+            if (vk && (want != 1 || scalable)) { m.user = vk; m.set_scale = runner_set_scale; m.set_native = runner_set_native; }
 #endif
             ps2_live_menu(frames.live, &m);
         }

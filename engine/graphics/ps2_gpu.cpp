@@ -55,6 +55,25 @@ uint32_t field(uint64_t v, unsigned lo, unsigned n) { return static_cast<uint32_
 // A page whose local memory no longer equals its mirror was written by
 // something else (transfer, a draw without the larger image): it is enlarged
 // again from local memory before use.
+// Native resolution: n image pixels per d GS pixels on one axis (n >= d).
+// Image pixel i samples at GS i * d / n; GS x starts at image pixel
+// up(x) = ceil(x * n / d). d = 1: the integer scales of DEC-064, unchanged.
+// FR : rapport pixels de l'image / pixels de la console, par axe.
+struct Scale {
+    uint32_t n = 1, d = 1;
+    uint32_t up(uint32_t x) const { return static_cast<uint32_t>((uint64_t{x} * n + d - 1u) / d); }
+    float f() const { return static_cast<float>(n) / static_cast<float>(d); }
+    bool one() const { return n == d; }
+    bool operator==(const Scale& o) const { return n == o.n && d == o.d; }
+    bool operator!=(const Scale& o) const { return !(*this == o); }
+};
+Scale make_scale(uint32_t n, uint32_t d) {
+    if (!d || n < d) return Scale{};
+    uint32_t a = n, b = d;
+    while (b) { uint32_t t = a % b; a = b; b = t; }
+    return Scale{n / a, d / a};
+}
+
 constexpr uint32_t kHdLines = 512;  // GS lines held (16 page rows)
 constexpr size_t kHdMax = 8;        // images kept (least recently used dropped)
 struct HdTarget {
@@ -62,7 +81,7 @@ struct HdTarget {
     bool z = false;           // Z buffer (PSMZ32 page layout), else frame (PSMCT32)
     bool display = false;     // shown by the PCRTC: drawn at the larger size
     uint32_t shown_rows = 0;  // page rows read by the last picture (DEC-069: the larger texture source)
-    uint32_t sx = 1, sy = 1;
+    Scale sx, sy;
     uint32_t w1 = 0, h1 = 0;  // size in GS pixels
     Image* img = nullptr;
     std::vector<uint32_t> mirror;
@@ -128,8 +147,15 @@ struct Ps2Gpu {
 
     // internal resolution (DEC-064), used on the renderer's thread; the
     // wanted scale may be set from another thread
-    std::atomic<int> want_scale{1};
+    // native resolution: nx | dx << 16 | ny << 32 | dy << 48 (dx = dy = 1:
+    // integer scales); scale: the integer scale shown in stats (rounded)
+    std::atomic<uint64_t> want_scale{0x0001000100010001ull};
+    Scale scx, scy; // frame buffer pixels: image pixels per GS pixel
+    // native resolution: size of the picture on the screen, w | h << 32 (0:
+    // integer scales); the scale follows each displayed picture's size
+    std::atomic<uint64_t> native_out{0};
     int scale = 1;
+    bool hd_on() const { return !scx.one() || !scy.one(); }
     std::vector<std::unique_ptr<HdTarget>> hd;
     uint64_t hd_tick = 0;
     Image* hd_src = nullptr;   // copy of a larger image read as a texture by the larger pass (DEC-069)
@@ -883,8 +909,8 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     // gardée pour lui (sinon une ligne sans couleur dans les formes faites
     // de triangles en éventail, comme le reflet de la boule de cristal).
     if (box.empty()) {
-        if (gp->scale <= 1) return; // nothing can be covered
-        const float h = 0.5f - 0.25f / static_cast<float>(gp->scale);
+        if (!gp->hd_on()) return; // nothing can be covered
+        const float h = 0.5f - 0.25f / std::max(gp->scx.f(), gp->scy.f());
         box = Rect{std::max({static_cast<int>(std::ceil(minx - h)), sc.x0, 0}), std::max({static_cast<int>(std::ceil(miny - h)), sc.y0, 0}),
                    std::min({static_cast<int>(std::ceil(maxx + h)) - 1, sc.x1, static_cast<int>(fbw * 64u) - 1, static_cast<int>(kDim) - 1}),
                    std::min({static_cast<int>(std::ceil(maxy + h)) - 1, sc.y1, static_cast<int>(kDim) - 1})};
@@ -973,7 +999,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     // ordering box starts at floor(min) when the scale is above 1 (DEC-072:
     // two primitives sharing an edge were drawn unordered there).
     Rect obox = box;
-    if (gp->scale > 1) {
+    if (gp->hd_on()) {
         obox.x0 = std::max({static_cast<int>(std::floor(minx)), sc.x0, 0});
         obox.y0 = std::max({static_cast<int>(std::floor(miny)), sc.y0, 0});
     }
@@ -1062,12 +1088,18 @@ void drop_hd(Ps2Gpu* gp) {
     gp->hd.clear();
 }
 
+int native_scale(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h, uint32_t src_w, uint32_t src_h); // native resolution, below
+
 // the scale asked for (any thread) takes effect here, on the renderer's thread
 void apply_scale(Ps2Gpu* gp) {
-    int want = gp->want_scale.load(std::memory_order_relaxed);
-    if (want == gp->scale) return;
+    uint64_t w = gp->want_scale.load(std::memory_order_relaxed);
+    Scale x = make_scale(static_cast<uint32_t>(w & 0xffffu), static_cast<uint32_t>(w >> 16 & 0xffffu));
+    Scale y = make_scale(static_cast<uint32_t>(w >> 32 & 0xffffu), static_cast<uint32_t>(w >> 48));
+    if (x == gp->scx && y == gp->scy) return;
     drop_hd(gp);
-    gp->scale = want;
+    gp->scx = x;
+    gp->scy = y;
+    gp->scale = static_cast<int>(std::lround(std::max(x.f(), y.f())));
 }
 
 HdTarget* hd_find(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z) {
@@ -1077,12 +1109,12 @@ HdTarget* hd_find(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z) {
 }
 
 // the larger image of (bp, bw, z) at sx x sy, made (or remade) if needed
-HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, uint32_t sx, uint32_t sy) {
+HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, Scale sx, Scale sy) {
     HdTarget* h = hd_find(gp, bp, bw, z);
     if (h && h->sx == sx && h->sy == sy) return h;
     uint32_t w1 = bw * 64u;
-    if (bw == 0 || w1 > kDim || w1 * sx > gp->max_dim || kHdLines * sy > gp->max_dim ||
-        pow2_at_least(w1 * sx) > gp->max_viewport || pow2_at_least(kHdLines * sy) > gp->max_viewport)
+    if (bw == 0 || w1 > kDim || sx.up(w1) > gp->max_dim || sy.up(kHdLines) > gp->max_dim ||
+        pow2_at_least(sx.up(w1)) > gp->max_viewport || pow2_at_least(sy.up(kHdLines)) > gp->max_viewport)
         return nullptr;
     if (h) {
         gp->dev->free_image(h->img);
@@ -1106,7 +1138,7 @@ HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, uint32_t sx, uint
     h->mirror.assign(size_t{h->cols()} * h->rows() * 2048u, 0);
     h->valid.assign(size_t{h->cols()} * h->rows(), 0);
     h->used = ++gp->hd_tick;
-    h->img = gp->dev->make_image(w1 * sx, kHdLines * sy);
+    h->img = gp->dev->make_image(sx.up(w1), sy.up(kHdLines));
     if (!h->img) {
         for (auto it = gp->hd.begin(); it != gp->hd.end(); ++it)
             if (it->get() == h) { gp->hd.erase(it); break; }
@@ -1139,7 +1171,9 @@ void record_refresh(Ps2Gpu* gp, HdTarget& t, const Rect& r, uint32_t& staged) {
             gather(gp->gs, psm, t.bp * 32u, t.bw, pr, stage + size_t{staged} * 2048u);
             std::memcpy(mir, src, 8192u);
             t.valid[i] = 1;
-            gp->dev->stage_to_image_scaled(ST_REFRESH, size_t{staged} * 2048u, t.img, pr.x0, pr.y0, t.sx, t.sy);
+            const uint32_t ix = t.sx.up(col * 64u), iy = t.sy.up(row * 32u);
+            gp->dev->stage_to_image_scaled(ST_REFRESH, size_t{staged} * 2048u, t.img, static_cast<int>(ix), static_cast<int>(iy),
+                                           t.sx.up(col * 64u + 64u) - ix, t.sy.up(row * 32u + 32u) - iy);
             ++gp->hd_stats.pages_refreshed;
             ++staged;
         }
@@ -1304,21 +1338,27 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     Ctx ctx(gp);
     if (rgba) ++gp->pictures;
     if (gp->rep_compact) compact_reps(gp); // DEC-096 (the display's flush left nothing pending)
+    // native resolution: the scale that draws this picture at its size on
+    // the screen (the game's own picture size: 512 or 640 wide, 448 lines)
+    if (uint64_t no = gp->native_out.load(std::memory_order_relaxed); no && pic->w && pic->h)
+        native_scale(gp, static_cast<uint32_t>(no), static_cast<uint32_t>(no >> 32), pic->w, pic->h);
     apply_scale(gp);
-    if (gp->scale <= 1 || (pic->psm != PS2_PSMCT32 && pic->psm != PS2_PSMCT24) || !pic->w || !pic->h) return 0;
-    const uint32_t n = static_cast<uint32_t>(gp->scale), sx = n, sy = pic->halve ? 2u * n : n;
+    if (!gp->hd_on() || (pic->psm != PS2_PSMCT32 && pic->psm != PS2_PSMCT24) || !pic->w || !pic->h) return 0;
+    // field pictures: a buffer line is two picture lines
+    const Scale sx = gp->scx, sy = pic->halve ? make_scale(2u * gp->scy.n, gp->scy.d) : gp->scy;
     const uint32_t rows = pic->halve ? (pic->h + 1u) / 2u : pic->h; // buffer lines shown
     if (pic->dbx + pic->w > pic->fbw * 64u || pic->dby + rows > kHdLines) return 0;
     HdTarget* t = hd_get(gp, pic->fbp, pic->fbw, false, sx, sy);
     if (!t) return 0;
     t->display = true;
     t->shown_rows = std::min(t->rows(), (pic->dby + rows + 31u) / 32u);
-    const uint32_t ow = pic->w * n, oh = pic->h * n;
+    const uint32_t ow = gp->scx.up(pic->w), oh = gp->scy.up(pic->h);
     *w = ow;
     *h = oh;
     if (!rgba) return 1;
     if (size_t{ow} * oh > max_pixels) return 0;
-    const uint32_t iw = pic->w * sx, ih = rows * sy; // region of the larger image read
+    const uint32_t ix = sx.up(pic->dbx), iy = sy.up(pic->dby);
+    const uint32_t iw = sx.up(pic->dbx + pic->w) - ix, ih = sy.up(pic->dby + rows) - iy; // region of the larger image read
     if (!gp->dev->stage(ST_READ, size_t{iw} * ih)) return 0;
     gp->dev->begin();
     uint32_t staged = 0;
@@ -1326,7 +1366,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     uint64_t before = gp->hd_stats.pages_refreshed;
     record_refresh(gp, *t, r, staged);
     gp->hd_stats.pages_at_picture += gp->hd_stats.pages_refreshed - before;
-    gp->dev->image_to_stage(t->img, static_cast<int>(pic->dbx * sx), static_cast<int>(pic->dby * sy), iw, ih, ST_READ, 0, iw);
+    gp->dev->image_to_stage(t->img, static_cast<int>(ix), static_cast<int>(iy), iw, ih, ST_READ, 0, iw);
     if (!gp->dev->submit()) {
         std::fill(t->valid.begin(), t->valid.end(), 0);
         return 0;
@@ -1336,22 +1376,23 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     // halve mode shows buffer line (y - low) / 2 on picture line y, so output
     // line Y shows image line Y - low * n (the top lines repeat line 0)
     const uint32_t* src = gp->dev->stage(ST_READ, size_t{iw} * ih);
-    const uint32_t shift = pic->halve ? pic->low * n : 0u;
+    const uint32_t shift = pic->halve ? gp->scy.up(pic->low) : 0u;
     for (uint32_t y = 0; y < oh; ++y) {
         uint32_t line = y < shift ? 0u : y - shift;
         if (line >= ih) line = ih - 1u;
         const uint32_t* s = src + size_t{line} * iw;
         uint8_t* o = rgba + size_t{y} * ow * 4u;
+        const uint32_t cw = std::min(ow, iw); // native resolution: the last column may repeat (rounding)
         // R G B A bytes in memory order: the stored word with A = 255, a
         // word at a time (little-endian hosts; byte by byte otherwise)
         if constexpr (std::endian::native == std::endian::little) {
             for (uint32_t x = 0; x < ow; ++x) {
-                uint32_t p = s[x] | 0xff000000u;
+                uint32_t p = s[x < cw ? x : cw - 1u] | 0xff000000u;
                 std::memcpy(o + 4u * x, &p, 4);
             }
         } else {
             for (uint32_t x = 0; x < ow; ++x) {
-                uint32_t p = s[x];
+                uint32_t p = s[x < cw ? x : cw - 1u];
                 o[4 * x] = static_cast<uint8_t>(p);
                 o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
                 o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
@@ -1537,7 +1578,7 @@ void draw_pending(Ps2Gpu* gp) {
     // shown frame buffer and its Z buffer, when the area fits in them
     apply_scale(gp);
     HdTarget *hf = nullptr, *hz = nullptr;
-    if (gp->scale > 1) {
+    if (gp->hd_on()) {
         hf = hd_find(gp, gp->fbp, gp->fbw, false);
         if (hf && !hf->display) hf = nullptr;
         bool fits = hf && r.x1 < static_cast<int>(hf->w1) && r.y1 < static_cast<int>(hf->h1);
@@ -1563,7 +1604,7 @@ void draw_pending(Ps2Gpu* gp) {
     uint32_t hs_h = 0;
     if (hf && gp->uses_tex && gp->hd_textures) {
         hs = pick_hd_source(gp, *hf, hs_read, hs_h);
-        const uint32_t need_w = hs ? hs->w1 * hs->sx : 0, need_h = hs ? hs->h1 * hs->sy : 0;
+        const uint32_t need_w = hs ? hs->sx.up(hs->w1) : 0, need_h = hs ? hs->sy.up(hs->h1) : 0;
         if (hs && (gp->hd_src_w < need_w || gp->hd_src_h < need_h)) {
             d->free_image(gp->hd_src);
             gp->hd_src_w = gp->hd_src_h = 0;
@@ -1599,8 +1640,9 @@ void draw_pending(Ps2Gpu* gp) {
         if (hs) {
             // the source as local memory has it now, then its copy
             record_refresh(gp, *hs, hs_read, staged);
-            d->copy_image(hs->img, gp->hd_src, hs_read.x0 * static_cast<int>(hs->sx), hs_read.y0 * static_cast<int>(hs->sy),
-                          hs_read.w() * hs->sx, hs_read.h() * hs->sy);
+            const uint32_t cx = hs->sx.up(static_cast<uint32_t>(hs_read.x0)), cy = hs->sy.up(static_cast<uint32_t>(hs_read.y0));
+            d->copy_image(hs->img, gp->hd_src, static_cast<int>(cx), static_cast<int>(cy), hs->sx.up(static_cast<uint32_t>(hs_read.x1) + 1u) - cx,
+                          hs->sy.up(static_cast<uint32_t>(hs_read.y1) + 1u) - cy);
         }
         record_refresh(gp, *hf, r, staged);
         if (hz) record_refresh(gp, *hz, r, staged);
@@ -1611,22 +1653,28 @@ void draw_pending(Ps2Gpu* gp) {
     // vertices are in GS pixels + 0.5; the viewport is a power of two in
     // pixels of the target image, so in_pos * ndc - 1 then the viewport
     // transform give in_pos * scale exactly
-    auto draw_pass = [&](Image* fbi, Image* zbi, Image* src, uint32_t sx, uint32_t sy, uint32_t img_w, uint32_t img_h, const HdTarget* hsrc) {
+    auto draw_pass = [&](Image* fbi, Image* zbi, Image* src, Scale sx, Scale sy, uint32_t img_w, uint32_t img_h, const HdTarget* hsrc) {
         Pass p{};
         p.fb = fbi;
         p.zb = zbi;
         p.src = src;
         p.vw = pow2_at_least(img_w);
         p.vh = pow2_at_least(img_h);
-        p.pc = PushConstants{{2.0f * static_cast<float>(sx) / static_cast<float>(p.vw), 2.0f * static_cast<float>(sy) / static_cast<float>(p.vh)},
-                             {sx, sy}, {hsrc ? hsrc->w1 : 0u, hsrc ? hs_h : 0u}};
+        p.pc = PushConstants{{2.0f * sx.f() / static_cast<float>(p.vw), 2.0f * sy.f() / static_cast<float>(p.vh)},
+                             {sx.n, sy.n}, {hsrc ? hsrc->w1 : 0u, hsrc ? hs_h : 0u}, {sx.d, sy.d}};
         // only the pixels of the pending area (all of the image at GS resolution, as before)
-        if (sx == 1 && sy == 1) { p.sc_x = 0; p.sc_y = 0; p.sc_w = img_w; p.sc_h = img_h; }
-        else { p.sc_x = r.x0 * static_cast<int>(sx); p.sc_y = r.y0 * static_cast<int>(sy); p.sc_w = r.w() * sx; p.sc_h = r.h() * sy; }
+        if (sx.one() && sy.one()) { p.sc_x = 0; p.sc_y = 0; p.sc_w = img_w; p.sc_h = img_h; }
+        else {
+            const uint32_t x0 = sx.up(static_cast<uint32_t>(r.x0)), y0 = sy.up(static_cast<uint32_t>(r.y0));
+            p.sc_x = static_cast<int>(x0);
+            p.sc_y = static_cast<int>(y0);
+            p.sc_w = sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0;
+            p.sc_h = sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0;
+        }
         d->draw(p, gp->groups.data(), gp->groups.size());
     };
-    draw_pass(ft->img, zimg, nullptr, 1, 1, kDim, kDim, nullptr);
-    if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->w1 * hf->sx, hf->h1 * hf->sy, hs);
+    draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
+    if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
     gp->stats.groups += gp->groups.size();
     if (!gp->page_gen.empty()) { // drawn pages: render targets (DEC-073)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);
@@ -1679,16 +1727,50 @@ Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* gp) {
     return s;
 }
 
+// a 640-wide, 512-line buffer at this scale fits the device (twice
+// vertically for field buffers)
+static bool scale_fits(const Ps2Gpu* gp, Scale x, Scale y) {
+    Scale y2 = make_scale(2u * y.n, y.d);
+    return x.up(640u) <= gp->max_dim && y2.up(kHdLines) <= gp->max_dim && pow2_at_least(y2.up(kHdLines)) <= gp->max_viewport &&
+           pow2_at_least(x.up(640u)) <= gp->max_viewport;
+}
+
 int ps2_gpu_set_scale(Ps2Gpu* gp, int scale) {
+    gp->native_out.store(0, std::memory_order_relaxed);
     if (scale < 1) scale = 1;
     if (scale > 4) scale = 4;
-    // a 640-wide, 512-line buffer at this scale (twice vertically for field buffers)
-    while (scale > 1 && (640u * static_cast<uint32_t>(scale) > gp->max_dim || kHdLines * 2u * static_cast<uint32_t>(scale) > gp->max_dim ||
-                         pow2_at_least(kHdLines * 2u * static_cast<uint32_t>(scale)) > gp->max_viewport))
-        --scale;
-    gp->want_scale.store(scale, std::memory_order_relaxed);
+    while (scale > 1 && !scale_fits(gp, Scale{static_cast<uint32_t>(scale), 1}, Scale{static_cast<uint32_t>(scale), 1})) --scale;
+    const uint64_t s = static_cast<uint64_t>(scale);
+    gp->want_scale.store(s | uint64_t{1} << 16 | s << 32 | uint64_t{1} << 48, std::memory_order_relaxed);
     return scale;
 }
+
+void ps2_gpu_set_native(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h) {
+    gp->native_out.store(out_w && out_h ? uint64_t{out_w} | uint64_t{out_h} << 32 : 0, std::memory_order_relaxed);
+}
+
+} // extern "C"
+namespace {
+// the scale that draws a src_w x src_h picture at out_w x out_h
+int native_scale(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h, uint32_t src_w, uint32_t src_h) {
+    // n / d per axis, at least 1 (smaller: drawn at the console's resolution,
+    // the window scales it down); numbers kept below 2^16
+    if (!src_w || !src_h) return 0;
+    uint32_t nx = std::max(out_w, src_w), ny = std::max(out_h, src_h), dx = src_w, dy = src_h;
+    while (nx > 0xffffu || dx > 0xffffu) { nx = (nx + 1u) / 2u; dx = (dx + 1u) / 2u; }
+    while (ny > 0xffffu || dy > 0xffffu) { ny = (ny + 1u) / 2u; dy = (dy + 1u) / 2u; }
+    Scale x = make_scale(nx, dx), y = make_scale(ny, dy);
+    // too large for the device: scaled down by 7/8 until it fits
+    for (int k = 0; k < 32 && !scale_fits(gp, x, y); ++k) {
+        x = make_scale(std::max(x.n * 7u / 8u, x.d), x.d);
+        y = make_scale(std::max(y.n * 7u / 8u, y.d), y.d);
+    }
+    if (!scale_fits(gp, x, y)) x = y = Scale{};
+    gp->want_scale.store(uint64_t{x.n} | uint64_t{x.d} << 16 | uint64_t{y.n} << 32 | uint64_t{y.d} << 48, std::memory_order_relaxed);
+    return !x.one() || !y.one();
+}
+} // namespace
+extern "C" {
 
 void ps2_gpu_set_texpack(Ps2Gpu* gp, Ps2TexPack* pack, const char* export_dir) {
     ps2_gpu_flush(gp);

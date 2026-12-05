@@ -24,10 +24,10 @@ layout(pixel_interlock_ordered) in;
 // Keep the block identical in both stages (one OpenGL program).
 #ifdef VULKAN
 #define BIND(n) set = 0, binding = n
-layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; } pc; // src: DEC-069
+layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc; // src: DEC-069; den: native resolution (scale / den)
 #else
 #define BIND(n) binding = n
-layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; } pc;
+layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc;
 #endif
 layout(BIND(0), r32ui) uniform coherent uimage2D fb;
 layout(BIND(1), r32ui) uniform coherent uimage2D zb;
@@ -209,10 +209,12 @@ int floordiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b
 // counted from the texture's origin; 32 / 24-bit as texel() does. Outside
 // the source buffer (pc.src, GS pixels), the GS texel under it is read from
 // local memory.
+// image pixel where GS pixel x starts on one axis: ceil(x * scale / den)
+int hd_up(int x, uint n, uint d) { return (x * int(n) + int(d) - 1) / int(d); }
 uvec4 hd_texel(Prim p, int u, int v) {
-    ivec2 o = ivec2(int(p.hd & 0xfffu) * int(pc.scale.x) + u, int((p.hd >> 12) & 0xfffu) * int(pc.scale.y) + v);
-    if (o.x >= int(pc.src.x * pc.scale.x) || o.y >= int(pc.src.y * pc.scale.y))
-        return texel(p, u / int(pc.scale.x), v / int(pc.scale.y));
+    ivec2 o = ivec2(hd_up(int(p.hd & 0xfffu), pc.scale.x, pc.den.x) + u, hd_up(int((p.hd >> 12) & 0xfffu), pc.scale.y, pc.den.y) + v);
+    if (o.x >= hd_up(int(pc.src.x), pc.scale.x, pc.den.x) || o.y >= hd_up(int(pc.src.y), pc.scale.y, pc.den.y))
+        return texel(p, u * int(pc.den.x) / int(pc.scale.x), v * int(pc.den.y) / int(pc.scale.y));
     uint raw = imageLoad(hdtex, o).r;
     if (((p.t0 >> 20) & 63u) == 0x00u) return uvec4(raw & 255u, (raw >> 8) & 255u, (raw >> 16) & 255u, raw >> 24);
     raw &= 0xffffffu;
@@ -220,12 +222,12 @@ uvec4 hd_texel(Prim p, int u, int v) {
     return uvec4(raw & 255u, (raw >> 8) & 255u, (raw >> 16) & 255u, a);
 }
 
-// wrap of a larger texel coordinate: the GS rule with s larger texels per texel
-int hd_wrap(int c, uint mode, uint size_log2, uint mn, uint mx, int s) {
-    int size = (1 << size_log2) * s;
-    if (mode == 0u) return ((c % size) + size) % size;           // REPEAT
-    if (mode == 1u) return clamp(c, 0, size - 1);                // CLAMP
-    return clamp(c, int(mn) * s, int(mx) * s + s - 1);           // REGION_CLAMP (REGION_REPEAT not sent here)
+// wrap of a larger texel coordinate: the GS rule with n / d larger texels per texel
+int hd_wrap(int c, uint mode, uint size_log2, uint mn, uint mx, uint n, uint d) {
+    int size = hd_up(1 << size_log2, n, d);
+    if (mode == 0u) return ((c % size) + size) % size;                         // REPEAT
+    if (mode == 1u) return clamp(c, 0, size - 1);                              // CLAMP
+    return clamp(c, hd_up(int(mn), n, d), hd_up(int(mx) + 1, n, d) - 1);      // REGION_CLAMP (REGION_REPEAT not sent here)
 }
 
 // ---- texture pack replacement (DEC-073) ----
@@ -310,9 +312,8 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
     if ((p.flags & F_SPRITE_UV) != 0u) {
         // sprite in UV mode: exact linear mapping from the sample position, in
         // 1/16 GS pixel: image pixel / scale (the vertex stage's rule), i.e.
-        // x * 16 at scale 1
-        int sx = int(pc.scale.x), sy = int(pc.scale.y);
-        int x16 = floordiv(xy.x * 16, sx), y16 = floordiv(xy.y * 16, sy);
+        // x * 16 at scale 1; native resolution: image pixel * den / scale
+        int x16 = floordiv(xy.x * 16 * int(pc.den.x), int(pc.scale.x)), y16 = floordiv(xy.y * 16 * int(pc.den.y), int(pc.scale.y));
         u16 = p.spx1 == p.spx0 ? p.spu0 : p.spu0 + floordiv((x16 - p.spx0) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
         v16 = p.spy1 == p.spy0 ? p.spv0 : p.spv0 + floordiv((y16 - p.spy0) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
     } else if ((p.flags & F_FST) != 0u) {
@@ -335,12 +336,12 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
         // position in texels at the precision of this pass (DEC-073)
         vec2 t, dx, dy; // and its change per image pixel (ISSUE-120)
         if ((p.flags & F_SPRITE_UV) != 0u) {
-            vec2 x16 = vec2(xy) * 16.0 / vec2(pc.scale);
+            vec2 x16 = vec2(xy) * 16.0 * vec2(pc.den) / vec2(pc.scale);
             t.x = p.spx1 == p.spx0 ? float(p.spu0) : float(p.spu0) + (x16.x - float(p.spx0)) * float(p.spu1 - p.spu0) / float(p.spx1 - p.spx0);
             t.y = p.spy1 == p.spy0 ? float(p.spv0) : float(p.spv0) + (x16.y - float(p.spy0)) * float(p.spv1 - p.spv0) / float(p.spy1 - p.spy0);
             t /= 16.0;
-            dx = vec2(p.spx1 == p.spx0 ? 0.0 : float(p.spu1 - p.spu0) / (float(p.spx1 - p.spx0) * float(pc.scale.x)), 0.0);
-            dy = vec2(0.0, p.spy1 == p.spy0 ? 0.0 : float(p.spv1 - p.spv0) / (float(p.spy1 - p.spy0) * float(pc.scale.y)));
+            dx = vec2(p.spx1 == p.spx0 ? 0.0 : float(p.spu1 - p.spu0) * float(pc.den.x) / (float(p.spx1 - p.spx0) * float(pc.scale.x)), 0.0);
+            dy = vec2(0.0, p.spy1 == p.spy0 ? 0.0 : float(p.spv1 - p.spv0) * float(pc.den.y) / (float(p.spy1 - p.spy0) * float(pc.scale.y)));
         } else if ((p.flags & F_FST) != 0u) {
             t = v_stq.xy;
             dx = g_tdx;
@@ -353,25 +354,42 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
         }
         return rep_sample(p, t, dx, dy, linear);
     }
-    if ((p.hd & 0x80000000u) != 0u && (pc.scale.x != 1u || pc.scale.y != 1u)) {
+    if ((p.hd & 0x80000000u) != 0u && (pc.scale.x != pc.den.x || pc.scale.y != pc.den.y)) {
         // the same position in 1/16 larger texels: more precise than u16 * s
-        int sx = int(pc.scale.x), sy = int(pc.scale.y);
+        uint nx = pc.scale.x, ny = pc.scale.y, dxn = pc.den.x, dyn = pc.den.y;
         int hu, hv;
-        if ((p.flags & F_SPRITE_UV) != 0u) {
-            hu = p.spx1 == p.spx0 ? p.spu0 * sx : p.spu0 * sx + floordiv((xy.x * 16 - p.spx0 * sx) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
-            hv = p.spy1 == p.spy0 ? p.spv0 * sy : p.spv0 * sy + floordiv((xy.y * 16 - p.spy0 * sy) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
-        } else if ((p.flags & F_FST) != 0u) {
-            hu = int(floor(v_stq.x * 16.0 * float(sx)));
-            hv = int(floor(v_stq.y * 16.0 * float(sy)));
-        } else {
-            hu = int(floor(v_stq.x / v_stq.z * float(1 << tw) * 16.0 * float(sx)));
-            hv = int(floor(v_stq.y / v_stq.z * float(1 << th) * 16.0 * float(sy)));
+        if (dxn == 1u && dyn == 1u) { // integer scale: exact
+            int sx = int(nx), sy = int(ny);
+            if ((p.flags & F_SPRITE_UV) != 0u) {
+                hu = p.spx1 == p.spx0 ? p.spu0 * sx : p.spu0 * sx + floordiv((xy.x * 16 - p.spx0 * sx) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
+                hv = p.spy1 == p.spy0 ? p.spv0 * sy : p.spv0 * sy + floordiv((xy.y * 16 - p.spy0 * sy) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
+            } else if ((p.flags & F_FST) != 0u) {
+                hu = int(floor(v_stq.x * 16.0 * float(sx)));
+                hv = int(floor(v_stq.y * 16.0 * float(sy)));
+            } else {
+                hu = int(floor(v_stq.x / v_stq.z * float(1 << tw) * 16.0 * float(sx)));
+                hv = int(floor(v_stq.y / v_stq.z * float(1 << th) * 16.0 * float(sy)));
+            }
+        } else { // native resolution: n / d not an integer
+            vec2 s = vec2(float(nx) / float(dxn), float(ny) / float(dyn));
+            vec2 t16;
+            if ((p.flags & F_SPRITE_UV) != 0u) {
+                vec2 x16 = vec2(xy) * 16.0 / s;
+                t16.x = p.spx1 == p.spx0 ? float(p.spu0) : float(p.spu0) + (x16.x - float(p.spx0)) * float(p.spu1 - p.spu0) / float(p.spx1 - p.spx0);
+                t16.y = p.spy1 == p.spy0 ? float(p.spv0) : float(p.spv0) + (x16.y - float(p.spy0)) * float(p.spv1 - p.spv0) / float(p.spy1 - p.spy0);
+            } else if ((p.flags & F_FST) != 0u) {
+                t16 = v_stq.xy * 16.0;
+            } else {
+                t16 = v_stq.xy / v_stq.z * vec2(float(1 << tw), float(1 << th)) * 16.0;
+            }
+            hu = int(floor(t16.x * s.x));
+            hv = int(floor(t16.y * s.y));
         }
-        if (!linear) return hd_texel(p, hd_wrap(hu >> 4, wms, tw, minu, maxu, sx), hd_wrap(hv >> 4, wmt, th, minv, maxv, sy));
+        if (!linear) return hd_texel(p, hd_wrap(hu >> 4, wms, tw, minu, maxu, nx, dxn), hd_wrap(hv >> 4, wmt, th, minv, maxv, ny, dyn));
         int hub = hu - 8, hvb = hv - 8;
         int hfu = hub & 15, hfv = hvb & 15;
-        int a0 = hd_wrap(hub >> 4, wms, tw, minu, maxu, sx), a1 = hd_wrap((hub >> 4) + 1, wms, tw, minu, maxu, sx);
-        int b0 = hd_wrap(hvb >> 4, wmt, th, minv, maxv, sy), b1 = hd_wrap((hvb >> 4) + 1, wmt, th, minv, maxv, sy);
+        int a0 = hd_wrap(hub >> 4, wms, tw, minu, maxu, nx, dxn), a1 = hd_wrap((hub >> 4) + 1, wms, tw, minu, maxu, nx, dxn);
+        int b0 = hd_wrap(hvb >> 4, wmt, th, minv, maxv, ny, dyn), b1 = hd_wrap((hvb >> 4) + 1, wmt, th, minv, maxv, ny, dyn);
         ivec4 h00 = ivec4(hd_texel(p, a0, b0)), h10 = ivec4(hd_texel(p, a1, b0)), h01 = ivec4(hd_texel(p, a0, b1)), h11 = ivec4(hd_texel(p, a1, b1));
         ivec4 hr = h00 * ((16 - hfu) * (16 - hfv)) + h10 * (hfu * (16 - hfv)) + h01 * ((16 - hfu) * hfv) + h11 * (hfu * hfv);
         return uvec4(hr >> 8);
@@ -409,7 +427,7 @@ uvec4 texture_function(Prim p, uvec4 cf, uvec4 ct) {
 void draw() {
     Prim p = prims[v_pid];
     ivec2 xy = ivec2(gl_FragCoord.xy);
-    uint x = uint(xy.x) / pc.scale.x, y = uint(xy.y) / pc.scale.y; // GS pixel (scissor)
+    uint x = uint(xy.x) * pc.den.x / pc.scale.x, y = uint(xy.y) * pc.den.y / pc.scale.y; // GS pixel (scissor)
     if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) return;
 
     uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))

@@ -174,8 +174,8 @@ window = 1280x800      # taille de la fenêtre
 fullscreen = false
 vsync = true           # synchronisation verticale
 integer_scale = false  # agrandissement par multiples entiers (pixels nets)
-internal_scale = auto  # auto, off, 2, 3, 4 (off = résolution de la console, gardée, DEC-105 ; 1 est lu comme auto depuis DEC-099)
-dynamic_scale = 0      # 1 : rendu abaissé tant que la machine ne tient pas 60 images/s (DYNAMIC dans le jeu, DEC-105) ; 0 : jamais
+internal_scale = auto  # auto (NATIVE : taille de l'image à l'écran, DEC-108) ou off (résolution de la console, DEC-105) ; 1 à 4 d'un ancien fichier : NATIVE dans le jeu
+dynamic_scale = 0      # 1 : taille du rendu baissée d'un huitième à la fois (jusqu'à la moitié) tant que la machine ne tient pas 60 images/s (DYNAMIC, DEC-105 / DEC-108) ; 0 : jamais
 renderer = auto        # auto, vulkan, opengl, direct3d11, cpu
 filter = linear        # nearest, linear (BILINEAR dans le jeu), sharp
 hdr = 0                # 1 : HDR si l'écran l'est (DEC-095), sinon SDR
@@ -203,12 +203,12 @@ Quand le jeu affiche lui-même コンティニュー, EXIT devient la 4e entrée
 
 ### 3.4 quater Brouillard du GS (DEC-098)
 
-`engine/graphics/shaders/gs_draw.frag:418` : la formule du brouillard (après la fonction de texture) ; `engine/graphics/ps2_gpu.cpp:855` et `engine/graphics/ps2_gs_sw.c:476` : F interpolé sur un triangle, F du dernier sommet pour un sprite. Exemple : pour ne jamais interpoler F, retirer `F_FOG_INTERP` aux deux endroits, puis `ctest -R gs-` (la série `fog` vérifie l'interpolation). Les grandes images d'une échelle interne sont remplies à partir des tampons GPU recopiés d'abord (`ps2_gpu.cpp:1533`). Pour tester un changement d'échelle en cours de partie : `PS2_RUNNER_SCALE_AT=19010:2` (échelle 2 à la VBLANK 19010).
+`engine/graphics/shaders/gs_draw.frag:437` : la formule du brouillard (après la fonction de texture) ; `engine/graphics/ps2_gpu.cpp:929` et `engine/graphics/ps2_gs_sw.c:476` : F interpolé sur un triangle, F du dernier sommet pour un sprite. Exemple : pour ne jamais interpoler F, retirer `F_FOG_INTERP` aux deux endroits, puis `ctest -R gs-` (la série `fog` vérifie l'interpolation). Les grandes images d'une échelle interne sont remplies à partir des tampons GPU recopiés d'abord (`ps2_gpu.cpp:1533`). Pour tester un changement d'échelle en cours de partie : `PS2_RUNNER_SCALE_AT=19010:2` (échelle 2 à la VBLANK 19010).
 
 ### 3.4 ter Textures HD (DEC-096)
 
 - `engine/graphics/ps2_upscale.c` : l'algorithme. Dans le style « art numérique », `0.75f / n` (largeur de la transition d'un contour) et le seuil `con - 20.0f` (contraste à partir duquel un contour est rendu net) sont les deux réglages ; vérifier avec `ctest -R upscale` ;
-- `engine/graphics/ps2_gpu.cpp:387` : `kRepMaxWords`, 256 Mio de textures de remplacement au plus (128 Mio sur les GPU qui ne lisent pas plus dans un tampon : lavapipe, OpenGL de Mesa, Direct3D 11, DEC-106) ; `ps2_gpu_set_upscale` (ligne ~1668) ;
+- `engine/graphics/ps2_gpu.cpp:421` : `kRepMaxWords`, 256 Mio de textures de remplacement au plus (128 Mio sur les GPU qui ne lisent pas plus dans un tampon : lavapipe, OpenGL de Mesa, Direct3D 11, DEC-106) ; `ps2_gpu_set_upscale` (ligne ~1809) ;
 - lanceur : l'agrandissement automatique n'y est plus proposé (DEC-101) ; le moteur le garde pour les tests (`PS2_RUNNER_TEXTURE_UPSCALE`). Les textures HD se font maintenant avec DBZ Studio, page Agrandissement HD (§3.6 bis), qui écrit un mod.
 
 ### 3.5 Touches clavier par défaut
@@ -236,21 +236,21 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 - Format de `mod.json` : commentaire en tête de `engine/runtime/ps2_mods.h` ; lecture dans `ps2_mod_parse` (`engine/runtime/ps2_mods.c:96`), limites `PS2_MOD_MAX_*` dans le `.h`.
 - Valeurs écrites à chaque VBLANK : `ps2_mods_patch` (`ps2_mods.c:233`), appelé par `runner_vblank` (`engine/host/ps2_runner.c:580`) ; chargement des mods : `mods_load` (`ps2_runner.c:480`).
 - Fichiers d'AFS remplacés : `ps2_mod_disc_replace` (`ps2_mods.c:375`). Un fichier doit tenir à la place de l'original (le jeu plante si une entrée est déplacée, ISSUE-117).
-- Mémoire des textures de remplacement (256 Mo, libération des non affichées) : `add_rep` / `load_rep` (`engine/graphics/ps2_gpu.cpp:392`, `:428`).
-- Images d'un pack nommées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`, DEC-107) : nommées au lancement par `dbz_texplaces_name` (`games/dbz_budokai/dbz_texplaces.c`), dessinées sur leur zone par `pack_area` (`engine/graphics/ps2_gpu.cpp:636`) ; ligne `runner: texture pack: N textures named by their place on the disc`.
+- Mémoire des textures de remplacement (256 Mo, libération des non affichées) : `add_rep` / `load_rep` (`engine/graphics/ps2_gpu.cpp:426`, `:462`).
+- Images d'un pack nommées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`, DEC-107) : nommées au lancement par `dbz_texplaces_name` (`games/dbz_budokai/dbz_texplaces.c`), dessinées sur leur zone par `pack_area` (`engine/graphics/ps2_gpu.cpp:662`) ; ligne `runner: texture pack: N textures named by their place on the disc`.
 - Décodage des PNG d'un pack (DEC-106) : `engine/graphics/ps2_texcache.cpp`, sur des threads à part ; tout le pack est préchargé en mémoire au lancement, dans la limite d'un quart de la RAM (`auto_budget`, ligne ~87 ; `PS2_RUNNER_TEXTURE_CACHE_MB=N` pour une autre limite) ; nombre de threads : `auto_workers` (ligne ~103). Une texture pas encore prête est dessinée avec l'original quelques images. Niveaux réduits (mipmaps) faits par `mip_chain`, lus par `rep_sample` dans `gs_draw.frag` (~ligne 263).
 - DBZ Studio : préréglages d'agrandissement `kPresets` (`tools/dbz-studio/studio_window.cpp:69`), côté maximum `kMaxSide` (`:62`), création du mod HD `makeHdMod` (`:846`), remplacement d'une texture `replaceTextureInMod` (`:704`), d'une entrée d'archive `replaceEntryInMod` (`:485`). Lancer : `build/dbz-studio`. Captures sans écran : `DBZ_STUDIO_SCREENSHOTS=<dossier> QT_QPA_PLATFORM=offscreen build/dbz-studio`.
 - Nom de pack d'une texture du disque : `dbz_amt_pack_name` (`games/dbz_budokai/assets/dbz_amt.c:92`).
 
 ### 3.7 Mémoire GPU réservée aux images de rendu
 
-`engine/graphics/ps2_gpu.cpp:91` — `kTargetsMax = 6` : nombre de tampons (image / Z) gardés sur le GPU, 16 Mo chacun. Plus = moins de relectures, mais plus de mémoire vidéo. Sur le Steam Deck (mémoire partagée), 6 suffit pour le jeu (DEC-086).
+`engine/graphics/ps2_gpu.cpp:110` — `kTargetsMax = 6` : nombre de tampons (image / Z) gardés sur le GPU, 16 Mo chacun. Plus = moins de relectures, mais plus de mémoire vidéo. Sur le Steam Deck (mémoire partagée), 6 suffit pour le jeu (DEC-086).
 
 ### 3.8 Cadence d'affichage
 
 `engine/platform/ps2_live.c` (vers la ligne 204, `SDL_DelayPrecise`) : attente entre deux images pour ne **jamais** aller plus vite que la console (60 images/s NTSC). Ne pas supprimer cette attente : le jeu tournerait en accéléré.
 
-Rendu AUTO : `auto_scale` (`ps2_live.c:121`) choisit l'échelle d'après la taille de la fenêtre et la hauteur nominale de la console (448 lignes, 512 en PAL), jamais d'après l'image affichée (DEC-105). La baisse automatique (DEC-070 / DEC-072) est à la ligne ~190 : seulement si `dynamic_scale = 1`. Exemple : pour la déclencher plus tôt, remplacer `l->win_late * 10u > l->win_frames` (plus de 10 % d'images en retard) par `* 20u` (5 %).
+Rendu NATIVE (AUTO) : `auto_scale` (`ps2_live.c:130`) envoie au rendu la taille de l'image à l'écran (`ps2_window_picture_size`), `native_scale` (`engine/graphics/ps2_gpu.cpp:1755`) en tire l'échelle fractionnaire n/d de chaque axe (DEC-108). La baisse automatique (DEC-070 / DEC-105) est à la ligne ~216 : seulement si `dynamic_scale = 1`, d'un huitième de la taille à la fois jusqu'à la moitié. Exemple : pour la déclencher plus tôt, remplacer `l->win_late * 10u > l->win_frames` (plus de 10 % d'images en retard) par `* 20u` (5 %).
 
 ### 3.9 Lanceur
 
@@ -295,9 +295,10 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 103 | Paquets de DBZ Studio | Demande : construire et publier l'outil à part | `scripts/package_studio.sh` (Podman, Qt compilé), release `studio-v*` ; version `DBZ_STUDIO_VERSION` dans `CMakeLists.txt` |
 | 097 ter | EXIT en 4ᵉ entrée dans le vrai cas コンティニュー | Signalement : pas d'EXIT après un retour du menu principal | Fichier de l'écran titre relu à une autre adresse : adresses de `item4_*` relatives à `title_ama` (`dbz_graft.c`) |
 | 104 | .zip lus sur le disque | Demande : pack HD x4 de 4,1 Go activé dans le launcher sans extraire le zip ; place prise par un gros fichier | `ps2_zip_open_file` (répertoire seul en mémoire, ZIP64) dans `engine/formats/ps2_zip.c` ; `ps2_texpack_add_zip`, `ps2_mod_read` ; import du launcher par lien physique (`link_or_copy`, `ps2_launcher.c`) |
-| 105 | Résolution gardée, traits en haute résolution, OFF et DYNAMIC | Vidéo de l'utilisateur : rendu qui saute (image pixelisée) dans les cinématiques avec le pack HD, traits sur la boule de cristal et les personnages | `on_prim` (`engine/graphics/ps2_gpu.cpp:753`) garde les triangles plus fins qu'un pixel de la console pour le dessin agrandi ; `auto_scale` et la baisse automatique (`ps2_live.c`) ; `internal_scale = off`, `dynamic_scale` (`ps2_window.c`) ; lignes レンダリング (OFF) et DYNAMIC (`dbz_graft.c`) |
+| 105 | Résolution gardée, traits en haute résolution, OFF et DYNAMIC | Vidéo de l'utilisateur : rendu qui saute (image pixelisée) dans les cinématiques avec le pack HD, traits sur la boule de cristal et les personnages | `on_prim` (`engine/graphics/ps2_gpu.cpp:830`) garde les triangles plus fins qu'un pixel de la console pour le dessin agrandi ; `auto_scale` et la baisse automatique (`ps2_live.c`) ; `internal_scale = off`, `dynamic_scale` (`ps2_window.c`) ; lignes レンダリング (OFF) et DYNAMIC (`dbz_graft.c`) |
 | 106 | Pack de textures sans à-coups | Demande : charger toutes les images du pack HD, garder la fréquence choisie dans les cinématiques et les combats | `engine/graphics/ps2_texcache.cpp` (threads de décodage, préchargement, `mip_chain`) ; `rep_sample` dans `gs_draw.frag` (niveau réduit) ; `texture_rep` (`last_rep`) dans `ps2_gpu.cpp` ; `ps2_gs_read_row` (`ps2_gs.c`) ; DEFLATE par table (`ps2_inflate.c`) |
-| 107 | Images de menu des packs | Images du mode histoire, de l'écran titre et des personnages pas remplacées | `games/dbz_budokai/dbz_texplaces.c` (originaux lus sur le disque) ; `ps2_texpack_places` / `ps2_texpack_name_places` (`ps2_texpack.c`) ; `pack_area` (`engine/graphics/ps2_gpu.cpp:636`) |
+| 107 | Images de menu des packs | Images du mode histoire, de l'écran titre et des personnages pas remplacées | `games/dbz_budokai/dbz_texplaces.c` (originaux lus sur le disque) ; `ps2_texpack_places` / `ps2_texpack_name_places` (`ps2_texpack.c`) ; `pack_area` (`engine/graphics/ps2_gpu.cpp:662`) |
+| 108 | Résolution native | Demande : résolution du jeu = celle de la fenêtre ou du plein écran (1280 × 800 sur le Steam Deck), plus de x2 / x3 / x4 | `struct Scale`, `native_scale`, `on_picture` (`engine/graphics/ps2_gpu.cpp:1336`) ; `den` et `hd_up` dans `gs_draw.vert` / `gs_draw.frag` ; `auto_scale` (`ps2_live.c`) ; `ps2_window_picture_size` (`ps2_window.c`) ; レンダリング NATIVE / OFF (`dbz_graft.c`) |
 
 ---
 

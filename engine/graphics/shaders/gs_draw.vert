@@ -6,9 +6,9 @@
 // for interpolation (linear in screen space: the GS divides S/Q, T/Q per pixel).
 #version 450
 #ifdef VULKAN
-layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; } pc; // same block as gs_draw.frag
+layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc; // same block as gs_draw.frag
 #else
-layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; } pc;
+layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc;
 #endif
 layout(location = 0) in vec2 in_pos;
 layout(location = 1) in vec4 in_col;
@@ -24,7 +24,8 @@ void main() {
     // A GS pixel x samples at x (its top-left corner): the image pixel i of
     // the N-times pass samples at i / N, so a vertex at GS x lands at x * N
     // + 0.5 image pixels. Scale 1: (in_pos - 0.5 + 0.5), exact, as before.
-    gl_Position = vec4((in_pos - 0.5 + 0.5 / vec2(pc.scale)) * pc.ndc - 1.0, 0.0, 1.0);
+    // Native resolution: N = scale / den (not an integer).
+    gl_Position = vec4((in_pos - 0.5 + 0.5 * vec2(pc.den) / vec2(pc.scale)) * pc.ndc - 1.0, 0.0, 1.0);
     v_col = in_col;
     v_z = in_z;
     v_pid = in_pid;

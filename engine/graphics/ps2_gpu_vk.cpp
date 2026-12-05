@@ -58,7 +58,7 @@ public:
     void begin() override;
     void stage_to_image(Stage s, size_t off, uint32_t row_len, Image* im, int x, int y, uint32_t w, uint32_t h) override;
     void image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) override;
-    void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) override;
+    void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
     bool submit() override;
@@ -299,7 +299,7 @@ void VkDev::image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stag
 
 // Pages to enlarge are collected and recorded at once (the next operation or
 // submit): copies into tmp_, a barrier, then nearest blits
-void VkDev::stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) {
+void VkDev::stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) {
     if (scaled_copies_.size() >= (kTmpW / 64u) * (kTmpH / 32u) || (!scaled_copies_.empty() && s != scaled_stage_)) end_scaled();
     scaled_stage_ = s;
     const uint32_t k = static_cast<uint32_t>(scaled_copies_.size());
@@ -315,8 +315,8 @@ void VkDev::stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y,
     b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.srcOffsets[0] = {tx, ty, 0};
     b.srcOffsets[1] = {tx + 64, ty + 32, 1};
-    b.dstOffsets[0] = {x * static_cast<int>(sx), y * static_cast<int>(sy), 0};
-    b.dstOffsets[1] = {(x + 64) * static_cast<int>(sx), (y + 32) * static_cast<int>(sy), 1};
+    b.dstOffsets[0] = {x, y, 0};
+    b.dstOffsets[1] = {x + static_cast<int>(w), y + static_cast<int>(h), 1};
     scaled_blits_.push_back({dst, b});
 }
 

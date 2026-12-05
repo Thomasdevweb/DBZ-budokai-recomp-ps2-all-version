@@ -80,7 +80,7 @@ public:
     void begin() override { readbacks_.clear(); }
     void stage_to_image(Stage s, size_t off, uint32_t row_len, Image* im, int x, int y, uint32_t w, uint32_t h) override;
     void image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) override;
-    void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) override;
+    void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
     bool submit() override;
@@ -241,16 +241,16 @@ void DxDev::image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stag
 
 // enlarged on the CPU (each word repeated sx x sy times), then uploaded:
 // Direct3D 11 has no integer scaled copy; a page is at most 256 x 128 words
-void DxDev::stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t sx, uint32_t sy) {
+void DxDev::stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) {
     const uint32_t* src = stages_[s].data() + off;
-    const uint32_t w = 64u * sx, h = 32u * sy;
+    if (!w || !h) return;
     scaled_.resize(size_t{w} * h);
     for (uint32_t row = 0; row < h; ++row) {
-        const uint32_t* line = src + size_t{row / sy} * 64u;
+        const uint32_t* line = src + size_t{row * 32u / h} * 64u;
         uint32_t* o = scaled_.data() + size_t{row} * w;
-        for (uint32_t col = 0; col < w; ++col) o[col] = line[col / sx];
+        for (uint32_t col = 0; col < w; ++col) o[col] = line[col * 64u / w];
     }
-    const UINT x0 = static_cast<UINT>(x) * sx, y0 = static_cast<UINT>(y) * sy;
+    const UINT x0 = static_cast<UINT>(x), y0 = static_cast<UINT>(y);
     D3D11_BOX box{x0, y0, 0, x0 + w, y0 + h, 1};
     ctx_->UpdateSubresource(D(dst)->tex, 0, &box, scaled_.data(), w * 4u, 0);
 }
@@ -261,7 +261,7 @@ void DxDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_
 }
 
 void DxDev::draw(const Pass& p, const Group* groups, size_t n) {
-    struct { PushConstants pc; uint32_t pad[2]; } cb{p.pc, {0, 0}}; // constant buffers: multiples of 16 bytes
+    struct { PushConstants pc; } cb{p.pc}; // constant buffers: multiples of 16 bytes (32)
     ctx_->UpdateSubresource(cb_, 0, nullptr, &cb, 0, 0);
     const UINT stride = sizeof(Vertex), zero = 0;
     ctx_->IASetInputLayout(layout_);

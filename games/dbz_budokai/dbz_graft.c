@@ -716,11 +716,7 @@ static const char* value_text(int row, int v, char* s, size_t n) {
     case G_VSYNC:
     case G_HDR: return NULL;
     case G_SIZE: snprintf(s, n, "%dx%d", dbz_window_sizes[v][0], dbz_window_sizes[v][1]); return s;
-    case G_RENDER:
-        if (!v) return "AUTO";
-        if (v == DBZ_SCALE_OFF) return "OFF"; /* DEC-105 */
-        snprintf(s, n, "x%d", v + 1); /* DEC-099: x2 .. x4 */
-        return s;
+    case G_RENDER: return v == DBZ_SCALE_OFF ? "OFF" : "NATIVE"; /* DEC-108 (DEC-105: OFF) */
     case G_FILTER: return filters[v];
     default: return renderers[v];
     }
@@ -844,7 +840,7 @@ static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     case G_FPS: set.fps30 = v; break;
     case G_FULL: set.fullscreen = v; break;
     case G_SIZE: set.size = v; break;
-    case G_RENDER: set.scale = v; break; /* 0: AUTO, 1..3: x2..x4, 4: OFF */
+    case G_RENDER: set.scale = v; break; /* 0: NATIVE, 1: OFF (DEC-108) */
     case G_DYNAMIC: set.dynamic = v; break;
     case G_FILTER: set.filter = v; break;
     case G_VSYNC: set.vsync = v; break;

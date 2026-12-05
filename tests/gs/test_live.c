@@ -20,6 +20,13 @@ static int fake_set_scale(void* user, int scale) {
     g_last_set = scale < 1 ? 1 : scale > 4 ? 4 : scale;
     return g_last_set;
 }
+static int g_native_w, g_native_h, g_native_calls;
+static void fake_set_native(void* user, int w, int h) {
+    (void)user;
+    ++g_native_calls;
+    g_native_w = w;
+    g_native_h = h;
+}
 static void key(SDL_Keycode k) {
     SDL_Event e;
     SDL_zero(e);
@@ -115,7 +122,7 @@ int main(void) {
         g_live = l;
         const char* ini = "test_live_display.ini";
         remove(ini);
-        Ps2LiveMenu m = {NULL, fake_set_scale, PS2_SCALE_AUTO, ini};
+        Ps2LiveMenu m = {NULL, fake_set_scale, PS2_SCALE_AUTO, ini, NULL};
         ps2_live_menu(l, &m);
         CHECK_EQ(ps2_live_stats(l).scale, 1); /* auto: decided at the first frame */
         static uint8_t pic[640 * 448 * 4];
@@ -190,13 +197,44 @@ int main(void) {
         ps2_live_options(l, &o);
         CHECK_EQ(o.internal_scale, PS2_SCALE_OFF);
         {
-            Ps2LiveMenu m2 = {NULL, fake_set_scale, PS2_SCALE_OFF, ini};
+            Ps2LiveMenu m2 = {NULL, fake_set_scale, PS2_SCALE_OFF, ini, NULL};
             ps2_live_menu(l, &m2);
             CHECK_EQ(g_last_set, 1);
             ps2_live_options(l, &o);
             CHECK_EQ(o.internal_scale, PS2_SCALE_OFF);
         }
         remove(ini);
+        ps2_live_destroy(l);
+    }
+    /* DEC-108: native resolution: AUTO hands the renderer the size of the
+     * picture's rectangle on the screen (4:3 in the 960 x 720 window, then
+     * 1066 x 800 in a 1280 x 800 one, as on the Steam Deck), once per change */
+    l = ps2_live_create("test", 0, err, sizeof err);
+    CHECK(l != NULL);
+    if (l) {
+        Ps2LiveMenu m = {NULL, fake_set_scale, PS2_SCALE_AUTO, NULL, fake_set_native};
+        ps2_live_menu(l, &m);
+        static uint8_t pic[640 * 448 * 4];
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_calls, 1);
+        CHECK_EQ(g_native_w, 960);
+        CHECK_EQ(g_native_h, 720);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_calls, 1); /* unchanged: not sent again */
+        Ps2DisplayOptions o;
+        ps2_live_options(l, &o);
+        o.width = 1280;
+        o.height = 800;
+        ps2_live_display(l, &o);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_calls, 2);
+        CHECK_EQ(g_native_w, 1066);
+        CHECK_EQ(g_native_h, 800);
+        o.widescreen = PS2_ASPECT_16_10; /* the whole screen */
+        ps2_live_display(l, &o);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_w, 1280);
+        CHECK_EQ(g_native_h, 800);
         ps2_live_destroy(l);
     }
     free(vram);
