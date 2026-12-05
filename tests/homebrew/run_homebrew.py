@@ -262,7 +262,7 @@ def live_window(cc, cflags, sources, src, p, rep, expected_ppm):
         print("[SKIP] vsync live window: pkg-config / SDL3 not found")
         return 0
     plat = os.path.join(src, "engine", "platform")
-    run([cc, *cflags, "-DPS2_RUNNER_WINDOW", *sources, os.path.join(plat, "ps2_live.c"), os.path.join(plat, "ps2_window.c"),
+    run([cc, *cflags, "-DPS2_RUNNER_WINDOW", *sources, os.path.join(plat, "ps2_live.c"), os.path.join(plat, "ps2_window.c"), os.path.join(plat, "..", "input", "ps2_touch.c"),
          *sdl, "-lm", "-o", p("runner-live")])
     env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", PS2_RUNNER_HOLD="0")
     t0 = time.monotonic()

@@ -1,10 +1,12 @@
 /* FR : Fenêtre SDL3 et display.ini (format, taille, plein écran à la résolution choisie, VSync, HDR, résolution, rendu, filtre). */
 /* See ps2_window.h. */
 #include "platform/ps2_window.h"
+#include "input/ps2_touch.h" /* DEC-110: on-screen touch controls */
 
 #include <SDL3/SDL.h>
 #include <ctype.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +23,114 @@ struct Ps2Window {
     int tex_hdr;           /* tex is RGBA64_FLOAT (HDR) */
     float peak;            /* HDR: brightest value, x SDR white */
     uint16_t lut[256];     /* HDR: ps2_window_hdr_curve(peak) */
+    int touch_on;          /* DEC-110: on-screen touch controls (Android default, PS2_RUNNER_TOUCH) */
+    Ps2Touch touch;
 };
+
+/* DEC-110: the touch state handed to the input (pad driver thread), and
+ * whether a gamepad is connected (then the controls are hidden). One game
+ * window per process. */
+static _Atomic uint64_t touch_state;
+static _Atomic int touch_gamepad;
+
+uint64_t ps2_window_touch_state(void) { return atomic_load(&touch_state); }
+void ps2_window_touch_gamepad(int connected) { atomic_store(&touch_gamepad, connected ? 1 : 0); }
+
+static int touch_shown(const Ps2Window* w) { return w->touch_on && !atomic_load(&touch_gamepad); }
+
+/* layout for the current output size */
+static void touch_fit(Ps2Window* w) {
+    int ow = 0, oh = 0;
+    SDL_GetRenderOutputSize(w->ren, &ow, &oh);
+    if (ow > 0 && oh > 0 && (ow != w->touch.width || oh != w->touch.height)) ps2_touch_layout(&w->touch, ow, oh);
+}
+
+static void fill_disc(SDL_Renderer* r, float cx, float cy, float rad, float alpha) {
+    enum { N = 40 };
+    SDL_Vertex v[N + 1];
+    int idx[N * 3];
+    SDL_FColor c = {1.0f, 1.0f, 1.0f, alpha};
+    v[0].position.x = cx;
+    v[0].position.y = cy;
+    v[0].color = c;
+    v[0].tex_coord.x = v[0].tex_coord.y = 0;
+    for (int i = 0; i < N; ++i) {
+        float a = 6.2831853f * (float)i / N;
+        v[i + 1].position.x = cx + rad * cosf(a);
+        v[i + 1].position.y = cy + rad * sinf(a);
+        v[i + 1].color = c;
+        v[i + 1].tex_coord.x = v[i + 1].tex_coord.y = 0;
+        idx[3 * i] = 0;
+        idx[3 * i + 1] = i + 1;
+        idx[3 * i + 2] = (i + 1) % N + 1;
+    }
+    SDL_RenderGeometry(r, NULL, v, N + 1, idx, N * 3);
+}
+
+static void ring(SDL_Renderer* r, float cx, float cy, float rad, float alpha) {
+    enum { N = 48 };
+    SDL_FPoint p[N + 1];
+    for (int i = 0; i <= N; ++i) {
+        float a = 6.2831853f * (float)i / N;
+        p[i].x = cx + rad * cosf(a);
+        p[i].y = cy + rad * sinf(a);
+    }
+    SDL_SetRenderDrawColorFloat(r, 1.0f, 1.0f, 1.0f, alpha);
+    SDL_RenderLines(r, p, N + 1);
+}
+
+/* text centred on (cx, cy), letters `px` pixels high (SDL's 8x8 font) */
+static void label(SDL_Renderer* r, float cx, float cy, const char* text, float px, float alpha) {
+    float s = px / 8.0f;
+    if (s < 1.0f) s = 1.0f;
+    float len = (float)strlen(text) * 8.0f * s;
+    SDL_SetRenderScale(r, s, s);
+    SDL_SetRenderDrawColorFloat(r, 1.0f, 1.0f, 1.0f, alpha);
+    SDL_RenderDebugText(r, (cx - len / 2) / s, (cy - 4.0f * s) / s, text);
+    SDL_SetRenderScale(r, 1.0f, 1.0f);
+}
+
+/* translucent controls over the picture (white, see-through) */
+static void touch_draw(Ps2Window* w) {
+    touch_fit(w);
+    const Ps2Touch* t = &w->touch;
+    if (!t->width) return;
+    SDL_SetRenderDrawBlendMode(w->ren, SDL_BLENDMODE_BLEND);
+    for (int i = 0; i < PS2_TOUCH_CONTROLS; ++i) {
+        const Ps2TouchControl* c = &t->c[i];
+        int held = ps2_touch_held(t, i);
+        if (i == PS2_TOUCH_STICK) {
+            fill_disc(w->ren, c->x, c->y, c->r, 0.10f);
+            ring(w->ren, c->x, c->y, c->r, 0.45f);
+            float kx = c->x + t->stick_x * c->r, ky = c->y + t->stick_y * c->r;
+            fill_disc(w->ren, kx, ky, c->r * 0.45f, held ? 0.50f : 0.30f);
+            ring(w->ren, kx, ky, c->r * 0.45f, 0.60f);
+        } else if (c->r > 0) {
+            fill_disc(w->ren, c->x, c->y, c->r, held ? 0.45f : 0.16f);
+            ring(w->ren, c->x, c->y, c->r, 0.55f);
+            label(w->ren, c->x, c->y, c->label, c->r * 0.9f, 0.85f);
+        } else {
+            SDL_FRect f = {c->x, c->y, c->w, c->h};
+            SDL_SetRenderDrawColorFloat(w->ren, 1.0f, 1.0f, 1.0f, held ? 0.45f : 0.16f);
+            SDL_RenderFillRect(w->ren, &f);
+            SDL_SetRenderDrawColorFloat(w->ren, 1.0f, 1.0f, 1.0f, 0.55f);
+            SDL_RenderRect(w->ren, &f);
+            float px = c->h * 0.4f, fit = c->w * 0.8f / (float)strlen(c->label); /* SELECT fits its box */
+            label(w->ren, c->x + c->w / 2, c->y + c->h / 2, c->label, px < fit ? px : fit, 0.85f);
+        }
+    }
+    SDL_SetRenderDrawBlendMode(w->ren, SDL_BLENDMODE_NONE);
+}
+
+/* finger events (x, y: 0..1 of the window) */
+static void touch_event(Ps2Window* w, const SDL_Event* e) {
+    touch_fit(w);
+    float x = e->tfinger.x * (float)w->touch.width, y = e->tfinger.y * (float)w->touch.height;
+    int64_t id = (int64_t)e->tfinger.fingerID;
+    if (e->type == SDL_EVENT_FINGER_DOWN) ps2_touch_down(&w->touch, id, x, y);
+    else if (e->type == SDL_EVENT_FINGER_MOTION) ps2_touch_move(&w->touch, id, x, y);
+    else ps2_touch_up(&w->touch, id); /* up or cancelled */
+}
 
 void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->width = 960;
@@ -337,6 +446,11 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
     w->opt.width = width;
     w->opt.height = height;
     renderer_changed(w);
+#ifdef __ANDROID__
+    w->touch_on = 1;
+#endif
+    const char* touch = SDL_getenv("PS2_RUNNER_TOUCH"); /* 1: on (tests, touch screens), 0: off */
+    if (touch && *touch) w->touch_on = atoi(touch) != 0;
     return w;
 }
 
@@ -490,6 +604,7 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     SDL_SetRenderDrawColor(w->ren, 0, 0, 0, 255);
     SDL_RenderClear(w->ren);
     SDL_RenderTexture(w->ren, src, NULL, &dst);
+    if (touch_shown(w)) touch_draw(w);
     return SDL_RenderPresent(w->ren) ? 1 : 0;
 }
 
@@ -499,6 +614,11 @@ int ps2_window_poll(Ps2Window* w) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return 0;
+        if (e.type == SDL_EVENT_FINGER_DOWN || e.type == SDL_EVENT_FINGER_MOTION || e.type == SDL_EVENT_FINGER_UP ||
+            e.type == SDL_EVENT_FINGER_CANCELED) {
+            if (w->touch_on) touch_event(w, &e);
+            continue;
+        }
         if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
             (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT)))) {
             w->opt.fullscreen = !w->opt.fullscreen;              /* F11 or Alt+Enter */
@@ -511,6 +631,10 @@ int ps2_window_poll(Ps2Window* w) {
             w->opt.height = e.window.data2;
             continue;
         }
+    }
+    if (w->touch_on) { /* hidden (gamepad connected): nothing held */
+        if (!touch_shown(w)) ps2_touch_clear(&w->touch);
+        atomic_store(&touch_state, ps2_touch_pack(&w->touch));
     }
     return 1;
 }

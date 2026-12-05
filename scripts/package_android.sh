@@ -171,7 +171,7 @@ echo "== Java, resources, APK"
 mkdir -p /tmp/java /tmp/classes /tmp/dex /tmp/res
 cp -r /tmp/SDL3-$SDL_VERSION/android-project/app/src/main/java/org /tmp/java/
 cp -r /src/android/java/org /tmp/java/
-javac -nowarn -source 8 -target 8 -bootclasspath $JAR -d /tmp/classes $(find /tmp/java -name "*.java") >/tmp/javac.txt 2>&1 || { cat /tmp/javac.txt; exit 1; }
+javac -encoding UTF-8 -nowarn -source 8 -target 8 -bootclasspath $JAR -d /tmp/classes $(find /tmp/java -name "*.java") >/tmp/javac.txt 2>&1 || { cat /tmp/javac.txt; exit 1; }
 $BT/d8 --release --min-api 29 --lib $JAR --output /tmp/dex $(find /tmp/classes -name "*.class")
 python3 -I - <<PY
 from PIL import Image

@@ -63,7 +63,7 @@ RUNTIME = ["engine/runtime/ps2_runtime.c", "engine/runtime/ps2_fpu.c", "engine/r
            "engine/runtime/ps2_iop_sdr.c", "engine/runtime/ps2_iop_mc.c", "engine/runtime/ps2_mcard.c", "engine/platform/ps2_mcard_store.c",
            "engine/runtime/ps2_iop_pad.c", "engine/input/ps2_ds2.c", "engine/input/ps2_input.c", "engine/runtime/ps2_hw.c",
            "engine/runtime/ps2_vu1.c", "engine/runtime/ps2_vif.c", "engine/runtime/ps2_pipe.c", "engine/graphics/ps2_gs.c", "engine/graphics/ps2_gs_sw.c", "engine/platform/ps2_fiber.c",
-           "engine/platform/ps2_live.c", "engine/platform/ps2_window.c", "engine/platform/ps2_host_input.c",
+           "engine/platform/ps2_live.c", "engine/platform/ps2_window.c", "engine/input/ps2_touch.c", "engine/platform/ps2_host_input.c",
            "engine/platform/ps2_audio.c"]
 DISC = ["engine/iso/ps2_disc.cpp", "engine/iso/iso9660.cpp", "engine/platform/file.cpp"]
 KEYS = """Keyboard (physical keys, window in front):

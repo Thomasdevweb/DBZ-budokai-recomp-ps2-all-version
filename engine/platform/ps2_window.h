@@ -104,6 +104,15 @@ int ps2_window_hdr_active(const Ps2Window* w);
 void ps2_window_hdr_curve(float peak, uint16_t lut[256]);
 /* Processes window events; returns 0 once the user asked to close. */
 int ps2_window_poll(Ps2Window* w);
+/* DEC-110: on-screen touch controls (input/ps2_touch.h), on by default on
+ * Android, PS2_RUNNER_TOUCH=1 / 0 turns them on / off. Drawn over the
+ * picture by ps2_window_present, fed by the finger events of
+ * ps2_window_poll, hidden while ps2_window_touch_gamepad says a gamepad is
+ * connected. ps2_window_touch_state: the state packed by ps2_touch_pack (to
+ * merge with ps2_touch_merge), readable from any thread. One game window
+ * per process. */
+uint64_t ps2_window_touch_state(void);
+void ps2_window_touch_gamepad(int connected);
 /* Current settings (F11 or Alt+Enter toggle fullscreen; the window may be
  * resized with the mouse). There is no menu over the picture (DEC-075). */
 Ps2DisplayOptions ps2_window_options(const Ps2Window* w);

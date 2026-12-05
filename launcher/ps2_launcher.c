@@ -722,7 +722,7 @@ static void display_defaults(const Paths* p) {
 #if defined(__ANDROID__)
     /* DEC-109: the whole screen; DYNAMIC on (phones: the native size may be
      * more than the GPU draws at 60 frames/s) */
-    save_text(disp, "window = 1280x720\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\ndynamic_scale = 1\n");
+    save_text(disp, "window = 1280x720\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\ndynamic_scale = 0\n");
     return;
 #endif
     const char* deck = getenv("SteamDeck");

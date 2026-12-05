@@ -97,6 +97,7 @@
 #endif
 #ifdef PS2_RUNNER_INPUT
 #include "platform/ps2_host_input.h" /* host keyboard and gamepad -> DualShock 2 (DEC-027) */
+#include "input/ps2_touch.h" /* on-screen touch controls (DEC-110) */
 #endif
 #ifdef PS2_RUNNER_AUDIO
 #include "platform/ps2_audio.h" /* host sound output (DEC-041) */
@@ -242,6 +243,11 @@ static void runner_pad_input(void* user, int port, struct Ps2Ds2* d) {
     ps2_host_input_rumble(r->host, low, high);
     Ps2HostState h;
     ps2_host_input_sample(r->host, &h);
+#ifdef PS2_RUNNER_WINDOW
+    /* DEC-110: touch controls while no gamepad is connected */
+    ps2_window_touch_gamepad(ps2_host_input_count(r->host) > 0);
+    ps2_touch_merge(ps2_window_touch_state(), &h);
+#endif
     ps2_input_apply(&r->map, &h, &d->in);
     ++r->samples;
 }

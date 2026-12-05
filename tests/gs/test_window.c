@@ -2,6 +2,7 @@
  * picture is then presented through SDL3's offscreen video driver (no
  * display needed), which exercises window, renderer and texture upload. */
 #include "platform/ps2_window.h"
+#include "input/ps2_touch.h"
 
 #include <SDL3/SDL.h>
 
@@ -269,6 +270,7 @@ int main(void) {
     fit(1, 1, 0, 0, 1, 0);             /* degenerate */
 
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen"); /* no display needed */
+    SDL_setenv_unsafe("PS2_RUNNER_TOUCH", "1", 1);   /* DEC-110: touch controls on, as on Android */
     char err[256];
     Ps2Window* w = ps2_window_create("test", 320, 240, err, sizeof err);
     if (!w) {
@@ -280,6 +282,33 @@ int main(void) {
     CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1);
     CHECK_EQ(ps2_window_present(w, rgba, 128, 112), 1); /* size change: new texture */
     CHECK_EQ(ps2_window_present(w, rgba, 0, 0), 0);
+    {   /* DEC-110: a finger on G (circle) through SDL's events, then hidden by a gamepad */
+        int ow = 0, oh = 0;
+        ps2_window_output_size(w, &ow, &oh);
+        Ps2Touch t;
+        ps2_touch_layout(&t, ow, oh);
+        SDL_Event e;
+        SDL_zero(e);
+        e.type = SDL_EVENT_FINGER_DOWN;
+        e.tfinger.fingerID = 5;
+        e.tfinger.x = t.c[PS2_TOUCH_G].x / (float)ow;
+        e.tfinger.y = t.c[PS2_TOUCH_G].y / (float)oh;
+        CHECK_EQ(SDL_PushEvent(&e), 1);
+        CHECK_EQ(ps2_window_poll(w), 1);
+        uint64_t st = ps2_window_touch_state();
+        CHECK_EQ((int)(st >> 63), 1);
+        CHECK_EQ((uint32_t)(st & 0xffffu), 1u << PS2_HOST_EAST);
+        CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1); /* drawn with G held */
+        ps2_window_touch_gamepad(1);                        /* gamepad connected: hidden, released */
+        CHECK_EQ(ps2_window_poll(w), 1);
+        CHECK_EQ(ps2_window_touch_state() == 0, 1);
+        CHECK_EQ(ps2_window_present(w, rgba, 256, 224), 1);
+        ps2_window_touch_gamepad(0);
+        e.type = SDL_EVENT_FINGER_UP;
+        CHECK_EQ(SDL_PushEvent(&e), 1);
+        CHECK_EQ(ps2_window_poll(w), 1);
+        CHECK_EQ(ps2_window_touch_state() == 0, 1);
+    }
     Ps2DisplayOptions o;                                  /* each filter, integer scaling, window size */
     ps2_display_defaults(&o);
     o.width = 1280; o.height = 960;
