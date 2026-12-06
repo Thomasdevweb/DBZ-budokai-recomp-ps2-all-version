@@ -1843,7 +1843,7 @@ void draw_pending(Ps2Gpu* gp) {
         mark_pages(gp, fr.lo, fr.hi, 1);
         if (gp->uses_z) { BlockRange zr = target_blocks(zbp, gp->fbw, r); mark_pages(gp, zr.lo, zr.hi, 1); }
     }
-    if (d->run()) {
+    if (d->run_async()) { // DEC-124: the GPU draws while the next primitives arrive
         // local memory receives it later (resolve), the larger images match
         // it from then on
         ft->dirty.add(r);

@@ -6,7 +6,7 @@
 // ps2_gpu_d3d11.cpp). They run the same shader (gs_draw.vert / .frag).
 //
 // Work is recorded between begin() and submit(), in order; submit() runs
-// it and waits. Each operation sees the results of the previous ones (the
+// it and waits (submit_async(): runs it, the wait comes later, DEC-124). Each operation sees the results of the previous ones (the
 // backend places the barriers it needs). image_to_stage() data may be read
 // through stage() only after submit().
 #ifndef PS2_GPU_DEV_HPP
@@ -135,6 +135,21 @@ public:
     bool run() {
         const auto t0 = std::chrono::steady_clock::now();
         const bool ok = submit();
+        submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                            std::memory_order_relaxed);
+        return ok;
+    }
+
+    // DEC-124: submit_async() starts the recorded work and returns at once;
+    // the backend waits for it before the host next touches its memory
+    // (stage, ensure, upload, begin) or the device. Only the draws use it:
+    // the GS thread prepares the next draws while the GPU runs these.
+    // Backends that cannot: submit() (default).
+    // FR : envoi sans attendre ; l'attente se fait avant de reutiliser la memoire
+    virtual bool submit_async() { return submit(); }
+    bool run_async() {
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = submit_async();
         submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
                             std::memory_order_relaxed);
         return ok;

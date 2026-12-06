@@ -64,6 +64,7 @@ public:
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
     bool submit() override;
+    bool submit_async() override; // DEC-124
 
     void fail(const char* what, VkResult r) {
         ++api_errors;
@@ -78,6 +79,7 @@ private:
     void use(Image* im);  // first use: layout GENERAL
     void sync();          // the previous operation's writes before the next one
     void end_scaled();    // records the pending enlargements
+    void wait_gpu();      // DEC-124: the work of submit_async() finished
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
@@ -110,6 +112,7 @@ private:
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
     bool recording_ = false, dirty_ = false;
+    bool in_flight_ = false; // DEC-124: submit_async() not waited for yet
 
     // enlargements recorded together: page k staged at (k % 32, k / 32) of tmp_
     Image* tmp_ = nullptr;
@@ -213,6 +216,7 @@ Image* VkDev::make_image(uint32_t w, uint32_t h) {
 
 void VkDev::free_image(Image* im) {
     if (!im) return;
+    wait_gpu();
     vkDeviceWaitIdle(dev_);
     if (V(im)->view) vkDestroyImageView(dev_, V(im)->view, nullptr);
     if (V(im)->img) vkDestroyImage(dev_, V(im)->img, nullptr);
@@ -221,6 +225,7 @@ void VkDev::free_image(Image* im) {
 }
 
 uint32_t* VkDev::stage(Stage s, size_t words) {
+    wait_gpu(); // the caller writes or reads it
     Buffer& b = stages_[s];
     if (b.size < words * 4) {
         if (recording_) return nullptr;
@@ -235,6 +240,7 @@ uint32_t* VkDev::stage(Stage s, size_t words) {
 }
 
 bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
+    wait_gpu();
     Buffer& b = bufs_[which];
     if (b.size >= bytes) return true;
     VkDeviceSize size = std::max<VkDeviceSize>(bytes, b.size * 2);
@@ -245,10 +251,12 @@ bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
 }
 
 void VkDev::upload(Buf b, size_t offset, const void* data, size_t bytes) {
+    wait_gpu();
     if (bytes && offset + bytes <= bufs_[b].size) std::memcpy(static_cast<uint8_t*>(bufs_[b].map) + offset, data, bytes);
 }
 
 void VkDev::begin() {
+    wait_gpu(); // one command buffer, descriptor sets rewritten
     vkResetCommandBuffer(cmd_, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -413,6 +421,29 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
         end_rendering_(cmd_);
     }
+}
+
+void VkDev::wait_gpu() {
+    if (!in_flight_) return;
+    in_flight_ = false;
+    const auto t0 = std::chrono::steady_clock::now();
+    VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
+    vkResetFences(dev_, 1, &fence_);
+    // counted as time waiting for the GPU (DEC-115)
+    submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                        std::memory_order_relaxed);
+}
+
+bool VkDev::submit_async() {
+    end_scaled();
+    barrier(cmd_, kWork, kAccess, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    vkEndCommandBuffer(cmd_);
+    recording_ = false;
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd_;
+    in_flight_ = VKCHECK(vkQueueSubmit(queue_, 1, &si, fence_));
+    return in_flight_;
 }
 
 bool VkDev::submit() {
