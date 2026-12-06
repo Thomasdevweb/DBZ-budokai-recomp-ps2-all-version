@@ -108,6 +108,12 @@ typedef struct Ps2LiveMenu {
 } Ps2LiveMenu;
 void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
 
+/* DEC-122: highest internal resolution the "auto" setting may use, in
+ * times the console's lines (from the hardware profile; 0: no limit). A
+ * scale chosen by the player (x1..x4, OFF) is not limited.
+ * FR : plafond de la resolution interne en mode auto (profil materiel). */
+void ps2_live_set_max_scale(Ps2Live* l, int max_scale);
+
 /* Keeps showing the last picture until the window is closed. */
 void ps2_live_hold(Ps2Live* l);
 Ps2LiveStats ps2_live_stats(const Ps2Live* l);

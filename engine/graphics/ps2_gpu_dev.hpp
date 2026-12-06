@@ -91,6 +91,9 @@ public:
     virtual ~Dev() = default;
     virtual const char* name() const = 0;     // device / driver name
     virtual bool interlock() const = 0;       // ordered pixel interlock: groups may overlap
+    // DEC-122: 0 unknown, 1 software (runs on the CPU), 2 integrated, 3 discrete
+    virtual int kind() const { return 0; }
+    virtual uint64_t vram_mib() const { return 0; } // device-local memory (0: unknown)
     virtual uint32_t max_dim() const = 0;     // largest image side
     virtual uint32_t max_viewport() const = 0;
     virtual size_t max_storage() const = 0;   // ISSUE-120: largest storage buffer a shader may read

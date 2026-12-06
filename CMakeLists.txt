@@ -457,6 +457,13 @@ if(SDL3_FOUND)
   # Phase 5.16: live presentation at every guest VBLANK, paced (DEC-028).
   add_library(ps2live STATIC engine/platform/ps2_live.c)
   target_link_libraries(ps2live PUBLIC ps2window ps2runtime)
+  # DEC-122: hardware detection and profile
+  add_library(ps2hwprofile STATIC engine/platform/ps2_hwprofile.c)
+  target_include_directories(ps2hwprofile PUBLIC engine)
+  target_link_libraries(ps2hwprofile PUBLIC SDL3::SDL3)
+  add_executable(ps2-hwprofile-tests tests/gs/test_hwprofile.c)
+  target_link_libraries(ps2-hwprofile-tests PRIVATE ps2hwprofile)
+  add_test(NAME hwprofile COMMAND ps2-hwprofile-tests)
   add_executable(ps2-live-tests tests/gs/test_live.c)
   target_link_libraries(ps2-live-tests PRIVATE ps2live)
   add_test(NAME live COMMAND ps2-live-tests)
@@ -506,7 +513,7 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
   target_include_directories(ps2-game PRIVATE games)
   target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
                              PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS PS2_RUNNER_MODS)
-  target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2gpu ps2live
+  target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2gpu ps2live ps2hwprofile
                         ps2hostinput ps2audio ps2modsscan dbzassets ${CMAKE_DL_LIBS})
   if(UNIX)
     target_link_libraries(ps2-game PRIVATE m) # dbz_graft.c draws a few digits

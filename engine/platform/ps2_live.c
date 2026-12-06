@@ -27,6 +27,7 @@ struct Ps2Live {
     int auto_cap;     /* DEC-070: highest scale the auto setting may use */
     int native_w, native_h; /* native resolution: size last sent to the renderer (0: none) */
     int native_frac;  /* native resolution, DYNAMIC: eighths of that size drawn (8: all) */
+    int max_scale;    /* DEC-122: limit of the auto setting (0: none) */
     uint32_t win_frames, win_late; /* frames / late frames of the current window */
     int bad_windows;  /* windows in a row with too many late frames */
     int waited;       /* ps2_live_wait_due done for the next picture (DEC-070) */
@@ -221,6 +222,12 @@ static void auto_scale(Ps2Live* l, int pal) {
         ps2_window_picture_size(l->win, pal ? 512u : 448u, &pw, &ph);
         pw = pw * l->native_frac / 8;
         ph = ph * l->native_frac / 8;
+        const int lines = pal ? 512 : 448;
+        if (l->max_scale >= 1 && ph > l->max_scale * lines) {
+            /* DEC-122: the hardware profile's limit, same shape */
+            pw = (int)((int64_t)pw * l->max_scale * lines / ph);
+            ph = l->max_scale * lines;
+        }
         if (pw > 0 && ph > 0 && (pw != l->native_w || ph != l->native_h)) {
             l->menu.set_native(l->menu.user, pw, ph);
             if (l->native_w) ++l->st.scale_changes;
@@ -235,10 +242,16 @@ static void auto_scale(Ps2Live* l, int pal) {
     ps2_window_output_size(l->win, &ww, &wh);
     int want = ps2_window_auto_scale(ww, wh, pal ? 512u : 448u);
     if (l->auto_cap >= 1 && want > l->auto_cap) want = l->auto_cap;
+    if (l->max_scale >= 1 && want > l->max_scale) want = l->max_scale; /* DEC-122 */
     if (want != l->scale) {
         l->scale = l->menu.set_scale(l->menu.user, want);
         ++l->st.scale_changes;
     }
+}
+
+void ps2_live_set_max_scale(Ps2Live* l, int max_scale) {
+    l->max_scale = max_scale > 0 ? max_scale : 0;
+    l->native_w = l->native_h = 0; /* applied from the next picture */
 }
 
 void ps2_live_destroy(Ps2Live* l) {

@@ -81,6 +81,14 @@ public:
 
     const char* name() const override { return name_.c_str(); }
     bool interlock() const override { return interlock_; }
+    // DEC-122: OpenGL does not say integrated or discrete; Mesa's software
+    // drivers are known by name
+    int kind() const override {
+        return name_.find("llvmpipe") != std::string::npos || name_.find("softpipe") != std::string::npos ||
+                       name_.find("SwiftShader") != std::string::npos
+                   ? 1
+                   : 0;
+    }
     uint32_t max_dim() const override { return max_dim_; }
     uint32_t max_viewport() const override { return max_viewport_; }
     size_t max_storage() const override { return max_storage_; }

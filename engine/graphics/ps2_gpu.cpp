@@ -1782,6 +1782,8 @@ void ps2_gpu_flush(Ps2Gpu* gp) {
 }
 
 const char* ps2_gpu_device_name(const Ps2Gpu* gp) { return gp->dev->name(); }
+int ps2_gpu_kind(const Ps2Gpu* gp) { return gp->dev->kind(); }
+uint64_t ps2_gpu_vram_mib(const Ps2Gpu* gp) { return gp->dev->vram_mib(); }
 Ps2GpuApi ps2_gpu_api(const Ps2Gpu* gp) { return gp->api; }
 int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }

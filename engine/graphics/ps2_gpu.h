@@ -78,6 +78,10 @@ void ps2_gpu_flush(Ps2Gpu* g);
  * FR : à appeler si la mémoire locale est modifiée sans passer par le GS. */
 void ps2_gpu_forget(Ps2Gpu* g);
 const char* ps2_gpu_device_name(const Ps2Gpu* g);
+/* DEC-122: kind of device (0 unknown, 1 software, 2 integrated, 3 discrete:
+ * the values of PS2_GPU_KIND_*) and its own memory in MiB (0: unknown) */
+int ps2_gpu_kind(const Ps2Gpu* g);
+uint64_t ps2_gpu_vram_mib(const Ps2Gpu* g);
 Ps2GpuApi ps2_gpu_api(const Ps2Gpu* g);
 /* 1: overlapping primitives are ordered by the ordered pixel interlock (one draw per flush) */
 int ps2_gpu_interlock(const Ps2Gpu* g);

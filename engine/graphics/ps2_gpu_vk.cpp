@@ -45,6 +45,8 @@ public:
 
     const char* name() const override { return name_.c_str(); }
     bool interlock() const override { return interlock_; }
+    int kind() const override { return kind_; }
+    uint64_t vram_mib() const override { return vram_mib_; }
     uint32_t max_dim() const override { return max_dim_; }
     uint32_t max_viewport() const override { return max_viewport_; }
     size_t max_storage() const override { return max_storage_; }
@@ -91,6 +93,8 @@ private:
     VkPhysicalDeviceMemoryProperties memprops_{};
     std::string name_;
     bool interlock_ = false;
+    int kind_ = 0;          // DEC-122
+    uint64_t vram_mib_ = 0; // DEC-122
     uint32_t max_dim_ = 4096, max_viewport_ = 4096;
     size_t max_storage_ = size_t{128} << 20;
 
@@ -582,6 +586,15 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
         max_dim_ = std::min({pr.limits.maxImageDimension2D, pr.limits.maxFramebufferWidth, pr.limits.maxFramebufferHeight});
         max_viewport_ = std::min(pr.limits.maxViewportDimensions[0], pr.limits.maxViewportDimensions[1]);
         max_storage_ = pr.limits.maxStorageBufferRange; // lavapipe: 128 MiB
+        // DEC-122: kind of device and its own memory, for the hardware profile
+        kind_ = pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU              ? 1
+                : pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2
+                : pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU   ? 3
+                                                                          : 0;
+        uint64_t local = 0;
+        for (uint32_t h = 0; h < memprops_.memoryHeapCount; ++h)
+            if (memprops_.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local += memprops_.memoryHeaps[h].size;
+        vram_mib_ = local >> 20;
     }
     vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, nullptr);
     std::vector<VkQueueFamilyProperties> fam(n);
