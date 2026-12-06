@@ -992,7 +992,10 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     // one target per flush: a new frame or Z buffer draws what is pending first
     if (!gp->prims.empty() &&
         (fbp != gp->fbp || fbw != gp->fbw || fpsm != gp->fpsm || (zte && gp->uses_z && (zbp != gp->zbp || zpsm != gp->zpsm))))
-        ps2_gpu_flush(gp);
+    {
+        Ctx ctx(gp); // DEC-124: drawn, the buffers stay on the GPU
+        draw_pending(gp);
+    }
     gp->fbp = fbp;
     gp->fbw = fbw;
     gp->fpsm = fpsm;
@@ -1005,9 +1008,14 @@ void on_prim(void* user, const Ps2GsPrim* p) {
                            texel_max(field(p->clamp, 2, 2), th, field(p->clamp, 24, 10), field(p->clamp, 34, 10)));
     }
     if (tme && !gp->prims.empty()) {
+        // DEC-124: drawn only; the next draw reads back the buffers its
+        // textures overlap (draw_pending), the others stay on the GPU
         if (overlaps(t, target_blocks(gp->fbp * 32u, gp->fbw, gp->area)) ||
             (gp->uses_z && overlaps(t, target_blocks(gp->zbp * 32u, gp->fbw, gp->area))))
-            ps2_gpu_flush(gp);
+        {
+            Ctx ctx(gp);
+            draw_pending(gp);
+        }
     }
     if (zte) {
         gp->uses_z = true;
@@ -1375,6 +1383,8 @@ void resolve(Ps2Gpu* gp, Target& t) {
         return;
     }
     ++gp->stats_resolves;
+    ++gp->stats.resolves; // DEC-124
+    gp->stats.readback_kib += size_t{r.w()} * r.h() * 4u / 1024u;
     scatter(gp->gs, t.z ? PS2_PSMZ32 : PS2_PSMCT32, t.bp * 32u, t.bw, r, stage);
     // the larger image of this buffer (DEC-064) matches local memory again
     if (HdTarget* h = hd_find(gp, t.bp, t.bw, t.z)) mirror_pages(gp, *h, r);

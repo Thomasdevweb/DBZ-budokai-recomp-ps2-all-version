@@ -256,7 +256,11 @@ static void find_threads(DWORD self) {
 static void sample_all(void) {
     for (int i = 0; i < nthreads; ++i) {
         ULONG64 cyc = 0;
-        if (!QueryThreadCycleTime(threads[i].h, &cyc) || cyc == threads[i].cycles) continue; /* waiting: not counted */
+        /* waiting: not counted. Reading a thread's context runs a little
+         * of the system's code in that thread (measured: every thread of a
+         * run counted at every look), so a thread counts as running only
+         * past 100,000 cycles (about 0.05 ms) since the last look */
+        if (!QueryThreadCycleTime(threads[i].h, &cyc) || cyc - threads[i].cycles < 100000u) continue;
         threads[i].cycles = cyc;
         if (SuspendThread(threads[i].h) == (DWORD)-1) continue;
         CONTEXT ctx;
@@ -271,6 +275,7 @@ static void sample_all(void) {
 #endif
         }
         ResumeThread(threads[i].h);
+        QueryThreadCycleTime(threads[i].h, &threads[i].cycles); /* the look itself not counted */
         if (pc) count((uint32_t)threads[i].tid, pc);
     }
 }

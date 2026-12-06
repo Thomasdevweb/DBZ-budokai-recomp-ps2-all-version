@@ -421,6 +421,15 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
              * FR : seule la zone source doit être à jour en mémoire locale. */
             trx_src_blocks(gs, &lo, &hi);
             gs->flush_blocks(gs->user, lo, hi);
+        } else if (xdir == 0 && gs->flush_blocks) {
+            /* DEC-124: from the host, only the destination matters: pending
+             * primitives drawn (they may write it or read it as a texture),
+             * the GPU buffers over it back in local memory (changed below
+             * then forgets them). The other buffers stay on the GPU: reading
+             * them all back cost 20 GiB in 4 minutes of SLPS-25174.
+             * FR : envoi depuis l'hote : seuls les tampons sous la destination
+             * sont relus. */
+            if (!gs->touches || gs->touches(gs->user, lo, hi)) gs->flush_blocks(gs->user, lo, hi);
         } else if (xdir != 0 || !gs->touches || gs->touches(gs->user, lo, hi))
             gs->flush(gs->user);
     }
