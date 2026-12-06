@@ -1901,7 +1901,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-127 — Build GitHub : liaison pthread / rt sous glibc 2.31 et durée de conservation des paquets
 
-- **Date :** 2026-12-06. **Statut :** Implémenté (bibliothèques et tests concernés reconstruits localement ; build Ubuntu 20.04 et CI à confirmer ⚠).
+- **Date :** 2026-12-06. **Statut :** Testé (paquet Ubuntu 20.04 reconstruit localement avec Podman, tests `hwprofile` et `sampler` passés ; build GitHub 47646155685 réussi : téléchargements, paquet Linux et paquet Windows, dépôt des paquets compris).
 - **Problème :** le build GitHub échouait à chaque envoi depuis DEC-119 environ, pour deux causes :
   - Linux (Ubuntu 20.04, glibc 2.31) : `ps2-hwprofile-tests` ne se liait pas (`undefined reference to pthread_join`, « DSO missing from command line ») : `ps2hwprofile` (DEC-122) utilise les fils de `ps2_thread.h` sans se lier à `Threads::Threads`. Sur la machine de développement (glibc ≥ 2.34) pthread est dans la libc, d'où l'absence d'erreur locale. Même risque pour `timer_create` de `ps2sampler` (DEC-124), dans librt avant glibc 2.34 ;
   - les deux paquets : « Artifact storage quota has been hit ». Chaque envoi déposait ≈ 360 Mo de paquets gardés 90 jours (≈ 11,7 Go en place).
