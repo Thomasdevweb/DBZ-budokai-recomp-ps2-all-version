@@ -51,7 +51,8 @@ int ps2_hw_cpu_threads(void);
 /* System RAM in MiB (0: unknown) */
 uint64_t ps2_hw_ram_mib(void);
 /* Single-thread speed: a fixed integer / memory / branch workload timed
- * (best of 3), 100 on the reference machine. About 20 ms there. */
+ * (a warm-up, then the best of 5), 100 on the reference machine. About
+ * 140 ms in all there. */
 int ps2_hw_cpu_speed(void);
 /* DEC-122: the same workload on `threads` threads at once; the sum of their
  * speeds (100 = one core of the reference machine): what all the cores

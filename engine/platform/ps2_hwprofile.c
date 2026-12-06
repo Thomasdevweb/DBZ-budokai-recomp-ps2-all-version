@@ -81,8 +81,12 @@ int ps2_hw_cpu_speed(void) {
     uint32_t* t = calloc(65536u, sizeof *t);
     if (!t) return 0;
     for (uint32_t i = 0; i < 65536u; ++i) t[i] = i * 2246822519u;
+    /* a laptop's core starts slow and speeds up under load (measured: 49
+     * at the game's start, 93 at rest on a Ryzen 3 5300U): a warm-up run
+     * first, then the best of 5 */
+    (void)cpu_work(t, CPU_ROUNDS * 2u);
     uint64_t best = 0;
-    for (int k = 0; k < 3; ++k) {
+    for (int k = 0; k < 5; ++k) {
         const uint64_t ns = cpu_work(t, CPU_ROUNDS);
         if (!best || ns < best) best = ns;
     }

@@ -108,6 +108,43 @@ struct Target {
     uint64_t used = 0;
 };
 constexpr size_t kTargetsMax = 6; // 16 MiB each
+// DEC-123: the exact outline of a triangle (3 corners) or sprite (4), in
+// 1/16 GS pixels as the device receives it, for the layers without the
+// interlock. FR : contour exact d'un triangle ou d'un sprite.
+struct Shape {
+    uint32_t n = 0; // 0: none (the box alone decides)
+    int32_t x[4] = {}, y[4] = {};
+};
+// DEC-123: two convex outlines whose interiors do not meet (one of their
+// edges' lines has one outline on each side, touching allowed) share no
+// sample: the device's top-left rule gives a sample on a common border to
+// at most one of them (it acts as an infinitely small shift of the sample,
+// which then lies in at most one interior). Exact integer arithmetic: the
+// corners are the 12.4 values the device rasterises.
+// FR : deux contours dont les interieurs ne se coupent pas ne partagent
+// aucun echantillon (regle haut-gauche du GPU).
+bool separated_by(const Shape& a, const Shape& b) {
+    for (uint32_t i = 0; i < a.n; ++i) {
+        const uint32_t j = (i + 1u) % a.n;
+        const int64_t ex = static_cast<int64_t>(a.x[j]) - a.x[i], ey = static_cast<int64_t>(a.y[j]) - a.y[i];
+        auto side = [&](int32_t qx, int32_t qy) { return ex * (static_cast<int64_t>(qy) - a.y[i]) - ey * (static_cast<int64_t>(qx) - a.x[i]); };
+        int64_t own = 0; // side of a's other corners (convex: all the same sign)
+        for (uint32_t k = 0; k < a.n; ++k) {
+            const int64_t v = side(a.x[k], a.y[k]);
+            if (v != 0) { own = v; break; }
+        }
+        if (own == 0) return false; // degenerate outline: no conclusion
+        bool apart = true;
+        for (uint32_t k = 0; k < b.n && apart; ++k) {
+            const int64_t v = side(b.x[k], b.y[k]);
+            if ((own > 0 && v > 0) || (own < 0 && v < 0)) apart = false;
+        }
+        if (apart) return true;
+    }
+    return false;
+}
+bool shapes_disjoint(const Shape& a, const Shape& b) { return a.n && b.n && (separated_by(a, b) || separated_by(b, a)); }
+
 constexpr int kLayerShift = 6;                       // DEC-112: tiles of 64 x 64 GS pixels
 constexpr int kLayerTiles = 2048 >> kLayerShift;     // per axis (GS coordinates < 2048)
 
@@ -139,7 +176,8 @@ struct Ps2Gpu {
     // with far fewer draws. Boxes kept in tiles of kLayerTile pixels.
     // FR : sans l'interlock, chaque primitive va dans la première couche
     // après toutes celles qu'elle recouvre ; un dessin par couche.
-    struct LayerBox { Rect box; uint32_t layer; };
+    struct LayerBox { Rect box; uint32_t layer; uint32_t shape; }; // shape: index in layer_shapes, or ~0u (DEC-123)
+    std::vector<Shape> layer_shapes;                   // DEC-123: outlines of the pending primitives
     std::vector<uint32_t> prim_layer;                  // layer of each pending primitive
     uint32_t layers = 0;
     std::vector<LayerBox> tile_boxes[kLayerTiles * kLayerTiles];
@@ -322,7 +360,16 @@ void push_vertex(Ps2Gpu* gp, float px, float py, const Ps2GsVertex& v, uint32_t 
 // Never more layers than DEC-042's runs: a primitive of run g overlaps
 // only primitives of runs below g, so by induction its layer is at most g.
 // FR : couche d'une primitive : une de plus que la plus haute qu'elle recouvre.
-uint32_t layer_for(Ps2Gpu* gp, const Rect& b) {
+// DEC-123: with an outline (triangle or sprite at the console's
+// resolution), a pending primitive whose box overlaps but whose outline is
+// apart does not raise the layer: the triangles of a model share edges, not
+// pixels, and go into one draw.
+uint32_t layer_for(Ps2Gpu* gp, const Rect& b, const Shape& sh) {
+    uint32_t si = ~0u;
+    if (sh.n) {
+        si = static_cast<uint32_t>(gp->layer_shapes.size());
+        gp->layer_shapes.push_back(sh);
+    }
     const int last = kLayerTiles - 1;
     const int tx0 = std::clamp(b.x0 >> kLayerShift, 0, last), tx1 = std::clamp(b.x1 >> kLayerShift, 0, last);
     const int ty0 = std::clamp(b.y0 >> kLayerShift, 0, last), ty1 = std::clamp(b.y1 >> kLayerShift, 0, last);
@@ -332,13 +379,15 @@ uint32_t layer_for(Ps2Gpu* gp, const Rect& b) {
             const int t = ty * kLayerTiles + tx;
             if (gp->tile_top[t] <= l) continue; // nothing here can raise it
             for (const auto& e : gp->tile_boxes[t])
-                if (e.layer >= l && e.box.overlaps(b)) l = e.layer + 1u;
+                if (e.layer >= l && e.box.overlaps(b) &&
+                    !(si != ~0u && e.shape != ~0u && shapes_disjoint(gp->layer_shapes[e.shape], gp->layer_shapes[si])))
+                    l = e.layer + 1u;
         }
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
             const int t = ty * kLayerTiles + tx;
             if (gp->tile_boxes[t].empty()) gp->tiles_used.push_back(static_cast<uint32_t>(t));
-            gp->tile_boxes[t].push_back({b, l});
+            gp->tile_boxes[t].push_back({b, l, si});
             gp->tile_top[t] = std::max(gp->tile_top[t], l + 1u);
         }
     return l;
@@ -1065,7 +1114,25 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     if (gp->interlock) {
         if (gp->groups.empty()) gp->groups.push_back({0, 0});
     } else {
-        const uint32_t l = layer_for(gp, obox); // DEC-112
+        // DEC-123: the exact outline at the console's resolution (the
+        // larger pass also covers samples around thin primitives: boxes only)
+        Shape sh;
+        if (!gp->hd_on() && (p->type == 3 || p->type == 6)) {
+            if (p->type == 3) {
+                sh.n = 3;
+                for (uint32_t i = 0; i < 3; ++i) {
+                    sh.x[i] = static_cast<int32_t>(p->v[i].x) - ofx;
+                    sh.y[i] = static_cast<int32_t>(p->v[i].y) - ofy;
+                }
+            } else {
+                const int32_t x0 = static_cast<int32_t>(p->v[0].x) - ofx, x1 = static_cast<int32_t>(p->v[1].x) - ofx;
+                const int32_t y0 = static_cast<int32_t>(p->v[0].y) - ofy, y1 = static_cast<int32_t>(p->v[1].y) - ofy;
+                sh.n = 4;
+                sh.x[0] = x0; sh.y[0] = y0; sh.x[1] = x1; sh.y[1] = y0;
+                sh.x[2] = x1; sh.y[2] = y1; sh.x[3] = x0; sh.y[3] = y1;
+            }
+        }
+        const uint32_t l = layer_for(gp, obox, sh); // DEC-112, DEC-123
         gp->prim_layer.push_back(l);
         gp->layers = std::max(gp->layers, l + 1u);
     }
@@ -1473,6 +1540,7 @@ void reset_pending(Ps2Gpu* gp) {
     for (uint32_t t : gp->tiles_used) { gp->tile_boxes[t].clear(); gp->tile_top[t] = 0; }
     gp->tiles_used.clear();
     gp->prim_layer.clear();
+    gp->layer_shapes.clear(); // DEC-123
     gp->layers = 0;
     gp->area = Rect{};
     gp->uses_z = false;
