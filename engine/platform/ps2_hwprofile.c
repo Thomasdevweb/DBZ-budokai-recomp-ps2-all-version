@@ -51,9 +51,15 @@ static uint64_t cpu_work(uint32_t* t, uint32_t rounds) {
             x ^= x << 13;
             x ^= x >> 17;
             x ^= x << 5;
-            uint32_t* p = &t[x & 65535u];
-            if (*p & 1u) acc += *p >> 3;
-            else acc ^= *p * 2654435761u;
+            /* each load's address depends on the previous result: one long
+             * chain, the same work whatever the compiler (no vectorising,
+             * no reordering across iterations) */
+            uint32_t* p = &t[(x ^ acc) & 65535u];
+            const uint32_t v = *p;
+            /* both sides computed and chosen by a mask: no branch, which
+             * one compiler predicts and another turns into a select */
+            const uint32_t m = 0u - (v & 1u);
+            acc = (m & (acc + (v >> 3))) | (~m & (acc ^ (v * 2654435761u)));
             *p = acc + i;
         }
     }
@@ -62,9 +68,9 @@ static uint64_t cpu_work(uint32_t* t, uint32_t rounds) {
 }
 
 /* Rounds and time of the reference machine (Ryzen 5 5600, GCC -O2; set
- * from the measure of DEC-122: 20.6 ms, Release build) */
+ * from the measure of DEC-122: 19.6 ms, GCC -O2 to Clang -O3 within 10 %) */
 #define CPU_ROUNDS 64u
-#define CPU_REF_NS 20600000u
+#define CPU_REF_NS 19600000u
 
 int ps2_hw_cpu_speed(void) {
     uint32_t* t = calloc(65536u, sizeof *t);
