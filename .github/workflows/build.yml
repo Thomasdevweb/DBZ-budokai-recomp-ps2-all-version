@@ -187,6 +187,9 @@ jobs:
             dist/dbz-budokai-native.rpm
             dist/DBZ-Budokai-Native-Linux-x86_64.AppImage
           if-no-files-found: error
+          # Packages are ~360 MB per push; the default 90 days filled the
+          # artifact quota (uploads refused). Releases keep the published ones.
+          retention-days: 3
 
   # DEC-068: Windows x86-64 package. One program to double-click (Lancer.exe)
   # with every library it needs in the folder (SDL3, Vulkan loader, MinGW
@@ -249,3 +252,6 @@ jobs:
           name: DBZ-Budokai-Native-Windows-x86_64
           path: dist/DBZ-Budokai-Native-Windows-x86_64.zip
           if-no-files-found: error
+          # Packages are ~360 MB per push; the default 90 days filled the
+          # artifact quota (uploads refused). Releases keep the published ones.
+          retention-days: 3

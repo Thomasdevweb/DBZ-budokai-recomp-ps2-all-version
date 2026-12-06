@@ -103,3 +103,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-06 : premier test sur un vrai PC Windows (Ryzen 3 5300U, Radeon intégrée sans interlock) ; contours exacts sans interlock (DEC-123) : 1 % low 37,5 → 51,4 sur la RTX 5060 sans interlock
 - 2026-12-06 : couches triées, envoi au GPU sans attente, relectures ciblées, profileur par échantillons (DEC-124) : portable 33,9 → 41,3 images/s en combat ; image affichée lue directement sur le GPU (DEC-125) ; mesures du portable faites sur batterie ⚠, à refaire sur secteur
 - 2026-12-06 : rendu par tuiles en compute sans interlock (DEC-126, prototype désactivé par défaut) : fil GS −37 % sur la cinématique, images à 1 ou 2 niveaux près ; à mesurer sur le portable AMD
+- 2026-12-06 : build GitHub réparé (DEC-127) : liaison pthread / rt pour glibc 2.31, paquets de la CI gardés 3 jours (quota de stockage atteint)

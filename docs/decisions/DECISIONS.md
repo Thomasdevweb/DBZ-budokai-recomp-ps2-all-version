@@ -1898,3 +1898,12 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - cinématique, 5 400 images (RTX 5060 sans interlock) : les 1 155 premières identiques au bit près ; ensuite au plus 62 pixels différents par image, presque tous de 1 à 2 niveaux, deux pixels de bord à l'image 2 100 (même ordre que l'écart NVIDIA / AMD) ;
   - fil GS : 8 628 → 5 396 échantillons sur la cinématique (−37 %), `on_prim` 4 220 → 1 091 ; il n'est plus le fil le plus chargé (EE et VU le sont).
 - **Limites ⚠ :** non mesuré sur la Radeon du portable ni sur un téléphone ; Z interpolé en flottant comme avant (égalités de profondeur possibles aux bords) ; liste par tuile limitée par la mémoire (un sprite plein écran touche environ 1 100 tuiles) ; pas encore le choix par défaut.
+
+## DEC-127 — Build GitHub : liaison pthread / rt sous glibc 2.31 et durée de conservation des paquets
+
+- **Date :** 2026-12-06. **Statut :** Implémenté (bibliothèques et tests concernés reconstruits localement ; build Ubuntu 20.04 et CI à confirmer ⚠).
+- **Problème :** le build GitHub échouait à chaque envoi depuis DEC-119 environ, pour deux causes :
+  - Linux (Ubuntu 20.04, glibc 2.31) : `ps2-hwprofile-tests` ne se liait pas (`undefined reference to pthread_join`, « DSO missing from command line ») : `ps2hwprofile` (DEC-122) utilise les fils de `ps2_thread.h` sans se lier à `Threads::Threads`. Sur la machine de développement (glibc ≥ 2.34) pthread est dans la libc, d'où l'absence d'erreur locale. Même risque pour `timer_create` de `ps2sampler` (DEC-124), dans librt avant glibc 2.34 ;
+  - les deux paquets : « Artifact storage quota has been hit ». Chaque envoi déposait ≈ 360 Mo de paquets gardés 90 jours (≈ 11,7 Go en place).
+- **Décision :** `ps2hwprofile` se lie à `Threads::Threads` ; `ps2sampler` se lie à `rt` sous Linux ; les paquets déposés par la CI sont gardés 3 jours (`retention-days: 3`) ; les versions publiées restent dans les Releases.
+- **Limites ⚠ :** le quota n'est recalculé que toutes les 6 à 12 heures ; les anciens paquets déjà déposés occupent la place jusqu'à leur expiration, sauf suppression manuelle.
