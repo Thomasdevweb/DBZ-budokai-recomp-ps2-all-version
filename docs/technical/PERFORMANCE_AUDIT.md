@@ -35,7 +35,7 @@ Statut : **En développement**. Ce document rassemble les mesures de référence
 ¹ Mesure faite avant la correction du banc (présentation llvmpipe).
 
 - VRAM : mémoire totale du GPU, bureau compris (≈ 277 Mio au repos).
-- Les quelques images de plus de 50 ms des chemins rapides tombent toutes pendant les chargements de l'intro (minute 1, pire 116 ms).
+- Les 6 images de plus de 50 ms des chemins rapides sont les 6 premières images après le démarrage (création des pipelines et textures du GPU), pas des lectures du disque : pire lecture 2,6 ms (DEC-121).
 
 ## 3 bis. Limite d'images (DEC-120)
 
@@ -47,6 +47,37 @@ Statut : **En développement**. Ce document rassemble les mesures de référence
 
 ² La première minute contient les chargements de l'intro (pire 117 ms) ; ces chiffres ne se comparent qu'entre eux.
 
+## 3 ter. Machines faibles (DEC-122, DEC-123)
+
+Processeurs réduits par `taskset` (Ryzen 5 5600, RTX 5060 avec interlock, 4 min) :
+
+| Cœurs / fils | Résolution | FPS moy. | 1 % low | Trous du son | CPU |
+|---|---|---|---|---|---|
+| 1 / 2 | native 1440 × 1080 | 59,72 | 48,73 | 42 | 190 s |
+| 1 / 2 | console | 59,89 | 53,58 | 29 | 172 s |
+| 2 / 4 | native | 59,89 | 53,05 | 49 | 171 s |
+| 2 / 4 | console | 59,89 | 54,37 | 48 | 153 s |
+| 2 / 2 | native | 59,89 | 52,77 | 34 | 143 s |
+
+Sans interlock, résolution de la console (RTX 5060) :
+
+| Version | FPS moy. | 1 % low | > 25 ms | Trous du son | CPU |
+|---|---|---|---|---|---|
+| avant DEC-123 | 58,02 | 37,46 | 90 | 144 | 205 s |
+| DEC-123 première version | 54,02 | 30,59 | — | — | 253 s |
+| DEC-123 | **59,89** | **51,38** | 6 | 44 | 187 s |
+
+PC portable Windows 11 réel (Ryzen 3 5300U, 4 cœurs / 8 fils, Radeon intégrée, **sans interlock**), mesure du processeur : cœur 93, tous 652 (bureau : 99 à 112 et 770 à 870). Rendus Vulkan et Direct3D 11 : tests du GS identiques au pixel près (486 vérifications chacun).
+
+| Version, conditions | Résolution | FPS moy. | 1 % low | Trous du son |
+|---|---|---|---|---|
+| b730a75, hors écran | native 1200 × 900 | 10,18 | 3,98 | 2 124 |
+| profil DEC-122, fenêtre | console | 26,35 | 11,31 | — |
+| DEC-123 première version, fenêtre | console | 26,23 | 10,04 | 1 307 |
+| **DEC-123**, fenêtre | console | **33,92** | **15,23** | 1 052 |
+
+Avec DEC-123, en combat : le fil GS ne s'arrête jamais (`gs_idle` 4 ms/s). Il passe environ 350 ms/s à envoyer au GPU et le reste à traiter les commandes sur le processeur. Le cœur mesuré au démarrage du jeu ne vaut que 56 (93 au repos) : le portable ralentit sous charge ⚠ (cause non vérifiée : énergie ou chaleur).
+
 ## 4. Constats
 
 1. **Le chemin sans interlock est le goulot principal sur téléphone.** Confirmé par le journal du Galaxy S24 Ultra (`Adreno (TM) 750 (no pixel interlock)`). Même sur une RTX 5060, il tombe à 20 à 40 images/s dans les menus et en combat. Le fil GS n'est jamais inactif (`gs_idle=0`) et passe 400 à 490 ms par seconde dans les envois au GPU (passes et barrières de DEC-042 / DEC-112). Le reste est le traitement des commandes sur le processeur.
@@ -57,7 +88,6 @@ Statut : **En développement**. Ce document rassemble les mesures de référence
 
 ## 5. Non mesuré ⚠
 
-- Windows (aucune machine Windows, pas de Wine) : D3D11 non testé.
 - Steam Deck (pas d'appareil).
-- GPU AMD, Intel, Mali, Adreno (hors journal du téléphone).
+- GPU Intel, Mali, Adreno (hors journal du téléphone) ; AMD : un seul GPU intégré.
 - Vraie fenêtre avec VSync sur l'écran : les mesures se font hors écran pour ne pas déranger le bureau.

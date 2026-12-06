@@ -1817,3 +1817,38 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - Limite 30 : 29,87 images/s ; limite 45 : 44,88. Dans les deux cas, le jeu garde 59,9 VBLANK/s.
   - Les écrans du poste (Wayland) sont bien lus à 60,000 Hz ; hors écran, SDL ne connaît pas la fréquence (`refresh unknown`, aucune limite).
 - **Limites ⚠ :** aucun écran de 120, 144 Hz ni VRR ici ; Windows, Android et Steam Deck non essayés. La page グラフィクス ne propose pas encore les valeurs auto, max ou personnalisées : elles passent par `display.ini`.
+
+## DEC-121 — Lectures du disque mesurées ; aucun cache ajouté
+
+- **Date :** 2026-12-05. **Statut :** Testé (partie scriptée de 4 min, RTX 5060).
+- **Demande :** « mets en cache si il le faut pour mieux charger ». Avant d'ajouter un cache, mesurer.
+- **Décision :** `disc_read` (`engine/host/ps2_runner.c`) est chronométré. Le bilan donne `disc=` (ms de lecture par seconde), `disc_worst_ms=` et `disc_mib=`. Pas de cache : la pire lecture à froid prend 2,6 ms, loin d'une image (16,7 ms).
+- **Correction :** les 6 images de plus de 50 ms des parties de référence ne viennent pas des chargements de l'intro, mais des 6 premières images après le démarrage (création des pipelines et des textures du GPU).
+- **Limites ⚠ :** disque NVMe ici ; disque dur, carte SD et stockage de téléphone non mesurés.
+
+## DEC-122 — Profil matériel : processeur, GPU et RAM mesurés au démarrage
+
+- **Date :** 2026-12-05. **Statut :** Testé (test `hwprofile`, 16 vérifications ; parties sur 1 à 2 cœurs simulés avec `taskset` ; PC portable Windows réel).
+- **Demande de l'utilisateur :** « plus il y a de fils mieux ça doit tourner, sinon tu bloques la résolution » ; « ne te base pas que sur le GPU ».
+- **Décision :** module `engine/platform/ps2_hwprofile.{c,h}` :
+  - fils utilisables (affinité du processus), RAM, vitesse d'un cœur et de tous les cœurs ensemble. La mesure est un petit travail entier fixe (chaîne dépendante, sans branche), avec un échauffement puis le meilleur de 5 essais. 100 = un cœur de Ryzen 5 5600. GCC et Clang donnent le même score à 10 % près ;
+  - type de GPU (logiciel, intégré, dédié) et sa mémoire, lus par Vulkan (`deviceType`, tas DEVICE_LOCAL) ; OpenGL reconnaît llvmpipe, softpipe et SwiftShader ;
+  - `ps2_hw_pick` choisit le profil :
+    - **bas** (résolution de la console) : GPU logiciel, GPU sans interlock ou cœur < 50 ;
+    - **moyen** (au plus 2 fois les lignes de la console) : GPU intégré, 2 fils ou moins, ou cœur < 75 ;
+    - **haut** : sans limite.
+  - Le profil ne limite que la résolution laissée sur `auto` (`ps2_live_set_max_scale`), jamais un réglage choisi par le joueur, ni la vitesse du jeu. Avec un seul fil, les fils VIF / GS ne sont pas lancés. `PS2_RUNNER_PROFILE=off` désactive le profil. Ligne de journal : `runner: hardware profile low|medium|high: …`.
+- **Mesures** (`PERFORMANCE_AUDIT.md` §3 ter) : bureau Ryzen 5 5600 : cœur 99 à 112, tous 770 à 870 ; PC portable Ryzen 3 5300U : 93 et 652. Profil réel du portable : bas (Radeon intégrée sans interlock).
+- **Limites ⚠ :** seuils tirés de deux machines et de simulations ; Steam Deck et téléphones non mesurés.
+
+## DEC-123 — GPU sans interlock : contours exacts des triangles et sprites pour les couches
+
+- **Date :** 2026-12-06. **Statut :** Testé (tests `gs-vulkan` ; images identiques au chemin avec interlock sur 14 400 images, sommes par image).
+- **Problème :** sans interlock (AMD, Adreno, Mali), les primitives qui se recouvrent doivent aller dans des passes séparées (DEC-112). Le test par boîtes englobantes voyait des recouvrements qui n'existent pas, par exemple deux triangles d'un même quadrilatère.
+- **Décision :** à la résolution de la console (`!hd_on()`), les triangles (type 3) et sprites (type 6) ont leur contour exact. Le test de recouvrement utilise les axes séparateurs sur les coordonnées entières en 1/16 de pixel. Se toucher le long d'un bord n'est pas un recouvrement, grâce à la règle haut-gauche. Les équations des bords sont calculées une fois par primitive, et les entrées d'une tuile sont parcourues de la plus récente à la plus ancienne.
+- **Mesures** (RTX 5060 forcée sans interlock, résolution de la console, 4 min) :
+  - avant : 58,02 images/s, 1 % low 37,5, 90 images > 25 ms, 144 trous du son, 205 s de processeur ;
+  - après : **59,89, 1 % low 51,4, 6 images > 25 ms, 44 trous, 187 s** ;
+  - groupes envoyés : 4 977 587 → 1 010 040.
+  - Une première version, sans équations précalculées, coûtait plus de processeur qu'elle n'en faisait gagner (54,0 images/s).
+- **Limites ⚠ :** en résolution plus haute, les boîtes restent utilisées (arrondis des coordonnées agrandies non prouvés) ; gain sur le PC portable AMD dans `PERFORMANCE_AUDIT.md`.

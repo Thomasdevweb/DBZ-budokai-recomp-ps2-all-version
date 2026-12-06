@@ -315,6 +315,9 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 118 | Android : variables en arguments, journal du lanceur | Émulateur Android (traduction ARM64) : le lanceur s'arrêtait sans message | `ps2_android_take_env` (`engine/platform/ps2_android_args.h`) ; `android_log_setup` (`launcher/ps2_launcher.c`, avant `main`) ; `getArguments` des deux activités (`android/java/…`) |
 | 119 | Relance de la compilation pour un processeur générique | `-march=native` plante sous un traducteur ARM (émulateur Android) | `lc_use_generic_cpu` (`launcher/launcher_core.c`) ; relance dans `build_tick` (`launcher/ps2_launcher.c`) |
 | 120 | Limite d'images par seconde, fréquence de l'écran, V-sync adaptative | Écrans 120 / 144 / 240 Hz et VRR sans image inventée ni jeu accéléré | `ps2_live_pick`, `ps2_live_cap_mhz`, `ps2_live_cadence` (`engine/platform/ps2_live.c`) ; `ps2_window_refresh_mhz`, `set_vsync` (`engine/platform/ps2_window.c`) |
+| 121 | Lectures du disque mesurées, aucun cache | Vérifier avant d'ajouter un cache (pire lecture 2,6 ms) | `disc_read` et champs `disc=` du bilan (`engine/host/ps2_runner.c`) |
+| 122 | Profil matériel (processeur, GPU, RAM) | Limiter la résolution `auto` sur les machines faibles | `ps2_hw_cpu_speed`, `ps2_hw_pick` (`engine/platform/ps2_hwprofile.c`) ; `ps2_live_set_max_scale` (`engine/platform/ps2_live.c`) |
+| 123 | Contours exacts des triangles et sprites sans interlock | Moins de passes sur les GPU sans interlock (AMD, téléphones) | `shape_finish`, `shapes_disjoint`, `layer_for` (`engine/graphics/ps2_gpu.cpp`) |
 
 ---
 

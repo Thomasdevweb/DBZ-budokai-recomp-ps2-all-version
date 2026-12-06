@@ -99,3 +99,5 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : émulateur Android installé (Android 14 x86_64, traduction ARM64) ; le lanceur s'y ouvre après DEC-118 (variables passées en arguments, journal du lanceur) ; jeu non lancé faute d'ISO ⚠
 - 2026-12-05 : émulateur : ISO choisie, recompilation lancée ; Zig plante sous la traduction ARM64 (SIGILL avec -march=native, puis SIGSEGV en générique) ; relance générique ajoutée (DEC-119) ; jeu non lancé dans l'émulateur ⚠
 - 2026-12-05 : écrans rapides sans image inventée (DEC-120) : limite d'images auto / max / 10 à 300, fréquence de l'écran détectée, V-sync adaptative, diagnostic de régularité ; testé hors écran, jamais vu sur un écran > 60 Hz ni avec VRR ⚠
+- 2026-12-05 : lectures du disque mesurées, aucun cache nécessaire (DEC-121) ; profil matériel au démarrage : processeur, GPU, RAM (DEC-122)
+- 2026-12-06 : premier test sur un vrai PC Windows (Ryzen 3 5300U, Radeon intégrée sans interlock) ; contours exacts sans interlock (DEC-123) : 1 % low 37,5 → 51,4 sur la RTX 5060 sans interlock
