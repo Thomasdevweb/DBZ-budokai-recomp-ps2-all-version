@@ -165,6 +165,7 @@ struct Ps2Gpu {
     // ordered pixel interlock: all pending primitives in one draw, ordered
     // per pixel by the device (DEC-042)
     bool interlock = false;
+    size_t batch_prims = 0; // DEC-125: pending primitives sent to the GPU in parts of this many (0: whole lists)
     bool hd_textures = false; // Ps2GpuOptions.hd_textures (DEC-069, off since DEC-084)
 
     Image* zb = nullptr; // Z image of flushes without Z test (contents unused)
@@ -995,6 +996,12 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     {
         Ctx ctx(gp); // DEC-124: drawn, the buffers stay on the GPU
         draw_pending(gp);
+    } else if (gp->batch_prims && gp->prims.size() >= gp->batch_prims) {
+        // DEC-125: a long list goes in parts, in order: the GPU draws one
+        // while the next is built (otherwise it waits for the whole picture,
+        // and the picture waits for it). FR : envoi par parties.
+        Ctx ctx(gp);
+        draw_pending(gp);
     }
     gp->fbp = fbp;
     gp->fbw = fbw;
@@ -1640,6 +1647,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->hd_textures = opt && opt->hd_textures;
     Ctx ctx(gp);
     gp->interlock = d->interlock();
+    if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
     gp->max_dim = d->max_dim();
     gp->max_viewport = d->max_viewport();
     gp->rep_max_words = std::min(kRepMaxWords, d->max_storage() / 4u);
