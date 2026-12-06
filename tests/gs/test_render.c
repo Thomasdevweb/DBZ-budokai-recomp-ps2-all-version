@@ -47,7 +47,8 @@ enum { kVulkan = 1 }; /* the GPU renderer, whatever its API */
  * buffers are dropped at each flush */
 static void flush(void) { ps2_gpu_flush(vk); ps2_gpu_forget(vk); }
 static Ps2RenderStats stats(void) { return ps2_gpu_stats(vk); }
-static int interlock(void) { return ps2_gpu_interlock(vk); }
+/* DEC-126: the tile pass also draws a flush in one dispatch */
+static int interlock(void) { return ps2_gpu_interlock(vk) || ps2_gpu_tiles(vk); }
 #endif
 
 #define FBW 4 /* 256 pixels */

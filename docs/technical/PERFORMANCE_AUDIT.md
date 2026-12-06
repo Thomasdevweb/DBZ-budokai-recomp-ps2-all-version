@@ -89,6 +89,8 @@ Avec DEC-123, en combat : le fil GS ne s'arrête jamais (`gs_idle` 4 ms/s). Il p
 
 Profil de la cinématique (DEC-124, Vulkan) : travail du fil GS = `layer_for` 31 %, `on_prim` 12 %, `ps2_gs_display_field` 11 %, `resolve` 8 %, copies 7 % ; il attend aussi le GPU (`vkWaitForFences`). Le fil EE alloue et libère un tampon GPU à chaque image dans la présentation SDL Vulkan (`SDL_UpdateTexture`, environ 9 % de son travail). Le fil VU est occupé à moitié. Dans les scènes 3D lentes (VBLANK 2 100 à 3 300) : `gs_idle` 150 à 220 ms/s, GPU 230 ms/s. DEC-125 retire la recopie de l'image affichée (non mesuré sur le portable).
 
+DEC-126 (RTX 5060 forcée sans interlock, cinématique sans cadence, empreintes par mots de 64 bits) : couches 13,4 s, tuiles 12,7 s ; échantillons du fil GS 8 628 → 5 396 (`on_prim` 4 220 → 1 091). Portable non mesuré (hors réseau).
+
 ## 4. Constats
 
 1. **Le chemin sans interlock est le goulot principal sur téléphone.** Confirmé par le journal du Galaxy S24 Ultra (`Adreno (TM) 750 (no pixel interlock)`). Même sur une RTX 5060, il tombe à 20 à 40 images/s dans les menus et en combat. Le fil GS n'est jamais inactif (`gs_idle=0`) et passe 400 à 490 ms par seconde dans les envois au GPU (passes et barrières de DEC-042 / DEC-112). Le reste est le traitement des commandes sur le processeur.

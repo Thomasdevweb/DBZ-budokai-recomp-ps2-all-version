@@ -13,6 +13,10 @@
 // times larger than the GS buffer; scissor and sprite texture mapping are
 // taken at the position of the fragment in GS pixels. pc.scale = (1, 1) is
 // the exact GS-resolution pass.
+// DEC-126: compiled a second time as a compute shader (-S comp -DGS_TILE,
+// Vulkan only): one invocation per GS pixel of a 16 x 16 tile walks the
+// triangles of its tile in order and runs the same draw() below, so each
+// pixel sees the primitives in order without interlock nor barriers.
 #version 450
 #ifdef PS2_INTERLOCK
 #extension GL_ARB_fragment_shader_interlock : require
@@ -74,11 +78,21 @@ const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u,
            F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u,
            F_FOG = 4096u, F_FOG_INTERP = 8192u;
 
+#ifdef GS_TILE
+// DEC-126: set by the tile loop for each covered pixel (same meaning as the varyings)
+vec4 v_col;
+float v_z;
+uint v_pid;
+vec3 v_stq;
+float v_f;
+#else
 layout(location = 0) in vec4 v_col;
 layout(location = 1) in float v_z;
 layout(location = 2) flat in uint v_pid;
 layout(location = 3) in vec3 v_stq; // UV mode: texels (U/16, V/16, 1); STQ mode: S, T, Q
 layout(location = 4) in float v_f;  // DEC-098: fog coefficient F
+#endif
+ivec2 g_xy; // image pixel drawn (gl_FragCoord, or the tile's pixel)
 
 // ---- local memory layouts: same tables as ps2_gs.c (generated from it) ----
 const uint block32[32] = uint[](
@@ -426,7 +440,7 @@ uvec4 texture_function(Prim p, uvec4 cf, uvec4 ct) {
 
 void draw() {
     Prim p = prims[v_pid];
-    ivec2 xy = ivec2(gl_FragCoord.xy);
+    ivec2 xy = g_xy;
     uint x = uint(xy.x) * pc.den.x / pc.scale.x, y = uint(xy.y) * pc.den.y / pc.scale.y; // GS pixel (scissor)
     if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) return;
 
@@ -507,7 +521,74 @@ void draw() {
     }
 }
 
+#ifdef GS_TILE
+// ---- DEC-126: tiles in compute ----
+layout(local_size_x = 16, local_size_y = 16) in;
+struct Vert { float x, y, r, g, b, a, z; uint pid; float s, t, q, f; }; // ps2gpu::Vertex
+layout(std430, BIND(7)) readonly buffer Verts { Vert verts[]; };
+layout(std430, BIND(8)) readonly buffer Tiles { uvec4 tiles[]; };   // x0, y0 (GS pixels), first, count
+layout(std430, BIND(9)) readonly buffer TriList { uint tri_list[]; }; // triangle k: vertices 3k .. 3k + 2
+
+// signed 64-bit integer as (hi, lo): exact edge functions of 12.4 corners
+struct I64 { int hi; uint lo; };
+I64 mul64(int a, int b) { int hi, lo; imulExtended(a, b, hi, lo); return I64(hi, uint(lo)); }
+I64 sub64(I64 a, I64 b) { return I64(a.hi - b.hi - (a.lo < b.lo ? 1 : 0), a.lo - b.lo); }
+int sign64(I64 a) { return a.hi < 0 ? -1 : ((a.hi > 0 || a.lo != 0u) ? 1 : 0); }
+float f64(I64 a) {
+    if (a.hi >= 0) return float(a.hi) * 4294967296.0 + float(a.lo);
+    uint lo = ~a.lo + 1u;
+    int hi = ~a.hi + (lo == 0u ? 1 : 0);
+    return -(float(hi) * 4294967296.0 + float(lo));
+}
+ivec2 corner(Vert v) { return ivec2(round((vec2(v.x, v.y) - 0.5) * 16.0)); } // 12.4, offset removed
+
 void main() {
+    uvec4 t = tiles[gl_WorkGroupID.x];
+    g_xy = ivec2(t.xy + gl_LocalInvocationID.xy);
+    const int px = g_xy.x * 16, py = g_xy.y * 16; // the GS samples pixel (x, y) at its top-left corner
+    for (uint i = 0u; i < t.w; ++i) {
+        const uint k = tri_list[t.z + i];
+        Vert v[3] = Vert[](verts[3u * k], verts[3u * k + 1u], verts[3u * k + 2u]);
+        ivec2 P[3] = ivec2[](corner(v[0]), corner(v[1]), corner(v[2]));
+        // same rule as ps2_gs_sw.c draw_triangle (integer top-left rule,
+        // equal to the device's rasteriser: test gs-vulkan "triangle coverage")
+        I64 area = sub64(mul64(P[1].x - P[0].x, P[2].y - P[0].y), mul64(P[1].y - P[0].y, P[2].x - P[0].x));
+        const int as = sign64(area);
+        if (as == 0) continue;
+        I64 ev[3];
+        ivec2 ed[3];
+        bool inside = true;
+        for (int e = 0; e < 3 && inside; ++e) {
+            const int c = (e + 1) % 3;
+            ed[e] = P[c] - P[e];
+            const int dx = as < 0 ? -ed[e].x : ed[e].x, dy = as < 0 ? -ed[e].y : ed[e].y;
+            const bool tie = dy < 0 || (dy == 0 && dx > 0); // a sample on a left or top edge only
+            ev[e] = sub64(mul64(ed[e].x, py - P[e].y), mul64(ed[e].y, px - P[e].x));
+            const int s = sign64(ev[e]) * as;
+            inside = s > 0 || (s == 0 && tie);
+        }
+        if (!inside) continue;
+        const float inv = 1.0 / f64(area);
+        const vec3 w = vec3(f64(ev[1]), f64(ev[2]), f64(ev[0])) * inv; // weights of v0, v1, v2
+        // their change per GS pixel (edge function e changes by -16 dy_e in x, 16 dx_e in y)
+        const vec3 wx = vec3(-float(ed[1].y), -float(ed[2].y), -float(ed[0].y)) * (16.0 * inv);
+        const vec3 wy = vec3(float(ed[1].x), float(ed[2].x), float(ed[0].x)) * (16.0 * inv);
+        v_col = w.x * vec4(v[0].r, v[0].g, v[0].b, v[0].a) + w.y * vec4(v[1].r, v[1].g, v[1].b, v[1].a) + w.z * vec4(v[2].r, v[2].g, v[2].b, v[2].a);
+        v_z = w.x * v[0].z + w.y * v[1].z + w.z * v[2].z;
+        const mat3 stq = mat3(vec3(v[0].s, v[0].t, v[0].q), vec3(v[1].s, v[1].t, v[1].q), vec3(v[2].s, v[2].t, v[2].q));
+        v_stq = stq * w;
+        v_f = w.x * v[0].f + w.y * v[1].f + w.z * v[2].f;
+        v_pid = v[0].pid;
+        // ISSUE-120: change of S/Q, T/Q per pixel (the fragment shader's dFdx / dFdy)
+        const vec3 sx = v_stq + stq * wx, sy = v_stq + stq * wy;
+        g_tdx = sx.xy / sx.z - v_stq.xy / v_stq.z;
+        g_tdy = sy.xy / sy.z - v_stq.xy / v_stq.z;
+        draw();
+    }
+}
+#else
+void main() {
+    g_xy = ivec2(gl_FragCoord.xy);
     // ISSUE-120: here, before any branch (derivatives need uniform control flow)
     vec2 tq = v_stq.xy / v_stq.z;
     g_tdx = dFdx(tq);
@@ -520,3 +601,4 @@ void main() {
     draw();
 #endif
 }
+#endif

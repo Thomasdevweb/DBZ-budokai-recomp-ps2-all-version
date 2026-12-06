@@ -72,7 +72,9 @@ struct Image {
 // host memory the backend can copy from / to (mapped staging memory)
 enum Stage { ST_FB, ST_ZB, ST_REFRESH, ST_READ, ST_COUNT };
 // buffers read by the shaders: vertices, then bindings 2, 3, 4, 6
-enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_COUNT };
+// DEC-126: B_TILES (tile headers, binding 8) and B_TLIST (their triangles,
+// binding 9) for draw_tiles; B_VERT is then also read as binding 7
+enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_TILES, B_TLIST, B_COUNT };
 
 struct Group { uint32_t first, count; }; // vertices of one draw
 
@@ -128,6 +130,11 @@ public:
     // the groups in order (vertices of B_VERT); without interlock, each group
     // sees the writes of the previous ones
     virtual void draw(const Pass& p, const Group* groups, size_t n) = 0;
+    // DEC-126: GS-resolution pass as tiles (compute): ntiles headers of
+    // B_TILES, each pixel walking its tile's triangles of B_TLIST in order
+    // (no interlock needed). Backends without it: tiles() false.
+    virtual bool tiles() const { return false; }
+    virtual void draw_tiles(const Pass& p, uint32_t ntiles) { (void)p; (void)ntiles; }
     virtual bool submit() = 0; // runs the recorded work and waits; false on failure
     // submit() timed (DEC-115): submit_ns = time spent running and waiting
     // for the GPU, read by the periodic report from another thread

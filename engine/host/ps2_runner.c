@@ -453,8 +453,18 @@ static void frame_snap(const RunnerFrames* f, uint64_t n) {
 static void frame_sum(RunnerFrames* f, uint64_t n) {
     frame_snap(f, n);
     if (!f->sums) return;
-    uint64_t x = UINT64_C(14695981039346656037); /* FNV-1a */
-    for (size_t i = 0; i < (size_t)f->w * f->h * 4; ++i) x = (x ^ f->buf[i]) * UINT64_C(1099511628211);
+    /* DEC-126: FNV-1a over 64-bit words (8 times fewer steps than over
+     * bytes: the byte-wise sum took most of the GS thread in measurements);
+     * pictures of 4 bytes per pixel, an even number of pixels; the bytes
+     * read in memory order on any host. FR : empreinte par mots de 64 bits. */
+    uint64_t x = UINT64_C(14695981039346656037);
+    const size_t bytes = (size_t)f->w * f->h * 4, words = bytes / 8;
+    for (size_t i = 0; i < words; ++i) {
+        uint64_t w = 0;
+        for (int k = 0; k < 8; ++k) w |= (uint64_t)f->buf[i * 8 + (size_t)k] << (8 * k);
+        x = (x ^ w) * UINT64_C(1099511628211);
+    }
+    for (size_t i = words * 8; i < bytes; ++i) x = (x ^ f->buf[i]) * UINT64_C(1099511628211);
     fprintf(f->sums, "%llu %ux%u %016llx\n", (unsigned long long)n, f->w, f->h, (unsigned long long)(f->w ? x : 0));
 }
 

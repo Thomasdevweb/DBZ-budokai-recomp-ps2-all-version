@@ -85,6 +85,9 @@ uint64_t ps2_gpu_vram_mib(const Ps2Gpu* g);
 Ps2GpuApi ps2_gpu_api(const Ps2Gpu* g);
 /* 1: overlapping primitives are ordered by the ordered pixel interlock (one draw per flush) */
 int ps2_gpu_interlock(const Ps2Gpu* g);
+/* DEC-126: 1 if, without the interlock, pending triangles are drawn by the
+ * compute pass over 16 x 16 tiles (PS2_GPU_TILES=1, test) instead of layers */
+int ps2_gpu_tiles(const Ps2Gpu* g);
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
 /* Total ns spent running work on the device and waiting for it (DEC-115);
  * safe to read from any thread. FR : temps total d'attente du GPU (DEC-115). */

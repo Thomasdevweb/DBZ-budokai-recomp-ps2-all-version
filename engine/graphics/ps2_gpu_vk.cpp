@@ -15,6 +15,7 @@
 
 #include "gs_draw_frag.h"
 #include "gs_draw_frag_il.h"
+#include "gs_draw_tile.h"
 #include "gs_draw_vert.h"
 
 namespace ps2gpu {
@@ -63,6 +64,8 @@ public:
     void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
+    bool tiles() const override { return pipeline_c_ != VK_NULL_HANDLE; } // DEC-126
+    void draw_tiles(const Pass& p, uint32_t ntiles) override;
     bool submit() override;
     bool submit_async() override; // DEC-124
 
@@ -76,6 +79,7 @@ private:
     bool make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool readback);
     void free_buffer(Buffer& b);
     bool make_pipeline();
+    bool make_tile_pipeline(); // DEC-126
     void use(Image* im);  // first use: layout GENERAL
     void sync();          // the previous operation's writes before the next one
     void end_scaled();    // records the pending enlargements
@@ -108,6 +112,13 @@ private:
     size_t sets_used_ = 0;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
+    // DEC-126: the tile pass (compute), its own layout, pool and sets
+    VkDescriptorSetLayout dsl_c_ = VK_NULL_HANDLE;
+    VkDescriptorPool dpool_c_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sets_c_;
+    size_t sets_c_used_ = 0;
+    VkPipelineLayout layout_c_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_c_ = VK_NULL_HANDLE;
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
@@ -139,7 +150,7 @@ void barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags sa, Vk
     vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &mb, 0, nullptr, 0, nullptr);
 }
 
-constexpr VkPipelineStageFlags kWork = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+constexpr VkPipelineStageFlags kWork = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 constexpr VkAccessFlags kAccess = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT |
                                   VK_ACCESS_SHADER_WRITE_BIT;
 
@@ -246,7 +257,8 @@ bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
     VkDeviceSize size = std::max<VkDeviceSize>(bytes, b.size * 2);
     free_buffer(b);
     if (grown) *grown = true;
-    VkBufferUsageFlags usage = which == B_VERT ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    // B_VERT: also read by the tile pass (DEC-126)
+    VkBufferUsageFlags usage = which == B_VERT ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     return make_buffer(b, size, usage, false);
 }
 
@@ -264,6 +276,7 @@ void VkDev::begin() {
     recording_ = true;
     dirty_ = false;
     sets_used_ = 0;
+    sets_c_used_ = 0;
 }
 
 void VkDev::use(Image* im) {
@@ -421,6 +434,95 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
         end_rendering_(cmd_);
     }
+}
+
+// DEC-126: one dispatch, a workgroup of 16 x 16 invocations per tile
+void VkDev::draw_tiles(const Pass& p, uint32_t ntiles) {
+    if (!ntiles) return;
+    sync();
+    Image* src = p.src ? p.src : p.zb;
+    use(p.fb);
+    use(p.zb);
+    use(src);
+    if (sets_c_used_ == sets_c_.size()) {
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = dpool_c_;
+        da.descriptorSetCount = 1;
+        da.pSetLayouts = &dsl_c_;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &set))) return;
+        sets_c_.push_back(set);
+    }
+    VkDescriptorSet set = sets_c_[sets_c_used_++];
+    VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, V(p.fb)->view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, V(p.zb)->view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, V(src)->view, VK_IMAGE_LAYOUT_GENERAL}};
+    // bindings 2, 3, 4, 6 as draw(); 7 vertices, 8 tiles, 9 their triangles
+    const Buf bb[10] = {B_COUNT, B_COUNT, B_PRIM, B_VRAM, B_CLUT, B_COUNT, B_REP, B_VERT, B_TILES, B_TLIST};
+    VkDescriptorBufferInfo bi[10]{};
+    VkWriteDescriptorSet w[10]{};
+    for (uint32_t i = 0; i < 10; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = set;
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+        const bool img = i < 2 || i == 5;
+        w[i].descriptorType = img ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (img) w[i].pImageInfo = &ii[i == 5 ? 2 : i];
+        else {
+            bi[i] = {bufs_[bb[i]].buf, 0, VK_WHOLE_SIZE};
+            w[i].pBufferInfo = &bi[i];
+        }
+    }
+    vkUpdateDescriptorSets(dev_, 10, w, 0, nullptr);
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_c_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_c_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd_, layout_c_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p.pc, &p.pc);
+    vkCmdDispatch(cmd_, ntiles, 1, 1);
+}
+
+bool VkDev::make_tile_pipeline() {
+    VkDescriptorSetLayoutBinding b[10]{};
+    for (uint32_t i = 0; i < 10; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = i < 2 || i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 10;
+    dl.pBindings = b;
+    if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_c_))) return false;
+    constexpr uint32_t kSets = 8;
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * kSets}};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = kSets;
+    dp.poolSizeCount = 2;
+    dp.pPoolSizes = ps;
+    if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_c_))) return false;
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants)};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &dsl_c_;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_c_))) return false;
+    VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    si.codeSize = sizeof gs_draw_tile;
+    si.pCode = gs_draw_tile;
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (!VKCHECK(vkCreateShaderModule(dev_, &si, nullptr, &m))) return false;
+    VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cp.stage.module = m;
+    cp.stage.pName = "main";
+    cp.layout = layout_c_;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cp, nullptr, &pipe));
+    vkDestroyShaderModule(dev_, m, nullptr);
+    if (ok) pipeline_c_ = pipe;
+    return ok;
 }
 
 void VkDev::wait_gpu() {
@@ -708,6 +810,8 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     ca.commandPool = cpool_;
     ok = ok && VKCHECK(vkAllocateCommandBuffers(dev_, &ca, &cmd_)) && VKCHECK(vkCreateFence(dev_, &fi, nullptr, &fence_));
     ok = ok && make_pipeline();
+    // DEC-126: only without the interlock; its absence is not an error (layers then)
+    if (ok && !interlock_ && !make_tile_pipeline()) std::fprintf(stderr, "ps2_gpu (Vulkan): tile pass unavailable\n");
     ok = ok && (tmp_ = make_image(kTmpW, kTmpH)) != nullptr;
     if (!ok) return set_err("Vulkan resource creation failed");
     return true;
@@ -718,6 +822,10 @@ VkDev::~VkDev() {
         vkDeviceWaitIdle(dev_);
         free_image(tmp_);
         if (pipeline_) vkDestroyPipeline(dev_, pipeline_, nullptr);
+        if (pipeline_c_) vkDestroyPipeline(dev_, pipeline_c_, nullptr);
+        if (layout_c_) vkDestroyPipelineLayout(dev_, layout_c_, nullptr);
+        if (dpool_c_) vkDestroyDescriptorPool(dev_, dpool_c_, nullptr);
+        if (dsl_c_) vkDestroyDescriptorSetLayout(dev_, dsl_c_, nullptr);
         if (layout_) vkDestroyPipelineLayout(dev_, layout_, nullptr);
         if (dpool_) vkDestroyDescriptorPool(dev_, dpool_, nullptr);
         if (dsl_) vkDestroyDescriptorSetLayout(dev_, dsl_, nullptr);

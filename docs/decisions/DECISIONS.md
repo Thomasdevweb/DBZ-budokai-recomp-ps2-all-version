@@ -1880,3 +1880,21 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - **envoi par lots** (`PS2_GPU_BATCH=n`, désactivé par défaut, gardé pour les mesures) : images identiques, mais sur le portable 56,95 → 57,05 images/s : le GPU n'est pas le goulot ;
   - **Direct3D 11 avec ROV** sur le portable (la Radeon Vega les accepte, contrairement à Vulkan) : 52,39 images/s contre 56,95 en Vulkan, GPU 2,5 fois plus chargé. Vulkan reste le choix automatique.
 - **Limites ⚠ :** gain sur le portable Windows non mesuré (batterie à 17 %, mesure à refaire sur secteur) ; le présentateur SDL Vulkan alloue un tampon GPU à chaque image (`SDL_UpdateTexture`), coût vu dans le profil, non traité.
+
+## DEC-126 — Sans interlock : rendu par tuiles en compute (prototype, désactivé par défaut)
+
+- **Date :** 2026-12-06. **Statut :** Testé (suite `ctest` complète, 41 tests, dont la nouvelle variante `gs-vulkan-tiles` sur llvmpipe ; cinématique d'ouverture sur la RTX 5060 forcée sans interlock). Activé seulement avec `PS2_GPU_TILES=1` ; essai sur le portable AMD en attente (portable hors réseau, batterie vide ⚠).
+- **Sources :** article de R. Copetti sur l'architecture de la PS2 (le GS applique ses étages pixel par pixel, dans l'ordre : rastérisation, texture, tests, mélange) et l'article de blog de Themaister « PlayStation 2 GS emulation – the final frontier of Vulkan compute emulation », cité par Copetti : rangement des primitives par tuile, chaque tuile parcourue dans l'ordre en compute, sans interlock. Seul l'article de blog a été lu, aucun code source d'émulateur (DEC-006). Le moteur reste un rendu natif des commandes du GS, sans émulation de la console.
+- **Problème :** sans interlock (Radeon intégrée, téléphones), le processeur rangeait chaque primitive dans des couches qui ne se recouvrent pas (`layer_for`, DEC-112, DEC-123), puis le GPU faisait une passe par couche, avec une barrière entre chaque passe. C'était le premier coût du fil GS sur le portable (31 % de son travail).
+- **Décision :**
+  - à la résolution de la console, chaque triangle (un sprite en donne deux) est ajouté à la liste des tuiles de 16 × 16 pixels que touche sa boîte ;
+  - un seul lancement de compute par lot : un groupe de 16 × 16 invocations par tuile, chaque invocation possède un pixel et parcourt les triangles de sa tuile dans l'ordre ; l'ordre par pixel est donc exact, sans interlock ni barrière ;
+  - couverture : la règle entière haut-gauche du rendu CPU (`ps2_gs_sw.c`), en 64 bits par `imulExtended` ; poids et attributs en flottant, dérivées des coordonnées de texture calculées exactement (paquets de textures) ;
+  - les étages pixel sont ceux du shader existant : `gs_draw.frag` est compilé une seconde fois en compute (`-S comp -DGS_TILE`), sans copie de code ;
+  - Vulkan seulement ; OpenGL et Direct3D 11 gardent les couches ; la résolution agrandie aussi ;
+  - l'empreinte des images de test (`PS2_RUNNER_FRAME_SUMS`) est calculée par mots de 64 bits : elle prenait la majorité du fil GS pendant les mesures (anciennes empreintes incompatibles).
+- **Vérifié :**
+  - tests du GS : couverture de 300 triangles identique à la référence entière, mélanges, textures, brouillard, bilinéaire identiques ; dégradé de Gouraud exact (écart 0, contre 1 avec le rasteriseur du GPU) ;
+  - cinématique, 5 400 images (RTX 5060 sans interlock) : les 1 155 premières identiques au bit près ; ensuite au plus 62 pixels différents par image, presque tous de 1 à 2 niveaux, deux pixels de bord à l'image 2 100 (même ordre que l'écart NVIDIA / AMD) ;
+  - fil GS : 8 628 → 5 396 échantillons sur la cinématique (−37 %), `on_prim` 4 220 → 1 091 ; il n'est plus le fil le plus chargé (EE et VU le sont).
+- **Limites ⚠ :** non mesuré sur la Radeon du portable ni sur un téléphone ; Z interpolé en flottant comme avant (égalités de profondeur possibles aux bords) ; liste par tuile limitée par la mémoire (un sprite plein écran touche environ 1 100 tuiles) ; pas encore le choix par défaut.

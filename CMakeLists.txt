@@ -280,6 +280,15 @@ if(PS2_GLSLANG)
     DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
     COMMENT "Compiling gs_draw.frag (interlock) to SPIR-V")
   list(APPEND PS2_SHADER_HEADERS ${out})
+  # DEC-126: the same pipeline as a compute shader over tiles (no interlock)
+  set(out ${PS2_SHADER_DIR}/gs_draw_tile.h)
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+    COMMAND ${PS2_GLSLANG} -V --quiet -S comp -DGS_TILE --vn gs_draw_tile -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
+    DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
+    COMMENT "Compiling gs_draw.frag (tiles, compute) to SPIR-V")
+  list(APPEND PS2_SHADER_HEADERS ${out})
 endif()
 if(Vulkan_FOUND AND PS2_GLSLANG)
   list(APPEND PS2_GPU_SOURCES engine/graphics/ps2_gpu_vk.cpp)
@@ -384,6 +393,10 @@ if(PS2_GPU_SOURCES)
     # LeakSanitizer reports allocations made by the drivers' own threads
     # (lavapipe, llvmpipe, unknown module at exit): leak detection is off for these tests only.
     set_tests_properties(gs-${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+    if(api STREQUAL "vulkan") # DEC-126: the same checks with the tile pass in place of the layers
+      add_test(NAME gs-vulkan-tiles COMMAND ${exe})
+      set_tests_properties(gs-vulkan-tiles PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0;PS2_GPU_TILES=1")
+    endif()
   endforeach()
   if(TARGET ps2-gl-tests)
     # no display needed: SDL's offscreen driver (EGL)
