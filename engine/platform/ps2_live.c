@@ -101,7 +101,7 @@ int ps2_live_cadence(uint32_t refresh_mhz, uint32_t game_mhz, uint32_t* k, uint3
 
 /* DEC-120: one line when the screen's refresh, the VSync, the limit or the
  * game's rate change (start, window moved to another screen, PAL game) */
-static void tell(Ps2Live* l, uint32_t game_mhz) {
+static void tell_cadence(Ps2Live* l, uint32_t game_mhz) {
     const int vs = ps2_window_vsync_active(l->win);
     if (l->told && l->told_refresh == l->refresh_mhz && l->told_cap == l->st.cap_mhz && l->told_game == game_mhz && l->told_vsync == vs) return;
     l->told = 1;
@@ -358,7 +358,7 @@ static int pace_and_show(Ps2Live* l, int pal) {
     }
     l->st.refresh_mhz = l->refresh_mhz;
     l->st.cap_mhz = ps2_live_cap_mhz(ps2_window_options(l->win).fps, l->refresh_mhz, ps2_window_vsync_active(l->win));
-    tell(l, ps2_live_game_mhz(pal));
+    tell_cadence(l, ps2_live_game_mhz(pal));
     if (ps2_live_pick(&l->pick_acc, ps2_live_game_mhz(pal), l->st.cap_mhz)) {
         show(l);
         ++l->st.shown;
