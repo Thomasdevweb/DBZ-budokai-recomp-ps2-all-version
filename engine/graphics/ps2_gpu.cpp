@@ -154,7 +154,7 @@ bool separated_by(const Shape& a, const Shape& b) {
 }
 bool shapes_disjoint(const Shape& a, const Shape& b) { return separated_by(a, b) || separated_by(b, a); }
 
-constexpr int kLayerShift = 6;                       // DEC-112: tiles of 64 x 64 GS pixels
+constexpr int kLayerShift = 4;                       // DEC-112: tiles of 64 x 64 GS pixels
 constexpr int kLayerTiles = 2048 >> kLayerShift;     // per axis (GS coordinates < 2048)
 
 } // namespace
@@ -187,10 +187,10 @@ struct Ps2Gpu {
     // après toutes celles qu'elle recouvre ; un dessin par couche.
     struct LayerBox { Rect box; uint32_t layer; uint32_t shape; }; // shape: index in layer_shapes, or ~0u (DEC-123)
     std::vector<Shape> layer_shapes;                   // DEC-123: outlines of the pending primitives
+    std::vector<uint32_t> shape_seen;                  // DEC-124: last query that found this outline apart
     std::vector<uint32_t> prim_layer;                  // layer of each pending primitive
     uint32_t layers = 0;
     std::vector<LayerBox> tile_boxes[kLayerTiles * kLayerTiles];
-    uint32_t tile_top[kLayerTiles * kLayerTiles] = {}; // highest layer in the tile + 1
     std::vector<uint32_t> tiles_used;
     std::vector<Vertex> verts_layered;                 // scratch of the flush
     std::vector<uint32_t> layer_start;
@@ -378,31 +378,45 @@ uint32_t layer_for(Ps2Gpu* gp, const Rect& b, const Shape& sh) {
     if (sh.n) {
         si = static_cast<uint32_t>(gp->layer_shapes.size());
         gp->layer_shapes.push_back(sh);
+        gp->shape_seen.push_back(~0u);
     }
     const int last = kLayerTiles - 1;
     const int tx0 = std::clamp(b.x0 >> kLayerShift, 0, last), tx1 = std::clamp(b.x1 >> kLayerShift, 0, last);
     const int ty0 = std::clamp(b.y0 >> kLayerShift, 0, last), ty1 = std::clamp(b.y1 >> kLayerShift, 0, last);
     uint32_t l = 0;
+    // each tile's entries are kept by layer, scanned from the highest: the
+    // first one whose outline overlaps gives the tile's answer, and the scan
+    // stops as soon as the entries left cannot raise l (DEC-124)
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
-            const int t = ty * kLayerTiles + tx;
-            if (gp->tile_top[t] <= l) continue; // nothing here can raise it
-            // newest first: later primitives tend to have higher layers, l
-            // rises sooner and fewer entries need the outline test
-            const auto& tb = gp->tile_boxes[t];
+            const auto& tb = gp->tile_boxes[ty * kLayerTiles + tx];
             for (size_t q = tb.size(); q-- > 0;) {
                 const auto& e = tb[q];
-                if (e.layer >= l && e.box.overlaps(b) &&
-                    !(si != ~0u && e.shape != ~0u && shapes_disjoint(gp->layer_shapes[e.shape], gp->layer_shapes[si])))
-                    l = e.layer + 1u;
+                if (e.layer < l) break; // this one and all before it are below
+                if (!e.box.overlaps(b)) continue;
+                if (si != ~0u && e.shape != ~0u) {
+                    // an outline spanning several tiles is met again in
+                    // each: tested once per query (found apart: it would
+                    // otherwise have raised l above its layer)
+                    if (gp->shape_seen[e.shape] == si) continue;
+                    if (shapes_disjoint(gp->layer_shapes[e.shape], gp->layer_shapes[si])) {
+                        gp->shape_seen[e.shape] = si;
+                        continue;
+                    }
+                }
+                l = e.layer + 1u;
+                break;
             }
         }
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
             const int t = ty * kLayerTiles + tx;
-            if (gp->tile_boxes[t].empty()) gp->tiles_used.push_back(static_cast<uint32_t>(t));
-            gp->tile_boxes[t].push_back({b, l, si});
-            gp->tile_top[t] = std::max(gp->tile_top[t], l + 1u);
+            auto& tb = gp->tile_boxes[t];
+            if (tb.empty()) gp->tiles_used.push_back(static_cast<uint32_t>(t));
+            // lowest layer first: a primitive of the highest layer (the usual
+            // case) goes at the end, without moving the others
+            if (tb.empty() || tb.back().layer <= l) tb.push_back({b, l, si});
+            else tb.insert(std::upper_bound(tb.begin(), tb.end(), l, [](uint32_t v, const Ps2Gpu::LayerBox& e) { return v < e.layer; }), {b, l, si});
         }
     return l;
 }
@@ -1552,10 +1566,11 @@ void reset_pending(Ps2Gpu* gp) {
     gp->verts.clear();
     gp->prims.clear();
     gp->groups.clear();
-    for (uint32_t t : gp->tiles_used) { gp->tile_boxes[t].clear(); gp->tile_top[t] = 0; }
+    for (uint32_t t : gp->tiles_used) gp->tile_boxes[t].clear();
     gp->tiles_used.clear();
     gp->prim_layer.clear();
     gp->layer_shapes.clear(); // DEC-123
+    gp->shape_seen.clear();
     gp->layers = 0;
     gp->area = Rect{};
     gp->uses_z = false;

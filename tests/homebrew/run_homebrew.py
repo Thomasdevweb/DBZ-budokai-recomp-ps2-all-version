@@ -205,6 +205,7 @@ def main():
 def run_picture(prog, lvl, rname, p, rep, expected_ppm, vurep):
     """Runs one built picture program with one renderer and compares its picture. Returns the failure count."""
     env = dict(os.environ)
+    env["PS2_RUNNER_VALIDATE"] = "1"  # DEC-124: API validation, off by default in the game
     if rname:
         env["PS2_RUNNER_RENDERER"] = rname
     label = f"{prog} {lvl}" + (f" [{rname}]" if rname else "")
@@ -263,6 +264,7 @@ def live_window(cc, cflags, sources, src, p, rep, expected_ppm):
         return 0
     plat = os.path.join(src, "engine", "platform")
     run([cc, *cflags, "-DPS2_RUNNER_WINDOW", *sources, os.path.join(plat, "ps2_live.c"), os.path.join(plat, "ps2_window.c"), os.path.join(plat, "..", "input", "ps2_touch.c"),
+         os.path.join(plat, "ps2_hwprofile.c"), os.path.join(plat, "ps2_sampler.c"), "-pthread",
          *sdl, "-lm", "-o", p("runner-live")])
     env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", PS2_RUNNER_HOLD="0")
     t0 = time.monotonic()

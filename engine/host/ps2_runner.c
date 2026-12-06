@@ -38,6 +38,8 @@
  * PS2_VK_NO_INTERLOCK=1: the Vulkan renderer orders overlapping primitives
  * with barriers, as on GPUs without the pixel interlock (AMD), for tests.
  * PS2_RUNNER_RAM_DUMP=file: EE main memory written at exit (diagnostics).
+ * PS2_RUNNER_SAMPLE=file: sampling profile of the process (DEC-124,
+ * tools/profile/sample_report.py).
  * PS2_RUNNER_POKE=addr=value,...: words written into EE memory at every
  * VBLANK (diagnostics: trying a value the game keeps in memory).
  * PS2_RUNNER_TEXTURE_PACK=file.zip: textures replaced by a community pack,
@@ -99,6 +101,9 @@
 #include "platform/ps2_window.h" /* display settings (DEC-062) */
 #endif
 #include "input/ps2_input.h" /* ps2_input_swap_confirm (DEC-110) */
+#ifdef PS2_RUNNER_WINDOW
+#include "platform/ps2_sampler.h" /* DEC-124: sampling profiler (development tool) */
+#endif
 #ifdef PS2_RUNNER_INPUT
 #include "platform/ps2_host_input.h" /* host keyboard and gamepad -> DualShock 2 (DEC-027) */
 #include "input/ps2_touch.h" /* on-screen touch controls (DEC-110) */
@@ -946,6 +951,12 @@ int main(int argc, char** argv) {
     if (argc == 2 && strcmp(argv[1], "--check-lib") == 0) return load_gamelib() ? 0 : 1;
 #endif
     if (argc != 3 && argc != 4) { fprintf(stderr, "usage: runner <image.bin> <entry-hex> [display.ppm]\n"); return 2; }
+#ifdef PS2_RUNNER_WINDOW
+    /* DEC-124: sampling profiler, development tool (tools/profile/sample_report.py) */
+    const char* sample_path = getenv("PS2_RUNNER_SAMPLE");
+    if (sample_path && *sample_path)
+        fprintf(stderr, "runner: sampler %s\n", ps2_sampler_start(sample_path) ? sample_path : "unavailable");
+#endif
     static Ps2Ctx c;
     static Ps2Kernel k;
     static uint8_t spr[PS2_SPR_SIZE];
@@ -1117,12 +1128,15 @@ int main(int argc, char** argv) {
             char vkerr[256] = "";
             const char* vkhw = getenv("PS2_VK_HARDWARE");
             const char* noil = getenv("PS2_VK_NO_INTERLOCK"); /* 1: the path of GPUs without the pixel interlock */
+            /* DEC-124: API validation only when asked (it slowed the GS thread
+             * by about 6 % where the Vulkan SDK is installed) */
+            const char* valid = getenv("PS2_RUNNER_VALIDATE");
             for (int a = 0; a < (chosen && first >= 0 ? 1 : 3) && !vk; ++a) {
                 if (!ps2_gpu_api_built(order[a])) {
                     snprintf(vkerr, sizeof vkerr, "%s: not built in this version", ps2_gpu_api_name(order[a]));
                     continue;
                 }
-                Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), 1, noil && noil[0] == '1', order[a], 0};
+                Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), valid && valid[0] == '1', noil && noil[0] == '1', order[a], 0};
                 char e[200];
                 vk = ps2_gpu_create(&vkopt, e, sizeof e);
 #ifdef PS2_RUNNER_WINDOW
@@ -1901,6 +1915,7 @@ int main(int argc, char** argv) {
     free(vram);
     free(c.ram);
 #ifdef PS2_RUNNER_WINDOW
+    ps2_sampler_stop(); /* DEC-124 */
     export_log(); /* DEC-116 */
 #endif
     return status;
