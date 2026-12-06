@@ -42,12 +42,14 @@ typedef struct Ps2HwProfile {
                           * may use, in times the console's lines (1: the
                           * console's; 0: no limit) */
     int worker_threads;  /* 1: VIF / GS on worker threads (ps2_pipe.h), 0: not */
-    char why[160];       /* the figures that decided, for the log */
+    char why[256];       /* the figures that decided, for the log */
 } Ps2HwProfile;
 
 /* Logical CPUs the process may use (Linux / Android: its affinity mask;
  * Windows: process affinity; else SDL's count). At least 1. */
 int ps2_hw_cpu_threads(void);
+/* System RAM in MiB (0: unknown) */
+uint64_t ps2_hw_ram_mib(void);
 /* Single-thread speed: a fixed integer / memory / branch workload timed
  * (best of 3), 100 on the reference machine. About 20 ms there. */
 int ps2_hw_cpu_speed(void);

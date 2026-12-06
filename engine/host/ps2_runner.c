@@ -95,6 +95,7 @@
 #endif
 #endif
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
+#include "platform/ps2_hwprofile.h" /* DEC-122: hardware detection and profile */
 #include "platform/ps2_window.h" /* display settings (DEC-062) */
 #endif
 #include "input/ps2_input.h" /* ps2_input_swap_confirm (DEC-110) */
@@ -1211,6 +1212,37 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+#ifdef PS2_RUNNER_WINDOW
+    /* DEC-122: the machine measured, a profile for the settings left on
+     * auto. PS2_RUNNER_PROFILE=off: none (tests, comparisons).
+     * FR : mesure de la machine, profil pour les reglages laisses sur auto. */
+    Ps2HwProfile prof;
+    memset(&prof, 0, sizeof prof);
+    prof.worker_threads = 1;
+    {
+        const char* pv = getenv("PS2_RUNNER_PROFILE");
+        if (!(pv && !strcmp(pv, "off"))) {
+            Ps2HwInfo hi;
+            memset(&hi, 0, sizeof hi);
+            hi.cpu_threads = ps2_hw_cpu_threads();
+            hi.cpu_speed = ps2_hw_cpu_speed();
+            hi.ram_mib = ps2_hw_ram_mib();
+            hi.interlock = 1;
+#ifdef PS2_RUNNER_VK
+            if (vk) {
+                hi.gpu_kind = ps2_gpu_kind(vk);
+                hi.vram_mib = ps2_gpu_vram_mib(vk);
+                hi.interlock = ps2_gpu_interlock(vk);
+            }
+#endif
+            if (sw) hi.gpu_kind = PS2_GPU_KIND_SOFTWARE;
+            ps2_hw_pick(&hi, &prof);
+            fprintf(stderr, "runner: hardware profile %s: %s; ram %llu MiB\n",
+                    prof.tier == PS2_TIER_LOW ? "low" : prof.tier == PS2_TIER_MEDIUM ? "medium" : "high", prof.why,
+                    (unsigned long long)hi.ram_mib);
+        }
+    }
+#endif
     frames.gs = &gs;
     frames.hw = &hw;
     frames.k = &k;
@@ -1302,6 +1334,7 @@ int main(int argc, char** argv) {
             if (vk && (want != 1 || scalable)) { m.user = vk; m.set_scale = runner_set_scale; m.set_native = runner_set_native; }
 #endif
             ps2_live_menu(frames.live, &m);
+            ps2_live_set_max_scale(frames.live, prof.max_scale); /* DEC-122 */
         }
 #endif
     }
@@ -1320,7 +1353,13 @@ int main(int argc, char** argv) {
             frames.want = 1;
         }
         const char* th = getenv("PS2_RUNNER_THREADS");
+#ifdef PS2_RUNNER_WINDOW
+        if (th && th[0] == '1' && !prof.worker_threads)
+            fprintf(stderr, "runner: one CPU thread only: VIF / GS stay on the game's thread (DEC-122)\n");
+        if (th && th[0] == '1' && prof.worker_threads) {
+#else
         if (th && th[0] == '1') {
+#endif
             if (!ps2_hw_pipe_start(&hw)) { fprintf(stderr, "runner: worker threads not started\n"); return 2; }
             ps2_pipe_on_mark(hw.pipe, frame_mark, &frames);
         }

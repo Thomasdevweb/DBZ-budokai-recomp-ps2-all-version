@@ -38,6 +38,11 @@ int ps2_hw_cpu_threads(void) {
     return n < 1 ? 1 : n;
 }
 
+uint64_t ps2_hw_ram_mib(void) {
+    const int r = SDL_GetSystemRAM();
+    return r > 0 ? (uint64_t)r : 0;
+}
+
 /* The workload: like recompiled game code, integer arithmetic, loads and
  * stores over 256 KiB and branches that depend on the data. Same work on
  * every machine; the result is used so that it is not optimised away. */
@@ -118,10 +123,37 @@ int ps2_hw_cpu_speed_all(int threads) {
     return (int)(sum + 0.5);
 }
 
+/* Thresholds from the measures of DEC-122 (PERFORMANCE_AUDIT.md):
+ * - without the pixel interlock (AMD, Adreno, Mali) the barrier path's cost
+ *   grows with the pixels drawn: RTX 5060 at 1440 x 1080: 33.5 pictures/s,
+ *   1 % low 12.4; at the console's resolution: 58.0 / 37.5;
+ * - a GPU run by the CPU (lavapipe): 7.6 pictures/s at the console's;
+ * - with one core left (2 threads), 1440 x 1080 lowered the 1 % low from
+ *   53.6 to 48.7 (each picture is read back and sent again: CPU work that
+ *   grows with the resolution). */
 void ps2_hw_pick(const Ps2HwInfo* hw, Ps2HwProfile* out) {
     memset(out, 0, sizeof *out);
     out->tier = PS2_TIER_HIGH;
+    out->max_scale = 0;
+    const char* reason = "fast enough for the native resolution";
+    if (hw->gpu_kind == PS2_GPU_KIND_SOFTWARE) {
+        out->tier = PS2_TIER_LOW;
+        out->max_scale = 1;
+        reason = "GPU run by the CPU: console resolution";
+    } else if (!hw->interlock) {
+        out->tier = PS2_TIER_LOW;
+        out->max_scale = 1;
+        reason = "no pixel interlock (cost grows with the pixels): console resolution";
+    } else if (hw->cpu_speed > 0 && hw->cpu_speed < 50) {
+        out->tier = PS2_TIER_LOW;
+        out->max_scale = 1;
+        reason = "slow CPU core: console resolution";
+    } else if (hw->gpu_kind == PS2_GPU_KIND_INTEGRATED || hw->cpu_threads <= 2 || (hw->cpu_speed > 0 && hw->cpu_speed < 75)) {
+        out->tier = PS2_TIER_MEDIUM;
+        out->max_scale = 2;
+        reason = "integrated GPU, few threads or modest CPU: at most twice the console's lines";
+    }
     out->worker_threads = hw->cpu_threads >= 2;
-    snprintf(out->why, sizeof out->why, "cpu %d threads speed %d, ram %llu MiB, gpu %s %llu MiB, interlock %d", hw->cpu_threads, hw->cpu_speed,
-             (unsigned long long)hw->ram_mib, ps2_gpu_kind_name(hw->gpu_kind), (unsigned long long)hw->vram_mib, hw->interlock);
+    snprintf(out->why, sizeof out->why, "%s (cpu %d threads speed %d, gpu %s %llu MiB, interlock %d)", reason, hw->cpu_threads, hw->cpu_speed,
+             ps2_gpu_kind_name(hw->gpu_kind), (unsigned long long)hw->vram_mib, hw->interlock);
 }
