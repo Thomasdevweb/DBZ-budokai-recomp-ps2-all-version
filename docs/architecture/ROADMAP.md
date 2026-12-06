@@ -101,3 +101,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-05 : écrans rapides sans image inventée (DEC-120) : limite d'images auto / max / 10 à 300, fréquence de l'écran détectée, V-sync adaptative, diagnostic de régularité ; testé hors écran, jamais vu sur un écran > 60 Hz ni avec VRR ⚠
 - 2026-12-05 : lectures du disque mesurées, aucun cache nécessaire (DEC-121) ; profil matériel au démarrage : processeur, GPU, RAM (DEC-122)
 - 2026-12-06 : premier test sur un vrai PC Windows (Ryzen 3 5300U, Radeon intégrée sans interlock) ; contours exacts sans interlock (DEC-123) : 1 % low 37,5 → 51,4 sur la RTX 5060 sans interlock
+- 2026-12-06 : couches triées, envoi au GPU sans attente, relectures ciblées, profileur par échantillons (DEC-124) : portable 33,9 → 41,3 images/s en combat ; image affichée lue directement sur le GPU (DEC-125) ; mesures du portable faites sur batterie ⚠, à refaire sur secteur

@@ -76,7 +76,18 @@ PC portable Windows 11 réel (Ryzen 3 5300U, 4 cœurs / 8 fils, Radeon intégré
 | DEC-123 première version, fenêtre | console | 26,23 | 10,04 | 1 307 |
 | **DEC-123**, fenêtre | console | **33,92** | **15,23** | 1 052 |
 
-Avec DEC-123, en combat : le fil GS ne s'arrête jamais (`gs_idle` 4 ms/s). Il passe environ 350 ms/s à envoyer au GPU et le reste à traiter les commandes sur le processeur. Le cœur mesuré au démarrage du jeu ne vaut que 56 (93 au repos) : le portable ralentit sous charge ⚠ (cause non vérifiée : énergie ou chaleur).
+Avec DEC-123, en combat : le fil GS ne s'arrête jamais (`gs_idle` 4 ms/s). Il passe environ 350 ms/s à envoyer au GPU et le reste à traiter les commandes sur le processeur. Le cœur mesuré au démarrage du jeu ne vaut que 56 (93 au repos) : le portable ralentit sous charge. **Cause trouvée le 2026-12-06 : il était sur batterie** (17 %, en décharge, processeur à 1 789 MHz sur 2 600) pendant toutes les mesures ci-dessous.
+
+| Version (DEC-124, DEC-125), conditions | Parcours | FPS moy. | 1 % low | Trous du son |
+|---|---|---|---|---|
+| couches triées, fenêtre | combat | 39,99 | 20,83 | — |
+| + envoi sans attente | combat | 41,77 | 21,86 | — |
+| + relectures ciblées | combat | 41,28 | 21,08 | — |
+| même version, sans sommes d'image | cinématique 5 400 VBLANK | 56,95 | 26,33 | 45 |
+| Direct3D 11 avec ROV | cinématique | 52,39 | 19,28 | 86 |
+| envoi par lots de 512 primitives | cinématique | 57,05 | 26,11 | 43 |
+
+Profil de la cinématique (DEC-124, Vulkan) : travail du fil GS = `layer_for` 31 %, `on_prim` 12 %, `ps2_gs_display_field` 11 %, `resolve` 8 %, copies 7 % ; il attend aussi le GPU (`vkWaitForFences`). Le fil EE alloue et libère un tampon GPU à chaque image dans la présentation SDL Vulkan (`SDL_UpdateTexture`, environ 9 % de son travail). Le fil VU est occupé à moitié. Dans les scènes 3D lentes (VBLANK 2 100 à 3 300) : `gs_idle` 150 à 220 ms/s, GPU 230 ms/s. DEC-125 retire la recopie de l'image affichée (non mesuré sur le portable).
 
 ## 4. Constats
 

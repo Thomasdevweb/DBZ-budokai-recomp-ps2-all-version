@@ -941,6 +941,33 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
         if (gs->flush) gs->flush(gs->user);
         return 0;
     }
+    if (en1 && en2) ++gs->unsupported[PS2_GSU_MERGE];
+    uint64_t fb = gs->priv[(en1 ? PS2_GSP_DISPFB1 : PS2_GSP_DISPFB2) >> 4];
+    uint64_t dp = gs->priv[(en1 ? PS2_GSP_DISPLAY1 : PS2_GSP_DISPLAY2) >> 4];
+    uint32_t psm = bits(fb, 15, 5);
+    int is16 = psm == PS2_PSMCT16 || psm == PS2_PSMCT16S;
+    uint32_t w = (bits(dp, 32, 12) + 1) / (bits(dp, 23, 4) + 1), h = (bits(dp, 44, 11) + 1) / (bits(dp, 27, 2) + 1);
+    uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
+    uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
+    int halve = (smode2 & 3u) == 3u;
+    /* even field: one line lower (DEC-057). DEC-070: the field the picture
+     * was drawn for decides, not the field being shown: the game draws the
+     * even field's picture half a line lower (OFY + 8, measured: 20 000
+     * pictures out of 20 003), and a picture shown for two fields (the game
+     * late) must not move by a line between them */
+    uint32_t drawn = gs->fb_half[(bp / 32u) & 0x1ffu];
+    /* DEC-084: by default both fields are drawn alike (OFY bit 3 dropped)
+     * and shown at the same height, whether drawn or written by transfers */
+    uint32_t low = !halve || !gs->keep_field_offset ? 0u : (drawn & 2u) ? (drawn & 1u) : (~field & 1u);
+    /* DEC-125: the renderer gives the picture first, straight from its own
+     * copy of the buffer when it has one (then local memory is not updated
+     * for it, nor read back here); it draws what is pending itself.
+     * FR : l'image vient d'abord du rendu, sans passer par la memoire locale. */
+    if (gs->picture && (psm == PS2_PSMCT32 || psm == PS2_PSMCT24)) {
+        Ps2GsPicture pic = {psm, bp / 32u, bw, dbx, dby, w, h, halve, low};
+        if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) return 1;
+        *width = *height = 0;
+    }
     {
         /* DEC-094: only the blocks of the shown buffer have to be in local
          * memory (PSMCT32/24 pages of 64 x 32: whole page rows, all of
@@ -957,29 +984,7 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
         else if (gs->flush)
             gs->flush(gs->user);
     }
-    if (en1 && en2) ++gs->unsupported[PS2_GSU_MERGE];
-    uint64_t fb = gs->priv[(en1 ? PS2_GSP_DISPFB1 : PS2_GSP_DISPFB2) >> 4];
-    uint64_t dp = gs->priv[(en1 ? PS2_GSP_DISPLAY1 : PS2_GSP_DISPLAY2) >> 4];
-    uint32_t psm = bits(fb, 15, 5);
-    int is16 = psm == PS2_PSMCT16 || psm == PS2_PSMCT16S;
     if (psm != PS2_PSMCT32 && psm != PS2_PSMCT24 && !is16) { ++gs->unsupported[PS2_GSU_PSM]; return 0; }
-    uint32_t w = (bits(dp, 32, 12) + 1) / (bits(dp, 23, 4) + 1), h = (bits(dp, 44, 11) + 1) / (bits(dp, 27, 2) + 1);
-    uint32_t bp = bits(fb, 0, 9) * 32u, bw = bits(fb, 9, 6), dbx = bits(fb, 32, 11), dby = bits(fb, 43, 11);
-    uint64_t smode2 = gs->priv[PS2_GSP_SMODE2 >> 4];
-    int halve = (smode2 & 3u) == 3u;
-    /* even field: one line lower (DEC-057). DEC-070: the field the picture
-     * was drawn for decides, not the field being shown: the game draws the
-     * even field's picture half a line lower (OFY + 8, measured: 20 000
-     * pictures out of 20 003), and a picture shown for two fields (the game
-     * late) must not move by a line between them */
-    uint32_t drawn = gs->fb_half[(bp / 32u) & 0x1ffu];
-    /* DEC-084: by default both fields are drawn alike (OFY bit 3 dropped)
-     * and shown at the same height, whether drawn or written by transfers */
-    uint32_t low = !halve || !gs->keep_field_offset ? 0u : (drawn & 2u) ? (drawn & 1u) : (~field & 1u);
-    if (gs->picture && !is16) {
-        Ps2GsPicture pic = {psm, bp / 32u, bw, dbx, dby, w, h, halve, low};
-        if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) return 1;
-    }
     *width = w;
     *height = h;
     if (!rgba) return 1;

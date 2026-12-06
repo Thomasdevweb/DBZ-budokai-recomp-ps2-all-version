@@ -1852,3 +1852,31 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - groupes envoyés : 4 977 587 → 1 010 040.
   - Une première version, sans équations précalculées, coûtait plus de processeur qu'elle n'en faisait gagner (54,0 images/s).
 - **Limites ⚠ :** en résolution plus haute, les boîtes restent utilisées (arrondis des coordonnées agrandies non prouvés) ; gain sur le PC portable AMD dans `PERFORMANCE_AUDIT.md`.
+
+## DEC-124 — Sans interlock : couches triées, envoi sans attente, relectures ciblées, profileur
+
+- **Date :** 2026-12-06. **Statut :** Testé (suite `ctest` complète ; images identiques avec et sans interlock ; PC portable Windows réel).
+- **Problème :** sur le PC portable AMD (sans interlock), `layer_for` prenait 40 % du fil GS ; le fil GS attendait le GPU après chaque envoi ; chaque transfert relisait toutes les images du GPU ; la couche de validation Vulkan, installée sur le portable, coûtait 6 % du fil GS.
+- **Décision :**
+  - entrées de chaque tuile (16 × 16 pixels) triées par couche croissante, parcourues depuis la plus haute avec arrêt exact ; un contour n'est testé qu'une fois par requête (`shape_seen`) ;
+  - envoi au GPU sans attente (`submit_async` / `run_async`) ; l'attente a lieu avant la réutilisation des tampons ;
+  - un transfert hôte → mémoire locale ne relit que les tampons qui recouvrent sa destination ; changement de cible ou de texture : dessin seulement, les tampons restent sur le GPU ;
+  - validation Vulkan seulement avec `PS2_RUNNER_VALIDATE=1` ;
+  - profileur par échantillons `engine/platform/ps2_sampler.c` (`PS2_RUNNER_SAMPLE=fichier` ; Linux / Android : minuteries de temps processeur par fil ; Windows : suspension du fil, seuil de 100 000 cycles) et rapport `tools/profile/sample_report.py`.
+- **Mesures** (portable Windows, combat, fenêtre, résolution de la console) : 33,92 → 39,99 (tri) → 41,77 (envoi sans attente) → 41,28 images/s (relectures ciblées) ; relectures sur la RTX 5060 sans interlock : 64 771 → 21 769 (27,2 → 11,9 Gio).
+- **Limites ⚠ :** toutes les mesures du portable ont été faites **sur batterie** (découvert après coup, processeur bridé à 1,8 GHz) ; le profileur Windows sous-échantillonne (environ 300 échantillons/s par fil occupé) : proportions seulement.
+
+## DEC-125 — Image affichée lue directement sur le GPU à la résolution de la console
+
+- **Date :** 2026-12-06. **Statut :** Testé (suite `ctest` complète ; cinématique d'ouverture, 5 400 VBLANK : sommes par image identiques à la référence, à la résolution de la console sans interlock et en x2 avec interlock).
+- **Problème :** profil du portable pendant la cinématique : à chaque image, le fil GS relisait le tampon affiché, l'écrivait dans la mémoire locale du GS (`scatter`, `resolve`), puis le relisait pixel par pixel (`ps2_gs_display_field`) : environ 19 % de son travail.
+- **Décision :**
+  - `ps2_gs_display_field` demande d'abord l'image au rendu (`picture`), qui dessine lui-même ce qui est en attente ;
+  - à la résolution de la console, si la copie GPU du tampon affiché couvre toute l'image, elle est lue directement (`native_picture`) : la mémoire locale n'est ni écrite ni relue, le tampon reste sur le GPU jusqu'à ce qu'autre chose le lise (DEC-086) ; sinon, chemin d'avant ;
+  - en résolution plus haute, même travail qu'avant, fait dans `on_picture` ;
+  - compteur `direct_pictures=` dans la ligne `runner: render`.
+- **Mesure** (RTX 5060 sans interlock, cinématique sans cadence) : relectures 5 393 → 3, 19,2 → 16,7 s.
+- **Essais écartés :**
+  - **envoi par lots** (`PS2_GPU_BATCH=n`, désactivé par défaut, gardé pour les mesures) : images identiques, mais sur le portable 56,95 → 57,05 images/s : le GPU n'est pas le goulot ;
+  - **Direct3D 11 avec ROV** sur le portable (la Radeon Vega les accepte, contrairement à Vulkan) : 52,39 images/s contre 56,95 en Vulkan, GPU 2,5 fois plus chargé. Vulkan reste le choix automatique.
+- **Limites ⚠ :** gain sur le portable Windows non mesuré (batterie à 17 %, mesure à refaire sur secteur) ; le présentateur SDL Vulkan alloue un tampon GPU à chaque image (`SDL_UpdateTexture`), coût vu dans le profil, non traité.

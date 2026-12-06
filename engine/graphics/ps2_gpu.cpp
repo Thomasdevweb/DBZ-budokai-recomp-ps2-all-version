@@ -1506,20 +1506,74 @@ HdTarget* pick_hd_source(Ps2Gpu* gp, const HdTarget& hf, Rect& read, uint32_t& s
     return src;
 }
 
+// DEC-125: at GS resolution, the shown picture read straight from the GPU
+// copy of its buffer when that copy holds all of it: local memory is neither
+// written (scatter) nor read (ps2_gs_display_field) for it; the buffer stays
+// on the GPU until something else reads it (DEC-086). 0: not held (the
+// caller reads local memory). FR : image lue directement sur la carte.
+int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
+    draw_pending(gp);
+    if (gp->rep_compact) compact_reps(gp); // DEC-096 (nothing pending now)
+    if (!pic->fbw || pic->dbx + pic->w > pic->fbw * 64u || pic->dby + rows > kDim) return 0;
+    const Rect r{static_cast<int>(pic->dbx), static_cast<int>(pic->dby), static_cast<int>(pic->dbx + pic->w - 1u),
+                 static_cast<int>(pic->dby + rows - 1u)};
+    Target* t = nullptr;
+    for (auto& u : gp->targets)
+        if (!u->z && u->bp == pic->fbp && u->bw == pic->fbw) t = u.get();
+    if (!t || !t->valid.contains(r)) return 0;
+    *w = pic->w;
+    *h = pic->h;
+    if (!rgba) return 1;
+    if (size_t{pic->w} * pic->h > max_pixels) return 0;
+    Dev* d = gp->dev;
+    if (!d->stage(ST_READ, size_t{pic->w} * rows)) return 0;
+    d->begin();
+    d->image_to_stage(t->img, r.x0, r.y0, pic->w, rows, ST_READ, 0, pic->w);
+    if (!d->run()) return 0;
+    ++gp->stats.direct_pictures;
+    const uint32_t* src = d->stage(ST_READ, size_t{pic->w} * rows);
+    // same lines as ps2_gs_display_field: halve mode shows buffer line
+    // (y - low) / 2 on picture line y (the top line repeats line 0); bytes
+    // R, G, B and A = 255 in memory order (PSMCT24: the 4th byte replaced)
+    for (uint32_t y = 0; y < pic->h; ++y) {
+        const uint32_t row = pic->halve ? (y < pic->low ? 0u : (y - pic->low) / 2u) : y;
+        const uint32_t* s = src + size_t{row} * pic->w;
+        uint8_t* o = rgba + size_t{y} * pic->w * 4u;
+        for (uint32_t x = 0; x < pic->w; ++x) {
+            const uint32_t p = s[x];
+            o[4 * x] = static_cast<uint8_t>(p);
+            o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
+            o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
+            o[4 * x + 3] = 255;
+        }
+    }
+    return 1;
+}
+
 int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
     auto* gp = static_cast<Ps2Gpu*>(user);
     Ctx ctx(gp);
     if (rgba) ++gp->pictures;
-    if (gp->rep_compact) compact_reps(gp); // DEC-096 (the display's flush left nothing pending)
     // native resolution: the scale that draws this picture at its size on
     // the screen (the game's own picture size: 512 or 640 wide, 448 lines)
     if (uint64_t no = gp->native_out.load(std::memory_order_relaxed); no && pic->w && pic->h)
         native_scale(gp, static_cast<uint32_t>(no), static_cast<uint32_t>(no >> 32), pic->w, pic->h);
     apply_scale(gp);
-    if (!gp->hd_on() || (pic->psm != PS2_PSMCT32 && pic->psm != PS2_PSMCT24) || !pic->w || !pic->h) return 0;
+    if ((pic->psm != PS2_PSMCT32 && pic->psm != PS2_PSMCT24) || !pic->w || !pic->h) return 0;
+    const uint32_t rows = pic->halve ? (pic->h + 1u) / 2u : pic->h; // buffer lines shown
+    if (!gp->hd_on()) return native_picture(gp, pic, rows, rgba, max_pixels, w, h);
+    // DEC-094 (before DEC-125 the caller did it): the pending primitives
+    // drawn and the blocks of the shown buffer in local memory
+    if (pic->fbw && pic->dbx + pic->w <= pic->fbw * 64u && pic->dby + rows <= 2048u) {
+        const uint32_t bp = pic->fbp * 32u;
+        on_flush_blocks(gp, bp + pic->dby / 32u * pic->fbw * 32u, bp + ((pic->dby + rows - 1u) / 32u + 1u) * pic->fbw * 32u);
+    } else {
+        draw_pending(gp);
+        resolve_all(gp);
+    }
+    if (gp->rep_compact) compact_reps(gp); // DEC-096 (the display's flush left nothing pending)
     // field pictures: a buffer line is two picture lines
     const Scale sx = gp->scx, sy = pic->halve ? make_scale(2u * gp->scy.n, gp->scy.d) : gp->scy;
-    const uint32_t rows = pic->halve ? (pic->h + 1u) / 2u : pic->h; // buffer lines shown
     if (pic->dbx + pic->w > pic->fbw * 64u || pic->dby + rows > kHdLines) return 0;
     HdTarget* t = hd_get(gp, pic->fbp, pic->fbw, false, sx, sy);
     if (!t) return 0;

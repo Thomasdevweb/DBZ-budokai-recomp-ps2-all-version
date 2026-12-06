@@ -318,6 +318,8 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 121 | Lectures du disque mesurées, aucun cache | Vérifier avant d'ajouter un cache (pire lecture 2,6 ms) | `disc_read` et champs `disc=` du bilan (`engine/host/ps2_runner.c`) |
 | 122 | Profil matériel (processeur, GPU, RAM) | Limiter la résolution `auto` sur les machines faibles | `ps2_hw_cpu_speed`, `ps2_hw_pick` (`engine/platform/ps2_hwprofile.c`) ; `ps2_live_set_max_scale` (`engine/platform/ps2_live.c`) |
 | 123 | Contours exacts des triangles et sprites sans interlock | Moins de passes sur les GPU sans interlock (AMD, téléphones) | `shape_finish`, `shapes_disjoint`, `layer_for` (`engine/graphics/ps2_gpu.cpp`) |
+| 124 | Couches triées, envoi sans attente, relectures ciblées, profileur | PC portable Windows trop lent (sans interlock) | `layer_for`, `run_async` (`engine/graphics/ps2_gpu.cpp`, `ps2_gpu_vk.cpp`) ; `engine/platform/ps2_sampler.c`, `tools/profile/sample_report.py` |
+| 125 | Image affichée lue directement sur le GPU | Le fil GS recopiait chaque image dans la mémoire du GS | `native_picture`, `on_picture` (`engine/graphics/ps2_gpu.cpp`) ; `ps2_gs_display_field` (`engine/graphics/ps2_gs.c`) |
 
 ---
 
