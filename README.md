@@ -34,7 +34,8 @@ Projet de recompilation des Jeux de la serie DRAGON BALL Z 	DIMPS
 | GAME | PLATEFORME | VERSION | AVANCE |
 |---|---|---|---|
 | DRAGON BALL Z BUDOKAI | PS2 | JAP | 90% |  
-<img src="capture-ecrant/Capture_decran_du_2026-12-06_02-18-46.png">
+
+<img src="capture-ecrant/Capture_decran_du_2026-12-06_02-19-39.png"> <img src="capture-ecrant/Capture_decran_du_2026-12-06_02-20-42.png"> <img src="capture-ecrant/Capture_decran_du_2026-12-06_02-18-46.png">
 
 Projet de recherche et développement visant à reconstruire des jeux PlayStation 2 pour une exécution **native** sur PC (Windows, Linux, Steam Deck), **sans émulateur PS2**. Premier jeu : *Dragon Ball Z Budokai* (SLPS-25174).
 
