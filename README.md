@@ -1,5 +1,34 @@
 # PS2 Native Reconstruction Engine
 
+Projet de recompilation des Jeux de la serie DRAGON BALL Z 	DIMPS
+
+## GAMECUBE
+
+1. DRAGON BALL Z BUDOKAI
+2. DRAGON BALL Z BUDOKAI 2 
+
+## PS2
+
+1. DRAGON BALL Z BUDOKAI
+2. DRAGON BALL Z BUDOKAI 2
+3. DRAGON BALL Z BUDOKAI 3
+4. DRAGON BALL Z INFINITE WORLD
+
+## PSP
+
+1. DRAGON BALL Z SHIN BUDOKAI
+2. DRAGON BALL Z SHIN BUDOKAI 2
+
+## PS3
+
+1. DRAGON BALL Z BURSTLIMIT
+2. DRAGON BALL Z BUDOKAI HD COLECTION
+
+## XBOX 360
+
+1. DRAGON BALL Z BURSTLIMIT
+2. DRAGON BALL Z BUDOKAI HD COLECTION
+
 Projet de recherche et développement visant à reconstruire des jeux PlayStation 2 pour une exécution **native** sur PC (Windows, Linux, Steam Deck), **sans émulateur PS2**. Premier jeu : *Dragon Ball Z Budokai* (SLPS-25174).
 
 📖 **Documentation complète en français : [`docs/GUIDE.md`](docs/GUIDE.md)** — rôle de chaque fichier, où modifier quoi (avec exemples), historique des mises à jour et pourquoi.
