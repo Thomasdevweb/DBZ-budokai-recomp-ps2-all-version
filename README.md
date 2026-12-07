@@ -31,7 +31,7 @@ Projet de recompilation des Jeux de la serie DRAGON BALL Z 	DIMPS
 
 ## Avance du projet
 
-| GAME | PLATEFORME | VERSION | AVANCE
+| GAME | PLATEFORME | VERSION | AVANCE |
 |---|---|
 |DRAGON BALL Z BUDOKAI | PS2 | JAP | 90% |
 
