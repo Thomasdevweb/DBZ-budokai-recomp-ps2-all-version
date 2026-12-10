@@ -1907,3 +1907,25 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - les deux paquets : « Artifact storage quota has been hit ». Chaque envoi déposait ≈ 360 Mo de paquets gardés 90 jours (≈ 11,7 Go en place).
 - **Décision :** `ps2hwprofile` se lie à `Threads::Threads` ; `ps2sampler` se lie à `rt` sous Linux ; les paquets déposés par la CI sont gardés 3 jours (`retention-days: 3`) ; les versions publiées restent dans les Releases.
 - **Limites ⚠ :** le quota n'est recalculé que toutes les 6 à 12 heures ; les anciens paquets déjà déposés occupent la place jusqu'à leur expiration, sauf suppression manuelle.
+
+## DEC-128 — Résolution adaptative sur les machines limitées par le profil matériel
+
+- **Date :** 2026-12-10. **Statut :** Implémenté, Testé (241 vérifications de `ps2-live-tests`, dont la règle de montée/descente ; cinématique d'ouverture sur le portable Ryzen 3 5300U / Radeon intégrée, sur secteur). Combat non mesuré ⚠.
+- **Contexte :** l'utilisateur veut la meilleure résolution possible sans ralentissement, sur toutes sortes de PC. DEC-122 fixait le mode « auto » à la résolution de la console sur les GPU sans interlock (et à 2 fois sur les GPU intégrés), sans jamais monter.
+- **Décision :** sur ces machines seulement (profil `max_scale` ≥ 1, réglage AUTO, résolution native), le plafond de lignes bouge avec le rythme mesuré (`ps2_live_adapt_step`, `ps2_live.c`) :
+  - départ au plafond du profil, jamais sous les lignes de la console, jamais au-dessus de l'écran ;
+  - +64 lignes après 10 fenêtres de 120 images (20 s) sans image en retard et avec au moins 8 ms d'attente par image ;
+  - −64 lignes après une fenêtre avec plus de 10 % d'images en retard de 2 à 50 ms ;
+  - le palier trop lent n'est pas retenté avant 5 min, puis 10, 20, 40… (chaque chute double l'attente).
+  - `PS2_RUNNER_ADAPT=0` rend le plafond fixe de DEC-122 (mesures).
+- **Mesures (portable, cinématique, 5 400 VBLANK) :** plafond fixe 59,70 i/s, 1 % low 40,05, 0 trou de son ; adaptatif : une montée à 512 lignes pendant les logos puis une redescente dans la 3D, 58,84 i/s, 1 % low 23,10, 8 trous. Sur ce portable, la Radeon ne tient pas 512 lignes dans les scènes 3D lourdes : le gain est pour les scènes légères et les GPU un peu plus forts.
+- **Limites ⚠ :** la marge vue est celle du fil du jeu (attente du rythme), pas la charge du GPU, qui travaille une image plus tard ; un essai raté coûte environ 2 s de ralentissement. Piste : donner au réglage le temps GPU / `gs_idle` du pipeline (DEC-115).
+
+## DEC-129 — Windows : sortie du runner sans `longjmp` de la bibliothèque C ; outils de mesure
+
+- **Date :** 2026-12-10. **Statut :** Testé (runs du banc sur le portable : bilan écrit, plus d'erreur 0xC0000005).
+- **Problème :** compilé par GCC 16 (MSYS2 UCRT64), `ps2-game.exe` plantait à chaque fin de partie (EXIT de l'écran titre, limite `PS2_RUNNER_VBLANKS`) : `longjmp` de la bibliothèque C déroule la pile par SEH (`RtlUnwindEx`), qui faute dans `RtlVirtualUnwind2` (pile vue par gdb : `on_fault` → `kernel_fault` → `ps2_kernel_run` → `main`).
+- **Décision :** sous MinGW, `__builtin_setjmp` / `__builtin_longjmp` (registres seulement, sans déroulage) ; ailleurs, inchangé.
+- **Outils :**
+  - `PS2_RUNNER_PRESENT=vulkan|opengl|direct3d11` choisit l'API de présentation à part du rendu (mesures) ;
+  - `tools/profile/sample_report.py` nomme les fonctions des exécutables Windows sans DWARF (table de `nm`) et celles des DLL système (export le plus proche, marqué `~`).

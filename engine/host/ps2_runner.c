@@ -206,7 +206,19 @@ extern const size_t ps2_module_function_count;
 #define RUNNER_VU1_COUNT ps2_vu1_image_count
 #endif
 
+/* MinGW-w64 x86-64: setjmp / longjmp of the C library unwind the stack
+ * through SEH (RtlUnwindEx), which faulted at the end of every run built by
+ * GCC 16 (MSYS2 UCRT64, 2026-12-10). The builtins only restore the
+ * registers: enough here, the fault always comes back to main's frame. */
+#if defined(_WIN32) && defined(__GNUC__)
+static void* jb[5];
+#define RUNNER_SETJMP(b) __builtin_setjmp(b)
+#define RUNNER_LONGJMP(b) __builtin_longjmp(b, 1)
+#else
 static jmp_buf jb;
+#define RUNNER_SETJMP(b) setjmp(b)
+#define RUNNER_LONGJMP(b) longjmp(b, 1)
+#endif
 static int fault_kind;
 static uint32_t fault_pc, fault_addr;
 static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) {
@@ -214,7 +226,7 @@ static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) {
     fault_kind = kind;
     fault_pc = pc;
     fault_addr = addr;
-    longjmp(jb, 1);
+    RUNNER_LONGJMP(jb);
 }
 /* sound output (DEC-041): WAV file (16-bit stereo 48 kHz) and / or SDL3 */
 typedef struct RunnerAudio {
@@ -1276,7 +1288,10 @@ int main(int argc, char** argv) {
     {
         char werr[256];
         const char* title = getenv("PS2_RUNNER_TITLE");  // window title, e.g. the game's name
-        ps2_window_set_driver(runner_api);
+        /* PS2_RUNNER_PRESENT=vulkan|opengl|direct3d11|auto: the presentation
+         * API apart from the renderer's (measurements; DEC-079 by default) */
+        const char* present = getenv("PS2_RUNNER_PRESENT");
+        ps2_window_set_driver(present && *present ? present : runner_api);
         frames.live = ps2_live_create(title && *title ? title : "PS2 native", !env_off("PS2_RUNNER_PACE"), werr, sizeof werr);
         if (!frames.live) fprintf(stderr, "runner: window: %s\n", werr);
         else {
@@ -1434,7 +1449,7 @@ int main(int argc, char** argv) {
     }
     uint32_t entry = (uint32_t)strtoul(argv[2], NULL, 16);
     int status;
-    if (setjmp(jb) == 0) {
+    if (RUNNER_SETJMP(jb) == 0) {
         ps2_kernel_run(&c, &k, entry); /* threads, interrupts, VSync (DEC-018); ends with a fault (Exit included) */
     } else if (fault_kind == PS2_FAULT_EXIT) {
         status = (int)(fault_addr & 0xff);

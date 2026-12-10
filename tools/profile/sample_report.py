@@ -37,6 +37,45 @@ def pe_image_base(path):
     return struct.unpack_from("<Q", head, pe + 24 + 24)[0] if magic == 0x20B else struct.unpack_from("<I", head, pe + 24 + 28)[0]
 
 
+def pe_exports(path):
+    """Sorted (rva, name) of a PE file's exported functions: names for the
+    system DLLs (ntdll, win32u...), which have no debug information. The
+    nearest export below an address is only a hint for code that is not
+    exported itself."""
+    with open(path, "rb") as f:
+        data = f.read()
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    nsec = struct.unpack_from("<H", data, pe + 6)[0]
+    opt = pe + 24
+    magic = struct.unpack_from("<H", data, opt)[0]
+    dirs = opt + (112 if magic == 0x20B else 96)
+    exp_rva = struct.unpack_from("<I", data, dirs)[0]
+    sections = []
+    sec = opt + struct.unpack_from("<H", data, pe + 20)[0]
+    for i in range(nsec):
+        vsize, va, rsize, raw = struct.unpack_from("<IIII", data, sec + 40 * i + 8)
+        sections.append((va, max(vsize, rsize), raw))
+
+    def off(rva):
+        for va, size, raw in sections:
+            if va <= rva < va + size:
+                return raw + rva - va
+        raise ValueError(rva)
+
+    if not exp_rva:
+        return []
+    e = off(exp_rva)
+    nfun, nnames, afun, aname, aord = struct.unpack_from("<IIIII", data, e + 20)
+    funcs = [struct.unpack_from("<I", data, off(afun) + 4 * i)[0] for i in range(nfun)]
+    out = []
+    for i in range(nnames):
+        n = off(struct.unpack_from("<I", data, off(aname) + 4 * i)[0])
+        ordinal = struct.unpack_from("<H", data, off(aord) + 2 * i)[0]
+        out.append((funcs[ordinal], data[n:data.index(b"\0", n)].decode("ascii", "replace")))
+    out.sort()
+    return out
+
+
 def elf_is_exec(path):
     with open(path, "rb") as f:
         head = f.read(18)
@@ -116,6 +155,31 @@ def main():
             for i, x in enumerate(chunk):
                 fn = out[2 * i] if 2 * i < len(out) else "??"
                 func[(path, x)] = fn if fn and fn != "??" else None
+        # PE files without DWARF (Release builds): the symbol table of nm, the
+        # one next to addr2line; else (system DLLs) the nearest export (~)
+        if bases[path][0] == "pe" and not any(func[(path, x)] for x in addrs):
+            table = []
+            nm = os.path.join(os.path.dirname(a.addr2line), os.path.basename(a.addr2line).replace("addr2line", "nm"))
+            try:
+                out = subprocess.run([nm, "-n", "-C", path], capture_output=True, text=True).stdout
+                for line in out.splitlines():
+                    w = line.split(None, 2)
+                    if len(w) == 3 and w[1] in "tT" and not w[2].startswith("."):
+                        table.append((int(w[0], 16) - bases[path][1], w[2]))
+            except (OSError, ValueError):
+                table = []
+            mark = ""
+            if not table:
+                try:
+                    table = pe_exports(path)
+                except (OSError, ValueError, struct.error):
+                    table = []
+                mark = "~"
+            rvas = [r for r, _ in table]
+            for x in addrs:
+                i = bisect.bisect_right(rvas, x - bases[path][1]) - 1
+                if i >= 0:
+                    func[(path, x)] = mark + table[i][1]
 
     by_thread = collections.Counter()
     for tid, _, n in samples:

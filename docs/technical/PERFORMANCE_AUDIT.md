@@ -91,6 +91,25 @@ Profil de la cinématique (DEC-124, Vulkan) : travail du fil GS = `layer_for` 31
 
 DEC-126 (RTX 5060 forcée sans interlock, cinématique sans cadence, empreintes par mots de 64 bits) : couches 13,4 s, tuiles 12,7 s ; échantillons du fil GS 8 628 → 5 396 (`on_prim` 4 220 → 1 091). Portable non mesuré (hors réseau).
 
+## 3 quater. Portable Ryzen 3 5300U sur secteur, sources du 2026-12-10 (DEC-128, DEC-129)
+
+Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4:3, son actif. Rendu Vulkan sans interlock sauf mention.
+
+| Conditions | Résolution | FPS moy. | 1 % low | > 25 ms | Trous du son |
+|---|---|---|---|---|---|
+| paquet du 6/12 (`pkg10`), le 7/12, batterie probable | console | 58,63 | 31,56 | 26 | 22 |
+| présentation Vulkan | console | 59,69 | 38,18 | 6 | 0 |
+| présentation Direct3D 11 | console | 59,71 | 40,61 | 6 | 0 |
+| présentation Direct3D 11 | x2 (896 lignes) | 41,54 | 14,41 | 1 555 | 161 |
+| rendu Direct3D 11 (ROV) | x2 | 45,85 | 16,45 | 1 464 | 168 |
+| rendu par tuiles (DEC-126), le 7/12 | console | 53,94 | 21,43 | 581 | 99 |
+| adaptatif (DEC-128) | 448 → 512 → 448 | 58,84 | 23,10 | 72 | 8 |
+
+- Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
+- À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.
+- Le rendu par tuiles est plus lent sur cette Radeon : il reste désactivé.
+- Les mesures varient de plusieurs i/s d'un run à l'autre quand la machine chauffe : comparer des runs faits à la suite.
+
 ## 4. Constats
 
 1. **Le chemin sans interlock est le goulot principal sur téléphone.** Confirmé par le journal du Galaxy S24 Ultra (`Adreno (TM) 750 (no pixel interlock)`). Même sur une RTX 5060, il tombe à 20 à 40 images/s dans les menus et en combat. Le fil GS n'est jamais inactif (`gs_idle=0`) et passe 400 à 490 ms par seconde dans les envois au GPU (passes et barrières de DEC-042 / DEC-112). Le reste est le traitement des commandes sur le processeur.

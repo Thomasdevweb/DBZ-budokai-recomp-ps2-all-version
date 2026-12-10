@@ -114,6 +114,21 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
  * FR : plafond de la resolution interne en mode auto (profil materiel). */
 void ps2_live_set_max_scale(Ps2Live* l, int max_scale);
 
+/* DEC-128: adaptive limit of the auto setting where the profile limits it.
+ * One window of `frames` pictures, `late` of them 2 to 50 ms late, `wait_ns`
+ * of pacing wait in all; `bad`: more than 10 % late. Returns the picture
+ * lines allowed next, between base (the console's) and top (the screen's).
+ * FR : plafond adaptatif de la resolution (machines limitees par le profil). */
+typedef struct Ps2LiveAdapt {
+    int cap;               /* lines allowed now */
+    int good;              /* good windows in a row */
+    int fail;              /* level found too slow */
+    uint64_t fail_until;   /* frame until which `fail` is not tried again */
+    int falls;             /* falls so far: the wait doubles at each */
+} Ps2LiveAdapt;
+enum { PS2_ADAPT_STEP = 64, PS2_ADAPT_GOOD = 10, PS2_ADAPT_SPARE_NS = 8000000, PS2_ADAPT_RETRY = 5 * 3600 };
+int ps2_live_adapt_step(Ps2LiveAdapt* a, int base, int top, int bad, uint32_t frames, uint32_t late, uint64_t wait_ns, uint64_t n);
+
 /* Keeps showing the last picture until the window is closed. */
 void ps2_live_hold(Ps2Live* l);
 Ps2LiveStats ps2_live_stats(const Ps2Live* l);
