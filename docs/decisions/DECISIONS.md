@@ -1970,3 +1970,10 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Problème :** en dessin agrandi (DEC-064), chaque lot était dessiné deux fois, chaque passe avec sa propre série de barrières entre couches.
 - **Décision :** `Dev::draw2` dessine la couche g des deux passes, puis une seule barrière avant la couche g + 1 (Vulkan ; les autres moteurs gardent les deux passes à la suite). Les deux passes n'écrivent pas les mêmes images et aucune ne lit ce que l'autre écrit ; quand le tampon n'a pas d'image Z agrandie, elles partagent l'image Z et restent à la suite.
 - **Mesures (portable, cinématique, Vulkan) :** x2 50,5–52,1 → 54,62 et 53,99 i/s (1 % low 16,5–17,2 → 21,1 et 20,3 ; images à plus de 25 ms 470–726 → 318 et 355 ; trous du son 84–110 → 72 et 78) ; x3 35,00 → 36,61.
+
+## DEC-134 — Direct3D 11 : carte intégrée ou dédiée reconnue pour le profil matériel
+
+- **Date :** 2026-12-10. **Statut :** Testé (`ps2-d3d11-tests` sur WARP : type 1, logiciel ; sur la Radeon du portable : type 2, intégrée, 495 Mo ; jeu lancé avec le rendu Direct3D 11 : profil `medium`, au plus x2).
+- **Problème :** le rendu Direct3D 11 ne donnait ni le type de carte ni sa mémoire (DEC-122). Avec l'interlock (ROV), le portable (Radeon intégrée) recevait le profil `high` (« gpu unknown 0 MiB »), donc aucune limite de résolution, alors qu'il tient 45,5 i/s en x2 avec ce rendu.
+- **Décision :** `DxDev` lit la mémoire propre de l'adaptateur (`DXGI_ADAPTER_DESC`) ; WARP est reconnu par son identifiant (0x1414 / 0x8c) ; sinon `D3D12_FEATURE_ARCHITECTURE` (champ UMA : mémoire partagée avec le processeur) dit intégrée ou dédiée, par un appareil Direct3D 12 créé une fois au démarrage (`d3d12.dll` chargé à l'exécution, absent avant Windows 10 : type inconnu, comme avant).
+- **Limites ⚠ :** le rendu OpenGL ne reconnaît toujours que les pilotes logiciels de Mesa ; une carte intégrée y reste de type inconnu.

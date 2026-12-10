@@ -22,6 +22,7 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi.h>
+#include <d3d12.h> // DEC-134: the adapter's architecture only (loaded at run time)
 
 #include <algorithm>
 #include <cstdio>
@@ -35,6 +36,26 @@
 
 namespace ps2gpu {
 namespace {
+
+// DEC-134: integrated (2) or discrete (3) from the Direct3D 12 view of the
+// adapter (D3D12_FEATURE_ARCHITECTURE: UMA, memory shared with the CPU);
+// Direct3D 11 does not say. 0: unknown (no d3d12.dll: before Windows 10).
+// The DLL stays loaded (a device was made from it).
+// FR : carte intÃ©grÃ©e ou dÃ©diÃ©e, demandÃ© Ã  Direct3D 12 (mÃ©moire partagÃ©e).
+int adapter_kind(IDXGIAdapter* ad) {
+    HMODULE m = LoadLibraryW(L"d3d12.dll");
+    if (!m) return 0;
+    auto create = reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(reinterpret_cast<void*>(GetProcAddress(m, "D3D12CreateDevice")));
+    int kind = 0;
+    ID3D12Device* d = nullptr;
+    if (create && SUCCEEDED(create(ad, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), reinterpret_cast<void**>(&d)))) {
+        D3D12_FEATURE_DATA_ARCHITECTURE a{};
+        if (SUCCEEDED(d->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &a, sizeof a))) kind = a.UMA ? 2 : 3;
+        d->Release();
+    }
+    return kind;
+}
+
 
 template <class T> void com_release(T*& p) {
     if (p) p->Release();
@@ -66,6 +87,8 @@ public:
 
     const char* name() const override { return name_.c_str(); }
     bool interlock() const override { return interlock_; }
+    int kind() const override { return kind_; }               // DEC-134
+    uint64_t vram_mib() const override { return vram_mib_; } // DEC-134
     uint32_t max_dim() const override { return D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
     uint32_t max_viewport() const override { return D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION; }
     // ISSUE-120: buffers up to 128 MiB on every Direct3D 11 device
@@ -97,6 +120,8 @@ private:
     ID3D11InfoQueue* info_ = nullptr;
     std::string name_;
     bool interlock_ = false;
+    int kind_ = 0;          // DEC-122, DEC-134
+    uint64_t vram_mib_ = 0; // the adapter's own memory
     ID3D11VertexShader* vs_ = nullptr;
     ID3D11PixelShader* ps_ = nullptr;
     ID3D11InputLayout* layout_ = nullptr;
@@ -347,6 +372,9 @@ bool DxDev::init(const DevOptions& opt, char* err, size_t err_size) {
             char utf8[256];
             int n = WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, utf8, sizeof utf8, nullptr, nullptr);
             name_ = n > 0 ? utf8 : "Direct3D 11";
+            // DEC-134: WARP (Microsoft Basic Render Driver) runs on the CPU
+            vram_mib_ = static_cast<uint64_t>(desc.DedicatedVideoMemory) >> 20;
+            kind_ = desc.VendorId == 0x1414 && desc.DeviceId == 0x8c ? 1 : adapter_kind(ad);
         } else {
             name_ = "Direct3D 11";
         }

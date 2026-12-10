@@ -1825,6 +1825,11 @@ int main(int argc, char** argv) {
         int il = ps2_gpu_interlock(vk);
         printf("%s device: %s, ordering: %s\n", ps2_gpu_api_name(ps2_gpu_api(vk)), ps2_gpu_device_name(vk), il ? "pixel interlock" : "barriers");
         if (pass == 0 && !il) printf("  (no ordered pixel interlock on this device: barriers tested twice)\n");
+        /* DEC-134: Direct3D 11 says what the adapter is, for the hardware
+         * profile: WARP runs on the CPU (1), a GPU is integrated (2) or
+         * discrete (3) */
+        printf("  kind %d, own memory %llu MiB\n", ps2_gpu_kind(vk), (unsigned long long)ps2_gpu_vram_mib(vk));
+        if (PS2_TEST_API == PS2_GPU_D3D11) CHECK(!(hw && hw[0] == '1') ? ps2_gpu_kind(vk) == 1 : ps2_gpu_kind(vk) >= 2);
         CHECK(pass == 0 || !il);
         memset(&gs, 0, sizeof gs);
         ps2_gs_init(&gs, vram);
