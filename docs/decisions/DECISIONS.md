@@ -1977,3 +1977,29 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Problème :** le rendu Direct3D 11 ne donnait ni le type de carte ni sa mémoire (DEC-122). Avec l'interlock (ROV), le portable (Radeon intégrée) recevait le profil `high` (« gpu unknown 0 MiB »), donc aucune limite de résolution, alors qu'il tient 45,5 i/s en x2 avec ce rendu.
 - **Décision :** `DxDev` lit la mémoire propre de l'adaptateur (`DXGI_ADAPTER_DESC`) ; WARP est reconnu par son identifiant (0x1414 / 0x8c) ; sinon `D3D12_FEATURE_ARCHITECTURE` (champ UMA : mémoire partagée avec le processeur) dit intégrée ou dédiée, par un appareil Direct3D 12 créé une fois au démarrage (`d3d12.dll` chargé à l'exécution, absent avant Windows 10 : type inconnu, comme avant).
 - **Limites ⚠ :** le rendu OpenGL ne reconnaît toujours que les pilotes logiciels de Mesa ; une carte intégrée y reste de type inconnu.
+
+## DEC-135 — Temps de travail de la carte graphique mesuré (Vulkan)
+
+- **Date :** 2026-12-10. **Statut :** Testé (`ps2-vk-tests` sur lavapipe et sur la Radeon du portable, 0 message de validation ; jeu en x1, x2, x3).
+- **Problème :** le rapport périodique donnait le temps où le fil GS attend le GPU (`gpu=`), pas le temps où le GPU travaille : impossible de savoir si la carte est pleine ou si processeur et carte s'attendent l'un l'autre.
+- **Décision :** horloges du GPU (`vkCmdWriteTimestamp`, 256 par envoi) au début et à la fin de chaque envoi, et autour de chaque dessin ; lues après l'attente de l'envoi (`collect`). Le rapport périodique ajoute `gpu_busy=` (du premier au dernier repère de chaque envoi) et `gpu_draw=` (somme des dessins), en ms par seconde (`ps2_gpu_device_ns`). Facultatif : sans horloges sur le GPU, les deux restent à 0.
+- **Constat (portable, cinématique) :** en x2 dans les scènes 3D, `gpu_busy` 530–590 ms/s (dessins : environ 90 %), et le fil GS attend le GPU à peu près autant : la carte n'est pas pleine. Processeur et carte travaillaient chacun leur tour (un seul envoi en vol) : voir DEC-136.
+
+## DEC-136 — Vulkan : deux envois en vol, listes envoyées par parties
+
+- **Date :** 2026-12-10. **Statut :** Testé (`ps2-vk-tests` sur lavapipe et sur la Radeon, `ps2-gl-tests`, `ps2-d3d11-tests` ; jeu en x2 : 3 600 images identiques avec et sans parties, et identiques au rendu Direct3D 11, après DEC-137).
+- **Mesure préalable (essais jetables) :** les attentes du fil GS sont presque toutes dans `stage()` au début de chaque lot (environ 27 s sur 67 s en x2) ; la plupart arrivent moins de 4 ms après l'envoi précédent. Le lot suivant attendait la fin du précédent parce qu'il n'y avait qu'un tampon de commandes, une barrière de fin (fence) et un jeu de tampons d'envoi.
+- **Décision :**
+  - `VkDev` a deux emplacements (tampon de commandes, fence, horloges, jeux de descripteurs, tampons d'envoi `ST_FB`, `ST_ZB`, `ST_REFRESH` et tampons lus par les shaders) ; `submit_async` passe à l'autre emplacement ; chaque envoi commence par une barrière sur tout le travail d'avant ;
+  - partagés : `ST_READ` (relu par le processeur ; `stage_done` n'attend que l'envoi qui a copié l'image) et `B_REP` (remplacements écrits au-delà de ce que les envois précédents lisent) ;
+  - une liste de plus de 2 500 primitives part par parties (`PS2_GPU_BATCH`, DEC-125) avec Vulkan seulement : le GPU dessine une partie pendant que la suivante se prépare. `PS2_GPU_BATCH=0` revient aux listes entières. Mesuré : 1 000 → 57,28 i/s, 2 000 → 57,95, 3 000 → 58,01, 5 000 → 57,35 ;
+  - OpenGL et Direct3D 11 : inchangés (leur pilote ordonne lui-même les envois).
+- **Mesures (portable, cinématique, Vulkan) :** x2 53,89 → 55,55 (deux envois seuls) → 57,32 et 57,43 i/s (avec les parties ; 1 % low 20 → 24–25 ; images à plus de 25 ms 231 → 93–103 ; trous du son 51 → 24–25) ; x3 40,90 → 43,21 ; x4 27,15 ; console 59,63, 0 trou. Dans les scènes 3D en x2, `gpu_busy` monte à 790–805 ms/s.
+- **Limites ⚠ :** en x3 et x4, la carte reste la limite sur ce portable (images à plus de 25 ms : 1 260 en x3). Le fil du jeu attend maintenant le fil GS (`ee_wait`) dans les scènes lourdes.
+
+## DEC-137 — Dessin agrandi : la pointe haute ou gauche des primitives n'est plus coupée
+
+- **Date :** 2026-12-10. **Statut :** Testé (`ps2-vk-tests`, `ps2-gl-tests`, `ps2-d3d11-tests` ; jeu en x2 : Vulkan avec et sans parties et Direct3D 11 donnent les mêmes 3 600 images).
+- **Problème :** trouvé en validant DEC-136 : avec les parties, 545 images sur 3 600 différaient en x2 (1 à 4 pixels, la pointe d'un triangle), alors que Direct3D 11 donnait l'image sans parties. La zone d'un lot (`gp->area`) partait du premier pixel de la console couvert (`ceil(min)`), mais le dessin agrandi échantillonne aussi entre `floor(min)` et ce pixel (DEC-072, déjà pris en compte pour l'ordre des couches). Son ciseau, calculé sur cette zone, coupait donc la première ligne ou colonne agrandie d'une primitive au bord haut ou gauche de la zone. Les parties créent beaucoup plus de bords ; les listes entières en avaient aussi.
+- **Décision :** la zone s'étend avec la boîte d'ordre (`obox`, à partir de `floor(min)` en dessin agrandi). À la résolution de la console, rien ne change.
+- **Effet :** 162 images sur 3 600 de la cinématique gagnent quelques pixels par rapport à l'ancienne référence (exemple : image 2424, la ligne du haut d'une forme, 15 pixels qui montraient le fond). En x1, images identiques.

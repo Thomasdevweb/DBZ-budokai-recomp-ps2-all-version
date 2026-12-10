@@ -149,6 +149,7 @@ public:
     // for the GPU, read by the periodic report from another thread
     // FR : submit() chronometre (DEC-115) : temps passe a attendre le GPU
     bool run() {
+        ++submissions;
         const auto t0 = std::chrono::steady_clock::now();
         const bool ok = submit();
         submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
@@ -164,6 +165,7 @@ public:
     // FR : envoi sans attendre ; l'attente se fait avant de reutiliser la memoire
     virtual bool submit_async() { return submit(); }
     bool run_async() {
+        ++submissions;
         const auto t0 = std::chrono::steady_clock::now();
         const bool ok = submit_async();
         submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
@@ -171,7 +173,21 @@ public:
         return ok;
     }
 
+    // DEC-136: number of the last submission (run / run_async), and stage
+    // s as the submission `ticket` left it: waits only if that submission
+    // may still be running, unlike stage(), which waits for the last one.
+    // The stage is not grown: stage(s, words) asked for its size before.
+    // FR : lire un résultat déjà fini sans attendre le dernier envoi.
+    uint64_t submissions = 0;
+    virtual uint32_t* stage_done(Stage s, uint64_t ticket) {
+        (void)ticket;
+        return stage(s, 0);
+    }
     std::atomic<uint64_t> submit_ns{0};
+    // DEC-135: time the device itself spent on the submissions (its own
+    // clock: timestamps), all of it and in the draws; 0 where not measured
+    // FR : temps de travail mesuré par la carte graphique elle-même
+    std::atomic<uint64_t> device_ns{0}, device_draw_ns{0};
     uint64_t api_errors = 0;
     uint64_t validation_messages = 0;
 };

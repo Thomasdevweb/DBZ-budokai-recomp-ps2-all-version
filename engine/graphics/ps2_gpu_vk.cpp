@@ -69,6 +69,7 @@ public:
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
     bool submit() override;
     bool submit_async() override; // DEC-124
+    uint32_t* stage_done(Stage s, uint64_t ticket) override; // DEC-136
 
     void fail(const char* what, VkResult r) {
         ++api_errors;
@@ -84,7 +85,14 @@ private:
     void use(Image* im);  // first use: layout GENERAL
     void sync();          // the previous operation's writes before the next one
     void end_scaled();    // records the pending enlargements
-    void wait_gpu();      // DEC-124: the work of submit_async() finished
+    void wait_gpu();      // DEC-124: the work of submit_async() finished (this slot)
+    void swap_slot();     // DEC-136: the other slot becomes the current one
+    void wait_other();    // DEC-136: the other slot's submission finished
+    void wait_all() { wait_other(); wait_gpu(); }
+    static bool shared(Stage s) { return s == ST_READ; } // DEC-136: one for both slots
+    static bool shared(Buf b) { return b == B_REP; }
+    void stamp();         // DEC-135: a timestamp once the work recorded so far is done
+    void collect();       // DEC-135: the timestamps of the finished submission added up
     VkDescriptorSet pass_set(const Pass& p);
     void draw_passes(const Pass* const* ps, size_t np, const Group* groups, size_t n);
 
@@ -125,8 +133,37 @@ private:
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
+    // DEC-135: timestamps of the submission being recorded: [0] its start,
+    // then pairs around each draw, then its end
+    static constexpr uint32_t kQueries = 256;
+    VkQueryPool qpool_ = VK_NULL_HANDLE;
+    double ts_ns_ = 0;    // ns per tick
+    uint64_t ts_mask_ = 0;
+    uint32_t q_used_ = 0;
+    std::vector<uint32_t> q_draws_; // first query of each draw pair
     bool recording_ = false, dirty_ = false;
     bool in_flight_ = false; // DEC-124: submit_async() not waited for yet
+    uint64_t in_flight_ticket_ = 0; // DEC-136: its number (submissions)
+
+    // DEC-136: two submissions in flight. The members above (command
+    // buffer, fence, timestamps, descriptor sets, stages and buffers written
+    // by the CPU, except shared ones) are those of the current slot, the one
+    // recorded next; other_ holds the slot submitted last. submit_async()
+    // swaps them: the CPU prepares a submission while the GPU runs the one
+    // before. Each submission starts with a barrier on all earlier work.
+    struct Slot {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        bool in_flight = false;
+        uint64_t ticket = 0;
+        VkQueryPool qpool = VK_NULL_HANDLE;
+        uint32_t q_used = 0;
+        std::vector<uint32_t> q_draws;
+        std::vector<VkDescriptorSet> sets, sets_c;
+        Buffer stages[ST_COUNT];
+        Buffer bufs[B_COUNT];
+    };
+    Slot other_;
 
     // enlargements recorded together: page k staged at (k % 32, k / 32) of tmp_
     Image* tmp_ = nullptr;
@@ -230,7 +267,7 @@ Image* VkDev::make_image(uint32_t w, uint32_t h) {
 
 void VkDev::free_image(Image* im) {
     if (!im) return;
-    wait_gpu();
+    wait_all();
     vkDeviceWaitIdle(dev_);
     if (V(im)->view) vkDestroyImageView(dev_, V(im)->view, nullptr);
     if (V(im)->img) vkDestroyImage(dev_, V(im)->img, nullptr);
@@ -238,46 +275,74 @@ void VkDev::free_image(Image* im) {
     delete im;
 }
 
-uint32_t* VkDev::stage(Stage s, size_t words) {
-    wait_gpu(); // the caller writes or reads it
-    Buffer& b = stages_[s];
-    if (b.size < words * 4) {
-        if (recording_) return nullptr;
-        free_buffer(b);
-        // the frame / Z stages and the picture are read back by the CPU
-        if (!make_buffer(b, words * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, s != ST_REFRESH)) {
-            free_buffer(b);
-            return nullptr;
-        }
-    }
-    return static_cast<uint32_t*>(b.map);
+// DEC-136: only the submissions up to `ticket` waited for
+uint32_t* VkDev::stage_done(Stage s, uint64_t ticket) {
+    if (in_flight_ && in_flight_ticket_ <= ticket) wait_gpu();
+    if (other_.in_flight && other_.ticket <= ticket) wait_other();
+    return static_cast<uint32_t*>(stages_[s].map);
 }
 
+// a stage of this slot: its last submission finished (the caller writes it,
+// or reads what that submission copied: run() waited for it); a shared
+// stage: every submission finished. Growing frees and makes both slots'.
+uint32_t* VkDev::stage(Stage s, size_t words) {
+    if (shared(s)) wait_all();
+    else wait_gpu();
+    if (stages_[s].size < words * 4) {
+        if (recording_) return nullptr;
+        wait_all();
+        for (int k = 0; k < (shared(s) ? 1 : 2); ++k) {
+            Buffer& b = k ? other_.stages[s] : stages_[s];
+            free_buffer(b);
+            // the frame / Z stages and the picture are read back by the CPU
+            if (!make_buffer(b, words * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, s != ST_REFRESH)) {
+                free_buffer(b);
+                return nullptr;
+            }
+        }
+    }
+    return static_cast<uint32_t*>(stages_[s].map);
+}
+
+// DEC-136: a buffer grows in both slots (every submission waited for); else
+// nothing is waited for (upload() waits)
 bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
-    wait_gpu();
-    Buffer& b = bufs_[which];
-    if (b.size >= bytes) return true;
-    VkDeviceSize size = std::max<VkDeviceSize>(bytes, b.size * 2);
-    free_buffer(b);
+    if (bufs_[which].size >= bytes && (shared(which) || other_.bufs[which].size >= bytes)) return true;
+    wait_all();
     if (grown) *grown = true;
     // B_VERT: also read by the tile pass (DEC-126)
     VkBufferUsageFlags usage = which == B_VERT ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    return make_buffer(b, size, usage, false);
+    for (int k = 0; k < (shared(which) ? 1 : 2); ++k) {
+        Buffer& b = k ? other_.bufs[which] : bufs_[which];
+        if (b.size >= bytes) continue;
+        VkDeviceSize size = std::max<VkDeviceSize>(bytes, b.size * 2);
+        free_buffer(b);
+        if (!make_buffer(b, size, usage, false)) return false;
+    }
+    return true;
 }
 
+// DEC-136: the shared buffer (B_REP) is written past what earlier
+// submissions read: nothing to wait for
 void VkDev::upload(Buf b, size_t offset, const void* data, size_t bytes) {
-    wait_gpu();
+    if (!shared(b)) wait_gpu();
     if (bytes && offset + bytes <= bufs_[b].size) std::memcpy(static_cast<uint8_t*>(bufs_[b].map) + offset, data, bytes);
 }
 
 void VkDev::begin() {
-    wait_gpu(); // one command buffer, descriptor sets rewritten
+    wait_gpu(); // this slot's command buffer, descriptor sets rewritten
     vkResetCommandBuffer(cmd_, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(cmd_, &bi);
     recording_ = true;
-    dirty_ = false;
+    q_used_ = 0;
+    q_draws_.clear();
+    if (qpool_) {
+        vkCmdResetQueryPool(cmd_, qpool_, 0, kQueries);
+        stamp();
+    }
+    dirty_ = true; // DEC-136: after the submission still running (barrier first)
     sets_used_ = 0;
     sets_c_used_ = 0;
 }
@@ -437,6 +502,11 @@ void VkDev::draw_passes(const Pass* const* ps, size_t np, const Group* groups, s
     VkDescriptorSet sets[2];
     for (size_t i = 0; i < np; ++i)
         if (!(sets[i] = pass_set(*ps[i]))) return;
+    const bool timed = qpool_ && q_used_ + 3u <= kQueries; // room for this pair and the end
+    if (timed) {
+        q_draws_.push_back(q_used_);
+        stamp();
+    }
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
@@ -461,6 +531,7 @@ void VkDev::draw_passes(const Pass* const* ps, size_t np, const Group* groups, s
             end_rendering_(cmd_);
         }
     }
+    if (timed) stamp();
 }
 
 // DEC-126: one dispatch, a workgroup of 16 x 16 invocations per tile
@@ -505,7 +576,13 @@ void VkDev::draw_tiles(const Pass& p, uint32_t ntiles) {
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_c_);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_c_, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd_, layout_c_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p.pc, &p.pc);
+    const bool timed = qpool_ && q_used_ + 3u <= kQueries; // DEC-135
+    if (timed) {
+        q_draws_.push_back(q_used_);
+        stamp();
+    }
     vkCmdDispatch(cmd_, ntiles, 1, 1);
+    if (timed) stamp();
 }
 
 bool VkDev::make_tile_pipeline() {
@@ -520,7 +597,7 @@ bool VkDev::make_tile_pipeline() {
     dl.bindingCount = 10;
     dl.pBindings = b;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_c_))) return false;
-    constexpr uint32_t kSets = 8;
+    constexpr uint32_t kSets = 16; // DEC-136: two slots
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * kSets}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = kSets;
@@ -552,12 +629,53 @@ bool VkDev::make_tile_pipeline() {
     return ok;
 }
 
+void VkDev::stamp() {
+    vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool_, q_used_++);
+}
+
+void VkDev::collect() {
+    if (!qpool_ || q_used_ < 2) return;
+    uint64_t t[kQueries];
+    if (vkGetQueryPoolResults(dev_, qpool_, 0, q_used_, sizeof t, t, sizeof t[0], VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
+    auto ns = [&](uint32_t a, uint32_t b) { return static_cast<uint64_t>(static_cast<double>((t[b] - t[a]) & ts_mask_) * ts_ns_); };
+    device_ns.fetch_add(ns(0, q_used_ - 1u), std::memory_order_relaxed);
+    uint64_t d = 0;
+    for (uint32_t q : q_draws_) d += ns(q, q + 1u);
+    device_draw_ns.fetch_add(d, std::memory_order_relaxed);
+    q_used_ = 0;
+    q_draws_.clear();
+}
+
+void VkDev::swap_slot() {
+    std::swap(cmd_, other_.cmd);
+    std::swap(fence_, other_.fence);
+    std::swap(in_flight_, other_.in_flight);
+    std::swap(in_flight_ticket_, other_.ticket);
+    std::swap(qpool_, other_.qpool);
+    std::swap(q_used_, other_.q_used);
+    std::swap(q_draws_, other_.q_draws);
+    std::swap(sets_, other_.sets);
+    std::swap(sets_c_, other_.sets_c);
+    for (int s = 0; s < ST_COUNT; ++s)
+        if (!shared(static_cast<Stage>(s))) std::swap(stages_[s], other_.stages[s]);
+    for (int b = 0; b < B_COUNT; ++b)
+        if (!shared(static_cast<Buf>(b))) std::swap(bufs_[b], other_.bufs[b]);
+}
+
+void VkDev::wait_other() {
+    if (!other_.in_flight) return;
+    swap_slot();
+    wait_gpu();
+    swap_slot();
+}
+
 void VkDev::wait_gpu() {
     if (!in_flight_) return;
     in_flight_ = false;
     const auto t0 = std::chrono::steady_clock::now();
     VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
     vkResetFences(dev_, 1, &fence_);
+    collect();
     // counted as time waiting for the GPU (DEC-115)
     submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
                         std::memory_order_relaxed);
@@ -566,18 +684,23 @@ void VkDev::wait_gpu() {
 bool VkDev::submit_async() {
     end_scaled();
     barrier(cmd_, kWork, kAccess, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    if (qpool_) stamp();
     vkEndCommandBuffer(cmd_);
     recording_ = false;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
     in_flight_ = VKCHECK(vkQueueSubmit(queue_, 1, &si, fence_));
-    return in_flight_;
+    in_flight_ticket_ = submissions;
+    const bool ok = in_flight_;
+    swap_slot(); // DEC-136: the next submission is recorded in the other slot
+    return ok;
 }
 
 bool VkDev::submit() {
     end_scaled();
     barrier(cmd_, kWork, kAccess, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    if (qpool_) stamp();
     vkEndCommandBuffer(cmd_);
     recording_ = false;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -585,6 +708,8 @@ bool VkDev::submit() {
     si.pCommandBuffers = &cmd_;
     bool ok = VKCHECK(vkQueueSubmit(queue_, 1, &si, fence_)) && VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
     vkResetFences(dev_, 1, &fence_);
+    if (ok) collect();
+    wait_other(); // DEC-136: everything finished, as before
     return ok;
 }
 
@@ -601,7 +726,7 @@ bool VkDev::make_pipeline() {
     dl.pBindings = b;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_))) return false;
     // sets: one per draw of a submission (two: GS resolution, internal resolution)
-    constexpr uint32_t kSets = 8;
+    constexpr uint32_t kSets = 16; // DEC-136: two slots
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * kSets}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = kSets;
@@ -755,6 +880,7 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
         for (uint32_t h = 0; h < memprops_.memoryHeapCount; ++h)
             if (memprops_.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local += memprops_.memoryHeaps[h].size;
         vram_mib_ = local >> 20;
+        ts_ns_ = pr.limits.timestampPeriod; // DEC-135
     }
     vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, nullptr);
     std::vector<VkQueueFamilyProperties> fam(n);
@@ -762,6 +888,8 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     family_ = UINT32_MAX;
     for (uint32_t i = 0; i < n; ++i)
         if (fam[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) { family_ = i; break; }
+    if (family_ != UINT32_MAX && fam[family_].timestampValidBits) // DEC-135
+        ts_mask_ = fam[family_].timestampValidBits >= 64 ? ~uint64_t{0} : (uint64_t{1} << fam[family_].timestampValidBits) - 1u;
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex = family_;
@@ -835,7 +963,16 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     bool ok = VKCHECK(vkCreateCommandPool(dev_, &cp, nullptr, &cpool_));
     ca.commandPool = cpool_;
-    ok = ok && VKCHECK(vkAllocateCommandBuffers(dev_, &ca, &cmd_)) && VKCHECK(vkCreateFence(dev_, &fi, nullptr, &fence_));
+    for (int k = 0; k < 2 && ok; ++k) { // DEC-136: each slot
+        ok = VKCHECK(vkAllocateCommandBuffers(dev_, &ca, &cmd_)) && VKCHECK(vkCreateFence(dev_, &fi, nullptr, &fence_));
+        if (ok && ts_mask_ && ts_ns_ > 0) { // DEC-135: optional (no timestamps: device times stay 0)
+            VkQueryPoolCreateInfo qp{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qp.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qp.queryCount = kQueries;
+            if (vkCreateQueryPool(dev_, &qp, nullptr, &qpool_) != VK_SUCCESS) qpool_ = VK_NULL_HANDLE;
+        }
+        swap_slot();
+    }
     ok = ok && make_pipeline();
     // DEC-126: only without the interlock; its absence is not an error (layers then)
     if (ok && !interlock_ && !make_tile_pipeline()) std::fprintf(stderr, "ps2_gpu (Vulkan): tile pass unavailable\n");
@@ -856,9 +993,17 @@ VkDev::~VkDev() {
         if (layout_) vkDestroyPipelineLayout(dev_, layout_, nullptr);
         if (dpool_) vkDestroyDescriptorPool(dev_, dpool_, nullptr);
         if (dsl_) vkDestroyDescriptorSetLayout(dev_, dsl_, nullptr);
-        for (auto& b : stages_) free_buffer(b);
-        for (auto& b : bufs_) free_buffer(b);
-        if (fence_) vkDestroyFence(dev_, fence_, nullptr);
+        for (int k = 0; k < 2; ++k) { // DEC-136: each slot (shared ones once)
+            for (int s = 0; s < ST_COUNT; ++s)
+                if (!k || !shared(static_cast<Stage>(s))) free_buffer(stages_[s]);
+            for (int b = 0; b < B_COUNT; ++b)
+                if (!k || !shared(static_cast<Buf>(b))) free_buffer(bufs_[b]);
+            if (fence_) vkDestroyFence(dev_, fence_, nullptr);
+            if (qpool_) vkDestroyQueryPool(dev_, qpool_, nullptr);
+            fence_ = VK_NULL_HANDLE;
+            qpool_ = VK_NULL_HANDLE;
+            swap_slot();
+        }
         if (cpool_) vkDestroyCommandPool(dev_, cpool_, nullptr);
         vkDestroyDevice(dev_, nullptr);
     }

@@ -116,11 +116,18 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 | passes entrelacées (DEC-133) | x2 | 54,62 | 21,11 | 318 | 72 |
 | DEC-133, second run | x2 | 53,99 | 20,30 | 355 | 78 |
 | DEC-133 | x3 | 36,61 | 12,89 | 3 084 | 333 |
+| deux envois en vol (DEC-136), sans parties | x2 | 55,55 | 20,95 | 202 | 33 |
+| DEC-136, parties de 2 500 primitives | console | 59,63 | 36,84 | 6 | 0 |
+| DEC-136, parties de 2 500 primitives | x2 | 57,32 | 24,31 | 103 | 24 |
+| DEC-136 + DEC-137, second run | x2 | 57,43 | 24,81 | 93 | 25 |
+| DEC-136 | x3 | 43,21 | 14,83 | 1 260 | 165 |
+| DEC-136 | x4 | 27,15 | 9,23 | 2 847 | 199 |
 
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.
 - Le rendu par tuiles est plus lent sur cette Radeon : il reste désactivé.
 - Après DEC-131 et DEC-132, en x2, le fil GS attend toujours le GPU environ 600 ms/s dans les scènes 3D (`gpu=` du rapport périodique) : la carte graphique est saturée. Au-dessus de la résolution de la console, ce portable reste limité par le GPU.
+- DEC-135 et DEC-136 : les horloges du GPU ont montré qu'en x2 la carte n'était occupée qu'à 55–60 % : processeur et carte travaillaient chacun leur tour. Avec deux envois en vol et des listes envoyées par parties, la carte monte à environ 80 % dans les scènes 3D et la cinématique passe à 57,4 i/s en x2 ; en x3 et x4, la carte reste la limite.
 
 ### Part de la mémoire vive (portable, 2026-12-10)
 

@@ -690,27 +690,30 @@ static Ps2Audio* report_audio; /* DEC-117: sound gaps per period */
 #endif
 static void live_report(RunnerFrames* f, uint64_t n) {
     static Ps2LiveStats prev;
-    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under, prev_disc, prev_sect;
+    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under, prev_disc, prev_sect, prev_dev, prev_draw;
     uint64_t under = 0;
 #ifdef PS2_RUNNER_AUDIO
     if (report_audio) under = ps2_audio_stats(report_audio).underruns;
 #endif
     const Ps2LiveStats s = ps2_live_stats(f->live);
     const uint64_t now = ps2_live_now_ns();
-    uint64_t vif = 0, gs = 0, gpu = 0;
+    uint64_t vif = 0, gs = 0, gpu = 0, dev = 0, draw = 0;
     if (f->hw->pipe) ps2_pipe_idle_ns(f->hw->pipe, &vif, &gs);
 #ifdef PS2_RUNNER_VK
-    if (report_gpu) gpu = ps2_gpu_submit_ns(report_gpu);
+    if (report_gpu) {
+        gpu = ps2_gpu_submit_ns(report_gpu);
+        ps2_gpu_device_ns(report_gpu, &dev, &draw); /* DEC-135 */
+    }
 #endif
     if (prev_ns && now > prev_ns) {
         const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
         fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f refresh=%.2f late=%llu stalls=%llu black=%llu scale=%d"
-                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu\n",
+                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f gpu_busy=%.0f gpu_draw=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu\n",
                 (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.shown - prev.shown) / sec, s.refresh_mhz / 1000.0,
                 (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
                 (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
                 f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0, f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0,
-                (double)(gpu - prev_gpu) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
+                (double)(gpu - prev_gpu) / ms, (double)(dev - prev_dev) / ms, (double)(draw - prev_draw) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
                 (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under));
         fflush(stderr);
     }
@@ -722,6 +725,8 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     prev_vif = vif;
     prev_gs = gs;
     prev_gpu = gpu;
+    prev_dev = dev;
+    prev_draw = draw;
     prev_under = under;
     prev_disc = disc_ns;
     prev_sect = disc_sectors;

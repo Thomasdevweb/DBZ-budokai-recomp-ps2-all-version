@@ -92,6 +92,10 @@ Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
 /* Total ns spent running work on the device and waiting for it (DEC-115);
  * safe to read from any thread. FR : temps total d'attente du GPU (DEC-115). */
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* g);
+/* DEC-135: total ns the device itself spent on the submissions, and in the
+ * draws, by its own clock (timestamps; Vulkan only, 0 elsewhere); any thread.
+ * FR : temps de travail de la carte graphique, mesuré par elle-même. */
+void ps2_gpu_device_ns(const Ps2Gpu* g, uint64_t* total, uint64_t* draws);
 
 /* Internal resolution (DEC-064). scale 1: GS resolution only (default).
  * scale 2..4: the frame buffers the PCRTC shows, and their Z buffers, are

@@ -211,6 +211,7 @@ struct Ps2Gpu {
     // ordered pixel interlock: all pending primitives in one draw, ordered
     // per pixel by the device (DEC-042)
     bool interlock = false;
+    static constexpr size_t kBatchPrims = 2500; // DEC-136: measured best of 1000-5000 (laptop, x2)
     size_t batch_prims = 0; // DEC-125: pending primitives sent to the GPU in parts of this many (0: whole lists)
     // DEC-126: without the interlock, at the GS resolution, the pending
     // triangles are listed per 16 x 16 tile and drawn by the compute pass
@@ -291,6 +292,7 @@ struct Ps2Gpu {
         bool ok = false, hd = false, halve = false;
         uint32_t iw = 0, ih = 0, ow = 0, oh = 0, shift = 0, low = 0;
         size_t off = 0;
+        uint64_t ticket = 0; // DEC-136: the submission that copies it
     };
     // the copy of a picture: its buffer found again by key when recorded
     // (an image may be dropped or remade by the draws in between)
@@ -1281,7 +1283,10 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         gp->prim_layer.push_back(l);
         gp->layers = std::max(gp->layers, l + 1u);
     }
-    gp->area.add(box);
+    // DEC-137: the area bounds the larger pass too (its scissor): from
+    // floor(min) there, or the first samples of a primitive at the area's
+    // top / left edge were cut (one tip pixel; often with batches, DEC-136)
+    gp->area.add(obox);
     uint32_t before = static_cast<uint32_t>(gp->verts.size());
     if (p->type == 6) {
         Ps2GsVertex a = last; // sprite: one colour / Z for the whole rectangle
@@ -1693,12 +1698,13 @@ int defer_begin(Ps2Gpu* gp, Ps2Gpu::PicCopy& c, uint8_t* rgba) {
     if (need > gp->read_cap) {
         gp->read_cap = need;
         forget_pictures(gp); // the stage grows: its contents are lost
+        if (!gp->dev->stage(ST_READ, 2u * gp->read_cap)) { gp->read_cap = 0; return -1; }
     }
-    const uint32_t* src = gp->dev->stage(ST_READ, 2u * gp->read_cap);
-    if (!src) { forget_pictures(gp); return -1; }
     Ps2Gpu::PicSlot& prev = gp->pic_slot[gp->pic_cur ^ 1u];
     const bool shown = prev.ok && prev.ow == c.slot.ow && prev.oh == c.slot.oh;
-    if (shown) write_picture(prev, src, rgba);
+    // DEC-136: only that copy waited for, not the draws sent since (the
+    // GPU draws the next picture while the GS thread goes on)
+    if (shown) write_picture(prev, gp->dev->stage_done(ST_READ, prev.ticket), rgba);
     prev.ok = false;
     c.slot.off = gp->pic_cur * gp->read_cap;
     c.done = false;
@@ -1719,17 +1725,14 @@ bool defer_end(Ps2Gpu* gp, Ps2Gpu::PicCopy& c, bool shown, uint8_t* rgba) {
             gp->dev->begin();
             uint32_t staged = 0;
             c.done = record_picture(gp, c, staged) && gp->dev->run_async();
+            c.slot.ticket = gp->dev->submissions;
         }
     }
     if (!c.done) { forget_pictures(gp); return false; }
     c.slot.ok = true;
     gp->pic_slot[gp->pic_cur] = c.slot;
     gp->pic_cur ^= 1u;
-    if (!shown) {
-        const uint32_t* src = gp->dev->stage(ST_READ, 2u * gp->read_cap);
-        if (!src) { forget_pictures(gp); return false; }
-        write_picture(c.slot, src, rgba);
-    }
+    if (!shown) write_picture(c.slot, gp->dev->stage_done(ST_READ, c.slot.ticket), rgba);
     return true;
 }
 
@@ -1943,6 +1946,10 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->hd_textures = opt && opt->hd_textures;
     Ctx ctx(gp);
     gp->interlock = d->interlock();
+    // DEC-136: with Vulkan (two submissions in flight) a long list goes in
+    // parts, the GPU drawing one while the next is built; PS2_GPU_BATCH=0
+    // sends whole lists (the other renderers: see DEC-125)
+    gp->batch_prims = api == PS2_GPU_VULKAN ? Ps2Gpu::kBatchPrims : 0;
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
     if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0 && !gp->interlock && d->tiles()) { // DEC-126 (test)
         gp->tiles_mode = true;
@@ -2196,7 +2203,10 @@ void draw_pending(Ps2Gpu* gp) {
     // DEC-132: the shown picture's copy, after the draws, in the same submission
     const bool pic_rec = gp->pic_copy && record_picture(gp, *gp->pic_copy, staged);
     if (d->run_async()) { // DEC-124: the GPU draws while the next primitives arrive
-        if (pic_rec) gp->pic_copy->done = true;
+        if (pic_rec) {
+            gp->pic_copy->done = true;
+            gp->pic_copy->slot.ticket = d->submissions;
+        }
         // local memory receives it later (resolve), the larger images match
         // it from then on
         ft->dirty.add(r);
@@ -2239,6 +2249,10 @@ Ps2GpuApi ps2_gpu_api(const Ps2Gpu* gp) { return gp->api; }
 int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
 int ps2_gpu_tiles(const Ps2Gpu* gp) { return gp->tiles_mode ? 1 : 0; }
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }
+void ps2_gpu_device_ns(const Ps2Gpu* gp, uint64_t* total, uint64_t* draws) {
+    *total = gp->dev->device_ns.load(std::memory_order_relaxed);
+    *draws = gp->dev->device_draw_ns.load(std::memory_order_relaxed);
+}
 
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* gp) {
     Ps2RenderStats s = gp->stats;
