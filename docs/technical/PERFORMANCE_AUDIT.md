@@ -107,10 +107,17 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 | contours en dessin agrandi (DEC-130) | x2 | 49,44 | 16,08 | 784 | 128 |
 | DEC-130 | x3 | 32,70 | 10,98 | 3 609 | 363 |
 | DEC-130 | x4 | 21,76 | 7,75 | 5 050 | 180 |
+| sans recopie du tampon affiché (DEC-131) | x2 | 51,58 | 16,69 | 513 | 90 |
+| image relue avec une image de retard (DEC-132) | console | 59,70 | 40,33 | 6 | 0 |
+| DEC-132 | x2 | 52,14 | 17,24 | 470 | 84 |
+| DEC-132, conversion vectorisée, second run | x2 | 50,48 | 16,47 | 726 | 110 |
+| DEC-132 | x3 | 35,00 | 11,29 | 3 289 | 343 |
+| DEC-132 | x4 | 21,38 | 7,74 | 5 038 | 206 |
 
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.
 - Le rendu par tuiles est plus lent sur cette Radeon : il reste désactivé.
+- Après DEC-131 et DEC-132, en x2, le fil GS attend toujours le GPU environ 600 ms/s dans les scènes 3D (`gpu=` du rapport périodique) : la carte graphique est saturée. Au-dessus de la résolution de la console, ce portable reste limité par le GPU.
 - Les mesures varient de plusieurs i/s d'un run à l'autre quand la machine chauffe : comparer des runs faits à la suite.
 
 ## 4. Constats

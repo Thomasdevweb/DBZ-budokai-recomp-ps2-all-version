@@ -277,6 +277,36 @@ struct Ps2Gpu {
     std::atomic<uint64_t> native_out{0};
     int scale = 1;
     bool hd_on() const { return !scx.one() || !scy.one(); }
+    // DEC-132: the shown picture of the larger pass read back one picture
+    // later (ps2_gpu_set_picture_latency): its copy goes into the last
+    // draws' submission, and the GPU draws while the next primitives are
+    // prepared instead of the GS thread waiting for it at every picture.
+    // Two halves of ST_READ, one per picture in flight.
+    // FR : image affichée relue une image plus tard (CPU et GPU en parallèle).
+    // Geometry of a picture read into ST_READ at `off` (iw x ih words) and
+    // written out as ow x oh pixels: larger pass (hd: line y - shift,
+    // columns past iw repeat the last) or GPU image at the GS resolution
+    // (DEC-125: halve mode, line (y - low) / 2).
+    struct PicSlot {
+        bool ok = false, hd = false, halve = false;
+        uint32_t iw = 0, ih = 0, ow = 0, oh = 0, shift = 0, low = 0;
+        size_t off = 0;
+    };
+    // the copy of a picture: its buffer found again by key when recorded
+    // (an image may be dropped or remade by the draws in between)
+    struct PicCopy {
+        bool done = false;
+        uint32_t bp = 0, bw = 0;
+        Scale sx, sy;
+        Rect r;
+        uint32_t ix = 0, iy = 0;
+        PicSlot slot;
+    };
+    std::atomic<bool> defer_pictures{false};
+    PicSlot pic_slot[2];
+    uint32_t pic_cur = 0;        // slot of the next picture; the other holds the previous one
+    size_t read_cap = 0;         // words of each slot
+    PicCopy* pic_copy = nullptr; // recorded by the next draw_pending, before its submission
     std::vector<std::unique_ptr<HdTarget>> hd;
     uint64_t hd_tick = 0;
     Image* hd_src = nullptr;   // copy of a larger image read as a texture by the larger pass (DEC-069)
@@ -1578,47 +1608,182 @@ HdTarget* pick_hd_source(Ps2Gpu* gp, const HdTarget& hf, Rect& read, uint32_t& s
     return src;
 }
 
+// DEC-132: picture s, read into ST_READ (src: the whole stage), written out
+// as R, G, B, A = 255 bytes in memory order. Same placement as
+// ps2_gs_display_field: larger pass, n output lines per picture line (halve
+// mode shows buffer line (y - low) / 2 on picture line y, so output line Y
+// shows image line Y - low * n, the top lines repeating line 0; native
+// resolution: the last column may repeat, rounding); GS resolution: line
+// (y - low) / 2 in halve mode (PSMCT24: the 4th byte replaced).
+void write_picture(const Ps2Gpu::PicSlot& s, const uint32_t* src, uint8_t* rgba) {
+    src += s.off;
+    const uint32_t cw = std::min(s.ow, s.iw);
+    for (uint32_t y = 0; y < s.oh; ++y) {
+        uint32_t line;
+        if (s.hd) line = std::min(y < s.shift ? 0u : y - s.shift, s.ih - 1u);
+        else line = s.halve ? (y < s.low ? 0u : (y - s.low) / 2u) : y;
+        const uint32_t* l = src + size_t{line} * s.iw;
+        uint8_t* o = rgba + size_t{y} * s.ow * 4u;
+        if constexpr (std::endian::native == std::endian::little) {
+            // a word at a time, without a test per pixel (vectorised: about
+            // 5 MiB per picture at x2), then the repeated last column
+            for (uint32_t x = 0; x < cw; ++x) {
+                const uint32_t p = l[x] | 0xff000000u;
+                std::memcpy(o + 4u * x, &p, 4);
+            }
+            const uint32_t last = l[cw - 1u] | 0xff000000u;
+            for (uint32_t x = cw; x < s.ow; ++x) std::memcpy(o + 4u * x, &last, 4);
+        } else {
+            for (uint32_t x = 0; x < s.ow; ++x) {
+                uint32_t p = l[x < cw ? x : cw - 1u];
+                o[4 * x] = static_cast<uint8_t>(p);
+                o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
+                o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
+                o[4 * x + 3] = 255;
+            }
+        }
+    }
+}
+
+// DEC-132: the GPU image holding all of picture c, nullptr if none (the
+// larger image: at c's scale, every page held; GS resolution: the buffer's
+// GPU copy valid over it). ht: the larger image's target.
+Image* picture_image(Ps2Gpu* gp, const Ps2Gpu::PicCopy& c, HdTarget** ht) {
+    *ht = nullptr;
+    if (c.slot.hd) {
+        HdTarget* t = hd_find(gp, c.bp, c.bw, false);
+        if (!t || !(t->sx == c.sx) || !(t->sy == c.sy) || hd_missing(*t, c.r)) return nullptr;
+        *ht = t;
+        return t->img;
+    }
+    Image* img = nullptr;
+    for (auto& u : gp->targets)
+        if (!u->z && u->bp == c.bp && u->bw == c.bw) img = u->valid.contains(c.r) ? u->img : nullptr;
+    return img;
+}
+
+// DEC-132: records the copy of picture c into its slot of ST_READ, after
+// refreshing the pages of the larger image whose local memory changed (as
+// the picture read at once does); false if its buffer is not held on the
+// GPU or ST_REFRESH has no room left after `staged` pages.
+bool record_picture(Ps2Gpu* gp, const Ps2Gpu::PicCopy& c, uint32_t& staged) {
+    HdTarget* t = nullptr;
+    Image* img = picture_image(gp, c, &t);
+    if (!img) return false;
+    if (t) {
+        const uint32_t pages = (static_cast<uint32_t>(c.r.y1) / 32u - static_cast<uint32_t>(c.r.y0) / 32u + 1u) * t->cols();
+        if (staged + pages > kPages) return false;
+        const uint64_t before = gp->hd_stats.pages_refreshed;
+        record_refresh(gp, *t, c.r, staged);
+        gp->hd_stats.pages_at_picture += gp->hd_stats.pages_refreshed - before;
+    }
+    gp->dev->image_to_stage(img, static_cast<int>(c.ix), static_cast<int>(c.iy), c.slot.iw, c.slot.ih, ST_READ, c.slot.off, c.slot.iw);
+    return true;
+}
+
+void forget_pictures(Ps2Gpu* gp) { gp->pic_slot[0].ok = gp->pic_slot[1].ok = false; }
+
+// DEC-132, before the display's flush: the previous picture (finished:
+// stage() waits for the GPU's last submission, which follows it) written to
+// rgba when it has this picture's size, and c queued for the flush's
+// submission. -1: not queued (read at once), 0: queued, 1: queued and the
+// previous picture written.
+int defer_begin(Ps2Gpu* gp, Ps2Gpu::PicCopy& c, uint8_t* rgba) {
+    const size_t need = size_t{c.slot.iw} * c.slot.ih;
+    if (need > gp->read_cap) {
+        gp->read_cap = need;
+        forget_pictures(gp); // the stage grows: its contents are lost
+    }
+    const uint32_t* src = gp->dev->stage(ST_READ, 2u * gp->read_cap);
+    if (!src) { forget_pictures(gp); return -1; }
+    Ps2Gpu::PicSlot& prev = gp->pic_slot[gp->pic_cur ^ 1u];
+    const bool shown = prev.ok && prev.ow == c.slot.ow && prev.oh == c.slot.oh;
+    if (shown) write_picture(prev, src, rgba);
+    prev.ok = false;
+    c.slot.off = gp->pic_cur * gp->read_cap;
+    c.done = false;
+    gp->pic_copy = &c;
+    return shown ? 1 : 0;
+}
+
+// DEC-132, after the flush: c recorded by it, else now on its own, and
+// left to the GPU (the next picture writes it out). When the previous
+// picture was not written (first picture, size changed), c is waited for
+// and written now, and shown once more by the next picture. false: c not
+// recorded (buffer not held on the GPU): the caller reads it at once.
+bool defer_end(Ps2Gpu* gp, Ps2Gpu::PicCopy& c, bool shown, uint8_t* rgba) {
+    gp->pic_copy = nullptr;
+    if (!c.done) {
+        HdTarget* t = nullptr;
+        if (picture_image(gp, c, &t)) {
+            gp->dev->begin();
+            uint32_t staged = 0;
+            c.done = record_picture(gp, c, staged) && gp->dev->run_async();
+        }
+    }
+    if (!c.done) { forget_pictures(gp); return false; }
+    c.slot.ok = true;
+    gp->pic_slot[gp->pic_cur] = c.slot;
+    gp->pic_cur ^= 1u;
+    if (!shown) {
+        const uint32_t* src = gp->dev->stage(ST_READ, 2u * gp->read_cap);
+        if (!src) { forget_pictures(gp); return false; }
+        write_picture(c.slot, src, rgba);
+    }
+    return true;
+}
+
 // DEC-125: at GS resolution, the shown picture read straight from the GPU
 // copy of its buffer when that copy holds all of it: local memory is neither
 // written (scatter) nor read (ps2_gs_display_field) for it; the buffer stays
 // on the GPU until something else reads it (DEC-086). 0: not held (the
 // caller reads local memory). FR : image lue directement sur la carte.
 int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
-    draw_pending(gp);
-    if (gp->rep_compact) compact_reps(gp); // DEC-096 (nothing pending now)
-    if (!pic->fbw || pic->dbx + pic->w > pic->fbw * 64u || pic->dby + rows > kDim) return 0;
+    const bool fits = pic->fbw && pic->dbx + pic->w <= pic->fbw * 64u && pic->dby + rows <= kDim;
     const Rect r{static_cast<int>(pic->dbx), static_cast<int>(pic->dby), static_cast<int>(pic->dbx + pic->w - 1u),
                  static_cast<int>(pic->dby + rows - 1u)};
+    Ps2Gpu::PicCopy c;
+    c.bp = pic->fbp;
+    c.bw = pic->fbw;
+    c.r = r;
+    c.ix = pic->dbx;
+    c.iy = pic->dby;
+    c.slot.halve = pic->halve != 0;
+    c.slot.low = pic->low;
+    c.slot.iw = c.slot.ow = pic->w;
+    c.slot.ih = rows;
+    c.slot.oh = pic->h;
+    int queued = -1;
+    if (gp->defer_pictures.load(std::memory_order_relaxed) && rgba && fits && size_t{pic->w} * pic->h <= max_pixels)
+        queued = defer_begin(gp, c, rgba);
+    draw_pending(gp);
+    gp->pic_copy = nullptr;
+    if (gp->rep_compact) compact_reps(gp); // DEC-096 (nothing pending now)
+    if (!fits) return 0;
     Target* t = nullptr;
     for (auto& u : gp->targets)
         if (!u->z && u->bp == pic->fbp && u->bw == pic->fbw) t = u.get();
-    if (!t || !t->valid.contains(r)) return 0;
+    if (!t || !t->valid.contains(r)) {
+        if (queued >= 0) forget_pictures(gp);
+        return 0;
+    }
     *w = pic->w;
     *h = pic->h;
     if (!rgba) return 1;
     if (size_t{pic->w} * pic->h > max_pixels) return 0;
+    if (queued >= 0 && defer_end(gp, c, queued == 1, rgba)) {
+        ++gp->stats.direct_pictures;
+        return 1;
+    }
+    forget_pictures(gp); // read at once below, into the stage's start
     Dev* d = gp->dev;
     if (!d->stage(ST_READ, size_t{pic->w} * rows)) return 0;
     d->begin();
     d->image_to_stage(t->img, r.x0, r.y0, pic->w, rows, ST_READ, 0, pic->w);
     if (!d->run()) return 0;
     ++gp->stats.direct_pictures;
-    const uint32_t* src = d->stage(ST_READ, size_t{pic->w} * rows);
-    // same lines as ps2_gs_display_field: halve mode shows buffer line
-    // (y - low) / 2 on picture line y (the top line repeats line 0); bytes
-    // R, G, B and A = 255 in memory order (PSMCT24: the 4th byte replaced)
-    for (uint32_t y = 0; y < pic->h; ++y) {
-        const uint32_t row = pic->halve ? (y < pic->low ? 0u : (y - pic->low) / 2u) : y;
-        const uint32_t* s = src + size_t{row} * pic->w;
-        uint8_t* o = rgba + size_t{y} * pic->w * 4u;
-        for (uint32_t x = 0; x < pic->w; ++x) {
-            const uint32_t p = s[x];
-            o[4 * x] = static_cast<uint8_t>(p);
-            o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
-            o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
-            o[4 * x + 3] = 255;
-        }
-    }
+    c.slot.off = 0;
+    write_picture(c.slot, d->stage(ST_READ, size_t{pic->w} * rows), rgba);
     return 1;
 }
 
@@ -1634,35 +1799,64 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     if ((pic->psm != PS2_PSMCT32 && pic->psm != PS2_PSMCT24) || !pic->w || !pic->h) return 0;
     const uint32_t rows = pic->halve ? (pic->h + 1u) / 2u : pic->h; // buffer lines shown
     if (!gp->hd_on()) return native_picture(gp, pic, rows, rgba, max_pixels, w, h);
-    // DEC-094 (before DEC-125 the caller did it): the pending primitives
-    // drawn and the blocks of the shown buffer in local memory
-    if (pic->fbw && pic->dbx + pic->w <= pic->fbw * 64u && pic->dby + rows <= 2048u) {
-        const uint32_t bp = pic->fbp * 32u;
-        on_flush_blocks(gp, bp + pic->dby / 32u * pic->fbw * 32u, bp + ((pic->dby + rows - 1u) / 32u + 1u) * pic->fbw * 32u);
-    } else {
-        draw_pending(gp);
-        resolve_all(gp);
-    }
-    if (gp->rep_compact) compact_reps(gp); // DEC-096 (the display's flush left nothing pending)
     // field pictures: a buffer line is two picture lines
     const Scale sx = gp->scx, sy = pic->halve ? make_scale(2u * gp->scy.n, gp->scy.d) : gp->scy;
+    const bool fits = pic->fbw && pic->dbx + pic->w <= pic->fbw * 64u && pic->dby + rows <= 2048u;
+    const uint32_t ow = gp->scx.up(pic->w), oh = gp->scy.up(pic->h);
+    const uint32_t ix = sx.up(pic->dbx), iy = sy.up(pic->dby);
+    const uint32_t iw = sx.up(pic->dbx + pic->w) - ix, ih = sy.up(pic->dby + rows) - iy; // region of the larger image read
+    const Rect r{static_cast<int>(pic->dbx), static_cast<int>(pic->dby), static_cast<int>(pic->dbx + pic->w - 1u), static_cast<int>(pic->dby + rows - 1u)};
+    Ps2Gpu::PicCopy c;
+    c.bp = pic->fbp;
+    c.bw = pic->fbw;
+    c.sx = sx;
+    c.sy = sy;
+    c.r = r;
+    c.ix = ix;
+    c.iy = iy;
+    c.slot.hd = true;
+    c.slot.iw = iw;
+    c.slot.ih = ih;
+    c.slot.ow = ow;
+    c.slot.oh = oh;
+    c.slot.shift = pic->halve ? gp->scy.up(pic->low) : 0u;
+    int queued = -1;
+    if (gp->defer_pictures.load(std::memory_order_relaxed) && rgba && fits && pic->dby + rows <= kHdLines && size_t{ow} * oh <= max_pixels)
+        queued = defer_begin(gp, c, rgba);
+    // DEC-094 (before DEC-125 the caller did it): the pending primitives
+    // drawn. DEC-131: the shown buffer goes back to local memory only where
+    // the larger image lacks pages (read from local memory below); elsewhere
+    // the larger image already holds every drawing, and a transfer since
+    // (which resolves first: targets_forget) shows as local memory != the
+    // page's mirror. The picture no longer waits for that read-back.
+    draw_pending(gp);
+    gp->pic_copy = nullptr;
+    if (!fits) resolve_all(gp);
+    if (gp->rep_compact) compact_reps(gp); // DEC-096 (the display's flush left nothing pending)
     if (pic->dbx + pic->w > pic->fbw * 64u || pic->dby + rows > kHdLines) return 0;
     HdTarget* t = hd_get(gp, pic->fbp, pic->fbw, false, sx, sy);
-    if (!t) return 0;
+    if (!t) { forget_pictures(gp); return 0; }
     t->display = true;
     t->shown_rows = std::min(t->rows(), (pic->dby + rows + 31u) / 32u);
-    const uint32_t ow = gp->scx.up(pic->w), oh = gp->scy.up(pic->h);
     *w = ow;
     *h = oh;
     if (!rgba) return 1;
     if (size_t{ow} * oh > max_pixels) return 0;
-    const uint32_t ix = sx.up(pic->dbx), iy = sy.up(pic->dby);
-    const uint32_t iw = sx.up(pic->dbx + pic->w) - ix, ih = sy.up(pic->dby + rows) - iy; // region of the larger image read
+    if (queued >= 0 && defer_end(gp, c, queued == 1, rgba)) { // DEC-132
+        ++gp->hd_stats.pictures;
+        return 1;
+    }
+    forget_pictures(gp); // read at once below, into the stage's start
+    if (fits && hd_missing(*t, r)) { // DEC-131: those pages come from local memory
+        const uint32_t bp = pic->fbp * 32u, lo = bp + pic->dby / 32u * pic->fbw * 32u, hi = bp + ((pic->dby + rows - 1u) / 32u + 1u) * pic->fbw * 32u;
+        for (auto& ft : gp->targets)
+            if (!ft->dirty.empty() && overlaps(target_range(*ft, ft->dirty), {lo, hi})) resolve(gp, *ft);
+    }
     if (!gp->dev->stage(ST_READ, size_t{iw} * ih)) return 0;
     gp->dev->begin();
     uint32_t staged = 0;
-    Rect r{static_cast<int>(pic->dbx), static_cast<int>(pic->dby), static_cast<int>(pic->dbx + pic->w - 1u), static_cast<int>(pic->dby + rows - 1u)};
-    uint64_t before = gp->hd_stats.pages_refreshed;
+    c.slot.off = 0;
+    const uint64_t before = gp->hd_stats.pages_refreshed;
     record_refresh(gp, *t, r, staged);
     gp->hd_stats.pages_at_picture += gp->hd_stats.pages_refreshed - before;
     gp->dev->image_to_stage(t->img, static_cast<int>(ix), static_cast<int>(iy), iw, ih, ST_READ, 0, iw);
@@ -1671,34 +1865,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
         return 0;
     }
     ++gp->hd_stats.pictures;
-    // same placement as ps2_gs_display_field, n output lines per picture line:
-    // halve mode shows buffer line (y - low) / 2 on picture line y, so output
-    // line Y shows image line Y - low * n (the top lines repeat line 0)
-    const uint32_t* src = gp->dev->stage(ST_READ, size_t{iw} * ih);
-    const uint32_t shift = pic->halve ? gp->scy.up(pic->low) : 0u;
-    for (uint32_t y = 0; y < oh; ++y) {
-        uint32_t line = y < shift ? 0u : y - shift;
-        if (line >= ih) line = ih - 1u;
-        const uint32_t* s = src + size_t{line} * iw;
-        uint8_t* o = rgba + size_t{y} * ow * 4u;
-        const uint32_t cw = std::min(ow, iw); // native resolution: the last column may repeat (rounding)
-        // R G B A bytes in memory order: the stored word with A = 255, a
-        // word at a time (little-endian hosts; byte by byte otherwise)
-        if constexpr (std::endian::native == std::endian::little) {
-            for (uint32_t x = 0; x < ow; ++x) {
-                uint32_t p = s[x < cw ? x : cw - 1u] | 0xff000000u;
-                std::memcpy(o + 4u * x, &p, 4);
-            }
-        } else {
-            for (uint32_t x = 0; x < ow; ++x) {
-                uint32_t p = s[x < cw ? x : cw - 1u];
-                o[4 * x] = static_cast<uint8_t>(p);
-                o[4 * x + 1] = static_cast<uint8_t>(p >> 8);
-                o[4 * x + 2] = static_cast<uint8_t>(p >> 16);
-                o[4 * x + 3] = 255;
-            }
-        }
-    }
+    write_picture(c.slot, gp->dev->stage(ST_READ, size_t{iw} * ih), rgba);
     return 1;
 }
 
@@ -1967,8 +2134,8 @@ void draw_pending(Ps2Gpu* gp) {
     }
 
     d->begin();
+    uint32_t staged = 0; // pages staged in ST_REFRESH by this submission
     if (hf) {
-        uint32_t staged = 0;
         if (hs) {
             // the source as local memory has it now, then its copy
             record_refresh(gp, *hs, hs_read, staged);
@@ -2014,7 +2181,10 @@ void draw_pending(Ps2Gpu* gp) {
         mark_pages(gp, fr.lo, fr.hi, 1);
         if (gp->uses_z) { BlockRange zr = target_blocks(zbp, gp->fbw, r); mark_pages(gp, zr.lo, zr.hi, 1); }
     }
+    // DEC-132: the shown picture's copy, after the draws, in the same submission
+    const bool pic_rec = gp->pic_copy && record_picture(gp, *gp->pic_copy, staged);
     if (d->run_async()) { // DEC-124: the GPU draws while the next primitives arrive
+        if (pic_rec) gp->pic_copy->done = true;
         // local memory receives it later (resolve), the larger images match
         // it from then on
         ft->dirty.add(r);
@@ -2086,6 +2256,8 @@ int ps2_gpu_set_scale(Ps2Gpu* gp, int scale) {
 void ps2_gpu_set_native(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h) {
     gp->native_out.store(out_w && out_h ? uint64_t{out_w} | uint64_t{out_h} << 32 : 0, std::memory_order_relaxed);
 }
+
+void ps2_gpu_set_picture_latency(Ps2Gpu* gp, int frames) { gp->defer_pictures.store(frames > 0, std::memory_order_relaxed); }
 
 } // extern "C"
 namespace {

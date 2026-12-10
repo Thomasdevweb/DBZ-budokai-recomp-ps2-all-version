@@ -1941,3 +1941,24 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - Tout autre cas compte comme un recouvrement : l'image ne change jamais, seul le nombre de dessins baisse.
 - **Mesures (portable, cinématique, x2, rendu Vulkan) :** dessins 2 299 511 → 667 968 (−71 %) ; 41,54 → 49,44 i/s ; trous du son 161 → 128. x3 : 32,70 i/s ; x4 : 21,76 i/s.
 - **Limites ⚠ :** le fil GS attend encore le GPU avant chaque nouveau lot (`begin` après `submit_async`) et à chaque image affichée (relecture synchrone) : processeur et GPU travaillent chacun leur tour. Piste suivante : tampons en double et relecture décalée d'une image.
+
+## DEC-131 — Dessin agrandi : plus de recopie du tampon affiché à chaque image
+
+- **Date :** 2026-12-10. **Statut :** Testé (`ps2-vk-tests`, `ps2-gl-tests`, `ps2-d3d11-tests` ; jeu en x2 : 3 600 images de la cinématique identiques, somme de contrôle par image, avant / après).
+- **Problème :** en dessin agrandi, chaque image affichée recopiait d'abord le tampon affiché du GPU vers la mémoire locale du GS (`on_flush_blocks`, relecture synchrone), alors que l'image agrandie lue ensuite contient déjà tous les dessins.
+- **Décision :** `on_picture` ne recopie le tampon que si l'image agrandie n'a pas encore certaines pages (créée ou refaite : elles sont alors lues dans la mémoire locale). Ailleurs, un transfert vers le tampon depuis le dernier dessin se voit déjà (le GS recopie avant un transfert, `targets_forget`, et la page diffère alors de son miroir : `record_refresh`).
+- **Mesure (portable, cinématique, x2) :** 49,44 → 51,58 i/s ; trous du son 128 → 90 (dans la variation d'un run à l'autre, environ ±1,5 i/s).
+
+## DEC-132 — Image affichée relue avec une image de retard
+
+- **Date :** 2026-12-10. **Statut :** Testé (nouveau test `picture_latency` sur Vulkan, OpenGL, Direct3D 11 : résolution de la console, x2 et taille native 100 × 50, transfert visible au plus une image plus tard ; jeu en x2 : avec `PS2_RUNNER_PICTURE_LATENCY=0` les 3 600 images sont identiques à avant, avec le retard chaque image est celle d'avant, sauf la toute première, montrée deux fois).
+- **Problème :** chaque image affichée attendait la fin du travail du GPU (`run()`), puis la copie de l'image, avant que le fil GS reprenne.
+- **Décision :** `ps2_gpu_set_picture_latency(g, 1)` (activé par le lanceur dans la fenêtre, `PS2_RUNNER_PICTURE_LATENCY=0` pour revenir) :
+  - la copie de l'image va dans le même envoi que les derniers dessins (`record_picture` dans `draw_pending`), dans une des deux moitiés de `ST_READ` ;
+  - l'appel suivant écrit l'image précédente, déjà terminée, et repart sans attendre ;
+  - le tampon est retrouvé par clé au moment de la copie (une image agrandie peut être refaite entre-temps) ; s'il n'est pas tenu sur le GPU, l'image est lue tout de suite comme avant ;
+  - première image ou changement de taille : rendue tout de suite, puis montrée une fois de plus.
+  - La conversion vers RGBA ne teste plus chaque pixel (boucle vectorisable).
+- **Coût :** une image de retard à l'écran (16,7 ms), pas sur la simulation ni sur le son.
+- **Mesures (portable, cinématique) :** résolution de la console 59,70 i/s, 0 trou ; x2 52,14 puis 50,48 sur un second run (variation) ; x3 32,70 → 35,00 ; x4 21,76 → 21,38 (inchangé).
+- **Constat ⚠ :** dans les scènes 3D en x2, le fil GS attend le GPU environ 600 ms par seconde et n'est plus jamais inactif : la Radeon intégrée (sans interlock, rendu par couches et barrières) est la limite, pas le processeur. Gagner plus en x2 et au-delà sur ce portable demande de réduire le travail du GPU lui-même (moins de barrières et de couches), pas de mieux répartir le travail.

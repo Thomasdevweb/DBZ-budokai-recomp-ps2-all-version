@@ -1445,6 +1445,54 @@ static void hd_mesh(void) {
     }
 }
 
+/* DEC-132: with a picture of latency, each picture is the one drawn before
+ * the previous call (the first one at once, then shown once more), at the
+ * GS resolution, x2 and the native size 100 x 50; a transfer into the shown
+ * buffer appears at most one picture later. */
+static void picture_latency(void) {
+    static uint8_t img[128 * 64 * 4];
+    for (int pass = 0; pass < 3; ++pass) {
+        clear();
+        env();
+        ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+        const uint32_t iw = pass == 0 ? 64u : pass == 1 ? 128u : 100u, ih = pass == 0 ? 32u : pass == 1 ? 64u : 50u;
+        if (pass == 1) CHECK_EQ(ps2_gpu_set_scale(vk, 2), 2);
+        if (pass == 2) ps2_gpu_set_native(vk, 100, 50);
+        ps2_gpu_set_picture_latency(vk, 1);
+        uint32_t w = 0, h = 0;
+        CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1);
+        uint8_t shown[5];
+        for (uint32_t k = 0; k < 5; ++k) {
+            if (k < 4) sprite(0, 0, 0, 64, 32, 40u * (k + 1u), 0); /* red 40, 80, 120, 160 */
+            if (k == 3) { /* then two blue pixels at (0,0), (1,0) */
+                ps2_gs_write(&gs, PS2_GS_BITBLTBUF, (uint64_t)FBW << 48);
+                ps2_gs_write(&gs, PS2_GS_TRXPOS, 0);
+                ps2_gs_write(&gs, PS2_GS_TRXREG, 2 | (uint64_t)1 << 32);
+                ps2_gs_write(&gs, PS2_GS_TRXDIR, 0);
+                ps2_gs_write(&gs, PS2_GS_HWREG, 0x00ff000000ff0000ull);
+            }
+            memset(img, 0, sizeof img);
+            CHECK_EQ(ps2_gs_display_field(&gs, img, iw * ih, &w, &h, 0), 1);
+            CHECK(w == iw && h == ih);
+            shown[k] = hd_px(img, iw, iw / 2u, ih / 2u)[0];
+            if (k == 4) CHECK(is_rgb(hd_px(img, iw, 0, 0), 0, 0, 255));
+        }
+        CHECK_EQ(shown[0], 40);  /* the first picture at once */
+        CHECK_EQ(shown[1], 40);  /* then the previous one */
+        CHECK_EQ(shown[2], 80);
+        CHECK(shown[3] == 120 || shown[3] == 160); /* read at once when the buffer is no longer held on the GPU */
+        CHECK_EQ(shown[4], 160);
+        printf("  picture latency (%s): %u %u %u %u %u\n", pass == 0 ? "GS" : pass == 1 ? "x2" : "native 100x50", shown[0], shown[1],
+               shown[2], shown[3], shown[4]);
+        ps2_gpu_set_picture_latency(vk, 0);
+        if (pass == 2) ps2_gpu_set_native(vk, 0, 0);
+        CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
+        ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
+    }
+}
+
 /* DEC-098: the scale changes while the Z buffer is kept on the GPU (DEC-086,
  * not yet in local memory): the new larger Z image must get those depths,
  * not the old ones of local memory. Z = 1000 drawn at scale 1, then scale 2
@@ -1787,6 +1835,7 @@ int main(int argc, char** argv) {
         hd_scale_change();
         hd_sliver();
         hd_mesh();
+        picture_latency();
         texture_pack();
         texture_pack_zone();
         texture_pack_async_mips();

@@ -1347,6 +1347,12 @@ int main(int argc, char** argv) {
 #endif
 #ifdef PS2_RUNNER_VK
         if (vk && want > 1) fprintf(stderr, "runner: internal scale %d\n", ps2_gpu_set_scale(vk, want));
+#ifdef PS2_RUNNER_WINDOW
+        /* DEC-132: in the window, the picture shown one picture late (the
+         * GPU draws while the game runs); PS2_RUNNER_PICTURE_LATENCY=0: the
+         * picture of the VBLANK itself, as before (frame by frame comparisons) */
+        if (vk && frames.live && !env_off("PS2_RUNNER_PICTURE_LATENCY")) ps2_gpu_set_picture_latency(vk, 1);
+#endif
         /* tests: PS2_RUNNER_SCALE_AT=V:N,... sets scale N at VBLANK V (as the
          * adaptive scale of DEC-070 does while playing) */
         const char* sat = getenv("PS2_RUNNER_SCALE_AT");

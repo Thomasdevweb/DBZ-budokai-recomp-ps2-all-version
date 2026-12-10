@@ -110,6 +110,14 @@ int ps2_gpu_set_scale(Ps2Gpu* g, int scale);
  * ps2_gpu_set_scale: back to the integer scales.
  * FR : résolution native : l'image est dessinée à sa taille à l'écran. */
 void ps2_gpu_set_native(Ps2Gpu* g, uint32_t out_w, uint32_t out_h);
+/* DEC-132: frames = 1: the picture returned by the display is the one of
+ * the previous call (one picture of latency, about 16.7 ms), so that the GPU
+ * draws while the game prepares the next one instead of the caller waiting
+ * for it at every picture; the first picture, or one whose size changed, is
+ * returned at once (and once more by the next call). 0 (default): the
+ * picture of this call, as before. Set it before the display runs.
+ * FR : image rendue avec une image de retard (GPU et CPU en parallèle). */
+void ps2_gpu_set_picture_latency(Ps2Gpu* g, int frames);
 typedef struct Ps2GpuHdStats {
     int scale;                 /* scale in use */
     uint32_t targets;          /* larger images held */
