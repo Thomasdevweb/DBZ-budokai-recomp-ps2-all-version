@@ -2152,7 +2152,7 @@ void draw_pending(Ps2Gpu* gp) {
     // vertices are in GS pixels + 0.5; the viewport is a power of two in
     // pixels of the target image, so in_pos * ndc - 1 then the viewport
     // transform give in_pos * scale exactly
-    auto draw_pass = [&](Image* fbi, Image* zbi, Image* src, Scale sx, Scale sy, uint32_t img_w, uint32_t img_h, const HdTarget* hsrc) {
+    auto make_pass = [&](Image* fbi, Image* zbi, Image* src, Scale sx, Scale sy, uint32_t img_w, uint32_t img_h, const HdTarget* hsrc) {
         Pass p{};
         p.fb = fbi;
         p.zb = zbi;
@@ -2170,11 +2170,23 @@ void draw_pending(Ps2Gpu* gp) {
             p.sc_w = sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0;
             p.sc_h = sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0;
         }
-        if (tiled && sx.one() && sy.one()) d->draw_tiles(p, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
-        else d->draw(p, gp->groups.data(), gp->groups.size());
+        return p;
     };
-    draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
-    if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
+    const Pass lo = make_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
+    if (tiled) d->draw_tiles(lo, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
+    if (!hf) {
+        if (!tiled) d->draw(lo, gp->groups.data(), gp->groups.size());
+    } else {
+        const Pass hi = make_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
+        // DEC-133: both passes group by group (one ordering barrier for
+        // both) when neither writes an image of the other; they share the
+        // Z image when the buffer has no larger Z image
+        if (!tiled && hi.zb != lo.zb) d->draw2(lo, hi, gp->groups.data(), gp->groups.size());
+        else {
+            if (!tiled) d->draw(lo, gp->groups.data(), gp->groups.size());
+            d->draw(hi, gp->groups.data(), gp->groups.size());
+        }
+    }
     gp->stats.groups += tiled ? 1u : gp->groups.size();
     if (!gp->page_gen.empty()) { // drawn pages: render targets (DEC-073)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);

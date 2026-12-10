@@ -64,6 +64,7 @@ public:
     void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
+    void draw2(const Pass& a, const Pass& b, const Group* groups, size_t n) override; // DEC-133
     bool tiles() const override { return pipeline_c_ != VK_NULL_HANDLE; } // DEC-126
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
     bool submit() override;
@@ -84,6 +85,8 @@ private:
     void sync();          // the previous operation's writes before the next one
     void end_scaled();    // records the pending enlargements
     void wait_gpu();      // DEC-124: the work of submit_async() finished
+    VkDescriptorSet pass_set(const Pass& p);
+    void draw_passes(const Pass* const* ps, size_t np, const Group* groups, size_t n);
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
@@ -378,8 +381,8 @@ void VkDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_
     vkCmdCopyImage(cmd_, V(src)->img, VK_IMAGE_LAYOUT_GENERAL, V(dst)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 }
 
-void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
-    sync();
+// the descriptor set of pass p (its images in layout GENERAL)
+VkDescriptorSet VkDev::pass_set(const Pass& p) {
     Image* src = p.src ? p.src : p.zb;
     use(p.fb);
     use(p.zb);
@@ -390,7 +393,7 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         da.descriptorPool = dpool_;
         da.descriptorSetCount = 1;
         da.pSetLayouts = &dsl_;
-        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &set))) return;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &set))) return VK_NULL_HANDLE;
         sets_.push_back(set);
     }
     VkDescriptorSet set = sets_[sets_used_++];
@@ -414,25 +417,49 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         else w[i].pBufferInfo = &bi[i == 6 ? 3 : i - 2];
     }
     vkUpdateDescriptorSets(dev_, 7, w, 0, nullptr);
+    return set;
+}
 
+void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
+    const Pass* ps[1] = {&p};
+    draw_passes(ps, 1, groups, n);
+}
+
+void VkDev::draw2(const Pass& a, const Pass& b, const Group* groups, size_t n) {
+    const Pass* ps[2] = {&a, &b};
+    draw_passes(ps, 2, groups, n);
+}
+
+// group g of each pass, then the barrier that orders the next group after
+// it (DEC-112; DEC-133: one barrier for both passes)
+void VkDev::draw_passes(const Pass* const* ps, size_t np, const Group* groups, size_t n) {
+    sync();
+    VkDescriptorSet sets[2];
+    for (size_t i = 0; i < np; ++i)
+        if (!(sets[i] = pass_set(*ps[i]))) return;
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
-    vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
-    VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
-    VkRect2D sc{{p.sc_x, p.sc_y}, {p.sc_w, p.sc_h}};
     for (size_t g = 0; g < n; ++g) {
         if (g) barrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        ri.renderArea = sc;
-        ri.layerCount = 1;
-        begin_rendering_(cmd_, &ri);
-        vkCmdSetViewport(cmd_, 0, 1, &vp);
-        vkCmdSetScissor(cmd_, 0, 1, &sc);
-        vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
-        end_rendering_(cmd_);
+        for (size_t i = 0; i < np; ++i) {
+            const Pass& p = *ps[i];
+            if (np > 1 || g == 0) {
+                vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &sets[i], 0, nullptr);
+                vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
+            }
+            const VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
+            const VkRect2D sc{{p.sc_x, p.sc_y}, {p.sc_w, p.sc_h}};
+            VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+            ri.renderArea = sc;
+            ri.layerCount = 1;
+            begin_rendering_(cmd_, &ri);
+            vkCmdSetViewport(cmd_, 0, 1, &vp);
+            vkCmdSetScissor(cmd_, 0, 1, &sc);
+            vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
+            end_rendering_(cmd_);
+        }
     }
 }
 

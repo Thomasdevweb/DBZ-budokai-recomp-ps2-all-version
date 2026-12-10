@@ -130,6 +130,15 @@ public:
     // the groups in order (vertices of B_VERT); without interlock, each group
     // sees the writes of the previous ones
     virtual void draw(const Pass& p, const Group* groups, size_t n) = 0;
+    // DEC-133: two passes over the same groups into different images (the
+    // GS-resolution pass and the larger one, DEC-064), interleaved: group g
+    // of both, then the ordering barrier, so without interlock one barrier
+    // per group instead of two. Same picture as draw(a) then draw(b): each
+    // pass keeps its order, and neither reads what the other writes.
+    virtual void draw2(const Pass& a, const Pass& b, const Group* groups, size_t n) {
+        draw(a, groups, n);
+        draw(b, groups, n);
+    }
     // DEC-126: GS-resolution pass as tiles (compute): ntiles headers of
     // B_TILES, each pixel walking its tile's triangles of B_TLIST in order
     // (no interlock needed). Backends without it: tiles() false.

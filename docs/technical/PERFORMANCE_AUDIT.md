@@ -113,6 +113,9 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 | DEC-132, conversion vectorisée, second run | x2 | 50,48 | 16,47 | 726 | 110 |
 | DEC-132 | x3 | 35,00 | 11,29 | 3 289 | 343 |
 | DEC-132 | x4 | 21,38 | 7,74 | 5 038 | 206 |
+| passes entrelacées (DEC-133) | x2 | 54,62 | 21,11 | 318 | 72 |
+| DEC-133, second run | x2 | 53,99 | 20,30 | 355 | 78 |
+| DEC-133 | x3 | 36,61 | 12,89 | 3 084 | 333 |
 
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.
@@ -135,6 +138,7 @@ Matériel : Ryzen 3 5300U, Radeon intégrée qui partage la mémoire centrale, *
 - Le jeu ne ralentit pas quand un autre programme prend une grande partie du débit mémoire : le rendu n'est **pas limité par la mémoire vive**.
 - La carte graphique est donc limitée par la synchronisation : de nombreux petits dessins séparés par des barrières (couches du rendu sans interlock, DEC-112), où elle se vide et attend à chaque fois. C'est la piste suivante : moins de barrières.
 - Conséquence pratique : une deuxième barrette (double canal) aide en général les cartes graphiques intégrées, mais **ce test ne montre pas de gain à attendre pour ce jeu** sur ce portable.
+- Pendant un run en x2, le jeu occupe au plus 284 Mo de mémoire de travail (348 Mo privés) ; il reste au moins 2,0 Go libres sur 7,3 Go, sans pagination. La lecture du disque (ISO) prend au plus 0,9 ms par seconde (pire lecture 0,8 ms) : ni la quantité de RAM ni l'ISO ne freinent le jeu.
 - Les mesures varient de plusieurs i/s d'un run à l'autre quand la machine chauffe : comparer des runs faits à la suite.
 
 ## 4. Constats

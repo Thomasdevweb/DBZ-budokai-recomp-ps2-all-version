@@ -1962,3 +1962,11 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Coût :** une image de retard à l'écran (16,7 ms), pas sur la simulation ni sur le son.
 - **Mesures (portable, cinématique) :** résolution de la console 59,70 i/s, 0 trou ; x2 52,14 puis 50,48 sur un second run (variation) ; x3 32,70 → 35,00 ; x4 21,76 → 21,38 (inchangé).
 - **Constat ⚠ :** dans les scènes 3D en x2, le fil GS attend le GPU environ 600 ms par seconde et n'est plus jamais inactif : la Radeon intégrée (sans interlock, rendu par couches et barrières) est la limite, pas le processeur. Gagner plus en x2 et au-delà sur ce portable demande de réduire le travail du GPU lui-même (moins de barrières et de couches), pas de mieux répartir le travail.
+
+## DEC-133 — Dessin agrandi : les deux passes entrelacées, une barrière pour deux
+
+- **Date :** 2026-12-10. **Statut :** Testé (`ps2-vk-tests`, `ps2-gl-tests`, `ps2-d3d11-tests` ; jeu en x2 : 3 600 images de la cinématique identiques à avant, somme de contrôle par image).
+- **Mesure préalable (essais jetables, non conservés) :** un seul dessin par passe, sans barrière (image fausse) : x2 51 → 57,7 i/s ; sans la passe à la résolution de la console (mémoire locale fausse) : 54,1. Couches : environ 105 par lot, 85 % de moins de 16 triangles. Ce sont de vrais recouvrements (triangles de devant et de derrière d'un modèle) : sans interlock, ils ne peuvent pas partager un dessin.
+- **Problème :** en dessin agrandi (DEC-064), chaque lot était dessiné deux fois, chaque passe avec sa propre série de barrières entre couches.
+- **Décision :** `Dev::draw2` dessine la couche g des deux passes, puis une seule barrière avant la couche g + 1 (Vulkan ; les autres moteurs gardent les deux passes à la suite). Les deux passes n'écrivent pas les mêmes images et aucune ne lit ce que l'autre écrit ; quand le tampon n'a pas d'image Z agrandie, elles partagent l'image Z et restent à la suite.
+- **Mesures (portable, cinématique, Vulkan) :** x2 50,5–52,1 → 54,62 et 53,99 i/s (1 % low 16,5–17,2 → 21,1 et 20,3 ; images à plus de 25 ms 470–726 → 318 et 355 ; trous du son 84–110 → 72 et 78) ; x3 35,00 → 36,61.
