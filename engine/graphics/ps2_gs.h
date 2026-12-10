@@ -200,7 +200,10 @@ typedef struct Ps2Gs {
     int (*touches)(void* user, uint32_t block_lo, uint32_t block_hi);
     /* optional (DEC-073): local memory blocks [lo, hi) are about to be
      * written by a transfer (host -> local, or local -> local: all of local
-     * memory), after the flush. Lets a renderer know when a texture changed. */
+     * memory), after the flush. Lets a renderer know when a texture changed.
+     * DEC-138: any other write to local memory from outside (tests, tools)
+     * must be announced here too: the GPU renderer trusts it to know which
+     * pages of its larger images still match local memory. */
     void (*changed)(void* user, uint32_t block_lo, uint32_t block_hi);
     /* optional (DEC-094): a local -> local transfer is about to write blocks
      * [lo, hi) (its destination, conservative), after the flush. Called

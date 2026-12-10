@@ -86,6 +86,7 @@ struct HdTarget {
     Image* img = nullptr;
     std::vector<uint32_t> mirror;
     std::vector<uint8_t> valid;
+    std::vector<uint32_t> seen; // DEC-138: vram_gen of each page when the mirror last matched
     uint64_t used = 0;
     uint32_t cols() const { return bw; }
     uint32_t rows() const { return h1 / 32u; }
@@ -197,9 +198,6 @@ bool separated_by_hd(const Shape& a, const Shape& b) {
 }
 bool shapes_disjoint_hd(const Shape& a, const Shape& b) { return separated_by_hd(a, b) || separated_by_hd(b, a); }
 
-// DEC-126: tiles of the compute pass, 16 x 16 GS pixels (one workgroup each)
-constexpr int kTileShift = 4;
-constexpr int kTileGrid = 2048 >> kTileShift;
 constexpr int kLayerShift = 4;                       // DEC-112: tiles of 64 x 64 GS pixels
 constexpr int kLayerTiles = 2048 >> kLayerShift;     // per axis (GS coordinates < 2048)
 
@@ -213,16 +211,6 @@ struct Ps2Gpu {
     bool interlock = false;
     static constexpr size_t kBatchPrims = 2500; // DEC-136: measured best of 1000-5000 (laptop, x2)
     size_t batch_prims = 0; // DEC-125: pending primitives sent to the GPU in parts of this many (0: whole lists)
-    // DEC-126: without the interlock, at the GS resolution, the pending
-    // triangles are listed per 16 x 16 tile and drawn by the compute pass
-    // (each pixel walks its tile's list in order) instead of layers.
-    // FR : sans interlock, triangles ranges par tuile, dessines en compute.
-    bool tiles_mode = false;   // allowed (PS2_GPU_TILES=1 and the device has the pass)
-    bool batch_tiled = false;  // the pending primitives are in tile lists
-    std::vector<std::vector<uint32_t>> tile_tris; // kTileGrid^2 lists of triangle indices
-    std::vector<uint32_t> tiles_touched;
-    std::vector<uint32_t> tile_heads; // scratch of the flush: x0, y0, first, count per tile
-    std::vector<uint32_t> tile_list;
     bool hd_textures = false; // Ps2GpuOptions.hd_textures (DEC-069, off since DEC-084)
 
     Image* zb = nullptr; // Z image of flushes without Z test (contents unused)
@@ -325,6 +313,13 @@ struct Ps2Gpu {
     int tc_workers = 0;   // 0: auto
     std::string export_dir;
     uint64_t gen = 0;                  // change counter of local memory pages
+    // DEC-138: write count of each local memory page (transfers, read-backs):
+    // a larger image's page whose count did not move still matches its mirror
+    std::vector<uint32_t> vram_gen = std::vector<uint32_t>(PS2_GS_VRAM_WORDS / 2048u, 1u);
+    uint32_t vram_tick = 1;
+#ifdef PS2_REFRESH_CHECK
+    uint64_t gen_skips = 0, gen_wrong = 0;
+#endif
     std::vector<uint64_t> page_gen;    // last change of each 8 KiB page
     std::vector<uint8_t> page_rt;      // page last written by drawing (render target): not named
     std::vector<uint64_t> page_hash;   // hash of each page's words, valid while page_hashed == page_gen
@@ -609,6 +604,13 @@ int on_touches(void* user, uint32_t lo, uint32_t hi) {
 // the flush). Textures read from pages the renderer drew (render targets:
 // effects, copies of the picture) change every frame and are never named.
 
+// DEC-138: local memory blocks [lo, hi) written (hi may pass the end: wraps)
+void vram_written(Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
+    ++gp->vram_tick;
+    if (hi - lo >= kBlocks) { lo = 0; hi = kBlocks; }
+    for (uint32_t pg = lo / 32u; pg <= (hi - 1u) / 32u; ++pg) gp->vram_gen[pg % kPages] = gp->vram_tick;
+}
+
 void mark_pages(Ps2Gpu* gp, uint32_t lo, uint32_t hi, int rt) {
     if (gp->page_gen.empty()) return;
     ++gp->gen;
@@ -624,6 +626,7 @@ void on_changed(void* user, uint32_t lo, uint32_t hi) {
     // from the host: a texture now (no longer a render target); local copy
     // (all memory announced): what it copies is unknown, flags kept
     mark_pages(gp, lo, hi, hi - lo >= kBlocks ? -1 : 0);
+    vram_written(gp, lo, hi);
     targets_forget(gp, lo, hi); // DEC-086: local memory changes there
 }
 
@@ -634,6 +637,7 @@ void on_changed(void* user, uint32_t lo, uint32_t hi) {
 void on_copy_dest(void* user, uint32_t lo, uint32_t hi) {
     auto* gp = static_cast<Ps2Gpu*>(user);
     mark_pages(gp, 0, kBlocks, -1);
+    vram_written(gp, lo, hi);
     targets_forget(gp, lo, hi);
 }
 
@@ -1244,19 +1248,8 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         obox.x0 = std::max({static_cast<int>(std::floor(minx)), sc.x0, 0});
         obox.y0 = std::max({static_cast<int>(std::floor(miny)), sc.y0, 0});
     }
-    if (gp->prims.size() == 1u) gp->batch_tiled = gp->tiles_mode && !gp->interlock && !gp->hd_on(); // first of the batch
     if (gp->interlock) {
         if (gp->groups.empty()) gp->groups.push_back({0, 0});
-    } else if (gp->batch_tiled) {
-        // DEC-126: its triangles (1, or 2 for a sprite) listed in the tiles of its box
-        const uint32_t first_tri = static_cast<uint32_t>(gp->verts.size() / 3u), ntri = p->type == 6 ? 2u : 1u;
-        for (int ty = box.y0 >> kTileShift; ty <= box.y1 >> kTileShift; ++ty)
-            for (int tx = box.x0 >> kTileShift; tx <= box.x1 >> kTileShift; ++tx) {
-                const uint32_t ti = static_cast<uint32_t>(ty * kTileGrid + tx);
-                auto& l = gp->tile_tris[ti];
-                if (l.empty()) gp->tiles_touched.push_back(ti);
-                for (uint32_t k = 0; k < ntri; ++k) l.push_back(first_tri + k);
-            }
     } else {
         // DEC-123: the exact outline; DEC-130: also for the larger pass,
         // tested there by shapes_disjoint_hd (rounded corners). A thin
@@ -1415,6 +1408,7 @@ HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, Scale sx, Scale s
     h->h1 = kHdLines;
     h->mirror.assign(size_t{h->cols()} * h->rows() * 2048u, 0);
     h->valid.assign(size_t{h->cols()} * h->rows(), 0);
+    h->seen.assign(size_t{h->cols()} * h->rows(), 0);
     h->used = ++gp->hd_tick;
     h->img = gp->dev->make_image(sx.up(w1), sy.up(kHdLines));
     if (!h->img) {
@@ -1427,6 +1421,9 @@ HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, Scale sx, Scale s
 
 const uint32_t* vram_page(const Ps2Gpu* gp, const HdTarget& t, uint32_t col, uint32_t row) {
     return gp->gs->vram + size_t{(t.bp + row * t.bw + col) % kPages} * 2048u;
+}
+uint32_t page_gen_of(const Ps2Gpu* gp, const HdTarget& t, uint32_t col, uint32_t row) {
+    return gp->vram_gen[(t.bp + row * t.bw + col) % kPages];
 }
 
 // Records the enlargement of the pages of t covering GS rectangle r whose
@@ -1443,7 +1440,20 @@ void record_refresh(Ps2Gpu* gp, HdTarget& t, const Rect& r, uint32_t& staged) {
             size_t i = size_t{row} * t.cols() + col;
             const uint32_t* src = vram_page(gp, t, col, row);
             uint32_t* mir = t.mirror.data() + i * 2048u;
-            if (t.valid[i] && std::memcmp(mir, src, 8192u) == 0) continue;
+            const uint32_t g = page_gen_of(gp, t, col, row);
+#ifdef PS2_REFRESH_CHECK
+            if (t.valid[i] && t.seen[i] == g) {
+                ++gp->gen_skips;
+                if (std::memcmp(mir, src, 8192u) != 0) ++gp->gen_wrong;
+            }
+#else
+            if (t.valid[i] && t.seen[i] == g) continue; // DEC-138: not written since it matched
+#endif
+            if (t.valid[i] && std::memcmp(mir, src, 8192u) == 0) {
+                t.seen[i] = g;
+                continue;
+            }
+            t.seen[i] = g;
             if (staged >= kPages) return; // cannot happen: at most cols x rows <= kPages pages per submission
             Rect pr{static_cast<int>(col * 64u), static_cast<int>(row * 32u), static_cast<int>(col * 64u + 63u), static_cast<int>(row * 32u + 31u)};
             gather(gp->gs, psm, t.bp * 32u, t.bw, pr, stage + size_t{staged} * 2048u);
@@ -1466,6 +1476,7 @@ void mirror_pages(Ps2Gpu* gp, HdTarget& t, const Rect& r) {
             size_t i = size_t{row} * t.cols() + col;
             if (!t.valid[i]) continue;
             std::memcpy(t.mirror.data() + i * 2048u, vram_page(gp, t, col, row), 8192u);
+            t.seen[i] = page_gen_of(gp, t, col, row);
         }
 }
 
@@ -1500,6 +1511,8 @@ void resolve(Ps2Gpu* gp, Target& t) {
     ++gp->stats.resolves; // DEC-124
     gp->stats.readback_kib += size_t{r.w()} * r.h() * 4u / 1024u;
     scatter(gp->gs, t.z ? PS2_PSMZ32 : PS2_PSMCT32, t.bp * 32u, t.bw, r, stage);
+    const BlockRange wr = target_blocks(t.bp * 32u, t.bw, r);
+    vram_written(gp, wr.lo, wr.hi);
     // the larger image of this buffer (DEC-064) matches local memory again
     if (HdTarget* h = hd_find(gp, t.bp, t.bw, t.z)) mirror_pages(gp, *h, r);
 }
@@ -1882,9 +1895,6 @@ void reset_pending(Ps2Gpu* gp) {
     for (uint32_t t : gp->tiles_used) gp->tile_boxes[t].clear();
     gp->tiles_used.clear();
     gp->prim_layer.clear();
-    for (uint32_t t : gp->tiles_touched) gp->tile_tris[t].clear(); // DEC-126
-    gp->tiles_touched.clear();
-    gp->batch_tiled = false;
     gp->layer_shapes.clear(); // DEC-123
     gp->shape_seen.clear();
     gp->layers = 0;
@@ -1951,10 +1961,6 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     // sends whole lists (the other renderers: see DEC-125)
     gp->batch_prims = api == PS2_GPU_VULKAN ? Ps2Gpu::kBatchPrims : 0;
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
-    if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0 && !gp->interlock && d->tiles()) { // DEC-126 (test)
-        gp->tiles_mode = true;
-        gp->tile_tris.resize(size_t{kTileGrid} * kTileGrid);
-    }
     gp->max_dim = d->max_dim();
     gp->max_viewport = d->max_viewport();
     gp->rep_max_words = std::min(kRepMaxWords, d->max_storage() / 4u);
@@ -1970,6 +1976,9 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
 
 void ps2_gpu_destroy(Ps2Gpu* gp) {
     if (!gp) return;
+#ifdef PS2_REFRESH_CHECK
+    std::fprintf(stderr, "refresh check: skipped=%llu wrong=%llu\n", (unsigned long long)gp->gen_skips, (unsigned long long)gp->gen_wrong);
+#endif
     up_stop(gp);
     gp->tcache.reset(); // its workers read the pack, which the caller closes after this
     if (gp->dev) {
@@ -2005,11 +2014,7 @@ namespace {
 // (DEC-086: local memory is not updated here, see resolve).
 void draw_pending(Ps2Gpu* gp) {
     if (gp->prims.empty() || !gp->gs) { reset_pending(gp); return; }
-    const bool tiled = gp->batch_tiled;
-    if (!gp->interlock && !tiled) order_layers(gp);
-    // DEC-126: the scale changed within a tiled batch (no larger pass for it):
-    // the larger images are remade from local memory later
-    if (tiled && gp->hd_on()) drop_hd(gp);
+    if (!gp->interlock) order_layers(gp);
     Dev* d = gp->dev;
     ++gp->stats.flushes;
     const Rect r = gp->area;
@@ -2055,17 +2060,6 @@ void draw_pending(Ps2Gpu* gp) {
 
     bool ok = d->ensure(B_VERT, gp->verts.size() * sizeof(Vertex)) && d->ensure(B_PRIM, gp->prims.size() * sizeof(PrimRec)) &&
               d->ensure(B_CLUT, std::max<size_t>(gp->cluts.size(), 512) * sizeof(uint16_t));
-    if (ok && tiled) { // DEC-126: headers and lists, tiles in any order (each pixel belongs to one tile)
-        gp->tile_heads.clear();
-        gp->tile_list.clear();
-        for (uint32_t ti : gp->tiles_touched) {
-            const auto& l = gp->tile_tris[ti];
-            gp->tile_heads.insert(gp->tile_heads.end(), {(ti % kTileGrid) << kTileShift, (ti / kTileGrid) << kTileShift,
-                                                         static_cast<uint32_t>(gp->tile_list.size()), static_cast<uint32_t>(l.size())});
-            gp->tile_list.insert(gp->tile_list.end(), l.begin(), l.end());
-        }
-        ok = d->ensure(B_TILES, std::max<size_t>(gp->tile_heads.size(), 4) * 4) && d->ensure(B_TLIST, std::max<size_t>(gp->tile_list.size(), 1) * 4);
-    }
     if (!ok) { reset_pending(gp); return; }
     if (gp->rep_uploaded < gp->rep_data.size()) { // replacements loaded since the last flush (DEC-073)
         bool rep_grown = false;
@@ -2129,10 +2123,6 @@ void draw_pending(Ps2Gpu* gp) {
     if (hf && fg.empty() && !ft->dirty.empty() && hd_missing(*hf, r)) resolve(gp, *ft);
     if (hz && zg.empty() && zt && !zt->dirty.empty() && hd_missing(*hz, r)) resolve(gp, *zt);
     d->upload(B_VERT, 0, gp->verts.data(), gp->verts.size() * sizeof(Vertex));
-    if (tiled) {
-        d->upload(B_TILES, 0, gp->tile_heads.data(), gp->tile_heads.size() * 4);
-        d->upload(B_TLIST, 0, gp->tile_list.data(), gp->tile_list.size() * 4);
-    }
     d->upload(B_PRIM, 0, gp->prims.data(), gp->prims.size() * sizeof(PrimRec));
     if (gp->uses_tex) { // textures read local memory as it is before this flush's primitives
         for (uint32_t q : gp->tex_pages)
@@ -2180,21 +2170,20 @@ void draw_pending(Ps2Gpu* gp) {
         return p;
     };
     const Pass lo = make_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
-    if (tiled) d->draw_tiles(lo, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
     if (!hf) {
-        if (!tiled) d->draw(lo, gp->groups.data(), gp->groups.size());
+        d->draw(lo, gp->groups.data(), gp->groups.size());
     } else {
         const Pass hi = make_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
         // DEC-133: both passes group by group (one ordering barrier for
         // both) when neither writes an image of the other; they share the
         // Z image when the buffer has no larger Z image
-        if (!tiled && hi.zb != lo.zb) d->draw2(lo, hi, gp->groups.data(), gp->groups.size());
+        if (hi.zb != lo.zb) d->draw2(lo, hi, gp->groups.data(), gp->groups.size());
         else {
-            if (!tiled) d->draw(lo, gp->groups.data(), gp->groups.size());
+            d->draw(lo, gp->groups.data(), gp->groups.size());
             d->draw(hi, gp->groups.data(), gp->groups.size());
         }
     }
-    gp->stats.groups += tiled ? 1u : gp->groups.size();
+    gp->stats.groups += gp->groups.size();
     if (!gp->page_gen.empty()) { // drawn pages: render targets (DEC-073)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);
         mark_pages(gp, fr.lo, fr.hi, 1);
@@ -2247,7 +2236,6 @@ int ps2_gpu_kind(const Ps2Gpu* gp) { return gp->dev->kind(); }
 uint64_t ps2_gpu_vram_mib(const Ps2Gpu* gp) { return gp->dev->vram_mib(); }
 Ps2GpuApi ps2_gpu_api(const Ps2Gpu* gp) { return gp->api; }
 int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
-int ps2_gpu_tiles(const Ps2Gpu* gp) { return gp->tiles_mode ? 1 : 0; }
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }
 void ps2_gpu_device_ns(const Ps2Gpu* gp, uint64_t* total, uint64_t* draws) {
     *total = gp->dev->device_ns.load(std::memory_order_relaxed);

@@ -68,7 +68,6 @@ Arith arith(Up op); // fam == None for abs, clipw, ftoi*, itof*, nop, opmula, op
 // Classification of the lower instructions.
 bool is_branch(Lo op);       // b bal ib* jr jalr (one delay slot)
 bool is_indirect(Lo op);     // jr jalr
-bool is_conditional(Lo op);  // ib*
 
 // Text form for listings and reports ("mulabc.xyzw ACC, vf1, vf20x | iaddiu vi1, vi0, 8").
 std::string format(const Pair& p, std::uint32_t pc);

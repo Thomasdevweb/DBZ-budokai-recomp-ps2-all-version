@@ -17,7 +17,7 @@
 static int checks, failures;
 #define CHECK(c) do { ++checks; if (!(c)) { ++failures; fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
-static volatile unsigned long sink;
+static volatile uint64_t sink;
 static volatile unsigned long busy_tid;
 
 static void busy(void* arg) {
@@ -28,9 +28,9 @@ static void busy(void* arg) {
     busy_tid = (unsigned long)GetCurrentThreadId();
 #endif
     const uint64_t end = ps2_now_ns() + 400000000ull;
-    unsigned long x = 1;
+    uint64_t x = 1;
     while (ps2_now_ns() < end)
-        for (int i = 0; i < 10000; ++i) x = x * 6364136223846793005ul + 1442695040888963407ul;
+        for (int i = 0; i < 10000; ++i) x = x * 6364136223846793005ull + 1442695040888963407ull;
     sink = x;
 }
 

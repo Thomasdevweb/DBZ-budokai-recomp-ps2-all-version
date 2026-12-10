@@ -52,8 +52,6 @@ std::string mem(std::uint32_t w) { return shex(f_simm(w)) + "(" + g(f_rs(w)) + "
 
 } // namespace
 
-std::string_view gpr_name(unsigned r) { return kGpr[r & 31]; }
-
 std::string format(const Instruction& ins) {
     const std::uint32_t w = ins.word;
     if (!ins.valid()) return ".word " + addr(w);

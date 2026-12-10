@@ -122,6 +122,8 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 | DEC-136 + DEC-137, second run | x2 | 57,43 | 24,81 | 93 | 25 |
 | DEC-136 | x3 | 43,21 | 14,83 | 1 260 | 165 |
 | DEC-136 | x4 | 27,15 | 9,23 | 2 847 | 199 |
+| comparaisons de pages évitées (DEC-138) | x2 | 57,41 | 23,99 | 101 | 24 |
+| DEC-138 | x3 | 44,72 | 15,32 | 1 114 | 155 |
 
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.

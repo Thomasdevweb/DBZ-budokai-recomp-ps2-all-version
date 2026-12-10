@@ -94,6 +94,4 @@ inline Instruction decode_at(std::uint32_t addr, std::uint32_t word) { return {a
 // "addiu $sp, $sp, -0x20". Invalid words render as ".word 0x...".
 std::string format(const Instruction& ins);
 
-std::string_view gpr_name(unsigned r);
-
 } // namespace ps2::ee

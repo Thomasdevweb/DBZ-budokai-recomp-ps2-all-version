@@ -81,12 +81,6 @@ bool is_branch(Lo op) {
     }
 }
 bool is_indirect(Lo op) { return op == Lo::JR || op == Lo::JALR; }
-bool is_conditional(Lo op) {
-    switch (op) {
-    case Lo::IBEQ: case Lo::IBNE: case Lo::IBGEZ: case Lo::IBGTZ: case Lo::IBLEZ: case Lo::IBLTZ: return true;
-    default: return false;
-    }
-}
 
 namespace {
 std::string dest(unsigned d) {

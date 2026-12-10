@@ -11,6 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* length of s, at most n (strnlen is not in strict C11) */
+static size_t bounded_len(const char* s, size_t n) {
+    size_t i = 0;
+    while (i < n && s[i]) ++i;
+    return i;
+}
+
 /* SIF command ids (system table, bit 31) and RPC packet fields */
 #define CMD_CHANGE_SADDR 0x80000000u
 #define CMD_SET_SREG 0x80000001u
@@ -165,7 +172,7 @@ static uint32_t srv_loadfile(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf
     if (p->nmodules == PS2_IOP_MODULES) iop_fault(p, sid, fno, "loadfile: module table full");
     Ps2IopModule* m = &p->modules[p->nmodules++];
     memset(m, 0, sizeof *m);
-    strncpy(m->path, path, sizeof m->path - 1);
+    memcpy(m->path, path, bounded_len(path, sizeof m->path - 1)); /* zeroed above: always terminated */
     const char* base = path;
     for (const char* s = path; *s; ++s)
         if (*s == '\\' || *s == '/' || *s == ':') base = s + 1;
@@ -378,7 +385,7 @@ static uint32_t srv_cd(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uint
             const char* base = name;
             for (const char* s = name; *s; ++s)
                 if (*s == '\\' || *s == '/') base = s + 1;
-            strncpy((char*)f + 8, base, 15);
+            memcpy(f + 8, base, bounded_len(base, 15)); /* f zeroed: name[16] terminated */
             memcpy(ee_ptr(p, dest, fsize), f, fsize);
         }
         put_result(p, buf, ok ? 1u : 0u);

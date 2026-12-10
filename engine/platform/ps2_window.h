@@ -111,8 +111,6 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
 void ps2_window_destroy(Ps2Window* w);
 /* Shows an RGBA picture (R, G, B, A bytes per pixel). Returns 0 on error. */
 int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32_t height);
-/* Turns the presentation's VSync on (default) or off. */
-void ps2_window_set_vsync(Ps2Window* w, int on);
 /* DEC-120: refresh rate of the window's screen in mHz (59940 = 59.94 Hz),
  * 0 if SDL does not know it. FR : frequence de l'ecran de la fenetre. */
 uint32_t ps2_window_refresh_mhz(Ps2Window* w);

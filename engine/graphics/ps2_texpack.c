@@ -68,8 +68,10 @@ static int is_png(const char* s, size_t n) {
  * (extension in any case) -> hash. DEC-085: the words after the name are
  * free, so a pack can say what each picture is. */
 static int name_hash(const char* name, uint64_t* h) {
-    const char* b = strrchr(name, '/');
-    b = b ? b + 1 : name;
+    /* either separator: folder lists on Windows use backslashes (SDL_GlobDirectory) */
+    const char* b = name;
+    for (const char* c = name; *c; ++c)
+        if (*c == '/' || *c == '\\') b = c + 1;
     size_t n = strlen(b);
     if (n < 20 || !is_png(b, n)) return 0;
     if (n > 20 && b[16] != '_' && b[16] != '-' && b[16] != ' ' && b[16] != '.') return 0;

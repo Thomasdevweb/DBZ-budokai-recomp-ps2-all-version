@@ -320,7 +320,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 123 | Contours exacts des triangles et sprites sans interlock | Moins de passes sur les GPU sans interlock (AMD, téléphones) | `shape_finish`, `shapes_disjoint`, `layer_for` (`engine/graphics/ps2_gpu.cpp`) |
 | 124 | Couches triées, envoi sans attente, relectures ciblées, profileur | PC portable Windows trop lent (sans interlock) | `layer_for`, `run_async` (`engine/graphics/ps2_gpu.cpp`, `ps2_gpu_vk.cpp`) ; `engine/platform/ps2_sampler.c`, `tools/profile/sample_report.py` |
 | 125 | Image affichée lue directement sur le GPU | Le fil GS recopiait chaque image dans la mémoire du GS | `native_picture`, `on_picture` (`engine/graphics/ps2_gpu.cpp`) ; `ps2_gs_display_field` (`engine/graphics/ps2_gs.c`) |
-| 126 | Rendu par tuiles en compute sans interlock (prototype, `PS2_GPU_TILES=1`) | Le tri en passes saturait le fil GS sans interlock | `main` sous `GS_TILE` (`engine/graphics/shaders/gs_draw.frag`) ; `draw_tiles` (`ps2_gpu_vk.cpp`) ; `tile_tris` (`ps2_gpu.cpp`) |
+| 126 | Rendu par tuiles en compute sans interlock (prototype, retiré par DEC-138) | Le tri en passes saturait le fil GS sans interlock | `main` sous `GS_TILE` (`engine/graphics/shaders/gs_draw.frag`) ; `draw_tiles` (`ps2_gpu_vk.cpp`) ; `tile_tris` (`ps2_gpu.cpp`) |
 | 127 | Build GitHub réparé | Liaison pthread manquante sous glibc 2.31 et quota de stockage des artefacts atteint | `CMakeLists.txt` (`ps2hwprofile`, `ps2sampler`) ; `retention-days` dans `.github/workflows/build.yml` |
 
 ---

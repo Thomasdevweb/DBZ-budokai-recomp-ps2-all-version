@@ -5,6 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* length of s, at most n (strnlen is not in strict C11) */
+static size_t bounded_len(const char* s, size_t n) {
+    size_t i = 0;
+    while (i < n && s[i]) ++i;
+    return i;
+}
+
 static const char kMagic[] = "Sony PS2 Memory Card Format "; /* 28 characters, no NUL */
 static const char kVersion[] = "1.2.0.0";
 
@@ -376,7 +383,7 @@ static int32_t resolve(const Ps2McCard* c, const Ps2McInfo* info, const char* pa
 /* the 0x40-byte sceMcTblGetDir of entry e named name (0x8350-0x84e4) */
 static void getdir_entry(uint8_t* out, const uint8_t* e, const char* name, size_t name_n) {
     memset(out, 0, PS2_MCARD_GETDIR_ENTRY);
-    strncpy((char*)out + 0x20, name, name_n);
+    memcpy(out + 0x20, name, bounded_len(name, name_n)); /* out zeroed above */
     memcpy(out + 0x14, e, 2);             /* mode */
     memcpy(out + 0x16, e + 2, 2);
     memcpy(out + 0x18, e + 0x20, 4);      /* attr */

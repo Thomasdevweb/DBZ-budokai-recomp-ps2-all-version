@@ -47,8 +47,7 @@ enum { kVulkan = 1 }; /* the GPU renderer, whatever its API */
  * buffers are dropped at each flush */
 static void flush(void) { ps2_gpu_flush(vk); ps2_gpu_forget(vk); }
 static Ps2RenderStats stats(void) { return ps2_gpu_stats(vk); }
-/* DEC-126: the tile pass also draws a flush in one dispatch */
-static int interlock(void) { return ps2_gpu_interlock(vk) || ps2_gpu_tiles(vk); }
+static int interlock(void) { return ps2_gpu_interlock(vk); }
 #endif
 
 #define FBW 4 /* 256 pixels */
@@ -62,6 +61,8 @@ static uint32_t rnd(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
 
 static void clear(void) {
     flush();
+    /* written outside ps2_gs: announced like a transfer (ps2_gs.h, changed) */
+    if (gs.changed) gs.changed(gs.user, 0, PS2_GS_VRAM_WORDS / 64u);
     memset(vram, 0, PS2_GS_VRAM_BYTES);
 }
 /* default drawing environment, context 1: 256x256 CT32 frame at FBP 0, Z32 at ZBP */

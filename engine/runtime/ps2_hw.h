@@ -136,8 +136,6 @@ void ps2_hw_attach_vif1(Ps2Ctx* c, Ps2Hw* hw, Ps2Vif1* vif1);
 int ps2_hw_pipe_start(Ps2Hw* hw);
 /* Finishes the queued work and returns to the synchronous path. */
 void ps2_hw_pipe_stop(Ps2Hw* hw);
-/* Waits for the queued work (the GS state may then be read). */
-void ps2_hw_pipe_sync(Ps2Hw* hw);
 
 /* GS privileged register read as the EE sees it (waits for the queued
  * work when the value depends on it). */

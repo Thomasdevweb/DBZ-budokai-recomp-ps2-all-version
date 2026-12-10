@@ -645,8 +645,6 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     return SDL_RenderPresent(w->ren) ? 1 : 0;
 }
 
-void ps2_window_set_vsync(Ps2Window* w, int on) { set_vsync(w, on); }
-
 int ps2_window_poll(Ps2Window* w) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {

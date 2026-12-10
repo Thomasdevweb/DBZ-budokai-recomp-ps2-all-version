@@ -437,10 +437,6 @@ int ps2_hw_pipe_start(Ps2Hw* hw) {
     return hw->pipe != NULL;
 }
 
-void ps2_hw_pipe_sync(Ps2Hw* hw) {
-    if (hw->pipe) ps2_pipe_sync(hw->pipe);
-}
-
 void ps2_hw_pipe_stop(Ps2Hw* hw) {
     if (!hw->pipe) return;
     ps2_pipe_sync(hw->pipe);

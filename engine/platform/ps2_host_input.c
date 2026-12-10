@@ -60,7 +60,7 @@ static int chosen_slot(const Ps2HostInput* in) {
 /* SDL_GameControllerDB files (DEC-069): PS2_RUNNER_PAD_DB (the package's
  * copy) then PS2_RUNNER_PAD_DB_USER (the player's own, later lines win) */
 static int load_db(const char* var) {
-    const char* p = getenv(var);
+    const char* p = SDL_getenv(var); /* the process environment and SDL_setenv (one copy on Windows: getenv misses SDL_setenv) */
     if (!p || !*p) return 0;
     int n = SDL_AddGamepadMappingsFromFile(p);
     if (n < 0) { fprintf(stderr, "host input: %s: %s\n", p, SDL_GetError()); return 0; }
@@ -77,7 +77,7 @@ Ps2HostInput* ps2_host_input_create(char* err, size_t err_size) {
     if (!in) { SDL_QuitSubSystem(SDL_INIT_GAMEPAD); return NULL; }
     in->active = -1;
     in->db_mappings = load_db("PS2_RUNNER_PAD_DB") + load_db("PS2_RUNNER_PAD_DB_USER");
-    const char* w = getenv("PS2_RUNNER_PAD");
+    const char* w = SDL_getenv("PS2_RUNNER_PAD");
     if (w && *w) snprintf(in->want, sizeof in->want, "%s", w);
     return in;
 }

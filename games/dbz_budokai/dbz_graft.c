@@ -509,8 +509,8 @@ static void write_pic(Ps2Ctx* c, const Tex* t, const Pic* p, int cx, int y0) {
     int x0 = cx - p->w / 2;
     for (int y = 0; y < p->h; ++y)
         for (int x = 0; x < p->w; ++x) {
-            long q = (long)(y0 + y) * t->w + x0 + x;
-            if (x0 + x >= 0 && x0 + x < (int)t->w && y0 + y < (int)t->h) put_px(c, t, (uint32_t)q, p->v[y][x]);
+            const int tx = x0 + x, ty = y0 + y;
+            if (tx >= 0 && tx < (int)t->w && ty >= 0 && ty < (int)t->h) put_px(c, t, (uint32_t)ty * (uint32_t)t->w + (uint32_t)tx, p->v[y][x]);
         }
 }
 
