@@ -104,6 +104,9 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 | rendu Direct3D 11 (ROV) | x2 | 45,85 | 16,45 | 1 464 | 168 |
 | rendu par tuiles (DEC-126), le 7/12 | console | 53,94 | 21,43 | 581 | 99 |
 | adaptatif (DEC-128) | 448 → 512 → 448 | 58,84 | 23,10 | 72 | 8 |
+| contours en dessin agrandi (DEC-130) | x2 | 49,44 | 16,08 | 784 | 128 |
+| DEC-130 | x3 | 32,70 | 10,98 | 3 609 | 363 |
+| DEC-130 | x4 | 21,76 | 7,75 | 5 050 | 180 |
 
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.

@@ -1366,6 +1366,85 @@ static void hd_sliver(void) {
     ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
 }
 
+/* DEC-130: a model's triangles in the larger pass. A mesh of 64 triangles
+ * sharing slanted edges (a jittered grid, as a model's) and a fan, each
+ * adding 16 to red: no sample may get 32 (drawn by two triangles of one
+ * draw, or twice) and every one inside gets 16. Without the interlock they
+ * share a few draws, not one each. Then a triangle folded back over its
+ * neighbour (a real overlap): 32 there, in order. At scale 2 and at the
+ * native size 100 x 50 (25/16, rounded corners). */
+static void hd_mesh_draw(void) {
+    ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0u | 2u << 2 | 2u << 4 | 1u << 6 | (uint64_t)128 << 32); /* Cs + Cd */
+    uint32_t vx[9][5], vy[9][5];
+    for (uint32_t i = 0; i < 9; ++i)
+        for (uint32_t j = 0; j < 5; ++j) {
+            int jx = (int)((i * 5u + j * 3u) % 7u) * 3 - 9, jy = (int)((i * 3u + j * 5u) % 5u) * 3 - 6;
+            vx[i][j] = (uint32_t)((int)((2u + 7u * i) * 16u) + (i && i < 8 ? jx : 0));
+            vy[i][j] = (uint32_t)((int)((1u + 7u * j) * 16u) + (j && j < 4 ? jy : 0));
+        }
+    for (uint32_t i = 0; i < 8; ++i)
+        for (uint32_t j = 0; j < 4; ++j) {
+            const int flip = (i + j) & 1; /* diagonals both ways */
+            ps2_gs_write(&gs, PS2_GS_PRIM, 3 | 1u << 6);
+            rgba(0x80000010u);
+            xyz(vx[i][j], vy[i][j], 0, 1); xyz(vx[i + 1][j], vy[i + 1][j], 0, 1);
+            if (flip) xyz(vx[i + 1][j + 1], vy[i + 1][j + 1], 0, 1); else xyz(vx[i][j + 1], vy[i][j + 1], 0, 1);
+            ps2_gs_write(&gs, PS2_GS_PRIM, 3 | 1u << 6);
+            rgba(0x80000010u);
+            if (flip) { xyz(vx[i][j], vy[i][j], 0, 1); xyz(vx[i + 1][j + 1], vy[i + 1][j + 1], 0, 1); xyz(vx[i][j + 1], vy[i][j + 1], 0, 1); }
+            else { xyz(vx[i + 1][j], vy[i + 1][j], 0, 1); xyz(vx[i + 1][j + 1], vy[i + 1][j + 1], 0, 1); xyz(vx[i][j + 1], vy[i][j + 1], 0, 1); }
+        }
+}
+static void hd_mesh_check(const uint8_t* img, uint32_t w, uint32_t h, int* twice, int* inside) {
+    for (uint32_t y = 0; y < h; ++y)
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint8_t r = hd_px(img, w, x, y)[0];
+            *twice += r != 0 && r != 16;
+            *inside += r == 16;
+        }
+}
+static void hd_mesh(void) {
+    static uint8_t img[128 * 64 * 4];
+    uint32_t w = 0, h = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        clear();
+        env();
+        ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+        const uint32_t iw = pass ? 100u : 128u, ih = pass ? 50u : 64u;
+        if (pass) ps2_gpu_set_native(vk, 100, 50);
+        else CHECK_EQ(ps2_gpu_set_scale(vk, 2), 2);
+        CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1);
+        Ps2RenderStats before = stats();
+        hd_mesh_draw();
+        ps2_gpu_flush(vk);
+        Ps2RenderStats after = stats();
+        CHECK_EQ(ps2_gs_display_field(&gs, img, iw * ih, &w, &h, 0), 1);
+        CHECK_EQ(w, iw);
+        int twice = 0, inside = 0;
+        hd_mesh_check(img, iw, ih, &twice, &inside);
+        CHECK_EQ(twice, 0);
+        CHECK(inside > (int)(iw * ih) * 2 / 3); /* the mesh: x 2..58, y 1..29 of 64 x 32 */
+        if (kVulkan && !interlock()) CHECK(after.groups - before.groups <= 8); /* boxes alone: dozens */
+        printf("  hd mesh (%s): %d samples, %d twice, %llu draws for 64 triangles\n", pass ? "native 100x50" : "x2", inside, twice,
+               (unsigned long long)(after.groups - before.groups));
+        /* a real overlap stays ordered: a triangle folded back over the
+         * first one of the mesh adds 16 again where both are */
+        ps2_gs_write(&gs, PS2_GS_PRIM, 3 | 1u << 6);
+        rgba(0x80000010u);
+        xyz(2u * 16u, 1u * 16u, 0, 1); xyz(9u * 16u, 1u * 16u, 0, 1); xyz(4u * 16u, 6u * 16u, 0, 1);
+        ps2_gpu_flush(vk);
+        CHECK_EQ(ps2_gs_display_field(&gs, img, iw * ih, &w, &h, 0), 1);
+        const uint32_t sx = pass ? 7u : 8u, sy = pass ? 4u : 5u; /* GS (4.x, 2.x): inside both */
+        CHECK_EQ(hd_px(img, iw, sx, sy)[0], 32);
+        if (pass) ps2_gpu_set_native(vk, 0, 0);
+        CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
+        ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0);
+        ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
+    }
+}
+
 /* DEC-098: the scale changes while the Z buffer is kept on the GPU (DEC-086,
  * not yet in local memory): the new larger Z image must get those depths,
  * not the old ones of local memory. Z = 1000 drawn at scale 1, then scale 2
@@ -1707,6 +1786,7 @@ int main(int argc, char** argv) {
         hd_native();
         hd_scale_change();
         hd_sliver();
+        hd_mesh();
         texture_pack();
         texture_pack_zone();
         texture_pack_async_mips();

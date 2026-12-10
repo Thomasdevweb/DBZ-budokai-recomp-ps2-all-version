@@ -154,6 +154,49 @@ bool separated_by(const Shape& a, const Shape& b) {
 }
 bool shapes_disjoint(const Shape& a, const Shape& b) { return separated_by(a, b) || separated_by(b, a); }
 
+// DEC-130: the same test for the larger pass (DEC-064, native resolution),
+// whose corners the device receives rounded (x * N + 1/2, N not always an
+// integer, snapped to its sub-pixel grid): exact integer arithmetic no
+// longer proves the separation there, except in three cases that rounding
+// cannot break:
+// - an edge along an axis: each axis is mapped alone by one non-decreasing
+//   function (gl_Position of gs_draw.vert), so "all corners of b at x >= X"
+//   still holds after rounding and touching stays touching;
+// - a corner of b equal to a corner of the edge: the device gets one and
+//   the same rounded vertex for both (the triangles of a model share
+//   their edges' corners: those go into one draw, as at the console's
+//   resolution);
+// - any other corner of b far enough outside: a rounding moves a corner by
+//   at most half a sub-pixel step (1/32 of an image pixel with the 4 bits
+//   Vulkan guarantees; 1/2 of a 1/16 GS pixel unit for N >= 1), which turns
+//   the edge's line about a corner; with a 2x margin for the float
+//   arithmetic, b's corner at L (L1 distance from the edge's first corner)
+//   is safe when -side > 2 (|edge|_1 + 2 L), side = a x + b y + c in units
+//   of 1/16 GS pixel squared.
+// Anything else counts as overlapping (a new layer): a picture never
+// changes, only the number of draws.
+// FR : test des contours pour le dessin agrandi, sans dependre des arrondis.
+bool separated_by_hd(const Shape& a, const Shape& b) {
+    for (uint32_t i = 0; i < a.n; ++i) {
+        const uint32_t j = (i + 1u) % a.n;
+        const bool axis = a.a[i] == 0 || a.b[i] == 0;
+        const int64_t e1 = (a.a[i] < 0 ? -a.a[i] : a.a[i]) + (a.b[i] < 0 ? -a.b[i] : a.b[i]);
+        uint32_t k = 0;
+        for (; k < b.n; ++k) {
+            const int64_t side = a.a[i] * b.x[k] + a.b[i] * b.y[k] + a.c[i];
+            if (side > 0) break;
+            if (axis) continue;
+            if ((b.x[k] == a.x[i] && b.y[k] == a.y[i]) || (b.x[k] == a.x[j] && b.y[k] == a.y[j])) continue;
+            const int64_t dx = static_cast<int64_t>(b.x[k]) - a.x[i], dy = static_cast<int64_t>(b.y[k]) - a.y[i];
+            const int64_t l1 = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (-side <= 2 * (e1 + 2 * l1)) break;
+        }
+        if (k == b.n) return true; // b entirely and safely on the outer side of this edge
+    }
+    return false;
+}
+bool shapes_disjoint_hd(const Shape& a, const Shape& b) { return separated_by_hd(a, b) || separated_by_hd(b, a); }
+
 // DEC-126: tiles of the compute pass, 16 x 16 GS pixels (one workgroup each)
 constexpr int kTileShift = 4;
 constexpr int kTileGrid = 2048 >> kTileShift;
@@ -413,7 +456,9 @@ uint32_t layer_for(Ps2Gpu* gp, const Rect& b, const Shape& sh) {
                     // each: tested once per query (found apart: it would
                     // otherwise have raised l above its layer)
                     if (gp->shape_seen[e.shape] == si) continue;
-                    if (shapes_disjoint(gp->layer_shapes[e.shape], gp->layer_shapes[si])) {
+                    const Shape& sa = gp->layer_shapes[e.shape];
+                    const Shape& sb = gp->layer_shapes[si];
+                    if (gp->hd_on() ? shapes_disjoint_hd(sa, sb) : shapes_disjoint(sa, sb)) { // DEC-130
                         gp->shape_seen[e.shape] = si;
                         continue;
                     }
@@ -1181,10 +1226,12 @@ void on_prim(void* user, const Ps2GsPrim* p) {
                 for (uint32_t k = 0; k < ntri; ++k) l.push_back(first_tri + k);
             }
     } else {
-        // DEC-123: the exact outline at the console's resolution (the
-        // larger pass also covers samples around thin primitives: boxes only)
+        // DEC-123: the exact outline; DEC-130: also for the larger pass,
+        // tested there by shapes_disjoint_hd (rounded corners). A thin
+        // primitive kept for that pass (DEC-105) is drawn with these very
+        // corners, so its outline holds as well.
         Shape sh;
-        if (!gp->hd_on() && (p->type == 3 || p->type == 6)) {
+        if (p->type == 3 || p->type == 6) {
             if (p->type == 3) {
                 sh.n = 3;
                 for (uint32_t i = 0; i < 3; ++i) {

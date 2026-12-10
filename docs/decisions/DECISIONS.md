@@ -1929,3 +1929,15 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Outils :**
   - `PS2_RUNNER_PRESENT=vulkan|opengl|direct3d11` choisit l'API de présentation à part du rendu (mesures) ;
   - `tools/profile/sample_report.py` nomme les fonctions des exécutables Windows sans DWARF (table de `nm`) et celles des DLL système (export le plus proche, marqué `~`).
+
+## DEC-130 — Sans interlock : contours exacts aussi dans le dessin agrandi
+
+- **Date :** 2026-12-10. **Statut :** Testé (`ps2-vk-tests` et `ps2-gl-tests` sur la Radeon du portable, `ps2-d3d11-tests` sur WARP : nouveau test `hd_mesh`, 64 triangles d'un maillage à bords obliques en x2 et en taille native 100 × 50, aucun point mélangé deux fois, 2 dessins au lieu d'un par recouvrement de boîtes ; un vrai recouvrement reste ordonné ; cinématique d'ouverture en x2 sur le portable).
+- **Problème :** DEC-123 réservait les contours exacts à la résolution de la console, car les coins du dessin agrandi sont arrondis par le GPU. En x2 et plus, deux triangles voisins d'un modèle partaient donc dans deux couches, avec une barrière entre elles : 2 299 511 dessins sur la cinématique en x2, contre environ 1 million à la résolution de la console.
+- **Décision :** `shapes_disjoint_hd` (`ps2_gpu.cpp`) accepte la séparation seulement quand l'arrondi ne peut pas la casser :
+  - bord le long d'un axe (chaque axe est transformé par une même fonction croissante) ;
+  - coin commun exact (le GPU reçoit le même sommet arrondi pour les deux triangles) ;
+  - sinon, coin éloigné d'une marge supérieure à deux fois l'erreur d'arrondi maximale (demi-pas sous-pixel de 4 bits, avec l'effet de levier sur la droite du bord).
+  - Tout autre cas compte comme un recouvrement : l'image ne change jamais, seul le nombre de dessins baisse.
+- **Mesures (portable, cinématique, x2, rendu Vulkan) :** dessins 2 299 511 → 667 968 (−71 %) ; 41,54 → 49,44 i/s ; trous du son 161 → 128. x3 : 32,70 i/s ; x4 : 21,76 i/s.
+- **Limites ⚠ :** le fil GS attend encore le GPU avant chaque nouveau lot (`begin` après `submit_async`) et à chaque image affichée (relecture synchrone) : processeur et GPU travaillent chacun leur tour. Piste suivante : tampons en double et relecture décalée d'une image.
