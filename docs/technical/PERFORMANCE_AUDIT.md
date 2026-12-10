@@ -118,6 +118,23 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.
 - Le rendu par tuiles est plus lent sur cette Radeon : il reste désactivé.
 - Après DEC-131 et DEC-132, en x2, le fil GS attend toujours le GPU environ 600 ms/s dans les scènes 3D (`gpu=` du rapport périodique) : la carte graphique est saturée. Au-dessus de la résolution de la console, ce portable reste limité par le GPU.
+
+### Part de la mémoire vive (portable, 2026-12-10)
+
+Matériel : Ryzen 3 5300U, Radeon intégrée qui partage la mémoire centrale, **une seule barrette** DDR4-3200 de 8 Go (un canal, 2 emplacements).
+
+| Essai, cinématique en x2, 5 400 VBLANK | FPS moy. | 1 % low | Trous du son |
+|---|---|---|---|
+| débit mémoire mesuré (`memcpy`, 1 à 4 fils) | 13,9 à 15,4 Go/s (lecture + écriture) | | |
+| référence DEC-132 (deux runs) | 50,48 à 52,14 | 16,5 à 17,2 | 84 à 110 |
+| essai jetable : image jamais envoyée à la fenêtre | 52,02 | 17,19 | 84 |
+| essai jetable : ni envoi ni conversion RGBA | 51,55 | 15,03 | 74 |
+| un autre programme consomme 12 Go/s de mémoire pendant le run | 53,56 | 18,45 | 69 |
+
+- Les copies de l'image vers la fenêtre (relecture, conversion, envoi, environ 47 Mo par image en x2) ne freinent pas le jeu : les supprimer ne change rien au-delà de la variation d'un run à l'autre. Elles ne sont donc pas réduites (aucun gain mesurable).
+- Le jeu ne ralentit pas quand un autre programme prend une grande partie du débit mémoire : le rendu n'est **pas limité par la mémoire vive**.
+- La carte graphique est donc limitée par la synchronisation : de nombreux petits dessins séparés par des barrières (couches du rendu sans interlock, DEC-112), où elle se vide et attend à chaque fois. C'est la piste suivante : moins de barrières.
+- Conséquence pratique : une deuxième barrette (double canal) aide en général les cartes graphiques intégrées, mais **ce test ne montre pas de gain à attendre pour ce jeu** sur ce portable.
 - Les mesures varient de plusieurs i/s d'un run à l'autre quand la machine chauffe : comparer des runs faits à la suite.
 
 ## 4. Constats
