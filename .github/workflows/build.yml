@@ -216,7 +216,7 @@ jobs:
       - name: Build (player programs only)
         run: |
           cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_STATIC_CXX_RUNTIME=ON
-          cmake --build build/win --parallel --target ps2-launcher ps2-game ps2-recomp ps2-vurecomp ps2-launcher-tests
+          cmake --build build/win --parallel --target ps2-launcher ps2-game ps2-recomp ps2-vurecomp ps2-extract ps2-launcher-tests
           ls -l build/win/*.a build/win/*.exe
           test -f build/win/ps2-game.dll.a
       - name: Launcher unit tests
@@ -230,7 +230,7 @@ jobs:
           unzip -q zig-dl/zig-x86_64-windows-*.zip -d zig-tmp
           mv zig-tmp/zig-x86_64-windows-* zig-unpacked
           python -I scripts/package_windows.py --build build/win --out dist --zig zig-unpacked --pad-db zig-dl/padb | tee package.txt
-          grep -q "programs: Lancer.exe, bin.ps2-game.exe, bin.ps2-recomp.exe, bin.ps2-vurecomp.exe$" package.txt
+          grep -q "programs: Lancer.exe, bin.ps2-extract.exe, bin.ps2-game.exe, bin.ps2-recomp.exe, bin.ps2-vurecomp.exe$" package.txt
       - name: Self-test of the package (folder with an accent, system PATH only)
         shell: pwsh
         run: |

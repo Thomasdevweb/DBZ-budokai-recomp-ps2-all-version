@@ -6,7 +6,7 @@
 Package (one folder, also written as <name>.tar.gz):
   Lancer.sh            starts the launcher (bundled libraries first)
   ps2-launcher         ISO choice, recompilation on the machine, start
-  bin/                 ps2-game (game host), ps2-recomp, ps2-vurecomp
+  bin/                 ps2-game (game host), ps2-recomp, ps2-vurecomp, ps2-extract
   include/runtime/     engine headers the generated C includes
   lib/                 SDL3 (SteamOS does not provide it, ⚠ not checked
                        on every SteamOS version)
@@ -306,7 +306,7 @@ def main():
         print(f"{pkg} exists already: choose another --out")
         return 2
     exes = {"ps2-launcher": pkg, "ps2-game": os.path.join(pkg, "bin"), "ps2-recomp": os.path.join(pkg, "bin"),
-            "ps2-vurecomp": os.path.join(pkg, "bin")}
+            "ps2-vurecomp": os.path.join(pkg, "bin"), "ps2-extract": os.path.join(pkg, "bin")}  # DEC-140
     for e, d in exes.items():
         if not os.path.isfile(os.path.join(b, e)):
             print(f"missing {e} in {b}: build the Release first (SDL3 and Vulkan needed)")

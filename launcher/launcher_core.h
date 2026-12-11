@@ -32,6 +32,7 @@
 #define LC_TOOL_RECOMP "ps2-recomp" LC_EXE
 #define LC_TOOL_VURECOMP "ps2-vurecomp" LC_EXE
 #define LC_TOOL_GAME "ps2-game" LC_EXE
+#define LC_TOOL_EXTRACT "ps2-extract" LC_EXE /* DEC-140: optional (without it the game reads the ISO) */
 #endif
 
 #ifdef __cplusplus

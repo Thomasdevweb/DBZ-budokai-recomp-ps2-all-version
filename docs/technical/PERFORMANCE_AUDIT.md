@@ -143,6 +143,18 @@ DEC-140 — jeu lu depuis le dossier extrait ou depuis l'ISO (portable, plein é
 | dossier, 2e run | 59,64 | 36,97 | 6 | 0 | 0,8 | 0,8 ms | 258 Mo | 30,3 |
 
 - Images (3 600) et son (fichier WAV) identiques à l'octet près entre les deux sources.
+
+Même comparaison à la résolution la plus haute de l'écran : NATIVE, plein écran 1 600 × 900, profil coupé (`PS2_RUNNER_PROFILE=off`), soit 1 200 × 900 dessinés. Dossier d'abord, runs alternés :
+
+| Source | i/s | 1 % low | > 25 ms | > 50 ms | pire image | trous du son | disque (ms/s, max) | RAM (pic) | CPU (s) |
+|---|---|---|---|---|---|---|---|---|---|
+| dossier, 1er run | 57,59 | 24,63 | 120 | 8 | 78,8 ms | 20 | 5,9 | 328 Mo | 47,8 |
+| ISO, 1er run | 57,34 | 24,18 | 145 | 8 | 85,7 ms | 23 | 3,7 | 323 Mo | 49,4 |
+| dossier, 2e run | 57,73 | 25,34 | 127 | 6 | 88,9 ms | 20 | 0,9 | 328 Mo | 46,0 |
+| ISO, 2e run | 57,81 | 25,81 | 111 | 7 | 77,4 ms | 19 | 0,9 | 328 Mo | 44,3 |
+
+- Images identiques entre les deux sources (3 600).
+- À cette résolution, il reste des ralentissements et des trous du son, mais autant avec l'ISO qu'avec le dossier : ils viennent de la carte graphique, pas du disque.
 - Aucune différence au-delà de la variation d'un run à l'autre : la lecture du disque coûte moins de 1 ms par seconde dans les deux cas. Le premier run de chaque source lit des fichiers absents du cache du système (pires lectures de 6 à 7 ms), sans effet sur les images.
 
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.

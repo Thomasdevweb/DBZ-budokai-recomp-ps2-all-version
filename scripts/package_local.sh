@@ -179,12 +179,12 @@ EOF
         cmake -S . -B build/win -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_STATIC_CXX_RUNTIME=ON \
           -DCMAKE_TOOLCHAIN_FILE=scripts/llvm-mingw-x86_64.cmake -DPS2_SPIRV_CROSS=/opt/spirv-cross/bin/spirv-cross \
           | grep -E "not built|not found: " || true
-        cmake --build build/win --parallel --target ps2-launcher ps2-game ps2-recomp ps2-vurecomp ps2-launcher-tests
+        cmake --build build/win --parallel --target ps2-launcher ps2-game ps2-recomp ps2-vurecomp ps2-extract ps2-launcher-tests
         test -f build/win/ps2-game.dll.a
         mkdir -p /tmp/zig-tmp && unzip -q /zig/zig-x86_64-windows-*.zip -d /tmp/zig-tmp && mv /tmp/zig-tmp/zig-x86_64-windows-* /tmp/zig
         PATH="/opt/pe-tools:$PATH" python3 -I scripts/package_windows.py --build build/win --out /tmp/dist --zig /tmp/zig \
           --pad-db /zig/padb --prefix-bin /opt/win-dlls --cross | tee /tmp/package.txt
-        grep -q "programs: Lancer.exe, bin.ps2-game.exe, bin.ps2-recomp.exe, bin.ps2-vurecomp.exe$" /tmp/package.txt
+        grep -q "programs: Lancer.exe, bin.ps2-extract.exe, bin.ps2-game.exe, bin.ps2-recomp.exe, bin.ps2-vurecomp.exe$" /tmp/package.txt
         for e in /tmp/dist/DBZ-Budokai-Native-Windows-x86_64/Lancer.exe /tmp/dist/DBZ-Budokai-Native-Windows-x86_64/bin/ps2-game.exe; do
             echo "$e:"; /opt/llvm-mingw/bin/llvm-objdump -p "$e" | sed -n "s/.*DLL Name: //p" | grep -v "^api-ms-" | tr "\n" " "; echo
         done | tee -a /tmp/package.txt

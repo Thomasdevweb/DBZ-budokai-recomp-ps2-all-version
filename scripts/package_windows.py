@@ -9,7 +9,7 @@ Package (one folder, also written as <name>.zip):
                        recompilation on the machine, start)
   *.dll                the libraries the launcher needs (SDL3, ...)
   bin/                 ps2-game.exe (game host), ps2-recomp.exe,
-                       ps2-vurecomp.exe, ps2-game.dll.a (import library the
+                       ps2-vurecomp.exe, ps2-extract.exe, ps2-game.dll.a (import library the
                        game DLL is linked against) and their libraries
   include/runtime/     engine headers the generated C includes
   bin/gamecontrollerdb.txt  controller mappings (SDL_GameControllerDB,
@@ -54,6 +54,12 @@ Utilisation
    (fleches, Entree, Retour arriere, Tab lecteurs, O fenetre de choix),
    puis "Jouer".
 Rien a installer : toutes les bibliotheques sont dans le dossier.
+
+Au premier "Jouer" (et a "Recompiler" si l'ISO a change), le contenu de
+l'ISO est aussi extrait dans game_files\ a cote de Lancer.exe (environ
+1,4 Go : fichiers AFS du jeu dans game_files\USR\, modules, executable),
+verifie secteur par secteur, puis lu par le jeu a la place de l'ISO.
+Si ce dossier est supprime, il est refait au "Jouer" suivant.
 
 Donnees
 -------
@@ -153,6 +159,7 @@ def main():
     files = {"ps2-launcher.exe": os.path.join(pkg, "Lancer.exe"), "ps2-game.exe": os.path.join(binb, "ps2-game.exe"),
              "ps2-recomp.exe": os.path.join(binb, "ps2-recomp.exe"),
              "ps2-vurecomp.exe": os.path.join(binb, "ps2-vurecomp.exe"),
+             "ps2-extract.exe": os.path.join(binb, "ps2-extract.exe"),  # DEC-140
              "ps2-game.dll.a": os.path.join(binb, "ps2-game.dll.a")}
     for f in files:
         if not os.path.isfile(os.path.join(b, f)):
@@ -169,7 +176,7 @@ def main():
         if h.endswith(".h"):
             shutil.copy2(os.path.join(SRC, "engine", "runtime", h), os.path.join(pkg, "include", "runtime", h))
     top = bundle([files["ps2-launcher.exe"]], prefix_bin, pkg, set())
-    tools = bundle([files[f] for f in ("ps2-game.exe", "ps2-recomp.exe", "ps2-vurecomp.exe")], prefix_bin, binb, set())
+    tools = bundle([files[f] for f in ("ps2-game.exe", "ps2-recomp.exe", "ps2-vurecomp.exe", "ps2-extract.exe")], prefix_bin, binb, set())
     if a.zig:
         z = os.path.abspath(a.zig)
         if not os.path.isfile(os.path.join(z, "zig.exe")):

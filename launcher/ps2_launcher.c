@@ -98,6 +98,7 @@ typedef struct Paths {
     char zig_lib[LC_PATH]; /* Android: Zig's library folder (ZIG_LIB_DIR); empty elsewhere */
     char host_lib[LC_PATH]; /* Windows: import library of ps2-game.exe; empty elsewhere */
     char data[LC_PATH];    /* per-user data */
+    char disc[LC_PATH];    /* DEC-140: the ISO extracted (game_files next to the launcher), empty: none */
 } Paths;
 
 static int is_file(const char* p) {
@@ -296,6 +297,20 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     SDL_free(d);
     strip_slash(p->data);
     migrate_data(p->data);
+#ifdef LC_TOOL_EXTRACT
+    /* DEC-140: game_files next to the launcher, or in the data folder when
+     * the launcher's folder cannot be written (AppImage, Program Files) */
+    lc_join(t, sizeof t, p->tools, LC_TOOL_EXTRACT);
+    if (is_file(t)) {
+        char probe[LC_PATH];
+        lc_join(p->disc, sizeof p->disc, p->base, "game_files");
+        lc_join(probe, sizeof probe, p->base, "ps2-write-test");
+        if (!is_dir(p->disc)) {
+            if (SDL_CreateDirectory(probe)) SDL_RemovePath(probe);
+            else lc_join(p->disc, sizeof p->disc, p->data, "game_files");
+        }
+    }
+#endif
     return 1;
 #endif
 }
@@ -591,7 +606,8 @@ static int android_start_game(const char* const* args, SDL_Environment* env, cha
 
 /* ---------------------------------------------------------------- build -- */
 
-enum { B_IDLE, B_RECOMP, B_COMPILE, B_LINK, B_CHECK, B_DONE, B_FAILED };
+enum { B_IDLE, B_EXTRACT, B_RECOMP, B_COMPILE, B_LINK, B_CHECK, B_DONE, B_FAILED };
+#define EXTRACT_JOB (-2) /* unit_of[] of the running extraction (DEC-140) */
 
 typedef struct Build {
     int state;
@@ -675,6 +691,46 @@ static void stop_all(Build* b) {
     b->running = 0;
 }
 
+/* DEC-140: the identity of the ISO written into the extracted folder */
+static void disc_stamp(const char* iso, char* out, size_t n) {
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(iso, &info)) { snprintf(out, n, "none"); return; }
+    snprintf(out, n, "size=%llu mtime=%lld", (unsigned long long)info.size, (long long)info.modify_time);
+}
+
+/* 1 if p->disc holds this ISO extracted and checked by ps2-extract */
+static int disc_is_current(const Paths* p, const char* iso) {
+    if (!p->disc[0]) return 0;
+    char f[LC_PATH], want[96], line[110];
+    lc_join(f, sizeof f, p->disc, "ps2-disc.idx");
+    char* t = load_text(f);
+    if (!t) return 0;
+    disc_stamp(iso, want, sizeof want);
+    snprintf(line, sizeof line, "\nstamp %s\n", want);
+    const int ok = strstr(t, line) != NULL;
+    SDL_free(t);
+    return ok;
+}
+
+/* starts ps2-extract in b->run[slot] when the folder is missing or stale;
+ * 1 if started */
+static int start_extract(const Paths* p, Build* b, int slot) {
+#ifdef LC_TOOL_EXTRACT
+    if (!p->disc[0] || disc_is_current(p, b->iso)) return 0;
+    static char tool[LC_PATH], stamp[96];
+    lc_join(tool, sizeof tool, p->tools, LC_TOOL_EXTRACT);
+    disc_stamp(b->iso, stamp, sizeof stamp);
+    const char* argv[] = {tool, b->iso, p->disc, "--stamp", stamp, NULL};
+    if (!proc_start(&b->run[slot], argv, b->env, "extraction de l'ISO", 1)) return 0;
+    b->unit_of[slot] = EXTRACT_JOB;
+    ++b->running;
+    return 1;
+#else
+    (void)p; (void)b; (void)slot;
+    return 0;
+#endif
+}
+
 static void build_start(const Paths* p, Build* b, const char* iso) {
     memset(b, 0, sizeof *b);
     snprintf(b->iso, sizeof b->iso, "%s", iso);
@@ -720,7 +776,25 @@ static void build_start(const Paths* p, Build* b, const char* iso) {
     }
     b->running = 2;
     b->state = B_RECOMP;
-    snprintf(b->status, sizeof b->status, "Recompilation statique du jeu...");
+    /* DEC-140: the ISO extracted next to the launcher meanwhile */
+    const int ex = start_extract(p, b, 2);
+    snprintf(b->status, sizeof b->status, ex ? "Recompilation statique du jeu et extraction de l'ISO..." : "Recompilation statique du jeu...");
+}
+
+/* DEC-140: only the extraction (the game is already compiled) */
+static void build_start_extract(const Paths* p, Build* b, const char* iso) {
+    memset(b, 0, sizeof *b);
+    snprintf(b->iso, sizeof b->iso, "%s", iso);
+    b->started = SDL_GetTicks();
+    for (int i = 0; i < MAX_JOBS; ++i) b->unit_of[i] = -1;
+    char lf[LC_PATH];
+    data_path(p, lf, sizeof lf, "extract.log");
+    if (g_log) SDL_CloseIO(g_log);
+    g_log = SDL_IOFromFile(lf, "w");
+    b->env = SDL_CreateEnvironment(true);
+    if (!start_extract(p, b, 0)) { b->state = B_DONE; return; }
+    b->state = B_EXTRACT;
+    snprintf(b->status, sizeof b->status, "Extraction de l'ISO dans %s...", p->disc);
 }
 
 static int free_slot(Build* b) {
@@ -750,6 +824,15 @@ static void build_tick(const Paths* p, Build* b) {
         int code;
         if (!pr->p || !proc_done(pr, &code)) continue;
         --b->running;
+        if (b->unit_of[i] == EXTRACT_JOB) {
+            /* DEC-140: a failed extraction stops nothing: the game reads the ISO */
+            b->unit_of[i] = -1;
+            if (code != 0 && g_log) {
+                static const char msg[] = "# extraction de l'ISO echouee : le jeu lira l'ISO (DEC-140)\n";
+                SDL_WriteIO(g_log, msg, sizeof msg - 1);
+            }
+            continue;
+        }
         if (code != 0 && b->state == B_COMPILE && !lc_generic_cpu()) {
             /* DEC-119: once, for every part again with a generic processor */
             fprintf(stderr, "ps2-launcher: compilation failed with -march=native (code %d), again for a generic processor\n", code);
@@ -775,6 +858,11 @@ static void build_tick(const Paths* p, Build* b) {
         }
         if (b->state == B_COMPILE) ++b->units_done;
         b->unit_of[i] = -1;
+    }
+    if (b->state == B_EXTRACT && b->running == 0) {
+        b->state = B_DONE;
+        snprintf(b->status, sizeof b->status, "ISO extraite (%.0f s).", (double)(SDL_GetTicks() - b->started) / 1000.0);
+        return;
     }
     if (b->state == B_RECOMP && b->running == 0) {
         /* parts written by --split */
@@ -847,6 +935,7 @@ static void build_end(Build* b) {
 /* 0..1 */
 static float build_progress(const Build* b) {
     switch (b->state) {
+    case B_EXTRACT: return 0.5f;
     case B_RECOMP: return 0.05f;
     case B_COMPILE: return 0.10f + 0.85f * (float)b->units_done / (float)(b->units ? b->units : 1);
     case B_LINK: return 0.96f;
@@ -901,7 +990,8 @@ static void display_defaults(const Paths* p) {
 }
 
 static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* err, size_t err_size) {
-    const char* iso = set->iso;
+    /* DEC-140: the extracted folder when it holds this ISO, else the ISO */
+    const char* iso = disc_is_current(p, set->iso) ? p->disc : set->iso;
     const char* set_pad = set->pad;
     char f[LC_PATH];
     data_path(p, f, sizeof f, "game/recomp.json");
@@ -1087,6 +1177,7 @@ typedef struct Ui {
     Build b;
     Proc game;
     int play_after_build;
+    int extract_tried; /* DEC-140: the extraction alone was started once (not again if it failed) */
     Uint32 dialog_event;
     /* gamepad screen (DEC-072): controllers connected, last button seen on each */
     SDL_JoystickID pads[16];
@@ -1209,6 +1300,14 @@ static void start_build(Ui* u, int play) {
 static void play(Ui* u) {
     if (!u->set.iso[0] || !is_file(u->set.iso)) { u->screen = S_PICK; open_folder(u, u->set.folder[0] ? u->set.folder : home_folder()); return; }
     if (!build_is_current(&u->paths, u->set.iso)) { start_build(u, 1); return; }
+    if (!u->extract_tried && u->paths.disc[0] && !disc_is_current(&u->paths, u->set.iso)) {
+        /* DEC-140: compiled before the extraction existed, or ISO changed */
+        u->extract_tried = 1;
+        build_start_extract(&u->paths, &u->b, u->set.iso);
+        u->play_after_build = 1;
+        u->screen = S_BUILD;
+        return;
+    }
     char err[512];
     if (!game_launch(&u->paths, &u->set, &u->game, err, sizeof err)) { message(u, S_HOME, "Le jeu n'a pas pu demarrer.", err, NULL); return; }
 #if defined(__ANDROID__)
@@ -1740,10 +1839,11 @@ static int action_of(const SDL_Event* e) {
 
 /* PS2_LAUNCHER_SCRIPT=a,b,...: test drive of the window, one step per
  * frame: up down left right ok back places quit, wait (10 frames), snap,
+ * idle (holds while a build or an extraction runs, DEC-140),
  * tap@X:Y (a click at window pixel X, Y), snap
  * (picture written as PS2_LAUNCHER_SNAP_DIR/NN.bmp). The script ends the
  * launcher after its last step. Not meant for players. */
-typedef struct Script { char steps[64][16]; int n, at, wait, snaps; const char* dir; SDL_WindowID win; } Script;
+typedef struct Script { char steps[64][16]; int n, at, wait, snaps, idle; const char* dir; SDL_WindowID win; } Script;
 static void script_load(Script* s) {
     memset(s, 0, sizeof *s);
     const char* v = getenv("PS2_LAUNCHER_SCRIPT");
@@ -1775,6 +1875,7 @@ static int script_step(Script* s, int* action, int* snap) {
     for (int i = 1; i < 10; ++i)
         if (strcmp(st, names[i]) == 0) *action = i;
     if (strcmp(st, "wait") == 0) s->wait = 10;
+    if (strcmp(st, "idle") == 0) s->idle = 1;
     if (strcmp(st, "snap") == 0) *snap = 1;
     /* tap@X:Y: a press and a release of the left button at window pixel X, Y,
      * through SDL's event queue (the path of a real click or tap, DEC-109) */
@@ -1836,7 +1937,8 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
 #if defined(__ANDROID__) || defined(PS2_LAUNCHER_LOG_EXPORT)
         export_logs(paths);
 #endif
-        if (u.screen != S_GAME && script_step(&sc, &sa, &ssnap)) break; /* paused while the game runs */
+        if (sc.idle && u.screen != S_BUILD) sc.idle = 0;
+        if (u.screen != S_GAME && !sc.idle && script_step(&sc, &sa, &ssnap)) break; /* paused while the game runs */
         if (sa != A_NONE && u.screen != S_GAME) act(&u, sa);
         SDL_Event e;
         while (SDL_PollEvent(&e)) {

@@ -2042,11 +2042,24 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-140 — Disque extrait en dossier, lu par le jeu à la place de l'ISO
 
-- **Date :** 2026-12-11. **Statut :** Testé (test `extract: disc folder reads like the image` : chaque secteur et chaque fichier identiques à l'image, lectures à cheval sur plusieurs segments, fichier modifié refusé, index incohérent refusé ; `ps2-tests` 72/72, `ctest` 40/40 ; jeu : extraction de l'ISO réelle vérifiée secteur par secteur, puis 3 600 images et son identiques à l'octet près avec l'ISO). Lanceur : non branché ⚠.
+- **Date :** 2026-12-11. **Statut :** Testé (test `extract: disc folder reads like the image` : chaque secteur et chaque fichier identiques à l'image, lectures à cheval sur plusieurs segments, fichier modifié refusé, index incohérent refusé ; `ps2-tests` 72/72, `ctest` 40/40 ; jeu : extraction de l'ISO réelle vérifiée secteur par secteur, puis 3 600 images et son identiques à l'octet près avec l'ISO). Lanceur : branché et testé (voir plus bas).
 - **Demande de l'utilisateur :** extraire le contenu de l'ISO (fichiers AFS compris) dans un dossier à la racine, comme OpenGOAL pour Jak and Daxter, et faire lire le jeu depuis ce dossier, pour voir si cela réduit la charge (RAM, processeur), accélère les chargements et enlève latence, coupures du son et ralentissements.
 - **Fait :**
   - `ps2::extract_disc_folder` (`engine/extractor`) : chaque fichier de l'ISO à son chemin sous le dossier (`USR/DATA_JP.AFS`, `USR/ADX_JP.AFS`, `MODULES/…`, `SLPS_251.74`). `ps2-disc.idx` (texte) donne la place des fichiers et la source de chaque secteur du volume (secteurs entiers d'un fichier, secteur rangé dans `ps2-disc.rest`, ou zéros). `ps2-disc.rest` garde les 86 secteurs restants (zone système, descripteurs, répertoires, derniers secteurs partiels). Ces deux noms contiennent un `-`, impossible dans un nom ISO 9660 ;
   - `ps2_disc_open` accepte ce dossier : le reste du moteur (services IOP, mods) ne change pas. L'index est vérifié (segments dans l'ordre et couvrant tout le volume, chemins par `safe_output_path`), et un fichier dont la taille a changé n'est pas lu ;
   - outil `ps2-extract <iso> <dossier> [--stamp texte]` : écrit dans `<dossier>.partial`, relit chaque secteur et chaque fichier et les compare à l'ISO, puis renomme. Il ne remplace qu'un dossier qui est déjà un disque extrait. ISO réelle : 20 fichiers, 1,4 Go au lieu de 4,7 Go (le reste est du remplissage à zéro), 10 s avec la vérification.
 - **Mesures :** voir `PERFORMANCE_AUDIT.md` (DEC-140). Dans le mode du joueur (NATIVE), aucune différence mesurable en images par seconde, 1 % low, son, RAM (258 Mo) ni processeur. La lecture du disque coûtait déjà moins de 1 ms par seconde depuis l'ISO : lire des fichiers séparés au lieu d'un seul gros fichier ne peut rien gagner de visible.
-- **Conclusion :** l'extraction n'est pas une optimisation pour ce jeu. Ses avantages sont ailleurs : l'ISO n'est plus nécessaire pour jouer une fois extraite (elle reste nécessaire pour recompiler, CLAUDE.md § 5), 3,3 Go de moins sur le disque que l'ISO, fichiers du jeu visibles. Le branchement dans le lanceur (« Recompiler » / premier « Jouer ») attend la décision de l'utilisateur.
+- **Conclusion :** l'extraction n'est pas une optimisation pour ce jeu. Ses avantages sont ailleurs : l'ISO n'est plus nécessaire pour jouer une fois extraite (elle reste nécessaire pour recompiler, CLAUDE.md § 5), 3,3 Go de moins sur le disque que l'ISO, fichiers du jeu visibles. L'utilisateur a demandé de le brancher quand même.
+- **Lanceur :**
+  - `game_files` à côté de `Lancer.exe` ; dans le dossier de données si celui du lanceur n'est pas inscriptible (AppImage, Program Files) ;
+  - « Recompiler » et le premier « Jouer » lancent `ps2-extract` en même temps que les recompilateurs ;
+  - si le jeu est déjà compilé mais que le dossier manque ou ne correspond plus à l'ISO (taille et date écrites dans `ps2-disc.idx`), « Jouer » lance l'extraction seule (10 s), puis le jeu ;
+  - le jeu lit le dossier quand il correspond à l'ISO choisie, sinon l'ISO ;
+  - une extraction ratée n'arrête rien : le jeu lit l'ISO (noté dans `build.log` / `extract.log`) ;
+  - pas sur Android (l'outil n'y est pas : le jeu lit l'ISO) ;
+  - l'ISO reste demandée pour jouer : sans elle, le lanceur ne peut pas vérifier que le dossier et le jeu compilé lui correspondent.
+- **Testé dans le paquet Windows :**
+  - `Lancer.exe --build` : recompilation et extraction ensemble, dossier créé et vérifié ;
+  - « Jouer » scripté (`PS2_LAUNCHER_SCRIPT`, nouvelle étape `idle`) depuis un paquet neuf : recompilation, extraction, puis jeu lancé sur le dossier (`runner: disc …\game_files` dans `game.log`) ;
+  - `game_files` supprimé : « Jouer » extrait seulement (le jeu n'est pas recompilé), puis lance le jeu sur le dossier.
+- **Résolution la plus haute (demande de l'utilisateur) :** NATIVE en plein écran 1 600 × 900, sans la limite du profil matériel (`PS2_RUNNER_PROFILE=off`), soit 1 200 × 900 dessinés. Le dossier et l'ISO donnent les mêmes chiffres, aux variations près : environ 57,7 i/s, 110 à 145 images à plus de 25 ms, 6 à 8 à plus de 50 ms, 19 à 23 trous du son. Images identiques entre les deux. Les ralentissements qui restent à cette résolution ne viennent pas du disque : la carte graphique limite.

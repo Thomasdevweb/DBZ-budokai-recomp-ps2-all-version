@@ -1022,6 +1022,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "runner: disc: %s\n", iso ? derr : "PS2_RUNNER_ISO not set");
             return 2;
         }
+        fprintf(stderr, "runner: disc %s\n", iso); /* DEC-140: the ISO or its extracted folder */
         iop.disc = (Ps2IopDisc){disc, disc_find, disc_read};
     }
 #ifdef PS2_RUNNER_MODS
