@@ -543,6 +543,8 @@ private Q_SLOTS:
             QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_GAMELIB")), root + folder + QLatin1Char('/') + gameLibName());
             QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_MC_DIR")), root + QStringLiteral("save/") + folder);
             QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_DISPLAY")), root + QStringLiteral("config/") + folder + QStringLiteral("/display.ini"));
+            QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_TEXTURE_USAGE")),
+                     root + QStringLiteral("config/") + folder + QStringLiteral("/texture-usage.txt")); // DEC-135
             if (!qEnvironmentVariableIsSet("PS2_RUNNER_TITLE"))
                 QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_TITLE")), QString::fromUtf8(c.title));
             QCOMPARE(plan.arguments.value(0), root + folder + QStringLiteral("/image.bin"));

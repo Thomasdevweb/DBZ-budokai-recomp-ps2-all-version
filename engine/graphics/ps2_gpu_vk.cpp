@@ -8,6 +8,7 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -33,9 +34,20 @@ VImage* V(Image* i) { return static_cast<VImage*>(i); }
 struct Buffer {
     VkBuffer buf = VK_NULL_HANDLE;
     VkDeviceMemory mem = VK_NULL_HANDLE;
-    void* map = nullptr;
+    void* map = nullptr; // nullptr: device-local memory, filled through up_stage_ (DEC-132)
     VkDeviceSize size = 0;
 };
+
+// DEC-132: a copy from up_stage_ into a device-local buffer, recorded at begin()
+struct PendingCopy {
+    Buf dst;
+    VkBufferCopy region;
+};
+
+// DEC-133: the staging buffer of the uploads into device-local buffers: a
+// picture's new replacements (at most 32 MiB, ps2_gpu.cpp) and dirty pages
+constexpr VkDeviceSize kUpStage = VkDeviceSize{64} << 20;
+constexpr VkDeviceSize kUpStageSmall = VkDeviceSize{4} << 20; // without replacements: local memory pages (4 MiB at most per flush)
 
 constexpr uint32_t kTmpW = kDim, kTmpH = 1024; // scratch of the enlargements: 32 x 32 pages of 64 x 32
 
@@ -76,7 +88,8 @@ public:
 
 private:
     uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want) const;
-    bool make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool readback);
+    bool make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool readback, bool device_local = false);
+    void record_copies(); // DEC-132: pending uploads into device-local buffers
     void free_buffer(Buffer& b);
     bool make_pipeline();
     bool make_tile_pipeline(); // DEC-126
@@ -106,6 +119,13 @@ private:
 
     Buffer stages_[ST_COUNT];
     Buffer bufs_[B_COUNT];
+    // DEC-132: the texture buffers (local memory, replacements) live in the
+    // GPU's own memory where it has some apart from the host's: the shader
+    // reads them for every textured pixel, across the bus when in host memory
+    Buffer up_stage_;                  // host-visible: bytes waiting to be copied
+    VkDeviceSize up_used_ = 0;         // bytes of up_stage_ in use
+    std::vector<PendingCopy> pending_; // copies not recorded yet
+    bool staged_uploads_ = false;      // PS2_VK_STAGED_UPLOADS=1 (tests): also a 64 KiB stage
     VkDescriptorSetLayout dsl_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> sets_; // one per draw of a submission
@@ -164,10 +184,10 @@ uint32_t VkDev::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
 // taken in host-cached memory when the device has it: a host-visible,
 // device-local, uncached type (resizable BAR) is read across the bus word by
 // word (measured: 58 s of a 66 s run of SLPS-25174 on an RTX 5060, ISSUE-068).
-bool VkDev::make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool readback) {
+bool VkDev::make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool readback, bool device_local) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size = size;
-    bi.usage = usage;
+    bi.usage = device_local ? usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT : usage;
     if (!VKCHECK(vkCreateBuffer(dev_, &bi, nullptr, &b.buf))) return false;
     VkMemoryRequirements mr;
     vkGetBufferMemoryRequirements(dev_, b.buf, &mr);
@@ -175,11 +195,25 @@ bool VkDev::make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, 
     ai.allocationSize = mr.size;
     const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     ai.memoryTypeIndex = readback ? memory_type(mr.memoryTypeBits, host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT) : UINT32_MAX;
+    // DEC-132: the first device-local type (a GPU with its own memory: not
+    // host-visible; an integrated GPU: host-visible too, then mapped as before)
+    if (device_local && ai.memoryTypeIndex == UINT32_MAX) {
+        ai.memoryTypeIndex = memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        // FR : memoire de la carte pleine : memoire de l'hote, comme avant
+        if (ai.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(dev_, &ai, nullptr, &b.mem) != VK_SUCCESS) {
+            b.mem = VK_NULL_HANDLE;
+            ai.memoryTypeIndex = UINT32_MAX;
+        }
+    }
     if (ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = memory_type(mr.memoryTypeBits, host);
     if (ai.memoryTypeIndex == UINT32_MAX) return false;
-    if (!VKCHECK(vkAllocateMemory(dev_, &ai, nullptr, &b.mem))) return false;
+    if (!b.mem && !VKCHECK(vkAllocateMemory(dev_, &ai, nullptr, &b.mem))) return false;
     if (!VKCHECK(vkBindBufferMemory(dev_, b.buf, b.mem, 0))) return false;
-    if (!VKCHECK(vkMapMemory(dev_, b.mem, 0, size, 0, &b.map))) return false;
+    // (PS2_VK_STAGED_UPLOADS=1, tests: device-local buffers go through
+    // up_stage_ even when host-visible, so lavapipe runs that path too)
+    if ((memprops_.memoryTypes[ai.memoryTypeIndex].propertyFlags & host) == host && !(device_local && staged_uploads_)) {
+        if (!VKCHECK(vkMapMemory(dev_, b.mem, 0, size, 0, &b.map))) return false;
+    }
     b.size = size;
     return true;
 }
@@ -255,16 +289,111 @@ bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
     Buffer& b = bufs_[which];
     if (b.size >= bytes) return true;
     VkDeviceSize size = std::max<VkDeviceSize>(bytes, b.size * 2);
+    // DEC-132: copies not recorded yet into the old buffer are dropped with
+    // its contents (the caller uploads again after a growth). While recording
+    // (not reached by ps2_gpu.cpp: it grows buffers before begin()), the work
+    // recorded so far may read the old buffer: run it first.
+    for (size_t i = 0; i < pending_.size();)
+        if (pending_[i].dst == which) pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(i));
+        else ++i;
+    if (recording_) {
+        submit();
+        begin();
+    }
     free_buffer(b);
     if (grown) *grown = true;
     // B_VERT: also read by the tile pass (DEC-126)
     VkBufferUsageFlags usage = which == B_VERT ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    return make_buffer(b, size, usage, false);
+    if (!make_buffer(b, size, usage, false, which == B_VRAM || which == B_REP)) return false;
+    // DEC-133: the staging buffer made with the device-local buffers, not
+    // during play: kUpStageSmall with local memory alone (B_VRAM at
+    // creation), kUpStage once the replacements' room is made (a texture
+    // pack or upscaling on: ps2_gpu.cpp make_rep_room)
+    // FR : petite zone de transfert sans pack, 64 Mio avec
+    if (b.map) return true;
+    VkDeviceSize want = which == B_REP && size > kUpStageSmall ? kUpStage : kUpStageSmall;
+    if (staged_uploads_) want = VkDeviceSize{64} << 10; // tests: uploads go in parts too
+    if (up_stage_.size >= want) return true;
+    if (!pending_.empty()) { // the queued copies read the old stage: run them first
+        if (recording_) {
+            submit();
+            begin();
+        } else {
+            begin();
+            submit();
+        }
+    }
+    free_buffer(up_stage_);
+    up_used_ = 0;
+    if (!make_buffer(up_stage_, want, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)) {
+        free_buffer(up_stage_);
+        return false;
+    }
+    return true;
 }
 
 void VkDev::upload(Buf b, size_t offset, const void* data, size_t bytes) {
     wait_gpu();
-    if (bytes && offset + bytes <= bufs_[b].size) std::memcpy(static_cast<uint8_t*>(bufs_[b].map) + offset, data, bytes);
+    Buffer& d = bufs_[b];
+    if (!bytes || offset + bytes > d.size) return;
+    if (d.map) {
+        std::memcpy(static_cast<uint8_t*>(d.map) + offset, data, bytes);
+        return;
+    }
+    // DEC-132: through up_stage_ (sized by ensure(), never grown here: DEC-133);
+    // free again once its copies ran (nothing
+    // recorded or in flight reads it then). While recording, pending_ stays
+    // empty: each upload is recorded at once.
+    // (made by ensure(); tests, PS2_VK_STAGED_UPLOADS=1: 64 KiB, so uploads go in parts too)
+    if (!up_stage_.buf) {
+        ++api_errors;
+        return;
+    }
+    if (pending_.empty() && !recording_) up_used_ = 0;
+    const auto* src = static_cast<const uint8_t*>(data);
+    while (bytes) {
+        VkDeviceSize at = (up_used_ + 15u) & ~VkDeviceSize{15};
+        if (at >= up_stage_.size) {
+            // full: the copies so far run now (a large upload, e.g. after a
+            // compaction, goes in several parts), then it is used again
+            // FR : zone pleine : les copies en attente sont executees, puis on reprend au debut
+            if (recording_) {
+                submit();
+                begin();
+            } else {
+                begin(); // records pending_
+                submit();
+            }
+            up_used_ = at = 0;
+        }
+        const size_t part = static_cast<size_t>(std::min<VkDeviceSize>(bytes, up_stage_.size - at));
+        std::memcpy(static_cast<uint8_t*>(up_stage_.map) + at, src, part);
+        up_used_ = at + part;
+        if (!pending_.empty() && pending_.back().dst == b && pending_.back().region.srcOffset + pending_.back().region.size == at &&
+            pending_.back().region.dstOffset + pending_.back().region.size == offset)
+            pending_.back().region.size += part; // neighbouring pages: one copy
+        else
+            pending_.push_back({b, {at, offset, part}});
+        if (recording_) record_copies();
+        src += part;
+        offset += part;
+        bytes -= part;
+    }
+}
+
+void VkDev::record_copies() {
+    if (pending_.empty()) return;
+    sync(); // after the work recorded before
+    for (size_t i = 0; i < pending_.size();) {
+        size_t j = i;
+        std::vector<VkBufferCopy> regions;
+        while (j < pending_.size() && pending_[j].dst == pending_[i].dst) regions.push_back(pending_[j++].region);
+        vkCmdCopyBuffer(cmd_, up_stage_.buf, bufs_[pending_[i].dst].buf, static_cast<uint32_t>(regions.size()), regions.data());
+        i = j;
+    }
+    pending_.clear();
+    barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kWork, kAccess);
+    dirty_ = false;
 }
 
 void VkDev::begin() {
@@ -277,6 +406,7 @@ void VkDev::begin() {
     dirty_ = false;
     sets_used_ = 0;
     sets_c_used_ = 0;
+    record_copies(); // DEC-132: the uploads made before this work
 }
 
 void VkDev::use(Image* im) {
@@ -713,6 +843,7 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     }
     if (!phys_) return set_err("no Vulkan 1.3 device with dynamic rendering and fragment stores");
     vkGetPhysicalDeviceMemoryProperties(phys_, &memprops_);
+    if (const char* su = std::getenv("PS2_VK_STAGED_UPLOADS")) staged_uploads_ = std::strcmp(su, "1") == 0; // DEC-132 (test)
     {
         VkPhysicalDeviceProperties pr;
         vkGetPhysicalDeviceProperties(phys_, &pr);
@@ -831,6 +962,7 @@ VkDev::~VkDev() {
         if (dsl_) vkDestroyDescriptorSetLayout(dev_, dsl_, nullptr);
         for (auto& b : stages_) free_buffer(b);
         for (auto& b : bufs_) free_buffer(b);
+        free_buffer(up_stage_);
         if (fence_) vkDestroyFence(dev_, fence_, nullptr);
         if (cpool_) vkDestroyCommandPool(dev_, cpool_, nullptr);
         vkDestroyDevice(dev_, nullptr);

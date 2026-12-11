@@ -133,6 +133,7 @@
 | ISSUE-130 | Versions US et PAL de Budokai 1 (DEC-128) : combats complets jamais joués ; EXIT de l'écran titre (DEC-097) absent ; ancien lanceur SDL3 sans dossiers par version ; PAL 60 Hz par variante de code (DEC-130) : vitesse des combats non comparée à l'US ⚠ | Moyenne | page Graphismes portée et traduite (DEC-129) ; parties scriptées hors écran seulement | Ouvert |
 | ISSUE-131 | Version PAL : faute d'appel à `0x156850` après 10 916 VBLANK (pointeur de données vers un delay slot pris pour une fonction, vrai début jamais traduit) | Haute | DEC-128 : un delay slot n'est plus un début de fonction ; test `ps2-tests` | Testé |
 | ISSUE-132 | Paquet Windows du DBZ Launcher Qt (`package_launcher_qt.sh`) jamais lancé ; paquet Linux limité à glibc ≥ 2.35 ; jaquettes sans licence dans les paquets | Moyenne | DEC-128 ; Linux vérifié sur Ubuntu 22.04 propre | Ouvert |
+| ISSUE-133 | Pack de textures en combat : le nommage des textures au contenu nouveau (décodage + FNV) coûte ~150 ms/s de fil GS ; arrêts restants : début du combat 63 ms, images 1438 (41 ms) et 1847 (47 ms) ; 1ʳᵉ partie avec un pack : 14,7 Gio de préchargement | Moyenne | DEC-132 : mémoire du GPU, chargements étalés, préchargement par ordre d'usage ; filtre exact par taille à l'étude | En développement |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 
 ## Règles

@@ -1425,6 +1425,31 @@ static void zip1(const char* path, const char* name, const uint8_t* d, size_t n)
     put32(f, 0x06054b50u); put16(f, 0); put16(f, 0); put16(f, 1); put16(f, 1); put32(f, (uint32_t)(end - cd)); put32(f, (uint32_t)cd); put16(f, 0);
     fclose(f);
 }
+static void zip2(const char* path, const char* n0, const uint8_t* d0, size_t s0, const char* n1, const uint8_t* d1, size_t s1) {
+    /* two stored entries (DEC-133) */
+    const char* names[2] = {n0, n1};
+    const uint8_t* d[2] = {d0, d1};
+    size_t n[2] = {s0, s1};
+    uint32_t crc[2], at[2];
+    FILE* f = fopen(path, "wb");
+    for (int k = 0; k < 2; ++k) {
+        crc[k] = ps2_crc32(0, d[k], n[k]);
+        at[k] = (uint32_t)ftell(f);
+        put32(f, 0x04034b50u); put16(f, 20); put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0);
+        put32(f, crc[k]); put32(f, (uint32_t)n[k]); put32(f, (uint32_t)n[k]); put16(f, (unsigned)strlen(names[k])); put16(f, 0);
+        fwrite(names[k], 1, strlen(names[k]), f); fwrite(d[k], 1, n[k], f);
+    }
+    long cd = ftell(f);
+    for (int k = 0; k < 2; ++k) {
+        put32(f, 0x02014b50u); put16(f, 20); put16(f, 20); put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0);
+        put32(f, crc[k]); put32(f, (uint32_t)n[k]); put32(f, (uint32_t)n[k]); put16(f, (unsigned)strlen(names[k]));
+        put16(f, 0); put16(f, 0); put16(f, 0); put16(f, 0); put32(f, 0); put32(f, at[k]);
+        fwrite(names[k], 1, strlen(names[k]), f);
+    }
+    long end = ftell(f);
+    put32(f, 0x06054b50u); put16(f, 0); put16(f, 0); put16(f, 2); put16(f, 2); put32(f, (uint32_t)(end - cd)); put32(f, (uint32_t)cd); put16(f, 0);
+    fclose(f);
+}
 static void texture_pack(void) {
     clear();
     tex_env();
@@ -1664,6 +1689,165 @@ static void texture_pack_areas(void) {
     ps2_texpack_close(pack);
     remove("vk_texpack_whole.zip");
 }
+
+/* DEC-134: a texture's name does not depend on where it is. The same 4 x 4
+ * texels at another page (TBP0 on a page: found by its page words, no
+ * decoding) and at a block inside a page (found by its decoded contents,
+ * no byte hash) get the pack's replacement; other texels are named anew. */
+static void texture_pack_moved(void) {
+    clear();
+    tex_env();
+    const uint32_t at[3] = {TBP, TBP + 128u, TBP + 64u + 3u}; /* first, page-aligned move, inside a page */
+    memset(&vram[(size_t)TBP * 64u], 0, 6u * 8192u); /* the 6 pages used: nothing left from other tests */
+    for (int k = 0; k < 3; ++k)
+        for (uint32_t y = 0; y < 4; ++y)
+            for (uint32_t x = 0; x < 4; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, at[k], 1, x, y, 0x80000000u | (x * 4 + y + 5) * 0x0b0705u);
+    gs.changed(gs.user, TBP, TBP + 160u);
+    const uint64_t t0 = tex0v(PS2_PSMCT32, 1, 2, 2, 1, 1, 0, 0, 0); /* 4 x 4, TCC, DECAL */
+    uint8_t px[4 * 4 * 4];
+    CHECK(ps2_texpack_decode(&gs, t0, TEXA, NULL, px));
+    uint64_t name = ps2_texpack_hash(px, 4, 4);
+    uint8_t big[8 * 8 * 4];
+    for (int i = 0; i < 64; ++i) { big[i * 4] = 40; big[i * 4 + 1] = 90; big[i * 4 + 2] = 160; big[i * 4 + 3] = 255; }
+    size_t sz = 0;
+    uint8_t* png = ps2_png_write(big, 8, 8, &sz);
+    char entry[64];
+    snprintf(entry, sizeof entry, "%016llx.png", (unsigned long long)name);
+    zip1("vk_texpack_moved.zip", entry, png, sz);
+    free(png);
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open("vk_texpack_moved.zip", err, sizeof err);
+    CHECK(pack != NULL);
+    if (!pack) return;
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    ps2_gpu_texpack_wait(vk);
+    Ps2GpuPackStats s0 = ps2_gpu_pack_stats(vk);
+    for (int k = 0; k < 3; ++k) {
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, (t0 & ~(uint64_t)0x3fff) | at[k]);
+        tsprite(10u * (uint32_t)k, 0, 10u * (uint32_t)k + 4u, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    }
+    flush();
+    for (int k = 0; k < 3; ++k) CHECK_EQ(*pix(10u * (uint32_t)k + 1u, 1), 0x80a05a28u);
+    Ps2GpuPackStats s1 = ps2_gpu_pack_stats(vk);
+    CHECK_EQ(s1.named - s0.named, 1);        /* hashed once */
+    CHECK_EQ(s1.content_hits - s0.content_hits, 1); /* the one inside a page */
+    CHECK_EQ(s1.lookups - s0.lookups, 3);
+    /* other texels at the moved place: named anew, original drawn */
+    ps2_gs_write_pixel(vram, PS2_PSMCT32, at[2], 1, 0, 0, 0x80010203u);
+    gs.changed(gs.user, at[2], at[2] + 1u);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, (t0 & ~(uint64_t)0x3fff) | at[2]);
+    tsprite(40, 0, 44, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(40, 0), 0x80010203u);
+    Ps2GpuPackStats s2 = ps2_gpu_pack_stats(vk);
+    CHECK_EQ(s2.named - s1.named, 1);
+    CHECK_EQ(s1.loaded - s0.loaded, 1); /* one replacement for the three places */
+    CHECK_EQ(s2.loaded, s1.loaded);
+    /* DEC-135: no usage list set: nothing written */
+    CHECK_EQ(ps2_gpu_texpack_usage_save(vk), 0);
+    /* with one: the replacement drawn is listed, written once, read back
+     * (decoded first) at the next ps2_gpu_set_texpack */
+    remove("vk_usage.txt");
+    ps2_gpu_set_texpack_usage(vk, "vk_usage.txt");
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    CHECK_EQ(ps2_gpu_pack_stats(vk).usage_listed, 0); /* no file yet */
+    ps2_gpu_texpack_wait(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(50, 0, 54, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(51, 1), 0x80a05a28u);
+    CHECK_EQ(ps2_gpu_texpack_usage_save(vk), 1);
+    CHECK_EQ(ps2_gpu_texpack_usage_save(vk), 0); /* nothing new */
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    CHECK_EQ(ps2_gpu_pack_stats(vk).usage_listed, 1);
+    ps2_gpu_set_texpack_usage(vk, NULL);
+    remove("vk_usage.txt");
+    ps2_gpu_set_texpack(vk, NULL, NULL);
+    ps2_texpack_close(pack);
+    remove("vk_texpack_moved.zip");
+}
+
+/* DEC-133: new replacements loaded per picture are limited (the first one
+ * always loads): with a limit below two replacements, the second texture
+ * drawn in a picture keeps its original until the next picture, then is
+ * replaced (retried although no texture became ready meanwhile). */
+static void texture_pack_limit(void) {
+    clear();
+    tex_env();
+    const uint32_t tbp2 = TBP + 64u;
+    for (uint32_t y = 0; y < 4; ++y)
+        for (uint32_t x = 0; x < 4; ++x) {
+            ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, 0x80000000u | (x * 4 + y + 7) * 0x030507u);
+            ps2_gs_write_pixel(vram, PS2_PSMCT32, tbp2, 1, x, y, 0x80000000u | (x * 4 + y + 9) * 0x070503u);
+        }
+    gs.changed(gs.user, TBP, tbp2 + 32);
+    const uint64_t ta = tex0v(PS2_PSMCT32, 1, 2, 2, 1, 1, 0, 0, 0); /* 4 x 4, TCC, DECAL */
+    const uint64_t tb = (ta & ~(uint64_t)0x3fff) | tbp2;
+    uint8_t px[4 * 4 * 4];
+    uint64_t names[2];
+    CHECK(ps2_texpack_decode(&gs, ta, TEXA, NULL, px));
+    names[0] = ps2_texpack_hash(px, 4, 4);
+    CHECK(ps2_texpack_decode(&gs, tb, TEXA, NULL, px));
+    names[1] = ps2_texpack_hash(px, 4, 4);
+    /* one zip, two 8 x 8 entries: red (A) and blue (B); 85 texels each with the smaller levels */
+    remove("vk_texpack_limit.zip");
+    {
+        uint8_t pic[2][8 * 8 * 4];
+        for (int i = 0; i < 64; ++i) {
+            pic[0][i * 4] = 255, pic[0][i * 4 + 1] = 0, pic[0][i * 4 + 2] = 0, pic[0][i * 4 + 3] = 255;
+            pic[1][i * 4] = 0, pic[1][i * 4 + 1] = 0, pic[1][i * 4 + 2] = 255, pic[1][i * 4 + 3] = 255;
+        }
+        size_t sz[2];
+        uint8_t* png[2];
+        char entry[2][64];
+        for (int k = 0; k < 2; ++k) {
+            png[k] = ps2_png_write(pic[k], 8, 8, &sz[k]);
+            snprintf(entry[k], sizeof entry[k], "%016llx.png", (unsigned long long)names[k]);
+        }
+        zip2("vk_texpack_limit.zip", entry[0], png[0], sz[0], entry[1], png[1], sz[1]);
+        free(png[0]);
+        free(png[1]);
+    }
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open("vk_texpack_limit.zip", err, sizeof err);
+    CHECK(pack != NULL);
+    if (!pack) return;
+    ps2_gpu_set_texpack_limit(vk, 85 * 4 + 16); /* room for one */
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    ps2_gpu_texpack_wait(vk); /* both decoded: only the limit holds B back */
+    Ps2GpuPackStats before = ps2_gpu_pack_stats(vk);
+    /* a new picture (counted when the display is read) */
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+    static uint8_t img[64 * 32 * 4];
+    uint32_t w = 0, h = 0;
+    CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, 0), 1);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, ta);
+    tsprite(0, 0, 4, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tb);
+    tsprite(8, 0, 12, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    tsprite(16, 0, 20, 4, 0, 0, 4 * 16, 4 * 16, 0); /* B again, same picture: still the original */
+    flush();
+    CHECK_EQ(*pix(1, 1), 0x800000ffu);                              /* A: red */
+    CHECK_EQ(*pix(8, 0), 0x80000000u | 9u * 0x070503u);             /* B: original texel (0, 0) */
+    CHECK_EQ(*pix(17, 0), 0x80000000u | 13u * 0x070503u);           /* original texel (1, 0) */
+    Ps2GpuPackStats mid = ps2_gpu_pack_stats(vk);
+    CHECK(mid.loaded == before.loaded + 1 && mid.rep_deferred > before.rep_deferred);
+    CHECK(mid.rep_pic_max_bytes >= 85 * 4);
+    /* the next picture: B loads */
+    CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, 0), 1);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tb);
+    tsprite(24, 0, 28, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(25, 1), 0x80ff0000u); /* blue */
+    Ps2GpuPackStats st = ps2_gpu_pack_stats(vk);
+    CHECK_EQ(st.loaded, before.loaded + 2);
+    ps2_gpu_set_texpack(vk, NULL, NULL);
+    ps2_gpu_set_texpack_limit(vk, 0);
+    ps2_texpack_close(pack);
+    remove("vk_texpack_limit.zip");
+}
 #endif
 
 int main(int argc, char** argv) {
@@ -1711,6 +1895,8 @@ int main(int argc, char** argv) {
         texture_pack_zone();
         texture_pack_async_mips();
         texture_pack_areas();
+        texture_pack_limit();
+        texture_pack_moved();
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);

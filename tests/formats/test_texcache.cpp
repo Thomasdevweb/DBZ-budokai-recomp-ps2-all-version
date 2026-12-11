@@ -7,7 +7,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -203,10 +207,144 @@ static void budget_and_demand() {
     std::remove(kZip);
 }
 
+// DEC-135: usage list file: written and read back in order; merge keeps
+// the old order, adds new names after it, updates sizes, stays bounded;
+// any damage makes the whole file ignored
+static void write_text(const char* path, const char* t) {
+    FILE* f = std::fopen(path, "wb");
+    std::fputs(t, f);
+    std::fclose(f);
+}
+
+static void usage_file() {
+    using ps2gpu::TexUsage;
+    const char* path = "texcache_usage.txt";
+    std::vector<TexUsage> l = {{0x00000000000000abull, 100}, {0xffffffffffffffffull, 0}, {0x1234567890abcdefull, 5000000000ull}};
+    CHECK(ps2gpu::texusage_write(path, l));
+    std::vector<TexUsage> r;
+    CHECK(ps2gpu::texusage_read(path, 10, &r));
+    CHECK(r.size() == 3 && r[0].name == 0xab && r[0].bytes == 100 && r[1].name == ~0ull && r[1].bytes == 0 && r[2].name == 0x1234567890abcdefull &&
+          r[2].bytes == 5000000000ull);
+    CHECK(!ps2gpu::texusage_read(path, 2, &r) && r.empty()); // more entries than allowed: ignored
+    std::FILE* tf = std::fopen("texcache_usage.txt.tmp", "rb");
+    CHECK(tf == nullptr); // no temporary file left
+    if (tf) std::fclose(tf);
+    // merge
+    std::vector<TexUsage> now = {{0x5, 7}, {0xab, 300}, {0x6, 0}};
+    std::vector<TexUsage> m = ps2gpu::texusage_merge(l, now, 10);
+    CHECK(m.size() == 5 && m[0].name == 0xab && m[0].bytes == 300 && m[1].name == ~0ull && m[2].name == 0x1234567890abcdefull && m[3].name == 0x5 &&
+          m[4].name == 0x6);
+    m = ps2gpu::texusage_merge(l, now, 4);
+    CHECK(m.size() == 4 && m[3].name == 0x5);
+    std::vector<TexUsage> keep = ps2gpu::texusage_merge(l, {{0xab, 0}}, 10);
+    CHECK(keep.size() == 3 && keep[0].bytes == 100); // unknown size: the old one kept
+    // damaged files
+    const char* bad[] = {
+        "",                                                          // no header
+        "ps2-texture-usage 2\n00000000000000ab 1\n",                // another version
+        "ps2-texture-usage 1\n00000000000000aB 1\n",                // upper case
+        "ps2-texture-usage 1\n00000000000000ab 1",                   // no end of line
+        "ps2-texture-usage 1\n00000000000000ab\n",                  // no size
+        "ps2-texture-usage 1\n000000000000ab 1\n",                  // short name
+        "ps2-texture-usage 1\n00000000000000ab 1\n00000000000000ab 2\n", // twice
+        "ps2-texture-usage 1\n00000000000000ab 12345678901234567890\n",  // size too long
+        "ps2-texture-usage 1\r\n00000000000000ab 1\r\n",          // other line ends
+    };
+    for (const char* b : bad) {
+        write_text(path, b);
+        r.push_back({1, 1});
+        CHECK(!ps2gpu::texusage_read(path, 10, &r) && r.empty());
+    }
+    write_text(path, "ps2-texture-usage 1\n");
+    CHECK(ps2gpu::texusage_read(path, 10, &r) && r.empty()); // empty list: valid
+    std::remove(path);
+    CHECK(!ps2gpu::texusage_read(path, 10, &r) && r.empty()); // missing
+    CHECK(!ps2gpu::texusage_read(nullptr, 10, &r));
+    // budget: the list and half more plus 512 MiB, at least 1 GiB, at most RAM/4
+    CHECK(ps2gpu::texusage_budget(0) == std::min<size_t>(size_t{1} << 30, TexCache::auto_budget()));
+    CHECK(ps2gpu::texusage_budget(uint64_t{2} << 30) == std::min<size_t>((size_t{3} << 30) + (size_t{512} << 20), TexCache::auto_budget()));
+}
+
+// DEC-135: preload order from a usage list, eviction keeps listed ones
+// over other preloaded ones, usage() order, extra workers
+static void usage_order() {
+    Ps2TexPack* pack = make_pack(8);
+    if (!pack) { CHECK(false); return; }
+    {
+        // list 7, 5, an unknown name, 7 again; room for 3; one worker, no extra
+        std::vector<uint64_t> first = {name_of(7), name_of(5), 0x3333333333333333ull, name_of(7)};
+        TexCache c(pack, 3 * kTexBytes, 1, true, &first, 0);
+        c.wait();
+        TexCache::Stats s = c.stats();
+        CHECK(s.preloaded == 3 && s.preload_full && s.preload_total == 9); // 8 + the damaged entry, the unknown name not counted
+        std::shared_ptr<const TexCache::Tex> t;
+        // texture 3 asked: room made by dropping 0 (preloaded, not listed), not 7 or 5
+        CHECK(c.get(name_of(3), &t) == TexCache::PENDING);
+        c.wait();
+        CHECK(c.get(name_of(3), &t) == TexCache::READY && t && t->px[0] == 3);
+        CHECK(c.get(name_of(7), &t) == TexCache::READY && t && t->px[0] == 7);
+        CHECK(c.get(name_of(5), &t) == TexCache::READY);
+        CHECK(c.get(name_of(0), &t) == TexCache::PENDING);
+        CHECK(c.get(kBad, &t) != TexCache::READY);
+        c.wait();
+        std::vector<ps2gpu::TexUsage> u = c.usage();
+        // first requests in order, sizes known, the unreadable one left out
+        CHECK(u.size() == 4 && u[0].name == name_of(3) && u[1].name == name_of(7) && u[2].name == name_of(5) && u[3].name == name_of(0));
+        CHECK(u.size() == 4 && u[0].bytes == kTexBytes && u[1].bytes == kTexBytes);
+    }
+    ps2_texpack_close(pack);
+    std::remove(kZip);
+    {
+        // one worker busy with the preload of a large texture (first in the
+        // pack's order), the game asks for a small one: an extra worker
+        // decodes it, then leaves after 1 s without demand
+        std::vector<std::string> names;
+        std::vector<std::vector<uint8_t>> data;
+        const uint32_t bw = 2048, bh = 2048;
+        std::vector<uint8_t> big(size_t{bw} * bh * 4);
+        for (size_t k = 0; k < big.size(); ++k) big[k] = static_cast<uint8_t>(k * 2654435761u >> 24); // noise: slow to inflate
+        size_t sz = 0;
+        uint8_t* png = ps2_png_write(big.data(), bw, bh, &sz);
+        names.push_back("t/0000000000000001.png");
+        data.emplace_back(png, png + sz);
+        std::free(png);
+        std::vector<uint8_t> small(size_t{kW} * kH * 4, 77);
+        png = ps2_png_write(small.data(), kW, kH, &sz);
+        names.push_back("t/0000000000000002.png");
+        data.emplace_back(png, png + sz);
+        std::free(png);
+        write_zip(kZip, names, data);
+        char err[256];
+        Ps2TexPack* p2 = ps2_texpack_open(kZip, err, sizeof err);
+        CHECK(p2 != nullptr);
+        if (p2) {
+            TexCache c(p2, size_t{256} << 20, 1, true, nullptr, 2);
+            for (int i = 0; i < 2000 && c.stats().running == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::shared_ptr<const TexCache::Tex> t;
+            const bool busy = c.stats().running == 1 && c.stats().preloaded == 0; // the large one being decoded
+            CHECK(c.get(2, &t) == TexCache::PENDING);
+            for (int i = 0; i < 5000 && c.get(2, &t) != TexCache::READY; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            CHECK(t && t->w == kW && t->px[0] == 77);
+            TexCache::Stats s = c.stats();
+            if (busy) CHECK(s.extra_started == 1 && s.extra_decoded == 1);
+            std::printf("texcache: large decode still running when asked: %d, extra started %llu, decoded %llu\n", busy ? 1 : 0,
+                        static_cast<unsigned long long>(s.extra_started), static_cast<unsigned long long>(s.extra_decoded));
+            c.wait();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+            CHECK(c.stats().extra_live == 0);
+        }
+        ps2_texpack_close(p2);
+        std::remove(kZip);
+    }
+    CHECK(TexCache::auto_extra(4) >= 0 && TexCache::auto_extra(4) <= 4);
+}
+
 int main() {
     mips();
     preload_all();
     budget_and_demand();
+    usage_file();
+    usage_order();
     CHECK(TexCache::auto_budget() >= (size_t{256} << 20));
     CHECK(TexCache::auto_workers() >= 1 && TexCache::auto_workers() <= 4);
     std::printf("texcache: %d checks, %d failures\n", checks, failures);

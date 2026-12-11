@@ -248,6 +248,10 @@ struct Ps2Gpu {
     std::unique_ptr<TexCache> tcache;
     size_t tc_budget = 0; // 0: auto
     int tc_workers = 0;   // 0: auto
+    // DEC-135: usage list of the pack's textures (empty path: none)
+    std::string usage_path;
+    std::vector<TexUsage> usage_old;  // read at set_texpack (names of the pack only)
+    std::vector<TexUsage> usage_last; // last written
     std::string export_dir;
     uint64_t gen = 0;                  // change counter of local memory pages
     std::vector<uint64_t> page_gen;    // last change of each 8 KiB page
@@ -259,6 +263,21 @@ struct Ps2Gpu {
     // (0: the primitive's own zone)
     struct RawName { uint64_t own = 0, name = 0, area = 0; };
     std::unordered_map<uint64_t, RawName> raw_names; // TEX0/TEXA/CLUT + page words -> names (no decoding)
+    // DEC-134: names by the decoded texels' contents (a fast 128-bit hash of
+    // the whole texture, its size and the zone read): a texture seen before
+    // at other pages or with other TEX0 words is named without the byte
+    // hashes (ps2_texpack_hash, pack_area). At most kContentNames entries.
+    struct ContentKey {
+        uint64_t lo, hi, zone;
+        uint32_t twh;
+        bool operator==(const ContentKey& o) const { return lo == o.lo && hi == o.hi && zone == o.zone && twh == o.twh; }
+    };
+    struct ContentKeyHash {
+        size_t operator()(const ContentKey& k) const { return static_cast<size_t>(k.lo ^ k.zone * 0x9e3779b97f4a7c15ull ^ k.twh); }
+    };
+    std::unordered_map<ContentKey, RawName, ContentKeyHash> content_names;
+    uint64_t decoded_lo = 0, decoded_hi = 0; // fast hash of decode_buf (decoded_hashed: valid)
+    bool decoded_hashed = false;
     std::vector<Ps2TexRect> pack_rects;              // ISSUE-119: areas of the pack's pictures named by their place
     uint64_t pictures = 0;
     uint64_t clut_hash = 0, clut_hash_seen = UINT64_MAX;
@@ -284,6 +303,7 @@ struct Ps2Gpu {
         bool up_done = false;  // DEC-096: upscaling asked (or not wanted) for this name
         bool waiting = false;  // ISSUE-120: the pack's replacement was not decoded yet
         uint64_t wait_gen = 0; // TexCache::ready_gen() when it was looked at
+        uint64_t retry_pic = 0; // DEC-133: deferred by the per-picture limit: tried again from this picture (0: none)
         uint64_t up_seen = 0;  // up_loaded when rep_of was last looked at
     };
     std::unordered_map<TexKey, TexEntry, TexKeyHash> tex_names;
@@ -333,6 +353,12 @@ struct Ps2Gpu {
     std::unordered_set<uint64_t> up_asked; // names sent to the worker
     uint64_t up_loaded = 0;                // results taken (TexEntry::up_seen)
     bool rep_compact = false;              // replacements full: drop the unused ones at the next picture
+    // DEC-133: bytes of new replacements loaded per picture, at most
+    // rep_pic_limit (the first one of a picture always loads): a batch of
+    // new HD textures copied at once held one picture up to 159 ms
+    size_t rep_pic_limit = 0;              // 0: kRepPicBytes
+    uint64_t rep_pic = UINT64_MAX;         // picture rep_pic_bytes counts for
+    size_t rep_pic_bytes = 0;
     uint64_t rep_compact_after = 0;        // no new try before this picture
 };
 
@@ -569,6 +595,19 @@ uint64_t fnv(const void* d, size_t n, uint64_t x = 14695981039346656037ull) {
 // 256 MiB of replacements at most, less where the device's storage buffers
 // are smaller (gp->rep_max_words: lavapipe, Mesa OpenGL and Direct3D 11 read 128 MiB)
 constexpr size_t kRepMaxWords = size_t{64} << 20;
+// DEC-133: new replacement bytes per picture (a few ms of copies)
+constexpr size_t kRepPicBytes = size_t{32} << 20;
+
+size_t rep_pic_limit(const Ps2Gpu* gp) { return gp->rep_pic_limit ? gp->rep_pic_limit : kRepPicBytes; }
+
+// DEC-133: room left in this picture for n bytes of new replacements
+bool rep_pic_room(Ps2Gpu* gp, size_t bytes) {
+    if (gp->rep_pic != gp->pictures) {
+        gp->rep_pic = gp->pictures;
+        gp->rep_pic_bytes = 0;
+    }
+    return gp->rep_pic_bytes == 0 || gp->rep_pic_bytes + bytes <= rep_pic_limit(gp);
+}
 
 // replacement texels px (RGBA, w x h, then `levels` smaller levels:
 // mip_chain) of texture `name` appended to rep_data; its index in reps, -1
@@ -580,16 +619,23 @@ int32_t add_rep(Ps2Gpu* gp, uint64_t name, const uint8_t* px, uint32_t w, uint32
         size_t n = mip_texels(w, h, levels);
         if (gp->rep_data.size() + n <= kMaxWords) {
             uint32_t off = static_cast<uint32_t>(gp->rep_data.size());
-            gp->rep_data.resize(gp->rep_data.size() + n);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            std::memcpy(gp->rep_data.data() + off, px, n * 4u); // R G B A bytes = the word on little-endian hosts
+#if defined(_MSC_VER) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+            // R G B A bytes = the word on little-endian hosts; DEC-133: one
+            // copy (resize zero-filled the room first), px from malloc
+            // (aligned for words)
+            const auto* words = reinterpret_cast<const uint32_t*>(px);
+            gp->rep_data.insert(gp->rep_data.end(), words, words + n);
 #else
+            gp->rep_data.resize(gp->rep_data.size() + n);
             for (size_t i = 0; i < n; ++i)
                 gp->rep_data[off + i] = uint32_t{px[i * 4]} | uint32_t{px[i * 4 + 1]} << 8 | uint32_t{px[i * 4 + 2]} << 16 |
                                         uint32_t{px[i * 4 + 3]} << 24;
 #endif
             idx = static_cast<int32_t>(gp->reps.size());
             gp->reps.push_back({off, w, h, levels, name, gp->pictures});
+            rep_pic_room(gp, 0); // (counts for this picture)
+            gp->rep_pic_bytes += n * 4u;
+            gp->pack_stats.rep_pic_max_bytes = std::max<uint64_t>(gp->pack_stats.rep_pic_max_bytes, gp->rep_pic_bytes);
         } else {
             // DEC-096, DEC-102: room made at the next picture (pack and mod
             // textures too: an 8K pack fills 256 MiB with a few dozen
@@ -605,6 +651,8 @@ int32_t add_rep(Ps2Gpu* gp, uint64_t name, const uint8_t* px, uint32_t w, uint32
 }
 
 constexpr int32_t kRepPending = -3;
+constexpr size_t kContentNames = 65536; // DEC-134: about 6 MiB at most (key 32 B, value 24 B, node and bucket ~40 B)
+constexpr int32_t kRepDeferred = -4; // DEC-133: ready, but this picture's limit is reached
 
 // replacement texels loaded into rep_data (once per name); -1: none;
 // kRepPending: still being decoded by the texture cache (ISSUE-120: never
@@ -615,6 +663,10 @@ int32_t load_rep(Ps2Gpu* gp, uint64_t name) {
     std::shared_ptr<const TexCache::Tex> t;
     TexCache::State st = gp->tcache ? gp->tcache->get(name, &t) : TexCache::NONE;
     if (st == TexCache::PENDING) return kRepPending;
+    if (t && !rep_pic_room(gp, mip_texels(t->w, t->h, t->levels) * 4u)) {
+        ++gp->pack_stats.rep_deferred;
+        return kRepDeferred; // (rep_of not set: looked up again)
+    }
     int32_t idx = t ? add_rep(gp, name, t->px, t->w, t->h, t->levels) : -1;
     if (idx < 0 && t) idx = -2; // no room: tried again after the next compaction (DEC-102)
     if (idx >= 0) ++gp->pack_stats.loaded;
@@ -643,15 +695,23 @@ void up_worker(Ps2Gpu* gp) {
     }
 }
 
-// upscaled textures finished by the worker, into reps (renderer's thread)
+// upscaled textures finished by the worker, into reps (renderer's thread);
+// DEC-133: beyond this picture's limit, left for the next pictures
 void up_drain(Ps2Gpu* gp) {
-    std::vector<Ps2Gpu::UpDone> done;
+    rep_pic_room(gp, 0); // (counts from 0 at a new picture)
+    if (gp->rep_pic_bytes >= rep_pic_limit(gp)) return; // limit reached: nothing more in this picture
+    std::vector<Ps2Gpu::UpDone> done, later;
     {
         std::lock_guard<std::mutex> lk(gp->up_m);
         done.swap(gp->up_done);
         gp->up_ready.store(0, std::memory_order_relaxed);
     }
     for (auto& d : done) {
+        if (d.px && !rep_pic_room(gp, mip_texels(d.w, d.h, d.levels) * 4u)) {
+            later.push_back(d);
+            ++gp->pack_stats.rep_deferred;
+            continue;
+        }
         int32_t idx = d.px ? add_rep(gp, d.name, d.px, d.w, d.h, d.levels) : -1;
         std::free(d.px);
         if (idx < 0 && d.px) {
@@ -662,7 +722,12 @@ void up_drain(Ps2Gpu* gp) {
         gp->rep_of[d.name] = idx;
         if (idx >= 0) ++gp->pack_stats.upscaled;
     }
-    if (!done.empty()) ++gp->up_loaded;
+    if (done.size() > later.size()) ++gp->up_loaded;
+    if (!later.empty()) {
+        std::lock_guard<std::mutex> lk(gp->up_m);
+        gp->up_done.insert(gp->up_done.begin(), later.begin(), later.end());
+        gp->up_ready.store(1, std::memory_order_release);
+    }
 }
 
 // DEC-096: the replacements not drawn in the last 2 seconds are dropped to
@@ -680,8 +745,9 @@ void compact_reps(Ps2Gpu* gp) {
         gp->rep_compact_after = gp->pictures + 600;
         return;
     }
-    std::vector<uint32_t> data;
-    data.reserve(kept);
+    // DEC-133: moved down in place (reps are in rising offsets): rep_data
+    // keeps its reserved room, no second copy
+    size_t used = 0, same = SIZE_MAX; // same: words before the first move (still right in the GPU's copy)
     std::vector<Ps2Gpu::Rep> reps;
     std::unordered_map<uint64_t, int32_t> rep_of;
     for (const auto& r : gp->reps) {
@@ -690,8 +756,13 @@ void compact_reps(Ps2Gpu* gp) {
             continue;
         }
         Ps2Gpu::Rep k = r;
-        k.off = static_cast<uint32_t>(data.size());
-        data.insert(data.end(), gp->rep_data.begin() + r.off, gp->rep_data.begin() + r.off + mip_texels(r.w, r.h, r.levels));
+        k.off = static_cast<uint32_t>(used);
+        const size_t n = mip_texels(r.w, r.h, r.levels);
+        if (k.off != r.off) {
+            std::memmove(gp->rep_data.data() + used, gp->rep_data.data() + r.off, n * 4u);
+            same = std::min(same, used);
+        }
+        used += n;
         rep_of[r.name] = static_cast<int32_t>(reps.size());
         reps.push_back(k);
     }
@@ -700,8 +771,8 @@ void compact_reps(Ps2Gpu* gp) {
     gp->pack_stats.compacted_out += gp->reps.size() - reps.size();
     gp->reps.swap(reps);
     gp->rep_of.swap(rep_of);
-    gp->rep_data.swap(data);
-    gp->rep_uploaded = 0;
+    gp->rep_data.resize(used);
+    gp->rep_uploaded = std::min({gp->rep_uploaded, same, used}); // only from the first moved one on is sent again
     gp->tex_names.clear();
     gp->last_rep.valid = false;
     ++gp->up_loaded;
@@ -769,6 +840,41 @@ uint64_t prim_zone(const Ps2GsPrim* p) {
            static_cast<uint64_t>(z1[1] - z0[1]) << 48;
 }
 
+// DEC-134: fast 128-bit hash of n bytes (n a multiple of 4). Four lanes;
+// each 8-byte word goes into two of them with different constants, so a
+// difference anywhere changes 128 bits of state (not a byte-serial FNV:
+// about 8 times faster). Only a cache key: the names stay ps2_texpack_hash.
+void fast_hash128(const uint8_t* p, size_t n, uint64_t* lo, uint64_t* hi) {
+    constexpr uint64_t K1 = 0x9e3779b97f4a7c15ull, K2 = 0xc2b2ae3d27d4eb4full, K3 = 0x165667b19e3779f9ull, K4 = 0xd6e8feb86659fd93ull;
+    auto rotl = [](uint64_t x, int r) { return (x << r) | (x >> (64 - r)); };
+    uint64_t a = 0x243f6a8885a308d3ull ^ n, b = 0x13198a2e03707344ull, c = 0xa4093822299f31d0ull ^ n, d = 0x082efa98ec4e6c89ull;
+    size_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        uint64_t w0, w1;
+        std::memcpy(&w0, p + i, 8);
+        std::memcpy(&w1, p + i + 8, 8);
+        a = rotl((a ^ w0) * K1, 31);
+        b = rotl((b ^ w1) * K2, 29);
+        c = rotl((c ^ w0) * K3, 27);
+        d = rotl((d ^ w1) * K4, 33);
+    }
+    for (; i < n; i += 4) { // tail: 4-byte words
+        uint32_t w;
+        std::memcpy(&w, p + i, 4);
+        a = rotl((a ^ w) * K1, 31);
+        c = rotl((c ^ w) * K3, 27);
+    }
+    auto fmix = [](uint64_t x) {
+        x ^= x >> 33;
+        x *= 0xff51afd7ed558ccdull;
+        x ^= x >> 33;
+        x *= 0xc4ceb9fe1a85ec53ull;
+        return x ^ (x >> 33);
+    };
+    *lo = fmix(a ^ rotl(b, 17) ^ rotl(c, 41) ^ rotl(d, 7));
+    *hi = fmix(c + rotl(d, 23) + rotl(a, 53) + rotl(b, 11) + n);
+}
+
 // The primitive's texture decoded (whole, 2^TW x 2^TH) into decode_buf;
 // kept while none of its pages changes (sprites of one atlas decode it once)
 const uint8_t* decode_texture(Ps2Gpu* gp, const Ps2GsPrim* p, Ps2Gpu::TexKey key, uint32_t first, uint32_t last) {
@@ -779,6 +885,7 @@ const uint8_t* decode_texture(Ps2Gpu* gp, const Ps2GsPrim* p, Ps2Gpu::TexKey key
     uint32_t w = 1u << field(p->tex0, 26, 4), h = 1u << field(p->tex0, 30, 4);
     gp->decode_buf.resize(size_t{w} * h * 4);
     gp->decoded_gen = 0;
+    gp->decoded_hashed = false;
     if (!ps2_texpack_decode(gp->gs, p->tex0, p->texa, nullptr, gp->decode_buf.data())) return nullptr;
     gp->decoded = key;
     gp->decoded_gen = gp->gen;
@@ -876,7 +983,12 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
         // the game often sends a texture again unchanged: the words of its
         // pages (hashed once per change of a page) find its name without
         // decoding it
-        uint64_t raw = Ps2Gpu::TexKeyHash{}(key) * 0x100000001b3ull ^ key.clut;
+        // DEC-134: a texture starting on a page (TBP0 a multiple of 32
+        // blocks) decodes the same from the same page words wherever it is:
+        // TBP0 left out of that key, so a texture moved finds its name
+        Ps2Gpu::TexKey rk = key;
+        if ((rk.tex0 & 31u) == 0 && last - first < kPages - 1u) rk.tex0 &= ~uint64_t{0x3fff};
+        uint64_t raw = Ps2Gpu::TexKeyHash{}(rk) * 0x100000001b3ull ^ key.clut;
         for (uint32_t pg = first; pg <= last; ++pg) {
             uint32_t q = pg % kPages;
             if (gp->page_hashed[q] != gp->page_gen[q]) {
@@ -897,30 +1009,53 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
             e.name = rn->second.name;
             e.area = rn->second.area;
         } else {
-            uint32_t w, h;
-            const uint8_t* px = texture_texels(gp, p, key, first, last, &w, &h);
-            if (!px) return -1;
-            e.own = e.name = ps2_texpack_hash(px, w, h);
-            if (gp->pack && !ps2_texpack_has(gp->pack, e.name)) pack_area(gp, p, key, first, last, &e.name, &e.area);
+            // DEC-134: the whole texture decoded (kept for the zone cut and
+            // pack_area), its contents looked up before any byte hash
+            const uint8_t* full = decode_texture(gp, p, key, first, last);
+            if (!full) return -1;
+            const uint32_t tw = field(p->tex0, 26, 4), th = field(p->tex0, 30, 4);
+            if (!gp->decoded_hashed) {
+                fast_hash128(full, (size_t{1} << tw) * (size_t{1} << th) * 4u, &gp->decoded_lo, &gp->decoded_hi);
+                gp->decoded_hashed = true;
+            }
+            const Ps2Gpu::ContentKey ck{gp->decoded_lo, gp->decoded_hi, key.zone, tw | th << 8};
+            auto cn = gp->content_names.find(ck);
+            if (cn != gp->content_names.end()) {
+                e.own = cn->second.own;
+                e.name = cn->second.name;
+                e.area = cn->second.area;
+                ++gp->pack_stats.content_hits;
+            } else {
+                uint32_t w, h;
+                const uint8_t* px = texture_texels(gp, p, key, first, last, &w, &h);
+                if (!px) return -1;
+                e.own = e.name = ps2_texpack_hash(px, w, h);
+                if (gp->pack && !ps2_texpack_has(gp->pack, e.name)) pack_area(gp, p, key, first, last, &e.name, &e.area);
+                if (gp->content_names.size() >= kContentNames) gp->content_names.clear();
+                gp->content_names[ck] = Ps2Gpu::RawName{e.own, e.name, e.area};
+                ++gp->pack_stats.named;
+            }
             if (gp->raw_names.size() > 262144) gp->raw_names.clear();
             gp->raw_names[raw] = Ps2Gpu::RawName{e.own, e.name, e.area};
-            ++gp->pack_stats.named;
         }
         ++gp->pack_stats.lookups;
         if (gp->pack && ps2_texpack_has(gp->pack, e.name)) {
             e.rep = load_rep(gp, e.name);
-            if (e.rep == kRepPending) {
+            if (e.rep == kRepPending || e.rep == kRepDeferred) {
+                e.retry_pic = e.rep == kRepDeferred ? gp->pictures + 1u : 0u; // DEC-133: tried again next picture
                 e.rep = -1;
                 e.waiting = true;
                 e.wait_gen = gp->tcache->ready_gen();
             }
         }
         e.exported = gp->export_dir.empty() || gp->exported.count(e.own);
-    } else if (e.waiting && gp->tcache->ready_gen() != e.wait_gen) {
-        // ISSUE-120: a texture became ready since: this one perhaps
+    } else if (e.waiting && (gp->tcache->ready_gen() != e.wait_gen || (e.retry_pic && gp->pictures >= e.retry_pic))) {
+        // ISSUE-120: a texture became ready since: this one perhaps;
+        // DEC-133: or a new picture, after the limit deferred it
         e.wait_gen = gp->tcache->ready_gen();
         int32_t r = load_rep(gp, e.name);
-        if (r != kRepPending) {
+        e.retry_pic = r == kRepDeferred ? gp->pictures + 1u : 0u;
+        if (r != kRepPending && r != kRepDeferred) {
             e.waiting = false;
             e.rep = r;
         }
@@ -2063,11 +2198,47 @@ int native_scale(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h, uint32_t src_w, uin
 } // namespace
 extern "C" {
 
+// DEC-133: the replacement buffer at its full room when replacements are
+// turned on, not at the first one drawn (making 256 MiB of device memory
+// held that picture ~100 ms)
+static void make_rep_room(Ps2Gpu* gp) {
+    // the room of rep_data reserved once too (add_rep never copies it to
+    // grow); only with replacements: nothing more held without a pack
+    gp->rep_data.reserve(gp->rep_max_words);
+    Ctx ctx(gp);
+    bool grown = false;
+    if (gp->dev->ensure(B_REP, gp->rep_max_words * 4, &grown) && grown) gp->rep_uploaded = 0;
+}
+
 void ps2_gpu_set_texpack(Ps2Gpu* gp, Ps2TexPack* pack, const char* export_dir) {
     ps2_gpu_flush(gp);
     gp->tcache.reset(); // workers stopped before the old pack is closed
     gp->pack = pack;
-    if (pack) gp->tcache = std::make_unique<TexCache>(pack, gp->tc_budget, gp->tc_workers, true);
+    gp->usage_old.clear();
+    gp->usage_last.clear();
+    gp->pack_stats.usage_listed = 0;
+    if (pack) {
+        // DEC-135: textures drawn in earlier sessions decoded first; the
+        // budget then sized from them (unless set), RAM/4 without a list
+        // FR : liste d'usage : decodees d'abord, budget a leur mesure
+        std::vector<uint64_t> first;
+        size_t budget = gp->tc_budget;
+        if (!gp->usage_path.empty()) {
+            std::vector<TexUsage> l;
+            texusage_read(gp->usage_path.c_str(), ps2_texpack_count(pack), &l);
+            uint64_t bytes = 0;
+            for (const TexUsage& u : l)
+                if (ps2_texpack_has(pack, u.name)) {
+                    gp->usage_old.push_back(u);
+                    first.push_back(u.name);
+                    bytes += u.bytes;
+                }
+            gp->usage_last = gp->usage_old;
+            gp->pack_stats.usage_listed = first.size();
+            if (!budget && !first.empty()) budget = texusage_budget(bytes);
+        }
+        gp->tcache = std::make_unique<TexCache>(pack, budget, gp->tc_workers, true, &first);
+    }
     gp->pack_rects.clear();
     if (pack) {
         uint32_t nr = 0;
@@ -2088,6 +2259,7 @@ void ps2_gpu_set_texpack(Ps2Gpu* gp, Ps2TexPack* pack, const char* export_dir) {
         gp->page_rt.assign(kPages, 0);
         gp->page_hash.assign(kPages, 0);
         gp->page_hashed.assign(kPages, UINT64_MAX);
+        if (pack || gp->up_n) make_rep_room(gp);
     } else {
         gp->page_gen.clear();
         gp->page_rt.clear();
@@ -2095,6 +2267,7 @@ void ps2_gpu_set_texpack(Ps2Gpu* gp, Ps2TexPack* pack, const char* export_dir) {
         gp->page_hashed.clear();
     }
     gp->raw_names.clear();
+    gp->content_names.clear();
 }
 
 void ps2_gpu_set_upscale(Ps2Gpu* gp, int factor, int style) {
@@ -2113,7 +2286,10 @@ void ps2_gpu_set_upscale(Ps2Gpu* gp, int factor, int style) {
         gp->page_hashed.assign(kPages, UINT64_MAX);
         gp->decoded_gen = 0;
     }
-    if (gp->up_n) gp->up_thread = std::thread(up_worker, gp);
+    if (gp->up_n) {
+        make_rep_room(gp);
+        gp->up_thread = std::thread(up_worker, gp);
+    }
 }
 
 Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* gp) {
@@ -2127,6 +2303,8 @@ Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* gp) {
         s.cache_bytes = c.bytes;
         s.preload_left = c.preload_left;
         s.preload_full = c.preload_full;
+        s.extra_started = c.extra_started;
+        s.extra_decoded = c.extra_decoded;
     }
     return s;
 }
@@ -2134,6 +2312,24 @@ Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* gp) {
 void ps2_gpu_set_texpack_cache(Ps2Gpu* gp, size_t budget, int workers) {
     gp->tc_budget = budget;
     gp->tc_workers = workers;
+}
+
+void ps2_gpu_set_texpack_limit(Ps2Gpu* gp, size_t bytes_per_picture) { gp->rep_pic_limit = bytes_per_picture; }
+
+void ps2_gpu_set_texpack_usage(Ps2Gpu* gp, const char* path) { gp->usage_path = path ? path : ""; }
+
+int ps2_gpu_texpack_usage_save(Ps2Gpu* gp) {
+    if (gp->usage_path.empty() || !gp->tcache || !gp->pack) return 0;
+    std::vector<TexUsage> now = gp->tcache->usage(), keep;
+    const size_t maxn = ps2_texpack_count(gp->pack);
+    for (const TexUsage& u : texusage_merge(gp->usage_old, now, maxn))
+        if (ps2_texpack_has(gp->pack, u.name)) keep.push_back(u);
+    bool same = keep.size() == gp->usage_last.size();
+    for (size_t i = 0; same && i < keep.size(); ++i) same = keep[i].name == gp->usage_last[i].name && keep[i].bytes == gp->usage_last[i].bytes;
+    if (same || keep.empty()) return 0; // (nothing new: not written again)
+    if (!texusage_write(gp->usage_path.c_str(), keep)) return 0;
+    gp->usage_last.swap(keep);
+    return 1;
 }
 
 void ps2_gpu_texpack_wait(Ps2Gpu* gp) {

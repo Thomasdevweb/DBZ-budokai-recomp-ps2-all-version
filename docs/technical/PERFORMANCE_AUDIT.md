@@ -99,6 +99,21 @@ DEC-126 (RTX 5060 forcée sans interlock, cinématique sans cadence, empreintes 
 4. Sur PC, avec interlock, ni Vulkan ni OpenGL ne prennent de retard. Vulkan consomme environ 17 % de processeur de moins qu'OpenGL. Le GPU est utilisé à environ 21 %.
 5. Son sur PC : aucun trou sur la vraie sortie tant que les images sont à l'heure. Les trous apparaissent dès que le jeu passe sous 60 VBLANK/s (chemin sans interlock : 356 ; lavapipe : 123).
 
+## 4 bis. Textures (DEC-132, 2026-12-11)
+
+Mesures de l'équipe (rapports `~/.cache/ps2-bench/team/report-01` à `05`, hors dépôt), 4 min, Vulkan, RTX 5060, résolution native 1440 × 1080, pilote son factice :
+
+| Version | Pack | 1 % low | 0,1 % low | Pire (ms) | > 25 / > 50 ms | CPU (s) | RSS (Mio) |
+|---|---|---|---|---|---|---|---|
+| départ | aucun | 50,61 | 23,61 | 55 | 12 / 5 | 145 | 449 |
+| DEC-132 étapes 1-2 | aucun | 53,05 | 29,55 | 57 ¹ | 6 / 5 ¹ | 144 | 388 |
+| départ | HD x4 | 37,92 | 12,98 | 159 | 35 / 12 | 232 | 16 167 |
+| DEC-132 étapes 1-2 | HD x4 | 46,56 | 22,75 | 63 | 22 / 6 | 228 | 15 612 |
+
+¹ Images du démarrage (création des pipelines).
+
+Profil du fil GS en combat avec le pack : ~93 % du surcoût est le nommage (`ps2_texpack_hash`, `ps2_gs_read_row`, `ps2_texpack_decode`, `ps2_texpack_hash_rect`). Budgets de préchargement réduits sans ordre d'usage : 1 / 2 / 4 Gio → 209 / 195 / 190 images montrées avec les textures d'origine sur 4 min (8 avec le budget complet).
+
 ## 5. Non mesuré ⚠
 
 - Versions US et PAL (DEC-128) : vitesse jamais mesurée (seulement des parties hors écran sans cadence) ; la version PAL affiche 50 images par seconde.

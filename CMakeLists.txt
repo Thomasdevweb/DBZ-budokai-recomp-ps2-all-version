@@ -391,12 +391,22 @@ if(PS2_GPU_SOURCES)
     endif()
     set_target_properties(${exe} PROPERTIES LINKER_LANGUAGE CXX)
     add_test(NAME gs-${api} COMMAND ${exe})
+    # each GPU test in its own folder: they write and remove the same pack
+    # files (vk_texpack_*.zip), which raced when ctest ran them in parallel
+    foreach(t gs-${api} gs-vulkan-tiles gs-vulkan-staged)
+      file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/test-${t})
+    endforeach()
+    set_tests_properties(gs-${api} PROPERTIES WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-gs-${api})
     # LeakSanitizer reports allocations made by the drivers' own threads
     # (lavapipe, llvmpipe, unknown module at exit): leak detection is off for these tests only.
     set_tests_properties(gs-${api} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
     if(api STREQUAL "vulkan") # DEC-126: the same checks with the tile pass in place of the layers
-      add_test(NAME gs-vulkan-tiles COMMAND ${exe})
+      add_test(NAME gs-vulkan-tiles COMMAND ${exe} WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-gs-vulkan-tiles)
       set_tests_properties(gs-vulkan-tiles PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0;PS2_GPU_TILES=1")
+      # DEC-132: the uploads into device-local buffers (staging buffer and
+      # copies), which lavapipe would otherwise skip (its memory is host-visible)
+      add_test(NAME gs-vulkan-staged COMMAND ${exe} WORKING_DIRECTORY ${CMAKE_BINARY_DIR}/test-gs-vulkan-staged)
+      set_tests_properties(gs-vulkan-staged PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0;PS2_VK_STAGED_UPLOADS=1")
     endif()
   endforeach()
   if(TARGET ps2-gl-tests)

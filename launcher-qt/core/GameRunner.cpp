@@ -96,6 +96,9 @@ LaunchPlan GameRunner::plan(const Project& project) const {
     env.insert(QStringLiteral("PS2_RUNNER_GAMELIB"), lib);
     env.insert(QStringLiteral("PS2_RUNNER_MC_DIR"), save);
     env.insert(QStringLiteral("PS2_RUNNER_DISPLAY"), display);
+    // DEC-135: usage list of the texture pack's textures, next to the display
+    // settings (one per game version); the game reads and writes it
+    env.insert(QStringLiteral("PS2_RUNNER_TEXTURE_USAGE"), QFileInfo(display).absolutePath() + QStringLiteral("/texture-usage.txt"));
     auto setDefault = [&env](const char* k, const char* v) {
         if (!env.contains(QString::fromLatin1(k))) env.insert(QString::fromLatin1(k), QString::fromLatin1(v));
     };

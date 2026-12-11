@@ -22,8 +22,10 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <list>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "graphics/ps2_texpack.h"
@@ -38,6 +40,29 @@ size_t mip_texels(uint32_t w, uint32_t h, uint32_t levels);
 // freed). Each texel is the average of the 2 x 2 above it, colours weighted
 // by alpha (no dark fringe around transparent parts).
 uint8_t* mip_chain(uint8_t* px, uint32_t w, uint32_t h, uint32_t* levels);
+
+// DEC-135: the pack's textures in the order a game first drew them (usage
+// list, one file per game written by the runner in the player's data dir):
+// the next sessions decode them first, so a small memory budget holds what
+// the game asks for. bytes: decoded size (0: not known).
+// FR : liste d'usage : textures dans l'ordre ou le jeu les a dessinees.
+struct TexUsage {
+    uint64_t name = 0;
+    uint64_t bytes = 0;
+};
+// The list in path; false (out empty) if missing, larger than max_entries
+// lines, or not exactly in the format texusage_write makes (untrusted file:
+// bounded read, every line checked).
+bool texusage_read(const char* path, size_t max_entries, std::vector<TexUsage>* out);
+// Written as path + ".tmp", then put in place in one step; false on failure.
+bool texusage_write(const char* path, const std::vector<TexUsage>& list);
+// old, then the names of now that old does not have, in their order (a name
+// of both keeps its place in old and the size known last); at most
+// max_entries.
+std::vector<TexUsage> texusage_merge(const std::vector<TexUsage>& old, const std::vector<TexUsage>& now, size_t max_entries);
+// Budget for a list of list_bytes: room for it and half more (textures new
+// in this session), at least 1 GiB, at most auto_budget().
+size_t texusage_budget(uint64_t list_bytes);
 
 class TexCache {
 public:
@@ -57,12 +82,19 @@ public:
         uint64_t bytes = 0;       // decoded bytes held now
         uint64_t preload_total = 0, preload_left = 0;
         bool preload_full = false; // preload stopped: budget reached
+        uint64_t extra_started = 0; // DEC-135: extra workers started while the game waited
+        uint64_t extra_decoded = 0; // textures they decoded
+        int extra_live = 0;         // extra workers running now
+        int running = 0;            // textures being decoded now
     };
 
     // budget: bytes of decoded textures kept (0: auto, a quarter of the
     // RAM); workers: decoding threads (0: auto); preload: decode the whole
-    // pack in the background
-    TexCache(Ps2TexPack* pack, size_t budget, int workers, bool preload);
+    // pack in the background, the names of `first` (a usage list) first, in
+    // their order (names not in the pack skipped); extra: workers added
+    // while the game waits for a texture and every worker is busy (-1: auto,
+    // auto_extra()), niced like the others, gone after 1 s without demand
+    TexCache(Ps2TexPack* pack, size_t budget, int workers, bool preload, const std::vector<uint64_t>* first = nullptr, int extra = -1);
     ~TexCache();
     TexCache(const TexCache&) = delete;
     TexCache& operator=(const TexCache&) = delete;
@@ -75,8 +107,12 @@ public:
     // blocks until the preload and every pending request are done
     void wait();
     Stats stats();
+    // DEC-135: the names asked for (get()), in the order of their first
+    // request, with their decoded size when known; unreadable ones left out
+    std::vector<TexUsage> usage();
     static size_t auto_budget();
     static int auto_workers();
+    static int auto_extra(int workers); // host threads - 4 at most 8, minus workers
 
 private:
     struct Slot {
@@ -87,9 +123,18 @@ private:
         bool wanted = false; // get() while busy: kept as a demand when done
         bool bad = false;
         bool preloaded_unused = false;
+        bool asked = false;  // DEC-135: in asked_
+        uint64_t bytes = 0;  // decoded size, once known
+    };
+    struct Extra {
+        std::thread t;
+        bool done = false;
     };
     void run();
+    void run_extra(Extra* me);
+    bool next_demand(uint64_t* name);
     bool next_job(uint64_t* name, bool* demand);
+    void decode(uint64_t name, bool demand, bool extra, std::unique_lock<std::mutex>& lk);
     void finish(uint64_t name, bool demand, Tex* t);
     void evict_for(size_t bytes, uint64_t keep);
 
@@ -98,9 +143,14 @@ private:
     std::mutex m_;
     std::condition_variable cv_, idle_cv_;
     std::deque<uint64_t> demand_;
+    std::vector<uint64_t> order_;       // DEC-135: preload order (usage list, then the pack's order)
+    std::unordered_set<uint64_t> listed_; // names of the usage list: kept before other preloaded ones
+    std::vector<uint64_t> asked_;       // DEC-135: first requests, in order
+    std::list<Extra> extras_;
+    int extra_max_ = 0, extra_live_ = 0;
     uint32_t preload_next_ = 0, preload_n_ = 0;
     std::unordered_map<uint64_t, Slot> slots_;
-    uint64_t stamp_ = 0;
+    uint64_t stamp_ = 1; // 1: preloaded listed textures not drawn yet (0: other preloaded ones)
     int running_ = 0; // jobs being decoded
     bool stop_ = false;
     Stats st_;

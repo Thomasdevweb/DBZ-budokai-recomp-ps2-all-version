@@ -3,7 +3,11 @@
 #include "graphics/ps2_texcache.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <string>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -105,11 +109,32 @@ int TexCache::auto_workers() {
     return std::clamp(hw / 2 - 2, 1, 4); // 12 threads: 4, Steam Deck (8): 2
 }
 
-TexCache::TexCache(Ps2TexPack* pack, size_t budget, int workers, bool preload)
+// DEC-135: up to (host threads - 4, at most 8) decoding at once while the
+// game waits: 12 threads: 4 more, Steam Deck (8): 2 more
+int TexCache::auto_extra(int workers) {
+    int hw = static_cast<int>(std::thread::hardware_concurrency());
+    return std::max(0, std::min(8, hw - 4) - workers);
+}
+
+TexCache::TexCache(Ps2TexPack* pack, size_t budget, int workers, bool preload, const std::vector<uint64_t>* first, int extra)
     : pack_(pack), budget_(budget ? budget : auto_budget()) {
-    preload_n_ = preload ? ps2_texpack_count(pack) : 0;
+    if (preload) {
+        // DEC-135: the usage list's names first (in the pack, once), then
+        // the pack's own order
+        const uint32_t n = ps2_texpack_count(pack);
+        order_.reserve(n);
+        if (first)
+            for (uint64_t nm : *first)
+                if (ps2_texpack_has(pack, nm) && listed_.insert(nm).second) order_.push_back(nm);
+        for (uint32_t i = 0; i < n; ++i) {
+            uint64_t nm = ps2_texpack_name(pack, i);
+            if (!listed_.count(nm)) order_.push_back(nm);
+        }
+    }
+    preload_n_ = static_cast<uint32_t>(order_.size());
     st_.preload_total = preload_n_;
     if (workers <= 0) workers = auto_workers();
+    extra_max_ = extra < 0 ? auto_extra(workers) : extra;
     for (int i = 0; i < workers; ++i) threads_.emplace_back([this] { run(); });
 }
 
@@ -120,11 +145,17 @@ TexCache::~TexCache() {
     }
     cv_.notify_all();
     for (auto& t : threads_) t.join();
+    for (auto& e : extras_) // (stop_: each one returns; none is added any more)
+        if (e.t.joinable()) e.t.join();
 }
 
 TexCache::State TexCache::get(uint64_t name, std::shared_ptr<const Tex>* out) {
     std::lock_guard<std::mutex> lk(m_);
     Slot& s = slots_[name];
+    if (!s.asked) { // DEC-135: the usage list
+        s.asked = true;
+        if (asked_.size() < (size_t{1} << 20)) asked_.push_back(name);
+    }
     if (s.tex) {
         s.used = ++stamp_;
         s.preloaded_unused = false;
@@ -142,11 +173,28 @@ TexCache::State TexCache::get(uint64_t name, std::shared_ptr<const Tex>* out) {
         s.queued = true;
         demand_.push_back(name);
         cv_.notify_one();
+        // DEC-135: every worker busy (the preload): one more for the game
+        // FR : tous les fils occupes : un fil de plus pendant que le jeu attend
+        if (extra_live_ < extra_max_ && running_ >= static_cast<int>(threads_.size()) + extra_live_) {
+            for (auto it = extras_.begin(); it != extras_.end();) { // the ones gone (returned: joined at once)
+                if (it->done) {
+                    it->t.join();
+                    it = extras_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            extras_.emplace_back();
+            Extra* e = &extras_.back();
+            ++extra_live_;
+            ++st_.extra_started;
+            e->t = std::thread([this, e] { run_extra(e); });
+        }
     }
     return PENDING;
 }
 
-bool TexCache::next_job(uint64_t* name, bool* demand) {
+bool TexCache::next_demand(uint64_t* name) {
     while (!demand_.empty()) {
         uint64_t n = demand_.front();
         demand_.pop_front();
@@ -155,12 +203,19 @@ bool TexCache::next_job(uint64_t* name, bool* demand) {
         if (s.tex || s.bad || s.busy) continue;
         s.busy = true;
         *name = n;
+        return true;
+    }
+    return false;
+}
+
+bool TexCache::next_job(uint64_t* name, bool* demand) {
+    if (next_demand(name)) {
         *demand = true;
         return true;
     }
     while (preload_next_ < preload_n_ && !st_.preload_full) {
         if (st_.bytes >= budget_) { st_.preload_full = true; break; }
-        uint64_t n = ps2_texpack_name(pack_, preload_next_++);
+        uint64_t n = order_[preload_next_++];
         Slot& s = slots_[n];
         if (s.tex || s.bad || s.busy) continue;
         s.busy = true;
@@ -199,6 +254,10 @@ void TexCache::finish(uint64_t name, bool demand, Tex* t) {
         } else {
             if (demand) evict_for(bytes, name);
             s.tex.reset(t);
+            s.bytes = bytes;
+            // DEC-135: a listed texture preloaded and not drawn yet goes
+            // after the other preloaded ones when making room
+            if (!demand && !s.used && listed_.count(name)) s.used = 1;
             st_.bytes += bytes;
             if (demand) {
                 ++st_.on_demand;
@@ -211,31 +270,52 @@ void TexCache::finish(uint64_t name, bool demand, Tex* t) {
     gen_.fetch_add(1, std::memory_order_release);
 }
 
+// one texture decoded, the lock released meanwhile
+void TexCache::decode(uint64_t name, bool demand, bool extra, std::unique_lock<std::mutex>& lk) {
+    ++running_;
+    lk.unlock();
+    auto* t = new Tex;
+    t->px = ps2_texpack_load(pack_, name, &t->w, &t->h);
+    t->px = mip_chain(t->px, t->w, t->h, &t->levels); // ISSUE-120: here, not on the renderer's thread
+    if (!t->px) { delete t; t = nullptr; }
+    lk.lock();
+    if (extra && t) ++st_.extra_decoded;
+    finish(name, demand, t);
+    --running_;
+    idle_cv_.notify_all();
+}
+
 void TexCache::run() {
     lower_priority();
+    std::unique_lock<std::mutex> lk(m_);
     for (;;) {
         uint64_t name = 0;
         bool demand = false;
-        {
-            std::unique_lock<std::mutex> lk(m_);
-            while (!stop_ && !next_job(&name, &demand)) {
-                idle_cv_.notify_all();
-                cv_.wait(lk);
-            }
-            if (stop_) return;
-            ++running_;
+        while (!stop_ && !next_job(&name, &demand)) {
+            idle_cv_.notify_all();
+            cv_.wait(lk);
         }
-        auto* t = new Tex;
-        t->px = ps2_texpack_load(pack_, name, &t->w, &t->h);
-        t->px = mip_chain(t->px, t->w, t->h, &t->levels); // ISSUE-120: here, not on the renderer's thread
-        if (!t->px) { delete t; t = nullptr; }
-        {
-            std::lock_guard<std::mutex> lk(m_);
-            finish(name, demand, t);
-            --running_;
+        if (stop_) return;
+        decode(name, demand, false, lk);
+    }
+}
+
+// DEC-135: an extra worker: only what the game asks for; returns after 1 s
+// without any
+void TexCache::run_extra(Extra* me) {
+    lower_priority();
+    std::unique_lock<std::mutex> lk(m_);
+    while (!stop_) {
+        uint64_t name = 0;
+        if (next_demand(&name)) {
+            decode(name, true, true, lk);
+            continue;
         }
         idle_cv_.notify_all();
+        if (cv_.wait_for(lk, std::chrono::seconds(1)) == std::cv_status::timeout && demand_.empty()) break;
     }
+    --extra_live_;
+    me->done = true;
 }
 
 void TexCache::wait() {
@@ -255,7 +335,116 @@ TexCache::Stats TexCache::stats() {
     std::lock_guard<std::mutex> lk(m_);
     Stats s = st_;
     s.preload_left = preload_n_ - preload_next_;
+    s.extra_live = extra_live_;
+    s.running = running_;
     return s;
+}
+
+std::vector<TexUsage> TexCache::usage() {
+    std::lock_guard<std::mutex> lk(m_);
+    std::vector<TexUsage> out;
+    out.reserve(asked_.size());
+    for (uint64_t n : asked_) {
+        const Slot& s = slots_[n];
+        if (!s.bad) out.push_back({n, s.bytes});
+    }
+    return out;
+}
+
+// ---- DEC-135: usage list file ----------------------------------------------
+// "ps2-texture-usage 1", then one line per texture: 16 hex digits of its
+// name, a space, its decoded bytes in decimal.
+
+namespace {
+constexpr char kUsageHead[] = "ps2-texture-usage 1\n";
+constexpr size_t kUsageLine = 16 + 1 + 20 + 1; // longest line
+
+bool replace_file(const char* src, const char* dst) {
+#ifdef _WIN32
+    return MoveFileExA(src, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return std::rename(src, dst) == 0;
+#endif
+}
+} // namespace
+
+bool texusage_read(const char* path, size_t max_entries, std::vector<TexUsage>* out) {
+    out->clear();
+    if (!path || !*path) return false;
+    std::FILE* f = std::fopen(path, "rb");
+    if (!f) return false;
+    const size_t max = sizeof kUsageHead + max_entries * kUsageLine;
+    std::vector<char> t;
+    long sz = -1;
+    bool ok = std::fseek(f, 0, SEEK_END) == 0 && (sz = std::ftell(f)) >= 0 && static_cast<size_t>(sz) <= max && std::fseek(f, 0, SEEK_SET) == 0;
+    if (ok) {
+        t.resize(static_cast<size_t>(sz));
+        ok = std::fread(t.data(), 1, t.size(), f) == t.size();
+    }
+    std::fclose(f);
+    const size_t hl = sizeof kUsageHead - 1;
+    if (!ok || t.size() < hl || std::memcmp(t.data(), kUsageHead, hl) != 0) return false;
+    std::unordered_set<uint64_t> seen;
+    size_t i = hl;
+    while (i < t.size()) {
+        uint64_t name = 0, bytes = 0;
+        size_t k = 0;
+        for (; k < 16 && i + k < t.size(); ++k) {
+            const char c = t[i + k];
+            const int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+            if (v < 0) break;
+            name = name << 4 | static_cast<uint64_t>(v);
+        }
+        if (k != 16 || i + 16 >= t.size() || t[i + 16] != ' ') { out->clear(); return false; }
+        i += 17;
+        size_t d = 0;
+        for (; i < t.size() && t[i] >= '0' && t[i] <= '9' && d < 19; ++i, ++d) bytes = bytes * 10u + static_cast<uint64_t>(t[i] - '0');
+        if (d == 0 || i >= t.size() || t[i] != '\n' || !seen.insert(name).second || out->size() >= max_entries) {
+            out->clear();
+            return false;
+        }
+        ++i;
+        out->push_back({name, bytes});
+    }
+    return true;
+}
+
+bool texusage_write(const char* path, const std::vector<TexUsage>& list) {
+    if (!path || !*path) return false;
+    const std::string tmp = std::string(path) + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fputs(kUsageHead, f) >= 0;
+    for (const TexUsage& u : list)
+        ok = ok && std::fprintf(f, "%016llx %llu\n", static_cast<unsigned long long>(u.name),
+                                static_cast<unsigned long long>(std::min<uint64_t>(u.bytes, 9999999999999999999ull))) > 0;
+    ok = std::fflush(f) == 0 && ok;
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) ok = replace_file(tmp.c_str(), path);
+    if (!ok) std::remove(tmp.c_str());
+    return ok;
+}
+
+std::vector<TexUsage> texusage_merge(const std::vector<TexUsage>& old, const std::vector<TexUsage>& now, size_t max_entries) {
+    std::vector<TexUsage> out(old.begin(), old.begin() + static_cast<std::ptrdiff_t>(std::min(old.size(), max_entries)));
+    std::unordered_map<uint64_t, size_t> at;
+    for (size_t i = 0; i < out.size(); ++i) at.emplace(out[i].name, i);
+    for (const TexUsage& u : now) {
+        auto it = at.find(u.name);
+        if (it != at.end()) {
+            if (u.bytes) out[it->second].bytes = u.bytes;
+        } else if (out.size() < max_entries) {
+            at.emplace(u.name, out.size());
+            out.push_back(u);
+        }
+    }
+    return out;
+}
+
+size_t texusage_budget(uint64_t list_bytes) {
+    const uint64_t want = list_bytes + list_bytes / 2u + (uint64_t{512} << 20);
+    const uint64_t lo = uint64_t{1} << 30, hi = TexCache::auto_budget();
+    return static_cast<size_t>(std::min<uint64_t>(std::max<uint64_t>(want, lo), std::max<uint64_t>(hi, uint64_t{256} << 20)));
 }
 
 } // namespace ps2gpu

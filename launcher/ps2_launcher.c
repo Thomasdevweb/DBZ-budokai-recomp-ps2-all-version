@@ -910,13 +910,14 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     int ok = rep && lc_report_entry(rep, entry);
     SDL_free(rep);
     if (!ok) { snprintf(err, err_size, "rapport de recompilation illisible: %s", f); return 0; }
-    static char exe[LC_PATH], img[LC_PATH], ppm[LC_PATH], so[LC_PATH], save[LC_PATH], disp[LC_PATH];
+    static char exe[LC_PATH], img[LC_PATH], ppm[LC_PATH], so[LC_PATH], save[LC_PATH], disp[LC_PATH], usage[LC_PATH];
     lc_join(exe, sizeof exe, p->tools, LC_TOOL_GAME);
     data_path(p, img, sizeof img, "game/image.bin");
     data_path(p, ppm, sizeof ppm, "last.ppm");
     data_path(p, so, sizeof so, "game/" LC_GAMELIB);
     data_path(p, save, sizeof save, "save");
     data_path(p, disp, sizeof disp, "display.ini");
+    data_path(p, usage, sizeof usage, "texture-usage.txt"); /* DEC-135: next to the display settings */
     SDL_CreateDirectory(save);
     display_defaults(p);
     SDL_Environment* env = SDL_CreateEnvironment(true);
@@ -924,6 +925,7 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAMELIB", so, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_MC_DIR", save, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_DISPLAY", disp, true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_USAGE", usage, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TITLE", TITLE, false);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_THREADS", "1", false);
     SDL_SetEnvironmentVariable(env, "PS2_VK_HARDWARE", "1", false);

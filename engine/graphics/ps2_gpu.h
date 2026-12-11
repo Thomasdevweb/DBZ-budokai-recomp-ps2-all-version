@@ -156,6 +156,14 @@ typedef struct Ps2GpuPackStats {
     uint64_t cache_bytes;     /* decoded bytes held */
     uint64_t preload_left;    /* entries the preload has not reached */
     int preload_full;         /* preload stopped at the memory budget */
+    /* DEC-133: new replacements loaded per picture */
+    uint64_t rep_pic_max_bytes; /* most bytes of new replacements loaded in one picture */
+    uint64_t rep_deferred;      /* replacements ready but left for a later picture (limit reached) */
+    uint64_t content_hits;      /* DEC-134: textures named from their decoded contents seen before (no byte hash) */
+    /* DEC-135 */
+    uint64_t usage_listed;      /* names of the usage list read (in the pack), decoded first */
+    uint64_t extra_started;     /* extra decoding threads started while the game waited */
+    uint64_t extra_decoded;     /* textures they decoded */
 } Ps2GpuPackStats;
 Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
 /* ISSUE-120: the pack's PNG files are never decoded while drawing. Worker
@@ -166,6 +174,21 @@ Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
  * room. budget: bytes (0: a quarter of the RAM), workers (0: from the
  * number of host threads); applies to the next ps2_gpu_set_texpack. */
 void ps2_gpu_set_texpack_cache(Ps2Gpu* g, size_t budget, int workers);
+/* DEC-135: usage list of the pack's textures (a file per game in the
+ * player's data dir; NULL or "": none). At the next ps2_gpu_set_texpack,
+ * the textures it names (drawn in earlier sessions, in that order) are
+ * decoded first, and the memory budget, unless set, is sized from them
+ * (room for the list and half more, 1 GiB to a quarter of the RAM). A
+ * missing, oversized or malformed file is ignored. */
+void ps2_gpu_set_texpack_usage(Ps2Gpu* g, const char* path);
+/* The list written (in one step): the one read, then the textures first
+ * drawn since, in that order. 1 if written, 0 if nothing new, no list or
+ * failure. Any thread; not during ps2_gpu_set_texpack. */
+int ps2_gpu_texpack_usage_save(Ps2Gpu* g);
+/* DEC-133: bytes of new replacements loaded in one picture (0: the default,
+ * 32 MiB); the first one of a picture always loads, the others beyond it
+ * are drawn from the original and loaded in the next pictures. */
+void ps2_gpu_set_texpack_limit(Ps2Gpu* g, size_t bytes_per_picture);
 /* Blocks until the preload (within the budget) and every texture asked
  * for are decoded: tests, and runs that must not depend on timing. */
 void ps2_gpu_texpack_wait(Ps2Gpu* g);
