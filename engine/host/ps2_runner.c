@@ -1787,6 +1787,12 @@ int main(int argc, char** argv) {
     ps2_kernel_free(&k);
     ps2_iop_free(&iop);
 #ifdef PS2_RUNNER_DISC
+    {
+        int pdone = 0;
+        uint32_t pms = 0;
+        const uint64_t pb = ps2_disc_prefetched(disc, &pdone, &pms);
+        if (pb) fprintf(stderr, "runner: disc prefetch %.1f MiB%s %u ms\n", (double)pb / 1048576.0, pdone ? ", done in" : " (stopped), after", pms);
+    }
     ps2_disc_close(disc);
     if (rcard.attached && rcard.slot[rcard.cur].raw && rcard.slot[rcard.cur].dirty) runner_mcard_changed(&rcard, 0);
     if (rcard.kept || rcard.swaps || rcard.removals)

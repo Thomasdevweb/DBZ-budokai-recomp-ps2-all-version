@@ -7,6 +7,10 @@
 #include "platform/file.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -18,6 +22,15 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace {
 
@@ -51,6 +64,15 @@ struct Ps2Disc {
     std::unordered_map<std::string, size_t> by_path; // upper-case ISO path
     std::vector<Seg> segs;                           // cover [0, blocks) in order
     std::unique_ptr<ps2::ReadOnlyFile> rest;
+    // DEC-142: background read of the folder's files
+    std::thread warm;
+    std::atomic<bool> stop{false}, warmed{false};
+    std::atomic<std::uint64_t> warm_bytes{0};
+    std::atomic<std::uint32_t> warm_ms{0};
+    ~Ps2Disc() {
+        stop = true;
+        if (warm.joinable()) warm.join();
+    }
 };
 
 namespace {
@@ -140,7 +162,48 @@ bool read_folder(Ps2Disc& d, std::uint32_t lsn, std::uint32_t count, std::uint8_
     return true;
 }
 
+// DEC-142: each file read once from start to end in 1 MiB pieces, through
+// its own handle (the game's reads never wait for this thread), at
+// background priority (Windows: CPU and disk). Stops at close.
+void start_warm(Ps2Disc& d) {
+    const char* e = std::getenv("PS2_DISC_PREFETCH");
+    if (e && e[0] == '0') { d.warmed = true; return; }
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(d.files.size());
+    for (const FolderFile& f : d.files) paths.push_back(f.host);
+    d.warm = std::thread([&d, paths = std::move(paths)] {
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+#endif
+        const auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::uint8_t> buf(1u << 20);
+        for (const auto& p : paths) {
+            try {
+                ps2::ReadOnlyFile f(p);
+                const std::uint64_t size = f.size();
+                for (std::uint64_t at = 0; at < size && !d.stop; at += buf.size()) {
+                    const std::uint64_t n = std::min<std::uint64_t>(buf.size(), size - at);
+                    f.read_at(at, std::span<std::uint8_t>(buf.data(), static_cast<size_t>(n)));
+                    d.warm_bytes += n;
+                }
+            } catch (const std::exception&) {
+                // the game's own read reports a missing or changed file
+            }
+            if (d.stop) break;
+        }
+        d.warm_ms = static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count());
+        d.warmed = true;
+    });
+}
+
 } // namespace
+
+extern "C" uint64_t ps2_disc_prefetched(Ps2Disc* d, int* done, uint32_t* ms) {
+    if (done) *done = !d->warm.joinable() || d->warmed;
+    if (ms) *ms = d->warm_ms;
+    return d->warm_bytes;
+}
 
 extern "C" Ps2Disc* ps2_disc_open(const char* iso_path, char* err, size_t err_size) {
     try {
@@ -148,6 +211,7 @@ extern "C" Ps2Disc* ps2_disc_open(const char* iso_path, char* err, size_t err_si
         std::error_code ec;
         if (std::filesystem::is_directory(iso_path, ec)) {
             open_folder(*d, iso_path);
+            start_warm(*d);
         } else {
             d->file = std::make_unique<ps2::ReadOnlyFile>(iso_path);
             d->iso = std::make_unique<ps2::IsoImage>(*d->file);

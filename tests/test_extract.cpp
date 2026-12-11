@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <filesystem>
+#include <thread>
 
 using namespace ps2;
 using testiso::bytes;
@@ -125,6 +126,20 @@ TEST_CASE("extract: disc folder reads like the image") {
     }
     CHECK(ps2_disc_find(b, "/usr/data.afs", nullptr, nullptr)); // any case
     CHECK(!ps2_disc_find(b, "/USR/NONE.BIN", nullptr, nullptr));
+    {   // DEC-142: every file read once in the background; an image: nothing
+        std::uint64_t all = 0;
+        for (const auto& e : iso.entries())
+            if (!e.is_directory) all += e.size;
+        int done = 0;
+        for (int i = 0; i < 1000 && !done; ++i) {
+            ps2_disc_prefetched(b, &done, nullptr);
+            if (!done) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(done);
+        CHECK_EQ(ps2_disc_prefetched(b, nullptr, nullptr), all);
+        CHECK_EQ(ps2_disc_prefetched(a, &done, nullptr), 0u);
+        CHECK(done);
+    }
     ps2_disc_close(b);
 
     // a file whose size changed after the extraction is not read
