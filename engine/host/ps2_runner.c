@@ -556,7 +556,8 @@ static void graft_get(void* user, DbzSettings* s) {
 #endif
     s->aspect = o.widescreen >= 0 && o.widescreen < DBZ_ASPECT_COUNT ? o.widescreen : 0;
     s->renderer = o.renderer >= 0 && o.renderer < DBZ_RENDERER_COUNT ? o.renderer : 0;
-    s->fps30 = o.fps == 30; /* DEC-120: other limits show as 60 (no limit) */
+    /* DEC-120: other limits show as 60 (no limit); DEC-129: PAL, 25 / 50 */
+    s->fps30 = o.fps == 30 || (dbz_graft_region() == DBZ_REGION_PAL && o.fps == 25);
     s->fullscreen = o.fullscreen;
     /* DEC-108: NATIVE (the picture drawn at its size on the screen) or OFF;
      * x2..x4 of an older display.ini show as NATIVE */
@@ -587,8 +588,9 @@ static void graft_set(void* user, const DbzSettings* s) {
     o.renderer = s->renderer; /* DEC-084: read by the next start of the game */
     /* DEC-120: 30 or, from 30, auto; another limit of display.ini (45,
      * max...) is kept while the row is not changed */
-    if (s->fps30) o.fps = 30;
-    else if (o.fps == 30) o.fps = PS2_FPS_AUTO;
+    const int half = dbz_graft_region() == DBZ_REGION_PAL ? 25 : 30; /* DEC-129: half the game's rate */
+    if (s->fps30) o.fps = half;
+    else if (o.fps == 30 || o.fps == 25) o.fps = PS2_FPS_AUTO;
     o.fullscreen = s->fullscreen;
     /* DEC-108: NATIVE (internal_scale = auto: the picture drawn at its size
      * on the screen) or OFF (DEC-105: the console's resolution); an x2..x4
@@ -1413,7 +1415,8 @@ int main(int argc, char** argv) {
 #endif
         const char* e = getenv("DBZ_CONFIRM_CROSS");
         if (e && *e) on = atoi(e) != 0;
-        if (on && grafts && iop.pad_input) {
+        /* DEC-129: JAP only (US and PAL already confirm with cross) */
+        if (on && grafts && dbz_graft_region() == DBZ_REGION_JAP && iop.pad_input) {
             confirm_inner = iop.pad_input;
             confirm_inner_user = iop.pad_input_user;
             iop.pad_input = runner_pad_confirm;

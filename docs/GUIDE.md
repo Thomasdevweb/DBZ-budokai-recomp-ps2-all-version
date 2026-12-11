@@ -117,7 +117,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 
 | Fichier | Rôle |
 |---|---|
-| `games/dbz_budokai/dbz_graft.c/.h` | **Greffes natives** propres à DBZ Budokai : page « グラフィクス » ajoutée au menu 画面設定 du jeu (format, 30/60 i/s, plein écran, taille, résolution, filtre, V-sync, HDR, rendu), entrée EXIT de l'écran titre (DEC-097), caméra 16:9 / 16:10 |
+| `games/dbz_budokai/dbz_graft.c/.h` | **Greffes natives** propres à DBZ Budokai : page « グラフィクス » ajoutée au menu 画面設定 du jeu (format, 30/60 i/s, plein écran, taille, résolution, filtre, V-sync, HDR, rendu), entrée EXIT de l'écran titre (DEC-097, JAP seulement), caméra 16:9 / 16:10 ; versions US et PAL depuis DEC-129 (table `builds`, libellés latins de `dbz_latin_labels.inc`) |
 | `games/dbz_budokai/dbz_texplaces.c/.h` | Noms des images des packs désignées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`) : originaux lus dans `/USR/DATA_JP.AFS` au lancement (DEC-107) |
 | `launcher/ps2_launcher.c` | Le lanceur (fenêtre, manette, onglets Jouer / Manette / Mods : activer, importer, retirer des mods) |
 | `engine/runtime/ps2_mods.c/.h` | **Mods** (DEC-101) : lecture de `mod.json`, valeurs écrites en mémoire, couche disque des fichiers AFS remplacés |
@@ -146,7 +146,7 @@ Pourquoi recompiler sur la machine du joueur ? Parce que le code C généré est
 
 ### 3.1 Ajouter une taille de fenêtre
 
-`games/dbz_budokai/dbz_graft.c:77` et `engine/platform/ps2_window.c:319` (`kSizes`) : **les deux listes doivent rester identiques**, triées par surface (24 tailles depuis DEC-095, de 640×480 à 3840×2160).
+`games/dbz_budokai/dbz_graft.c:100` et `engine/platform/ps2_window.c:319` (`kSizes`) : **les deux listes doivent rester identiques**, triées par surface (24 tailles depuis DEC-095, de 640×480 à 3840×2160).
 
 ```c
 const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {
@@ -157,7 +157,7 @@ Exemple : ajouter 3440×1440 → insérez `{3440, 1440}` à sa place (par surfac
 
 ### 3.2 Changer l'élargissement de la caméra en 16:9 / 16:10
 
-`games/dbz_budokai/dbz_graft.c:67-68`
+`games/dbz_budokai/dbz_graft.c:90-91`
 
 ```c
 #define CAM_16_9 0x3f400000u  /* 0.75 = (4/3) / (16/9) */
@@ -323,6 +323,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 126 | Rendu par tuiles en compute sans interlock (prototype, `PS2_GPU_TILES=1`) | Le tri en passes saturait le fil GS sans interlock | `main` sous `GS_TILE` (`engine/graphics/shaders/gs_draw.frag`) ; `draw_tiles` (`ps2_gpu_vk.cpp`) ; `tile_tris` (`ps2_gpu.cpp`) |
 | 127 | Build GitHub réparé | Liaison pthread manquante sous glibc 2.31 et quota de stockage des artefacts atteint | `CMakeLists.txt` (`ps2hwprofile`, `ps2sampler`) ; `retention-days` dans `.github/workflows/build.yml` |
 | 128 | Versions européenne et américaine de Budokai 1, installées côte à côte | Jouer à la version de son disque ; garder les trois | `games.json` (`folder`, `windowTitle`), `core/VersionInstall.cpp`, Paramètres → Jeux (`launcher-qt/`) ; `plausible_start` (`engine/ee/analysis.cpp`) |
+| 129 | Page Graphismes du menu Écran en US et PAL, traduite (anglais, français, allemand, italien, espagnol) | Mêmes réglages dans toutes les versions | Table d'adresses par version dans `dbz_graft.c` ; libellés composés avec les lettres du jeu (`tools/dbz_latin_glyphs.py` → `dbz_latin_labels.inc`) ; PAL : 50 / 25 i/s |
 
 ---
 

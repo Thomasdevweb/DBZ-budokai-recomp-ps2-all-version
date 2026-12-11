@@ -59,12 +59,19 @@ typedef struct DbzHost {
     void (*quit)(void* user);
 } DbzHost;
 
-/* Checks the program in c->ram and, when it is the analysed build, points
+/* Checks the program in c->ram and, when it is one of the analysed builds
+ * (JAP, US, PAL: DEC-129), points
  * c->funcs at a copy of the table with the native functions. Returns 1 when
  * installed, 0 otherwise (c unchanged). Call once, after the program is
  * loaded and c->funcs set. host may be NULL (the screen then changes
  * nothing outside the game). */
 int dbz_graft_install(Ps2Ctx* c, const DbzHost* host);
+
+/* DEC-129: the build the grafts were installed for (-1: none) */
+#define DBZ_REGION_JAP 0 /* SLPS-25174 */
+#define DBZ_REGION_US 1  /* SLUS-20591 */
+#define DBZ_REGION_PAL 2 /* SLES-51233 */
+int dbz_graft_region(void);
 
 /* At each VBLANK: in 16:9 / 16:10, widens the game's camera (ISSUE-099). */
 void dbz_graft_vblank(Ps2Ctx* c);

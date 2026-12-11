@@ -30,40 +30,63 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define F_SCREEN_SETUP 0x00201e90u
-#define F_SCREEN_MENU 0x00201fd0u
-#define F_OPTIONS_BACK 0x00202420u   /* task function: back to the options list */
-#define F_BRIGHTNESS 0x002024b0u     /* task function: 明度調整 */
-#define F_LAYOUT 0x00202fd0u         /* task function: レイアウト変更 */
-#define F_SPRITE_ANIM 0x002077f0u    /* (slot, layout, entry, anim, texture, next anim, next layout) */
-#define F_SPRITE_GLOW 0x001f8ba0u    /* (slot): see 0x20b900 */
-#define F_SPRITE_SET_POS 0x001f8ed0u /* (slot, f12 x, f13 y): fixed position */
-#define F_HELP_TEXT 0x00269ca0u      /* (box, text): bottom description, -1: none */
-#define F_TITLE_OUT 0x00208300u      /* (4): the title 画面設定 leaves (0x2082c0: shows it) */
-#define F_SE_PREPARE 0x001526b0u     /* (0, 0, f12 volume) */
-#define F_SE_PLAY 0x001524e0u        /* (0, 0, sound, 0): 2 cursor, 3 open, 5 back */
+/* DEC-129: the same menu code in the three builds (US and PAL addresses
+ * found by comparing their code with the analysed JAP code: the same
+ * instructions, only the addresses and the menu's buttons differ). The
+ * build is chosen in dbz_graft_install by checking its code. */
+typedef struct Range {
+    uint32_t lo, hi;
+    uint64_t fnv;
+} Range;
+typedef struct Build {
+    const char* name;
+    int region; /* DBZ_REGION_* */
+    uint32_t screen_setup, screen_menu, options_back, brightness, layout, sprite_anim, sprite_glow, sprite_set_pos, help_text,
+        title_out, se_prepare, se_play;
+    uint32_t state, se_volume, pad_edge_a, pad_edge_b, pad_rep_a, pad_rep_b, pad_rep_c, pad_rep_d;
+    uint32_t ok, back; /* the menus' confirm and leave buttons */
+    uint32_t camera, camera_copy, fighter_1, fighter_2, fight_input;
+    const Range* ranges;
+    size_t nranges;
+} Build;
+static const Build* B; /* the build in memory (set by dbz_graft_install) */
 
-#define STATE 0x005e3820u
+#define F_SCREEN_SETUP (B->screen_setup)
+#define F_SCREEN_MENU (B->screen_menu)
+#define F_OPTIONS_BACK (B->options_back)     /* task function: back to the options list */
+#define F_BRIGHTNESS (B->brightness)         /* task function: 明度調整 */
+#define F_LAYOUT (B->layout)                 /* task function: レイアウト変更 */
+#define F_SPRITE_ANIM (B->sprite_anim)       /* (slot, layout, entry, anim, texture, next anim, next layout) */
+#define F_SPRITE_GLOW (B->sprite_glow)       /* (slot): see 0x20b900 */
+#define F_SPRITE_SET_POS (B->sprite_set_pos) /* (slot, f12 x, f13 y): fixed position */
+#define F_HELP_TEXT (B->help_text)           /* (box, text): bottom description, -1: none */
+#define F_TITLE_OUT (B->title_out)           /* (4): the title 画面設定 leaves (0x2082c0: shows it) */
+#define F_SE_PREPARE (B->se_prepare)         /* (0, 0, f12 volume) */
+#define F_SE_PLAY (B->se_play)               /* (0, 0, sound, 0): 2 cursor, 3 open, 5 back */
+
+#define STATE (B->state)
 #define S_ARCHIVE (STATE + 0x14u) /* options label archive */
 #define S_HELP (STATE + 0x30u)    /* description box */
 #define S_CURSOR (STATE + 0x40u)
-#define SE_VOLUME 0x005e7f64u
-#define PAD_EDGE_A 0x004ea56eu /* halfwords or'ed by the handler (see 0x201ff4) */
-#define PAD_EDGE_B 0x004ea626u
-#define PAD_REP_A 0x004ea572u
-#define PAD_REP_B 0x004ea5d2u
-#define PAD_REP_C 0x004ea62au
-#define PAD_REP_D 0x004ea68au
+#define SE_VOLUME (B->se_volume)
+#define PAD_EDGE_A (B->pad_edge_a) /* halfwords or'ed by the handler (see 0x201ff4) */
+#define PAD_EDGE_B (B->pad_edge_b)
+#define PAD_REP_A (B->pad_rep_a)
+#define PAD_REP_B (B->pad_rep_b)
+#define PAD_REP_C (B->pad_rep_c)
+#define PAD_REP_D (B->pad_rep_d)
 #define BTN_UP 0x10u
 #define BTN_RIGHT 0x20u
 #define BTN_DOWN 0x40u
 #define BTN_LEFT 0x80u
 #define BTN_CIRCLE 0x2000u
 #define BTN_CROSS 0x4000u
+#define BTN_OK (B->ok)     /* JAP: circle; US, PAL: cross */
+#define BTN_BACK (B->back) /* JAP: cross; US, PAL: triangle (0x1000) */
 /* camera of the 3D scenes (menus and fights): first field = horizontal
  * scale of the screen matrix (ISSUE-099) */
-#define CAMERA 0x004d9ac0u
-#define CAMERA_COPY 0x005730a0u
+#define CAMERA (B->camera)
+#define CAMERA_COPY (B->camera_copy)
 #define CAM_16_9 0x3f400000u  /* 0.75 = (4/3) / (16/9) */
 #define CAM_16_10 0x3f555555u /* 0.8333 = (4/3) / (16/10) */
 
@@ -79,10 +102,7 @@ const int dbz_window_sizes[DBZ_SIZE_COUNT][2] = {
     {1280, 800},  {1360, 768},  {1366, 768},  {1280, 960},  {1440, 900},  {1280, 1024}, {1600, 900},  {1440, 1080},
     {1600, 1024}, {1680, 1050}, {1600, 1200}, {1920, 1080}, {1920, 1200}, {1920, 1440}, {2560, 1440}, {3840, 2160}};
 
-static const struct {
-    uint32_t lo, hi;
-    uint64_t fnv;
-} expected[] = {
+static const Range jap_ranges[] = {
     {0x00201e90u, 0x00202420u, 0x39dd0ad0e9499229ull}, {0x0020b7e0u, 0x0020bbe0u, 0x27c334034f590d39ull},
     {0x002077f0u, 0x00207850u, 0xd5f9c0a7243981fdull}, {0x001f8ba0u, 0x001f8be0u, 0x3ec27e84f9f0fa3aull},
     {0x001f8dd0u, 0x001f8e10u, 0xee1088cdfb21c90dull}, {0x001f8ed0u, 0x001f8ef8u, 0x51b3eb76a38ac026ull},
@@ -94,6 +114,41 @@ static const struct {
     {0x00221470u, 0x00221650u, 0x226a3f6c0399f5a9ull}, {0x001535d0u, 0x00153720u, 0x13b9c91157de84beull},
     /* the fight's update (DEC-110) */
     {0x0019c3e0u, 0x0019c820u, 0x699ac0eafb8caa80ull},
+};
+/* DEC-129: the menu's functions and the fight's update in the US and PAL
+ * builds (same instructions as the JAP ranges above, addresses moved) */
+static const Range usa_ranges[] = {
+    {0x00201e70u, 0x00202400u, 0x9dadecd3d3d924e2ull}, {0x0020b7c0u, 0x0020bbc0u, 0xddbe0aa287e4e9c9ull},
+    {0x002077d0u, 0x00207830u, 0x4ac70831e8729745ull}, {0x001f8b80u, 0x001f8bc0u, 0x5c0b66066e0727a0ull},
+    {0x001f8db0u, 0x001f8df0u, 0x3c4e83c0ea2d7935ull}, {0x001f8eb0u, 0x001f8ed8u, 0xfd9440cd0c29b98eull},
+    {0x00268200u, 0x0026826cu, 0x8d129f1383dad861ull}, {0x002082e0u, 0x00208320u, 0x22eba71dac918695ull},
+    {0x001525c0u, 0x00152600u, 0x444a9fc952bbf877ull}, {0x001523f0u, 0x00152430u, 0xfcce09fec2409d0bull},
+    {0x0019c300u, 0x0019c740u, 0x1f51515ac603dffbull},
+};
+static const Range eur_ranges[] = {
+    {0x00202dc0u, 0x00203350u, 0x380d05109ff31d8full}, {0x0020d800u, 0x0020dc00u, 0x376a5aded1e42f14ull},
+    {0x00209810u, 0x00209870u, 0x2244138920e16d3dull}, {0x001f9910u, 0x001f9950u, 0xcaa82e480ffa61d7ull},
+    {0x001f9b40u, 0x001f9b80u, 0x2702cff4e2db129eull}, {0x001f9c40u, 0x001f9c68u, 0x08910f883f0af76dull},
+    {0x0026bcd0u, 0x0026bd3cu, 0xe8f82017683eaaf9ull}, {0x0020a320u, 0x0020a360u, 0x2c6e6e88cbeb1028ull},
+    {0x00152860u, 0x001528a0u, 0x7e3e03c5954c4ab3ull}, {0x00152690u, 0x001526d0u, 0x96220b4f856e9c27ull},
+    {0x0019c630u, 0x0019ca70u, 0x56253a45388720a6ull},
+};
+#define N_RANGES(r) (sizeof r / sizeof r[0])
+/* fighter blocks: JAP found by comparing memory during a fight; US and PAL
+ * by the same distance from nearby data ⚠ (DBZ_TEST_FIGHT_AID, tests only) */
+static const Build builds[3] = {
+    {"SLPS-25174", DBZ_REGION_JAP, 0x00201e90u, 0x00201fd0u, 0x00202420u, 0x002024b0u, 0x00202fd0u, 0x002077f0u, 0x001f8ba0u,
+     0x001f8ed0u, 0x00269ca0u, 0x00208300u, 0x001526b0u, 0x001524e0u, 0x005e3820u, 0x005e7f64u, 0x004ea56eu, 0x004ea626u,
+     0x004ea572u, 0x004ea5d2u, 0x004ea62au, 0x004ea68au, BTN_CIRCLE, BTN_CROSS, 0x004d9ac0u, 0x005730a0u, 0x00578210u,
+     0x0057e810u, 0x0019c3e0u, jap_ranges, N_RANGES(jap_ranges)},
+    {"SLUS-20591", DBZ_REGION_US, 0x00201e70u, 0x00201fb0u, 0x00202400u, 0x00202490u, 0x00202fb0u, 0x002077d0u, 0x001f8b80u,
+     0x001f8eb0u, 0x00268200u, 0x002082e0u, 0x001525c0u, 0x001523f0u, 0x005e1c20u, 0x005e6364u, 0x004e896eu, 0x004e8a26u,
+     0x004e8972u, 0x004e89d2u, 0x004e8a2au, 0x004e8a8au, BTN_CROSS, 0x1000u, 0x004d7ec0u, 0x005714a0u, 0x00576610u,
+     0x0057cc10u, 0x0019c300u, usa_ranges, N_RANGES(usa_ranges)},
+    {"SLES-51233", DBZ_REGION_PAL, 0x00202dc0u, 0x00202f00u, 0x00203350u, 0x002033e0u, 0x00203f00u, 0x00209810u, 0x001f9910u,
+     0x001f9c40u, 0x0026bcd0u, 0x0020a320u, 0x00152860u, 0x00152690u, 0x005e58a0u, 0x005ea004u, 0x004ec5eeu, 0x004ec6a6u,
+     0x004ec5f2u, 0x004ec652u, 0x004ec6aau, 0x004ec70au, BTN_CROSS, 0x1000u, 0x004dbb40u, 0x00575120u, 0x0057a290u,
+     0x00580890u, 0x0019c630u, eur_ranges, N_RANGES(eur_ranges)},
 };
 
 enum { O_SETUP, O_MENU, O_TITLE_SETUP, O_TITLE_MENU, O_TITLE_MOVED, O_FIGHT_INPUT, O_COUNT };
@@ -165,12 +220,13 @@ static void put_px(Ps2Ctx* c, const Tex* t, uint32_t p, unsigned v) {
 
 /* ---- pictures: a run of glyphs, GLYPH_H rows */
 
-#define GLYPH_H 21
+#define GLYPH_H 28 /* 21 (katakana); 28 (Latin letters with accents and descenders, DEC-129) */
 #define PIC_W 200
 
 typedef struct Pic {
     uint8_t v[GLYPH_H][PIC_W];
     int w, h;
+    int y0; /* first row of a label in its texture */
 } Pic;
 
 /* glyph sources, measured on the textures (columns x0..x1, rows y0..y0+h) */
@@ -444,6 +500,7 @@ static int add_glyph(Ps2Ctx* c, uint32_t base, Pic* p, const Glyph* g) {
 
 static int compose(Ps2Ctx* c, uint32_t base, Pic* p, const Glyph* g, int n) {
     memset(p, 0, sizeof *p);
+    p->y0 = 5;
     for (int i = 0; i < n; ++i)
         if (!add_glyph(c, base, p, &g[i]) || p->w > PIC_W) return 0;
     return 1;
@@ -488,6 +545,66 @@ enum {
 };
 /* value rows with their own pair of textures (index of the pair) */
 enum { V_ASPECT, V_FPS, V_SIZE, V_RENDER, V_API, V_FILTER, V_ONOFF, V_COUNT };
+/* ---- DEC-129: labels of the US and PAL builds, in their own letters
+ *
+ * Each letter is cut out of a label of the same archive (the game's font of
+ * that language, baseline on row 24), measured by tools/dbz_latin_glyphs.py:
+ * texture, columns x0..x1, first row (LATIN_H rows from it), columns left
+ * before it. The language is told by the pixels of texture 17 (明度調整 in
+ * each language). NULL label: drawn capitals (no such letters). */
+typedef struct LatinLetter {
+    uint8_t tex, x0, x1, y0, gap;
+} LatinLetter;
+typedef struct LatinLabel {
+    const LatinLetter* l;
+    int n;
+} LatinLabel;
+typedef struct LatinBox {
+    uint8_t tex, x0, x1, y0; /* オン / オフ: the whole word of texture 39 / 40 */
+} LatinBox;
+typedef struct LatinFont {
+    const char* lang;
+    uint64_t id; /* FNV-1a of the pixels of texture 17 */
+    LatinLabel labels[11];
+    LatinBox on, off;
+} LatinFont;
+#define LATIN_H 28
+#define LATIN_ROW 2 /* written from row 2: baseline on row 24, as the game's labels */
+#define LATIN_X 4   /* left aligned, as the game's labels */
+#define LATIN_ID_TEX 17
+#include "dbz_latin_labels.inc"
+static const LatinFont* latin; /* US / PAL: the language of the archive; JAP: NULL */
+
+static uint64_t tex_fnv(Ps2Ctx* c, const Tex* t) { return fnv(mem(c, t->data), t->w * t->h / 2); }
+
+static int latin_letter(Ps2Ctx* c, uint32_t base, Pic* p, uint8_t tex, int x0, int x1, int y0, int gap) {
+    Tex t;
+    if (!archive_tex(c, base, tex, &t) || x1 <= x0 || (uint32_t)x1 > t.w) return 0;
+    int at = p->w ? p->w + gap : 0;
+    if (at + x1 - x0 > PIC_W) return 0;
+    for (int y = 0; y < LATIN_H; ++y)
+        for (int x = x0; x < x1; ++x)
+            if ((uint32_t)(y0 + y) < t.h) blit(p, at + x - x0, y, (int)px(c, &t, (uint32_t)(y0 + y) * t.w + (uint32_t)x));
+    p->w = at + x1 - x0;
+    return 1;
+}
+
+static int compose_latin(Ps2Ctx* c, uint32_t base, Pic* p, const LatinLabel* l) {
+    memset(p, 0, sizeof *p);
+    p->h = LATIN_H;
+    p->y0 = LATIN_ROW;
+    for (int i = 0; i < l->n; ++i)
+        if (!latin_letter(c, base, p, l->l[i].tex, l->l[i].x0, l->l[i].x1, l->l[i].y0, l->l[i].gap)) return 0;
+    return l->n > 0;
+}
+
+static int compose_box(Ps2Ctx* c, uint32_t base, Pic* p, const LatinBox* b) {
+    memset(p, 0, sizeof *p);
+    p->h = LATIN_H;
+    p->y0 = LATIN_ROW;
+    return latin_letter(c, base, p, b->tex, b->x0, b->x1, b->y0, 0);
+}
+
 static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 21, 14, 23, 28, 7, 1, 2, 0,
                                            /* values: V_ASPECT .. V_ONOFF */
                                            24, 29, 25, 30, 27, 39, 32, 40, 33, 52, 3, 5, 26, 31};
@@ -497,7 +614,7 @@ static const uint8_t donor_tex[P_COUNT] = {15, 12, 13, 21, 14, 23, 28, 7, 1, 2, 
 
 static struct {
     Tex t;
-    uint8_t pixels[0x1200], clut[0x40];
+    uint8_t pixels[0x1400], clut[0x40]; /* 0x1400: 312 x 32 (US / PAL texture 2) */
     int saved;
 } donor[P_COUNT];
 static int pics_ok;            /* every picture is in place */
@@ -531,6 +648,7 @@ static int value_pic(Ps2Ctx* c, uint32_t base, Pic* p, int row, int v) {
     char s[16];
     const char* text = value_text(row, v, s, sizeof s);
     if (text) return compose_value(c, base, p, text);
+    if (latin) return compose_box(c, base, p, v ? &latin->on : &latin->off);
     return v ? compose(c, base, p, on_glyphs, 2) : compose(c, base, p, off_glyphs, 2);
 }
 
@@ -552,6 +670,15 @@ static int borrow_donors(Ps2Ctx* c) {
         }
     }
     if (donor[0].saved) return 1; /* back from 明度調整 / レイアウト変更 */
+    latin = NULL;
+    if (B->region != DBZ_REGION_JAP) {
+        Tex id;
+        if (!archive_tex(c, base, LATIN_ID_TEX, &id)) return 0;
+        uint64_t h = tex_fnv(c, &id);
+        for (size_t i = 0; i < sizeof latin_fonts / sizeof latin_fonts[0] && !latin; ++i)
+            if (latin_fonts[i].id == h) latin = &latin_fonts[i];
+        if (!latin) return 0; /* a language not measured: the game's menu */
+    }
     /* every picture first: the glyph sources (6, 8, 9, 10, 16, 18, 19, 20,
      * 22, 34 .. 37, 53) are not borrowed */
     static Pic pic[P_LABELS];
@@ -566,12 +693,25 @@ static int borrow_donors(Ps2Ctx* c) {
     static const Glyph vsync[] = {DL('V', 15), DL('S', 15), DL('Y', 15), DL('N', 15), DL('C', 15)};
     static const Glyph hdr[] = {DL('H', 15), DL('D', 15), DL('R', 15)};
     static const Glyph dynamic[] = {DL('D', 15), DL('Y', 15), DL('N', 15), DL('A', 15), DL('M', 16), DL('I', 7), DL('C', 15)};
-    int ok = compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], render, 6) &&
+    int ok = latin ? 1 : compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], render, 6) &&
              compose(c, base, &pic[P_API], api, 5) && compose(c, base, &pic[P_GFX], gfx, 6) &&
              compose(c, base, &pic[P_ASPECT], aspect_, 5) && compose(c, base, &pic[P_FPS], fps, 7) &&
              compose(c, base, &pic[P_SIZE], size, 5) && compose(c, base, &pic[P_FILTER], filter, 5) &&
              compose(c, base, &pic[P_VSYNC], vsync, 5) && compose(c, base, &pic[P_HDR], hdr, 3) &&
              compose(c, base, &pic[P_DYNAMIC], dynamic, 7);
+    /* US / PAL: the labels in the archive's language; drawn capitals where
+     * it has no such letters (HDR; VSYNC in German and Italian) */
+    for (int i = 0; ok && latin && i < P_LABELS; ++i) {
+        if (latin->labels[i].l) ok = compose_latin(c, base, &pic[i], &latin->labels[i]);
+        else if (i == P_VSYNC) ok = compose(c, base, &pic[i], vsync, 5);
+        else if (i == P_HDR) ok = compose(c, base, &pic[i], hdr, 3);
+        else if (i == P_DYNAMIC) ok = compose(c, base, &pic[i], dynamic, 7);
+        else ok = 0;
+    }
+    /* オン / オフ, made before their textures can be borrowed (39 and 40
+     * are value textures here) */
+    static Pic onoff[2];
+    for (int b = 0; ok && b < 2; ++b) ok = value_pic(c, base, &onoff[b], G_FULL, b);
     /* every value can be drawn */
     for (int row = 0; ok && row < G_EXIT; ++row)
         for (int v = 0; ok && v < value_count(row); ++v) {
@@ -594,7 +734,8 @@ static int borrow_donors(Ps2Ctx* c) {
             /* labels: rows 5.. like the game's, centred on column 112 of a
              * 224-wide label (so レンダラー, VSYNC, HDR line up with the
              * others); the label palette for those not from that list */
-            write_pic(c, &t, &pic[i], t.w > 216 ? 112 : (int)t.w / 2, 5);
+            if (latin) write_pic(c, &t, &pic[i], LATIN_X + pic[i].w / 2, pic[i].y0);
+            else write_pic(c, &t, &pic[i], t.w > 216 ? 112 : (int)t.w / 2, 5);
             if (i == P_API || i >= P_FILTER) memcpy(mem(c, t.clut), grey, 0x40);
         } else {
             memset(mem(c, t.data), 0, t.w * t.h / 2);
@@ -603,10 +744,8 @@ static int borrow_donors(Ps2Ctx* c) {
     }
     /* the shared オフ / オン pair, drawn once */
     for (int b = 0; b < 2; ++b) {
-        Pic p;
         const Tex* t = &donor[P_VALUE + 2 * V_ONOFF + b].t;
-        (void)value_pic(c, base, &p, G_FULL, b);
-        write_pic(c, t, &p, VALUE_CX, ((int)t->h - p.h) / 2);
+        write_pic(c, t, &onoff[b], VALUE_CX, ((int)t->h - onoff[b].h) / 2);
     }
     return 1;
 }
@@ -712,7 +851,9 @@ static const char* value_text(int row, int v, char* s, size_t n) {
     static const char* const filters[DBZ_FILTER_COUNT] = {"NEAREST", "BILINEAR", "SHARP"};
     switch (row) {
     case G_ASPECT: return aspects[v];
-    case G_FPS: return v ? "30" : "60";
+    case G_FPS: /* PAL: 50 pictures per second, 25 (DEC-129) */
+        if (B && B->region == DBZ_REGION_PAL) return v ? "25" : "50";
+        return v ? "30" : "60";
     case G_FULL:
     case G_DYNAMIC:
     case G_VSYNC:
@@ -818,7 +959,7 @@ static void apply(void) {
 }
 
 static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
-    if ((edge & BTN_CROSS) || ((edge & BTN_CIRCLE) && gcur == G_EXIT)) {
+    if ((edge & BTN_BACK) || ((edge & BTN_OK) && gcur == G_EXIT)) {
         hide_page(c, gcur);
         sound(c, 5);
         fade = 20;
@@ -875,7 +1016,7 @@ static void screen_menu(Ps2Ctx* c) {
     }
     int cur = (int)rd32(c, S_CURSOR);
     if (cur < 0 || cur >= ROWS) cur = 0;
-    if ((edge & BTN_CROSS) || ((edge & BTN_CIRCLE) && cur == ROW_EXIT)) {
+    if ((edge & BTN_BACK) || ((edge & BTN_OK) && cur == ROW_EXIT)) {
         const int32_t a[1] = {4};
         call(c, F_TITLE_OUT, 1, a);
         for (int r = 0; r < ROWS; ++r) row_anim(c, r, r == cur ? A_LEAVE : A_OTHER);
@@ -885,7 +1026,7 @@ static void screen_menu(Ps2Ctx* c) {
         wr32(c, task + 0x1c, F_OPTIONS_BACK);
         return;
     }
-    if (edge & BTN_CIRCLE) {
+    if (edge & BTN_OK) {
         if (cur == ROW_GFX) {
             /* the グラフィクス page, on the same screen (title 画面設定 kept) */
             if (have_host) host.get(host.user, &set);
@@ -1290,8 +1431,8 @@ static void title_menu(Ps2Ctx* c) {
  * scripted run reaches the scenes after the fights (ISSUE-101). Fighter
  * blocks found by comparing memory during a fight: health, maximum health,
  * ki, maximum ki (floats), 0x6600 apart ⚠ (seen in the first fight only). */
-#define FIGHTER_1 0x00578210u
-#define FIGHTER_2 0x0057e810u
+#define FIGHTER_1 (B->fighter_1)
+#define FIGHTER_2 (B->fighter_2)
 
 static int fighter_ok(Ps2Ctx* c, uint32_t a, float* hp, float* max) {
     float kimax;
@@ -1324,7 +1465,7 @@ static void fight_aid(Ps2Ctx* c) {
  * task (both fighter blocks, 0x6600 apart), called through a pointer each
  * fight frame: its VBLANK is kept, so the host can tell a fight from a
  * menu. */
-#define F_FIGHT_INPUT 0x0019c3e0u
+#define F_FIGHT_INPUT (B->fight_input)
 static volatile uint64_t graft_vblanks, fight_vblank = UINT64_MAX;
 static uint64_t fight_calls;
 uint64_t dbz_graft_fight_vblanks(void) { return fight_calls; }
@@ -1351,7 +1492,7 @@ void dbz_graft_vblank(Ps2Ctx* c) {
     }
     /* both camera blocks (ax, ay, 2048.0, 2048.0; checked before any
      * write): the fights take theirs from the copy */
-    static const uint32_t cams[2] = {CAMERA, CAMERA_COPY};
+    const uint32_t cams[2] = {CAMERA, CAMERA_COPY};
     uint32_t wide = aspect == 2 ? CAM_16_10 : CAM_16_9;
     int any = 0;
     for (int i = 0; i < 2; ++i) {
@@ -1371,24 +1512,50 @@ void dbz_graft_vblank(Ps2Ctx* c) {
     else camera_set = 0;
 }
 
+static int build_matches(Ps2Ctx* c, const Build* b) {
+    for (size_t i = 0; i < b->nranges; ++i)
+        if (fnv(c->ram + b->ranges[i].lo, b->ranges[i].hi - b->ranges[i].lo) != b->ranges[i].fnv) return 0;
+    return 1;
+}
+
+int dbz_graft_region(void) { return table && B ? B->region : -1; }
+
 int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
-    for (size_t i = 0; i < sizeof expected / sizeof expected[0]; ++i)
-        if (fnv(c->ram + expected[i].lo, expected[i].hi - expected[i].lo) != expected[i].fnv) return 0;
-    const Ps2Override ov[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu},
-                                     {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu},
-                                     {F_TITLE_MOVED, title_moved}, {F_FIGHT_INPUT, fight_input}};
-    Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, O_COUNT, orig);
-    if (!t) return 0;
+    const Build* b = NULL;
+    for (size_t i = 0; i < sizeof builds / sizeof builds[0] && !b; ++i)
+        if (build_matches(c, &builds[i])) b = &builds[i];
+    if (!b) return 0;
+    const Build* was = B;
+    B = b;
+    /* the title menu's EXIT (DEC-097): JAP only (US and PAL title code not
+     * matched, DEC-129) */
+    const int jap = b->region == DBZ_REGION_JAP;
+    const Ps2Override all[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu},
+                                      {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu},
+                                      {F_TITLE_MOVED, title_moved}, {F_FIGHT_INPUT, fight_input}};
+    Ps2Override ov[O_COUNT];
+    int idx[O_COUNT], n = 0;
     for (int i = 0; i < O_COUNT; ++i)
-        if (!orig[i]) {
-            free(t);
-            return 0;
+        if (jap || (i != O_TITLE_SETUP && i != O_TITLE_MENU && i != O_TITLE_MOVED)) {
+            idx[n] = i;
+            ov[n++] = all[i];
         }
+    Ps2Fn got[O_COUNT] = {0};
+    Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, (size_t)n, got);
+    int ok = t != NULL;
+    for (int k = 0; ok && k < n; ++k) ok = got[k] != NULL;
+    if (!ok) {
+        free(t);
+        B = was;
+        return 0;
+    }
+    for (int i = 0; i < O_COUNT; ++i) orig[i] = NULL;
+    for (int k = 0; k < n; ++k) orig[idx[k]] = got[k];
     free(table);
     table = t;
     c->funcs = t;
     have_host = h && h->get && h->set;
-    host_quit = h ? h->quit : NULL;
+    host_quit = h && jap ? h->quit : NULL;
     host_quit_user = h ? h->user : NULL;
     if (have_host) {
         host = *h;
@@ -1398,6 +1565,7 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
         set.size = 1;
         set.scale = 0;
     }
-    fprintf(stderr, "dbz graft: screen settings menu with グラフィクス (DEC-076)%s\n", host_quit ? ", EXIT on the title menu (DEC-097)" : "");
+    fprintf(stderr, "dbz graft: %s: screen settings menu with グラフィクス (DEC-076, DEC-129)%s\n", b->name,
+            host_quit ? ", EXIT on the title menu (DEC-097)" : "");
     return 1;
 }
