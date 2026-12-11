@@ -115,6 +115,10 @@ typedef struct Ps2Kernel {
     uint64_t vblank_count;      /* VBLANK starts so far */
     uint64_t next_vbs, next_vbe;
     int pal;
+    /* DEC-130: a PAL video mode keeps the NTSC field rate (59.94 Hz) when the
+     * game runs its 60 Hz code variant; the picture stays PAL (512 lines).
+     * Set by the host before the game starts. FR : PAL affiche a 59,94 Hz. */
+    int pal60;
     uint32_t vsync_flag, vsync_csr; /* SetVSyncFlag addresses (0 = none) */
     uint64_t interrupts;        /* handler invocations */
     uint64_t idle_cycles;

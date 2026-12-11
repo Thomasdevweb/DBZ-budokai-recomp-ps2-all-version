@@ -77,6 +77,7 @@ ps2_win_app(ps2-vurecomp)
 
 add_executable(ps2-recomp tools/ps2-recomp/main.cpp)
 target_link_libraries(ps2-recomp PRIVATE ps2engine)
+target_include_directories(ps2-recomp PRIVATE games) # known code variants (DEC-130)
 ps2_win_app(ps2-recomp)
 
 # Runtime linked into recompiled programs (C11, no dependency on the engine).

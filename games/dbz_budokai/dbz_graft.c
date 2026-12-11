@@ -164,6 +164,9 @@ static uint64_t fnv(const uint8_t* p, size_t n) {
     for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
     return h;
 }
+static int pal60; /* DEC-130: the PAL game runs its 60 Hz code variant */
+void dbz_graft_set_pal60(int on) { pal60 = on != 0; }
+
 static uint8_t* mem(Ps2Ctx* c, uint32_t a) { return c->ram + (a & (PS2_RAM_SIZE - 1u)); }
 static uint32_t rd32(Ps2Ctx* c, uint32_t a) {
     uint32_t v;
@@ -851,8 +854,8 @@ static const char* value_text(int row, int v, char* s, size_t n) {
     static const char* const filters[DBZ_FILTER_COUNT] = {"NEAREST", "BILINEAR", "SHARP"};
     switch (row) {
     case G_ASPECT: return aspects[v];
-    case G_FPS: /* PAL: 50 pictures per second, 25 (DEC-129) */
-        if (B && B->region == DBZ_REGION_PAL) return v ? "25" : "50";
+    case G_FPS: /* PAL at 50 Hz: 50 pictures per second, 25 (DEC-129); PAL 60 Hz as the others (DEC-130) */
+        if (B && B->region == DBZ_REGION_PAL && !pal60) return v ? "25" : "50";
         return v ? "30" : "60";
     case G_FULL:
     case G_DYNAMIC:

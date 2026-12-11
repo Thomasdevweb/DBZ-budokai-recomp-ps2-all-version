@@ -163,6 +163,7 @@ static void* lib_sym(void* h, const char* name) { return dlsym(h, name); }
 #endif
 static const Ps2FuncEntry* gl_funcs;
 static size_t gl_func_count;
+static uint32_t gl_code_variants;
 #ifdef PS2_RUNNER_VU1
 static const Ps2VuImage* gl_vu1;
 static size_t gl_vu1_count;
@@ -178,6 +179,8 @@ static int load_gamelib(void) {
     if (!f || !n) { fprintf(stderr, "runner: %s holds no game module\n", path); return 0; }
     gl_funcs = f;
     gl_func_count = *n;
+    const uint32_t* cv = (const uint32_t*)lib_sym(h, "ps2_module_code_variants"); /* DEC-130, absent before */
+    gl_code_variants = cv ? *cv : 0;
 #ifdef PS2_RUNNER_VU1
     const Ps2VuImage* v = (const Ps2VuImage*)lib_sym(h, "ps2_vu1_images");
     const size_t* vn = (const size_t*)lib_sym(h, "ps2_vu1_image_count");
@@ -190,6 +193,7 @@ static int load_gamelib(void) {
 }
 #define RUNNER_FUNCS gl_funcs
 #define RUNNER_FUNC_COUNT gl_func_count
+#define RUNNER_CODE_VARIANTS gl_code_variants
 #define RUNNER_VU1 gl_vu1
 #define RUNNER_VU1_COUNT gl_vu1_count
 #else
@@ -202,6 +206,12 @@ extern const Ps2FuncEntry ps2_module_functions[];
 extern const size_t ps2_module_function_count;
 #define RUNNER_FUNCS ps2_module_functions
 #define RUNNER_FUNC_COUNT ps2_module_function_count
+#if defined(__GNUC__) || defined(__clang__)
+extern const uint32_t ps2_module_code_variants __attribute__((weak)); /* DEC-130, absent in older modules */
+#define RUNNER_CODE_VARIANTS (&ps2_module_code_variants ? ps2_module_code_variants : 0u)
+#else
+#define RUNNER_CODE_VARIANTS 0u
+#endif
 #define RUNNER_VU1 ps2_vu1_images
 #define RUNNER_VU1_COUNT ps2_vu1_image_count
 #endif
@@ -547,6 +557,9 @@ static void mods_load(void) {
  * guest's code, on the thread that presents the pictures. */
 static int grafts;
 
+static int runner_pal60; /* DEC-130: PAL game on its 60 Hz code variant */
+/* the game's own rate is 50 Hz: PAL version without its 60 Hz variant */
+static int pal50_rate(void) { return dbz_graft_region() == DBZ_REGION_PAL && !runner_pal60; }
 static void graft_get(void* user, DbzSettings* s) {
     (void)user;
     Ps2DisplayOptions o;
@@ -557,7 +570,7 @@ static void graft_get(void* user, DbzSettings* s) {
     s->aspect = o.widescreen >= 0 && o.widescreen < DBZ_ASPECT_COUNT ? o.widescreen : 0;
     s->renderer = o.renderer >= 0 && o.renderer < DBZ_RENDERER_COUNT ? o.renderer : 0;
     /* DEC-120: other limits show as 60 (no limit); DEC-129: PAL, 25 / 50 */
-    s->fps30 = o.fps == 30 || (dbz_graft_region() == DBZ_REGION_PAL && o.fps == 25);
+    s->fps30 = o.fps == 30 || (pal50_rate() && o.fps == 25);
     s->fullscreen = o.fullscreen;
     /* DEC-108: NATIVE (the picture drawn at its size on the screen) or OFF;
      * x2..x4 of an older display.ini show as NATIVE */
@@ -588,7 +601,7 @@ static void graft_set(void* user, const DbzSettings* s) {
     o.renderer = s->renderer; /* DEC-084: read by the next start of the game */
     /* DEC-120: 30 or, from 30, auto; another limit of display.ini (45,
      * max...) is kept while the row is not changed */
-    const int half = dbz_graft_region() == DBZ_REGION_PAL ? 25 : 30; /* DEC-129: half the game's rate */
+    const int half = pal50_rate() ? 25 : 30; /* DEC-129: half the game's rate (PAL 60 Hz: 30, DEC-130) */
     if (s->fps30) o.fps = half;
     else if (o.fps == 30 || o.fps == 25) o.fps = PS2_FPS_AUTO;
     o.fullscreen = s->fullscreen;
@@ -991,6 +1004,24 @@ int main(int argc, char** argv) {
     c.budget = INT64_C(1) << 40;
     k.tty = tty;
     ps2_kernel_install(&c, &k);
+    /* DEC-130: code variants compiled into the game by ps2-recomp (known
+     * tables): bit 0 = 60 Hz timing of the PAL Budokai (SLES-51233), whose
+     * picture stays PAL but whose VBLANK comes at 59.94 Hz like the US and
+     * Japanese versions. PS2_RUNNER_PAL50=1 keeps the original 50 Hz.
+     * FR : variante PAL 60 Hz quand le code compile la contient. */
+    {
+        const uint32_t cv = RUNNER_CODE_VARIANTS;
+        const char* p50 = getenv("PS2_RUNNER_PAL50");
+        if ((cv & 1u) && !(p50 && p50[0] == '1')) {
+            c.variant |= 1u;
+            k.pal60 = 1;
+            runner_pal60 = 1;
+#ifdef PS2_RUNNER_GRAFTS
+            dbz_graft_set_pal60(1);
+#endif
+        }
+        if (cv) fprintf(stderr, "runner: code variants 0x%x compiled, 0x%x active (PAL %s Hz)\n", cv, c.variant, k.pal60 ? "60" : "50");
+    }
     static Ps2Gs gs;
     static Ps2Hw hw;
     uint32_t* vram = calloc(PS2_GS_VRAM_WORDS, 4);
@@ -1283,6 +1314,7 @@ int main(int argc, char** argv) {
         if (!frames.live) fprintf(stderr, "runner: window: %s\n", werr);
         else {
             frames.want = 1;
+            ps2_live_set_pal60(frames.live, k.pal60); /* DEC-130 */
             fprintf(stderr, "runner: presentation %s\n", ps2_live_driver(frames.live));
             const char* se = getenv("PS2_RUNNER_STATS_EVERY"); /* DEC-114 */
 #if defined(__ANDROID__)

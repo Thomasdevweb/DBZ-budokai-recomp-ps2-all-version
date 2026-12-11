@@ -72,6 +72,9 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* host);
 #define DBZ_REGION_US 1  /* SLUS-20591 */
 #define DBZ_REGION_PAL 2 /* SLES-51233 */
 int dbz_graft_region(void);
+/* DEC-130: the PAL version runs at 60 Hz (code variant): the frame-rate row
+ * shows 60 / 30 like the other versions. FR : PAL en 60 Hz. */
+void dbz_graft_set_pal60(int on);
 
 /* At each VBLANK: in 16:9 / 16:10, widens the game's camera (ISSUE-099). */
 void dbz_graft_vblank(Ps2Ctx* c);

@@ -19,6 +19,9 @@
 // --image-out: loadable segments of the executable for test harnesses
 //     ("PS2IMG01", u32 count, then per segment u32 vaddr, u32 mem_size,
 //     u32 file_size, file bytes; little-endian).
+// Known code variants (variants.hpp, DEC-130) whose every word matches the
+// executable are compiled in: the listed immediates read their replacement
+// when the runtime sets the variant bit (Ps2Ctx.variant); the report lists them.
 // Nothing is executed. Outputs refuse to overwrite existing files and are
 // derived from the user's game: they must not be distributed.
 #include "backends/c/c_emitter.hpp"
@@ -28,6 +31,7 @@
 #include "ir/lift.hpp"
 #include "loader/executable.hpp"
 #include "platform/file.hpp"
+#include "variants.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -98,6 +102,24 @@ int main(int argc, char** argv) {
         ee::CodeImage img(seg.vaddr, std::span(exe.bytes).subspan(seg.offset, seg.file_size & ~3u));
         auto res = ee::analyze_code(img, exe.elf.entry);
 
+        // code variants whose table matches this executable word for word
+        ir::CodeVariant variant;
+        std::vector<const recomp::KnownVariant*> variants_used;
+        for (const auto& kv : recomp::kKnownVariants) {
+            bool all = kv.count != 0;
+            for (std::size_t k = 0; k < kv.count && all; ++k) {
+                const auto& e = kv.words[k];
+                const auto w = img.word(e.addr);
+                all = w && *w == e.word && ir::variant_word_ok(e.word, e.alt) && (!e.lo || ee::decode(e.word) == ee::Op::LUI);
+            }
+            if (!all) continue;
+            for (std::size_t k = 0; k < kv.count; ++k) variant.words[kv.words[k].addr] = {kv.words[k].alt, kv.words[k].lo};
+            variant.bit |= kv.bit;
+            variants_used.push_back(&kv);
+        }
+        if (variants_used.size() > 1) throw FormatError("several code variants match one executable");
+        const ir::CodeVariant* var = variants_used.empty() ? nullptr : &variant;
+
         std::vector<ir::Function> chosen;
         std::map<std::string, std::size_t> unsupported_hist;
         std::size_t considered = 0, rejected_not_leaf = 0, rejected_size = 0, rejected_unsupported = 0;
@@ -105,7 +127,7 @@ int main(int argc, char** argv) {
             bool want = explicit_funcs.empty() ? true : explicit_funcs.count(entry) != 0;
             if (!want) continue;
             ++considered;
-            auto lifted = ir::lift(f, img);
+            auto lifted = ir::lift(f, img, var);
             for (auto a : lifted.unsupported) ++unsupported_hist[ee::op_info(ee::decode(*img.word(a))).mnemonic];
             if (explicit_funcs.empty() && select == "leaf") {
                 if (!is_leaf(f)) { ++rejected_not_leaf; continue; }
@@ -117,10 +139,12 @@ int main(int argc, char** argv) {
         for (auto e : explicit_funcs)
             if (!res.functions.count(e)) throw FormatError("--func " + hex8(e) + " is not a discovered function");
 
-        if (split == 0) write_text(out_path, backend::emit_c(chosen));
+        backend::CEmitOptions eo;
+        eo.code_variants = variant.bit;
+        if (split == 0) write_text(out_path, backend::emit_c(chosen, eo));
         else {
             // --split N: <out>.0.c ... <out>.N-1.c (parallel compilation)
-            auto parts = backend::emit_c_parts(chosen, split);
+            auto parts = backend::emit_c_parts(chosen, split, eo);
             for (std::size_t k = 0; k < parts.size(); ++k) {
                 auto p = out_path;
                 p.replace_extension("." + std::to_string(k) + ".c");
@@ -163,6 +187,16 @@ int main(int argc, char** argv) {
         j.field("rejected_too_large", std::uint64_t(rejected_size));
         j.field("rejected_unsupported", std::uint64_t(rejected_unsupported));
         j.field("ir_instructions_emitted", std::uint64_t(insns));
+        j.key("code_variants");
+        j.begin_array();
+        for (const auto* kv : variants_used) {
+            j.begin_object();
+            j.field("name", std::string(kv->name));
+            j.field("bit", std::uint64_t(kv->bit));
+            j.field("words", std::uint64_t(kv->count));
+            j.end_object();
+        }
+        j.end_array();
         j.key("unsupported_mnemonics_in_considered");
         j.begin_object();
         for (const auto& [k, v] : unsupported_hist) j.field(k, std::uint64_t(v));

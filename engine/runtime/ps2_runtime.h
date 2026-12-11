@@ -109,6 +109,11 @@ typedef struct Ps2Ctx {
     uint64_t idle_seq, idle_mark, idle_clock, idle_skipped;
     uint32_t idle_head;
     int io_stable;
+    /* Code variant (DEC-130): bits read by the immediates that ps2-recomp
+     * compiled with an alternative value (ps2_module_code_variants), e.g. bit
+     * 0 = 60 Hz timing of a PAL game. Set once before the game starts.
+     * FR : variante de code choisie au demarrage (bit 0 = PAL en 60 Hz). */
+    uint32_t variant;
 } Ps2Ctx;
 
 PS2_NORETURN void ps2_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr);

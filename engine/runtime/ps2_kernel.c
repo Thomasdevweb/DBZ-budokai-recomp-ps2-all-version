@@ -35,10 +35,10 @@ static void wr32(Ps2Ctx* c, uint32_t a, uint32_t v, uint32_t pc) { ps2_st(c, a, 
 
 /* ---- video timing --------------------------------------------------------
  * Field period in fifths of a cycle (exact): NTSC 294912000 * 1001 / 60000
- * = 4920115.2 cycles (59.94 Hz), PAL 294912000 / 50. Lines per frame
- * (x2): NTSC 525, PAL 625. */
+ * = 4920115.2 cycles (59.94 Hz), PAL 294912000 / 50 (or the NTSC period
+ * with pal60, DEC-130). Lines per frame (x2): NTSC 525, PAL 625. */
 static uint64_t period5(const Ps2Kernel* k) {
-    return k->pal ? (uint64_t)PS2_EE_HZ / 50u * 5u : (uint64_t)PS2_EE_HZ * 1001u * 5u / 60000u;
+    return k->pal && !k->pal60 ? (uint64_t)PS2_EE_HZ / 50u * 5u : (uint64_t)PS2_EE_HZ * 1001u * 5u / 60000u;
 }
 static uint64_t lines_to_cycles(const Ps2Kernel* k, uint64_t lines) {
     return lines * period5(k) * 2u / (5u * (k->pal ? 625u : 525u));

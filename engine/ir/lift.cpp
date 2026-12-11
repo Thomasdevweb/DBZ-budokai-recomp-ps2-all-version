@@ -21,7 +21,7 @@ constexpr std::uint32_t kRa = 31;
 
 class Lifter {
 public:
-    Lifter(const ee::Function& f, const ee::CodeImage& img) : f_(f), img_(img) {
+    Lifter(const ee::Function& f, const ee::CodeImage& img, const CodeVariant* v) : f_(f), img_(img), var_(v) {
         for (const auto& b : f.blocks) starts_.insert(b.start);
         out_.entry = f.entry;
     }
@@ -40,6 +40,18 @@ private:
     static Value G(std::uint32_t r) { return r == 0 ? Value::imm64(0) : Value::gpr(r); }
     static Value simm(std::uint32_t w) { return Value::imm64(static_cast<std::uint64_t>(static_cast<std::int64_t>(f_simm(w)))); }
     static Value uimm(std::uint32_t w) { return Value::imm64(f_uimm(w)); }
+    static Value luimm(std::uint32_t w) { return Value::imm64(static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(f_uimm(w) << 16)))); }
+    // The immediate `v` of `ins`, with its code-variant value when the table
+    // lists this address (DEC-130). FR : immediat avec sa valeur de variante.
+    Value vimm(const ee::Instruction& ins, Value v, Value (*read)(std::uint32_t)) const {
+        if (!var_) return v;
+        const auto it = var_->words.find(ins.addr);
+        if (it == var_->words.end()) return v;
+        v.alt_mask = var_->bit;
+        v.alt = read(it->second.word).imm;
+        if (it->second.lo) v.alt = static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(static_cast<std::uint32_t>(v.alt) | it->second.lo)));
+        return v;
+    }
     Value temp() { return Value::temp(out_.temp_count++); }
     Label synth() { return Label{true, out_.synthetic_count++}; }
     static Label at(std::uint32_t a) { return Label{false, a}; }
@@ -151,6 +163,7 @@ private:
 
     const ee::Function& f_;
     const ee::CodeImage& img_;
+    const CodeVariant* var_;
     std::set<std::uint32_t> starts_;
     Function out_;
 };
@@ -159,17 +172,17 @@ void Lifter::lift_simple(const ee::Instruction& ins) {
     const std::uint32_t w = ins.word, rs = f_rs(w), rt = f_rt(w), rd = f_rd(w), sa = f_sa(w);
     using O = ir::Op;
     switch (ins.op) {
-    case Op::ADDIU: data(O::Add32, rt, G(rs), simm(w), ins); break;
+    case Op::ADDIU: data(O::Add32, rt, G(rs), vimm(ins, simm(w), simm), ins); break;
     case Op::ADDI: if (rt) data(O::Add32Ov, rt, G(rs), simm(w), ins); else { Inst i = base(ins); i.op = O::Add32Ov; i.dst = temp(); i.a = G(rs); i.b = simm(w); push(i); } break;
-    case Op::DADDIU: data(O::Add64, rt, G(rs), simm(w), ins); break;
+    case Op::DADDIU: data(O::Add64, rt, G(rs), vimm(ins, simm(w), simm), ins); break;
     case Op::DADDI: if (rt) data(O::Add64Ov, rt, G(rs), simm(w), ins); else { Inst i = base(ins); i.op = O::Add64Ov; i.dst = temp(); i.a = G(rs); i.b = simm(w); push(i); } break;
-    case Op::SLTI: data(O::SltS, rt, G(rs), simm(w), ins); break;
-    case Op::SLTIU: data(O::SltU, rt, G(rs), simm(w), ins); break;
-    case Op::ANDI: data(O::And, rt, G(rs), uimm(w), ins); break;
-    case Op::ORI: data(O::Or, rt, G(rs), uimm(w), ins); break;
+    case Op::SLTI: data(O::SltS, rt, G(rs), vimm(ins, simm(w), simm), ins); break;
+    case Op::SLTIU: data(O::SltU, rt, G(rs), vimm(ins, simm(w), simm), ins); break;
+    case Op::ANDI: data(O::And, rt, G(rs), vimm(ins, uimm(w), uimm), ins); break;
+    case Op::ORI: data(O::Or, rt, G(rs), vimm(ins, uimm(w), uimm), ins); break;
     case Op::XORI: data(O::Xor, rt, G(rs), uimm(w), ins); break;
     case Op::LUI:
-        data(O::Mov, rt, Value::imm64(static_cast<std::uint64_t>(static_cast<std::int64_t>(static_cast<std::int32_t>(f_uimm(w) << 16)))), Value::none(), ins);
+        data(O::Mov, rt, vimm(ins, luimm(w), luimm), Value::none(), ins);
         break;
     case Op::SLL: data(O::Shl32, rd, G(rt), Value::imm64(sa), ins); break;
     case Op::SRL: data(O::Shr32, rd, G(rt), Value::imm64(sa), ins); break;
@@ -613,6 +626,14 @@ void Lifter::lift_block(const ee::BasicBlock& b) {
 
 } // namespace
 
-Function lift(const ee::Function& f, const ee::CodeImage& image) { return Lifter(f, image).run(); }
+bool variant_word_ok(std::uint32_t word, std::uint32_t alt) {
+    if ((word & 0xffff0000u) != (alt & 0xffff0000u)) return false; // opcode, rs, rt
+    switch (ee::decode(word)) {
+    case ee::Op::ADDIU: case ee::Op::DADDIU: case ee::Op::SLTI: case ee::Op::SLTIU: case ee::Op::ANDI: case ee::Op::ORI: case ee::Op::LUI: return true;
+    default: return false;
+    }
+}
+
+Function lift(const ee::Function& f, const ee::CodeImage& image, const CodeVariant* variant) { return Lifter(f, image, variant).run(); }
 
 } // namespace ps2::ir

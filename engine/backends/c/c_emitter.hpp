@@ -18,6 +18,7 @@ namespace ps2::backend {
 struct CEmitOptions {
     std::string table_prefix = "ps2_module"; // <prefix>_functions, <prefix>_function_count
     bool guest_comments = true;
+    std::uint32_t code_variants = 0; // <prefix>_code_variants: Ps2Ctx.variant bits the code reads (DEC-130)
 };
 
 std::string emit_c(const std::vector<ir::Function>& functions, const CEmitOptions& opt = {});

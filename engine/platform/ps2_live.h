@@ -114,6 +114,10 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
  * FR : plafond de la resolution interne en mode auto (profil materiel). */
 void ps2_live_set_max_scale(Ps2Live* l, int max_scale);
 
+/* DEC-130: the PAL game runs its 60 Hz code variant: a PAL picture (512
+ * lines) is paced at 59.94 Hz instead of 50. FR : PAL cadence a 59,94 Hz. */
+void ps2_live_set_pal60(Ps2Live* l, int on);
+
 /* Keeps showing the last picture until the window is closed. */
 void ps2_live_hold(Ps2Live* l);
 Ps2LiveStats ps2_live_stats(const Ps2Live* l);

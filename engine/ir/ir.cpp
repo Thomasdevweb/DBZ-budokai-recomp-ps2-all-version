@@ -75,7 +75,7 @@ std::string to_string(const Value& v) {
     case Kind::None: return "_";
     case Kind::Gpr: return "r" + std::to_string(v.index);
     case Kind::Temp: return "t" + std::to_string(v.index);
-    case Kind::Imm: return hex(v.imm);
+    case Kind::Imm: return v.alt_mask ? hex(v.imm) + "|variant:" + hex(v.alt) : hex(v.imm);
     case Kind::Lo: return v.index ? "LO1" : "LO";
     case Kind::Hi: return v.index ? "HI1" : "HI";
     case Kind::Sa: return "SA";

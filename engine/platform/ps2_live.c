@@ -45,6 +45,7 @@ struct Ps2Live {
     uint32_t refresh_mhz;  /* DEC-120: screen refresh, read again every 2 s */
     uint64_t refresh_at;   /* frame of the next reading */
     uint32_t told_refresh, told_cap, told_game; /* last presentation line written */
+    int pal60;             /* DEC-130: a PAL picture paced at 59.94 Hz */
     int told_vsync, told;
 };
 
@@ -249,6 +250,10 @@ static void auto_scale(Ps2Live* l, int pal) {
     }
 }
 
+void ps2_live_set_pal60(Ps2Live* l, int on) { l->pal60 = on != 0; }
+/* the game's pace: 50 Hz only for a PAL picture without pal60 (DEC-130) */
+static int rate_pal(const Ps2Live* l, int pal) { return pal && !l->pal60; }
+
 void ps2_live_set_max_scale(Ps2Live* l, int max_scale) {
     l->max_scale = max_scale > 0 ? max_scale : 0;
     l->native_w = l->native_h = 0; /* applied from the next picture */
@@ -284,7 +289,7 @@ static void save_settings(Ps2Live* l) {
 static void pace(Ps2Live* l, int pal) {
     if (l->pace) {
         int resynced;
-        uint64_t now = SDL_GetTicksNS(), due = l->start + ps2_live_frame_ns(l->n, pal);
+        uint64_t now = SDL_GetTicksNS(), due = l->start + ps2_live_frame_ns(l->n, rate_pal(l, pal));
         if (now > due) {
             ++l->st.late;
             if (now - due > l->st.late_max_ns) { l->st.late_max_ns = now - due; l->st.late_max_frame = l->n; }
@@ -330,7 +335,7 @@ static void pace(Ps2Live* l, int pal) {
             l->bad_windows = bad ? l->bad_windows + 1 : 0;
             l->win_frames = l->win_late = 0;
         }
-        uint64_t wait = ps2_live_wait_ns(&l->start, now, l->n, pal, &resynced);
+        uint64_t wait = ps2_live_wait_ns(&l->start, now, l->n, rate_pal(l, pal), &resynced);
         l->st.resyncs += (uint64_t)resynced;
         if (wait) { SDL_DelayPrecise(wait); l->st.waited_ns += wait; l->min_wait_ns += wait; }
     }
@@ -358,8 +363,8 @@ static int pace_and_show(Ps2Live* l, int pal) {
     }
     l->st.refresh_mhz = l->refresh_mhz;
     l->st.cap_mhz = ps2_live_cap_mhz(ps2_window_options(l->win).fps, l->refresh_mhz, ps2_window_vsync_active(l->win));
-    tell_cadence(l, ps2_live_game_mhz(pal));
-    if (ps2_live_pick(&l->pick_acc, ps2_live_game_mhz(pal), l->st.cap_mhz)) {
+    tell_cadence(l, ps2_live_game_mhz(rate_pal(l, pal)));
+    if (ps2_live_pick(&l->pick_acc, ps2_live_game_mhz(rate_pal(l, pal)), l->st.cap_mhz)) {
         show(l);
         ++l->st.shown;
     }

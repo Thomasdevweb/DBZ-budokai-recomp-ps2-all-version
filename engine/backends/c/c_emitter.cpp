@@ -30,7 +30,11 @@ std::string val(const Value& v) {
     switch (v.kind) {
     case Kind::Gpr: return v.index == 0 ? "UINT64_C(0)" : fmt("c->gpr[%u][0]", v.index);
     case Kind::Temp: return fmt("t%u", v.index);
-    case Kind::Imm: return fmt("UINT64_C(0x%llx)", static_cast<unsigned long long>(v.imm));
+    case Kind::Imm:
+        if (v.alt_mask) // code variant (DEC-130), chosen once by the runtime
+            return fmt("(c->variant & 0x%xu ? UINT64_C(0x%llx) : UINT64_C(0x%llx))", v.alt_mask, static_cast<unsigned long long>(v.alt),
+                       static_cast<unsigned long long>(v.imm));
+        return fmt("UINT64_C(0x%llx)", static_cast<unsigned long long>(v.imm));
     case Kind::Lo: return fmt("c->lo[%u]", v.index);
     case Kind::Hi: return fmt("c->hi[%u]", v.index);
     case Kind::Sa: return "(uint64_t)c->sa";
@@ -300,6 +304,8 @@ std::vector<std::string> emit_c_parts(const std::vector<ir::Function>& functions
     for (auto* f : sorted) table += fmt("    {0x%08xu, ", f->entry) + c_function_name(f->entry) + "},\n";
     if (sorted.empty()) table += "    {0, 0},\n";
     table += "};\nPS2_EXPORT const size_t " + opt.table_prefix + fmt("_function_count = %zu;\n", sorted.size());
+    // code variants compiled in (DEC-130): the runtime enables only these bits
+    table += "PS2_EXPORT const uint32_t " + opt.table_prefix + fmt("_code_variants = 0x%xu;\n", opt.code_variants);
 
     std::vector<std::string> out(parts, head);
     std::size_t done = 0, k = 0;

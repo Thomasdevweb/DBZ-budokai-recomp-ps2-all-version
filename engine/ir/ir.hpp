@@ -23,16 +23,21 @@ struct Value {
     Kind kind = Kind::None;
     std::uint32_t index = 0; // Gpr / Temp / Fpr number; Lo/Hi: pipeline (0, or 1 = LO1/HI1)
     std::uint64_t imm = 0;
+    // Code variant (DEC-130): an immediate read as `alt` when the runtime
+    // selects one of the variants in `alt_mask` (Ps2Ctx.variant), else `imm`.
+    // FR : variante de code : immediat remplace par `alt` si la variante est choisie.
+    std::uint32_t alt_mask = 0;
+    std::uint64_t alt = 0;
 
     static Value none() { return {}; }
-    static Value gpr(std::uint32_t r) { return {Kind::Gpr, r, 0}; }
-    static Value temp(std::uint32_t t) { return {Kind::Temp, t, 0}; }
-    static Value imm64(std::uint64_t v) { return {Kind::Imm, 0, v}; }
-    static Value lo(std::uint32_t pipe = 0) { return {Kind::Lo, pipe, 0}; }
-    static Value hi(std::uint32_t pipe = 0) { return {Kind::Hi, pipe, 0}; }
-    static Value sa() { return {Kind::Sa, 0, 0}; } // shift amount register (byte count, see RUNTIME_PHASE4.md)
-    static Value fpr(std::uint32_t r) { return {Kind::Fpr, r, 0}; }
-    static Value vf(std::uint32_t r) { return {Kind::Vf, r, 0}; } // VU0 vector register (128 bits)
+    static Value gpr(std::uint32_t r) { return {Kind::Gpr, r, 0, 0, 0}; }
+    static Value temp(std::uint32_t t) { return {Kind::Temp, t, 0, 0, 0}; }
+    static Value imm64(std::uint64_t v) { return {Kind::Imm, 0, v, 0, 0}; }
+    static Value lo(std::uint32_t pipe = 0) { return {Kind::Lo, pipe, 0, 0, 0}; }
+    static Value hi(std::uint32_t pipe = 0) { return {Kind::Hi, pipe, 0, 0, 0}; }
+    static Value sa() { return {Kind::Sa, 0, 0, 0, 0}; } // shift amount register (byte count, see RUNTIME_PHASE4.md)
+    static Value fpr(std::uint32_t r) { return {Kind::Fpr, r, 0, 0, 0}; }
+    static Value vf(std::uint32_t r) { return {Kind::Vf, r, 0, 0, 0}; } // VU0 vector register (128 bits)
     bool is_none() const { return kind == Kind::None; }
 };
 

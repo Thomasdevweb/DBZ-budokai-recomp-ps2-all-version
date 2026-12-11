@@ -13,8 +13,30 @@
 #include "ee/analysis.hpp"
 #include "ir/ir.hpp"
 
+#include <cstdint>
+#include <map>
+
 namespace ps2::ir {
 
-Function lift(const ee::Function& f, const ee::CodeImage& image);
+// Code variant (DEC-130): instruction words that replace the game's own words
+// at run time when Ps2Ctx.variant has `bit` set. Only the immediate may differ
+// (ADDIU, DADDIU, SLTI, SLTIU, ANDI, ORI, LUI: same opcode and registers); the
+// caller checks the table against the executable (ps2-recomp: variants.hpp).
+// A LUI may also take low bits (`lo`): the register then receives the whole
+// 32-bit constant, for a value the original LUI/ORI pair cannot hold.
+// FR : variante de code : mots d'instruction de remplacement, seul l'immediat change.
+struct VariantWord {
+    std::uint32_t word = 0;
+    std::uint16_t lo = 0; // LUI only: low 16 bits of the constant
+};
+struct CodeVariant {
+    std::uint32_t bit = 0;
+    std::map<std::uint32_t, VariantWord> words; // guest address -> replacement
+};
+
+// True if `alt` may replace `word` in a variant (same instruction, other immediate).
+bool variant_word_ok(std::uint32_t word, std::uint32_t alt);
+
+Function lift(const ee::Function& f, const ee::CodeImage& image, const CodeVariant* variant = nullptr);
 
 } // namespace ps2::ir
