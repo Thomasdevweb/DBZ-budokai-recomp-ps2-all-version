@@ -24,8 +24,8 @@ microcode VU ─► vu (vu_recomp, émission C directe) ─► *.c
 |---|---|---|
 | core | types, erreurs, logs, lecteurs binaires bornés | — |
 | platform | fichiers, mémoire virtuelle, threads, horloge (Linux/Windows) ; fibres pour les threads invités (`ps2_fiber` : ucontext sous Linux glibc, API Fibers sous Windows, assembleur arm64 sous Android / musl, DEC-109) ; profileur par échantillons (`ps2_sampler`, `PS2_RUNNER_SAMPLE`, rapport `tools/profile/sample_report.py`, DEC-124) | core |
-| iso | ISO 9660/UDF lecture seule ; interface C `ps2_disc` pour les services IOP natifs | core, platform |
-| extractor | AFS et conteneurs, manifeste, extraction sûre | core, iso |
+| iso | ISO 9660/UDF lecture seule ; interface C `ps2_disc` pour les services IOP natifs (lit l'ISO ou le dossier extrait par `ps2-extract`, DEC-140) | core, platform, extractor |
+| extractor | AFS et conteneurs, manifeste, extraction sûre ; disque extrait en dossier lisible par le jeu (`ps2-disc.idx`, DEC-140) | core, iso |
 | formats | ELF, IRX, formats propriétaires documentés ; DEFLATE, PNG et ZIP des packs de textures (`formats/ps2_inflate`, `ps2_png`, `ps2_zip`, C11, sans dépendance, DEC-073 ; .zip lu sur le disque, ZIP64, DEC-104) | core |
 | ee | décodeur R5900, désassembleur, analyse | core, formats |
 | vu | décodeur microcode VU, recherche des images, recompilation en C (DEC-017) | core |

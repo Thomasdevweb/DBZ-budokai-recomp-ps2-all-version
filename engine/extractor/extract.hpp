@@ -30,4 +30,27 @@ std::vector<ExtractedFile> extract_all(const IsoImage& iso, const std::filesyste
 // Writes manifest.json (paths, offsets, sizes, hashes) into root.
 void write_manifest(const std::vector<ExtractedFile>& files, const std::filesystem::path& root);
 
+// DEC-140: the disc as a folder the runtime reads instead of the image
+// (ps2_disc_open accepts the folder). Every file of the image sits at its
+// own path below root (root/DATA.AFS, root/MODULES/...), plus two files whose
+// names cannot be ISO 9660 names ('-'):
+//   ps2-disc.idx  text index: the files (path, first sector, size) and how
+//                 each sector of the volume is served (a file's whole
+//                 sectors, a sector stored in ps2-disc.rest, or zeros);
+//   ps2-disc.rest the other non-zero sectors (system area, volume
+//                 descriptors, directories, the last partial sector of each
+//                 file), 2048 bytes each.
+// Sectors read from the folder are byte for byte those of the image.
+constexpr const char* kDiscIndexName = "ps2-disc.idx";
+constexpr const char* kDiscRestName = "ps2-disc.rest";
+
+struct DiscFolderStats {
+    std::uint64_t files = 0, file_bytes = 0;
+    std::uint64_t file_sectors = 0, rest_sectors = 0, zero_sectors = 0;
+};
+
+// root must be absent or empty. `stamp` (one line, the caller's identity of
+// the image) is written into the index. Throws FormatError / IoError.
+DiscFolderStats extract_disc_folder(const IsoImage& iso, const std::filesystem::path& root, const std::string& stamp);
+
 } // namespace ps2

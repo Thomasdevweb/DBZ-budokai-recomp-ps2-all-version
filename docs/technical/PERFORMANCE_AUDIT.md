@@ -131,6 +131,20 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 | DEC-139, cache éteint | x4 | 29,20 | 9,42 | 2 672 | 234 |
 | DEC-139 | x4 | 31,46 | 10,21 | 2 542 | 254 |
 
+Les lignes « x2 », « x3 », « x4 » ci-dessus sont des échelles forcées pour les tests (`PS2_RUNNER_SCALE`). Le joueur ne les a plus depuis DEC-108 : en NATIVE, le jeu est dessiné à la taille de l'image à l'écran (limitée par le profil matériel, DEC-122 / DEC-128). Les mesures suivantes sont faites dans ce mode réel.
+
+DEC-140 — jeu lu depuis le dossier extrait ou depuis l'ISO (portable, plein écran 1 600 × 900, NATIVE, profil actif : 597 × 448 dessinés ; même programme ; runs alternés) :
+
+| Source | i/s | 1 % low | > 25 ms | trous du son | disque (ms/s, max) | pire lecture | RAM (pic) | CPU (s) |
+|---|---|---|---|---|---|---|---|---|
+| ISO, 1er run | 59,63 | 35,12 | 7 | 0 | 3,0 | 7,2 ms | 274 Mo | 31,8 |
+| dossier, 1er run | 59,63 | 36,59 | 6 | 0 | 1,3 | 5,8 ms | 258 Mo | 31,8 |
+| ISO, 2e run | 59,64 | 37,12 | 6 | 0 | 0,9 | 0,6 ms | 258 Mo | 30,4 |
+| dossier, 2e run | 59,64 | 36,97 | 6 | 0 | 0,8 | 0,8 ms | 258 Mo | 30,3 |
+
+- Images (3 600) et son (fichier WAV) identiques à l'octet près entre les deux sources.
+- Aucune différence au-delà de la variation d'un run à l'autre : la lecture du disque coûte moins de 1 ms par seconde dans les deux cas. Le premier run de chaque source lit des fichiers absents du cache du système (pires lectures de 6 à 7 ms), sans effet sur les images.
+
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.
 - Le rendu par tuiles est plus lent sur cette Radeon : il reste désactivé.

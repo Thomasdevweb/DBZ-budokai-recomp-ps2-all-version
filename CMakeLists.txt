@@ -67,6 +67,9 @@ target_include_directories(ps2engine PUBLIC engine)
 
 add_executable(ps2-analyze tools/ps2-analyze/main.cpp)
 target_link_libraries(ps2-analyze PRIVATE ps2engine)
+# DEC-140: the disc extracted as a folder the game reads instead of the image
+add_executable(ps2-extract tools/ps2-extract/main.cpp)
+target_link_libraries(ps2-extract PRIVATE ps2engine)
 
 add_executable(ps2-disasm tools/ps2-disasm/main.cpp)
 target_link_libraries(ps2-disasm PRIVATE ps2engine)
