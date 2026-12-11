@@ -132,6 +132,7 @@
 | ISSUE-129 | Build GitHub en échec à chaque envoi : liaison pthread manquante sous glibc 2.31 (`ps2-hwprofile-tests`) et quota de stockage des artefacts atteint | Haute | DEC-127 : liaisons ajoutées, paquets gardés 3 jours ; build GitHub 47646155685 réussi (dépôt des paquets compris) | Testé |
 | ISSUE-130 | Versions US et PAL de Budokai 1 (DEC-128) : greffes japonaises (écran グラフィクス, échange ○/×) absentes ; combats complets jamais joués ; ancien lanceur SDL3 sans dossiers par version | Moyenne | parties scriptées hors écran seulement ; greffes vérifiées par empreinte du code JAP | Ouvert |
 | ISSUE-131 | Version PAL : faute d'appel à `0x156850` après 10 916 VBLANK (pointeur de données vers un delay slot pris pour une fonction, vrai début jamais traduit) | Haute | DEC-128 : un delay slot n'est plus un début de fonction ; test `ps2-tests` | Testé |
+| ISSUE-132 | Paquet Windows du DBZ Launcher Qt (`package_launcher_qt.sh`) jamais lancé ; paquet Linux limité à glibc ≥ 2.35 ; jaquettes sans licence dans les paquets | Moyenne | DEC-128 ; Linux vérifié sur Ubuntu 22.04 propre | Ouvert |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 
 ## Règles

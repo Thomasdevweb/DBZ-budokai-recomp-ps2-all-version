@@ -376,6 +376,8 @@ scripts/package_local.sh ~/.cache/ps2-native-pkg linux windows
 scripts/package_studio.sh ~/.cache/dbz-studio-pkg linux windows   # DBZ Studio à part (DEC-103)
 ```
 
+Paquets de test avec le DBZ Launcher Qt (DEC-128) : `scripts/package_local.sh ~/.cache/ps2-native-pkg` puis `scripts/package_launcher_qt.sh ~/.cache/ps2-native-pkg` (résultat dans `dist/launcher-qt/`).
+
 ## 8. Règles du projet à retenir
 
 - Aucune émulation PS2 (voir `CLAUDE.md`).
