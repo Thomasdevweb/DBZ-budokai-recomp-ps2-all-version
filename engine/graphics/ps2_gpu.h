@@ -159,11 +159,15 @@ typedef struct Ps2GpuPackStats {
     /* DEC-133: new replacements loaded per picture */
     uint64_t rep_pic_max_bytes; /* most bytes of new replacements loaded in one picture */
     uint64_t rep_deferred;      /* replacements ready but left for a later picture (limit reached) */
-    uint64_t content_hits;      /* DEC-134: textures named from their decoded contents seen before (no byte hash) */
-    /* DEC-135 */
+    uint64_t moved_hits;        /* DEC-133: names found by their page words at another TBP0 (page-aligned textures) */
+    /* DEC-133 */
+    uint64_t zone_hits;         /* names found by the texel values their zone reads (pages changed around it) */
+    uint64_t streamed_skips;    /* namings left out: a slot changing every picture, never in the pack */
+    /* DEC-132 */
     uint64_t usage_listed;      /* names of the usage list read (in the pack), decoded first */
     uint64_t extra_started;     /* extra decoding threads started while the game waited */
     uint64_t extra_decoded;     /* textures they decoded */
+    uint64_t demand_peak;       /* DEC-133: most asked and not ready at once (queued + decoding; extras start above the workers) */
 } Ps2GpuPackStats;
 Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
 /* ISSUE-120: the pack's PNG files are never decoded while drawing. Worker
@@ -174,7 +178,7 @@ Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
  * room. budget: bytes (0: a quarter of the RAM), workers (0: from the
  * number of host threads); applies to the next ps2_gpu_set_texpack. */
 void ps2_gpu_set_texpack_cache(Ps2Gpu* g, size_t budget, int workers);
-/* DEC-135: usage list of the pack's textures (a file per game in the
+/* DEC-132: usage list of the pack's textures (a file per game in the
  * player's data dir; NULL or "": none). At the next ps2_gpu_set_texpack,
  * the textures it names (drawn in earlier sessions, in that order) are
  * decoded first, and the memory budget, unless set, is sized from them
@@ -185,6 +189,10 @@ void ps2_gpu_set_texpack_usage(Ps2Gpu* g, const char* path);
  * drawn since, in that order. 1 if written, 0 if nothing new, no list or
  * failure. Any thread; not during ps2_gpu_set_texpack. */
 int ps2_gpu_texpack_usage_save(Ps2Gpu* g);
+/* DEC-133 (development): one line per texture named by hashing (picture,
+ * TEX0 fields, zone, CLUT loads, names, whether the pack has it) written to
+ * path (NULL: off); at most 2 million lines. 1 if the file is open. */
+int ps2_gpu_set_naming_log(Ps2Gpu* g, const char* path);
 /* DEC-133: bytes of new replacements loaded in one picture (0: the default,
  * 32 MiB); the first one of a picture always loads, the others beyond it
  * are drawn from the original and loaded in the next pictures. */

@@ -49,10 +49,12 @@
  * (ISSUE-120; default a quarter of the RAM). PS2_RUNNER_TEXTURE_WAIT=1:
  * start the game once the pack is decoded (tests that must not depend on
  * how fast the background decoding goes).
- * PS2_RUNNER_TEXTURE_USAGE=file: usage list of the pack's textures (DEC-135,
+ * PS2_RUNNER_TEXTURE_USAGE=file: usage list of the pack's textures (DEC-132,
  * set by the launchers, one per game in the player's data dir): read at
  * start (textures drawn before are decoded first, memory sized from them),
  * written every minute and at exit. Never written when absent.
+ * PS2_RUNNER_TEXTURE_NAMING_LOG=file: one line per texture named by hashing
+ * (DEC-133, development: what the game makes the renderer name again).
  * PS2_RUNNER_SCALE_AT=V:N,...: internal scale N from VBLANK V (tests of
  * the adaptive scale changes, DEC-070; worker threads only).
  * PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital]: HD textures, the game's
@@ -737,7 +739,7 @@ static void live_report(RunnerFrames* f, uint64_t n) {
 #endif
 
 #ifdef PS2_RUNNER_VK
-static Ps2Gpu* usage_gpu; /* DEC-135: renderer whose usage list is saved (PS2_RUNNER_TEXTURE_USAGE) */
+static Ps2Gpu* usage_gpu; /* DEC-132: renderer whose usage list is saved (PS2_RUNNER_TEXTURE_USAGE) */
 #endif
 
 static void runner_vblank(Ps2Ctx* c, void* user) {
@@ -1243,7 +1245,9 @@ int main(int argc, char** argv) {
                 if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
                 const char* tcm = getenv("PS2_RUNNER_TEXTURE_CACHE_MB");
                 if (tcm && *tcm) ps2_gpu_set_texpack_cache(vk, (size_t)strtoull(tcm, NULL, 10) << 20, 0);
-                const char* tu = getenv("PS2_RUNNER_TEXTURE_USAGE"); /* DEC-135 */
+                const char* nl = getenv("PS2_RUNNER_TEXTURE_NAMING_LOG"); /* DEC-133, development */
+                if (nl && *nl && !ps2_gpu_set_naming_log(vk, nl)) fprintf(stderr, "runner: cannot write %s\n", nl);
+                const char* tu = getenv("PS2_RUNNER_TEXTURE_USAGE"); /* DEC-132 */
                 if (texpack && tu && *tu) {
                     ps2_gpu_set_texpack_usage(vk, tu);
                     usage_gpu = vk;
@@ -1937,18 +1941,19 @@ int main(int argc, char** argv) {
             Ps2GpuPackStats ps = ps2_gpu_pack_stats(vk);
             if (ps.lookups)
                 fprintf(stderr, "runner: textures lookups=%llu named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu "
-                        "upscale_asked=%llu upscaled=%llu upscale_dropped=%llu compactions=%llu compacted_out=%llu rep_pic_max_kib=%llu rep_deferred=%llu content_hits=%llu\n",
+                        "upscale_asked=%llu upscaled=%llu upscale_dropped=%llu compactions=%llu compacted_out=%llu rep_pic_max_kib=%llu rep_deferred=%llu moved_hits=%llu zone_hits=%llu streamed_skips=%llu\n",
                         (unsigned long long)ps.lookups, (unsigned long long)ps.named, (unsigned long long)ps.loaded, (unsigned long long)ps.replaced_prims,
                         (unsigned long long)ps.exported, (unsigned long long)ps.render_targets, (unsigned long long)ps.upscale_asked,
                         (unsigned long long)ps.upscaled, (unsigned long long)ps.upscale_dropped, (unsigned long long)ps.compactions,
                         (unsigned long long)ps.compacted_out, (unsigned long long)(ps.rep_pic_max_bytes >> 10),
-                        (unsigned long long)ps.rep_deferred, (unsigned long long)ps.content_hits);
+                        (unsigned long long)ps.rep_deferred, (unsigned long long)ps.moved_hits,
+                        (unsigned long long)ps.zone_hits, (unsigned long long)ps.streamed_skips);
             if (texpack)
                 fprintf(stderr, "runner: texture cache preloaded=%llu on_demand=%llu not_ready=%llu evicted=%llu mib=%llu preload_left=%llu "
-                        "listed=%llu extra_started=%llu extra_decoded=%llu%s\n",
+                        "listed=%llu extra_started=%llu extra_decoded=%llu demand_peak=%llu%s\n",
                         (unsigned long long)ps.preloaded, (unsigned long long)ps.on_demand, (unsigned long long)ps.not_ready,
                         (unsigned long long)ps.cache_evicted, (unsigned long long)(ps.cache_bytes >> 20), (unsigned long long)ps.preload_left,
-                        (unsigned long long)ps.usage_listed, (unsigned long long)ps.extra_started, (unsigned long long)ps.extra_decoded,
+                        (unsigned long long)ps.usage_listed, (unsigned long long)ps.extra_started, (unsigned long long)ps.extra_decoded, (unsigned long long)ps.demand_peak,
                         ps.preload_full ? " budget_full" : "");
         }
 #endif
@@ -1972,7 +1977,7 @@ int main(int argc, char** argv) {
         }
     }
 #ifdef PS2_RUNNER_VK
-    if (usage_gpu && ps2_gpu_texpack_usage_save(usage_gpu)) fprintf(stderr, "runner: texture usage list written\n"); /* DEC-135 */
+    if (usage_gpu && ps2_gpu_texpack_usage_save(usage_gpu)) fprintf(stderr, "runner: texture usage list written\n"); /* DEC-132 */
     usage_gpu = NULL;
     ps2_gpu_destroy(vk);
     ps2_texpack_close(texpack);

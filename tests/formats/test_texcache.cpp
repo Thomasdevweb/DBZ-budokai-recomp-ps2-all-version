@@ -207,7 +207,7 @@ static void budget_and_demand() {
     std::remove(kZip);
 }
 
-// DEC-135: usage list file: written and read back in order; merge keeps
+// DEC-132: usage list file: written and read back in order; merge keeps
 // the old order, adds new names after it, updates sizes, stays bounded;
 // any damage makes the whole file ignored
 static void write_text(const char* path, const char* t) {
@@ -265,7 +265,7 @@ static void usage_file() {
     CHECK(ps2gpu::texusage_budget(uint64_t{2} << 30) == std::min<size_t>((size_t{3} << 30) + (size_t{512} << 20), TexCache::auto_budget()));
 }
 
-// DEC-135: preload order from a usage list, eviction keeps listed ones
+// DEC-132: preload order from a usage list, eviction keeps listed ones
 // over other preloaded ones, usage() order, extra workers
 static void usage_order() {
     Ps2TexPack* pack = make_pack(8);
@@ -339,12 +339,81 @@ static void usage_order() {
     CHECK(TexCache::auto_extra(4) >= 0 && TexCache::auto_extra(4) <= 4);
 }
 
+// DEC-133 (report-05): a burst of requests while the workers are idle
+// (preload over, list incomplete): asked faster than the workers wake up,
+// the requests queue; extra workers must start then too (they did not:
+// only "every worker running" was counted, not what was queued)
+static void extra_burst() {
+    std::vector<std::string> names;
+    std::vector<std::vector<uint8_t>> data;
+    const uint32_t w = 512, h = 512, n = 6;
+    std::vector<uint8_t> px(size_t{w} * h * 4);
+    for (uint32_t i = 0; i < n; ++i) {
+        for (size_t k = 0; k < px.size(); ++k) px[k] = static_cast<uint8_t>((k + i * 7919u) * 2654435761u >> 24); // noise: slow to inflate
+        size_t sz = 0;
+        uint8_t* png = ps2_png_write(px.data(), w, h, &sz);
+        char nm[64];
+        std::snprintf(nm, sizeof nm, "t/%016llx.png", static_cast<unsigned long long>(name_of(i)));
+        names.push_back(nm);
+        data.emplace_back(png, png + sz);
+        std::free(png);
+    }
+    write_zip(kZip, names, data);
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open(kZip, err, sizeof err);
+    CHECK(pack != nullptr);
+    if (pack) {
+        TexCache c(pack, size_t{256} << 20, 2, false, nullptr, 2); // 2 workers, idle (no preload), 2 extra at most
+        std::shared_ptr<const TexCache::Tex> t;
+        c.hold_decoding(true); // none finishes during the burst, whatever the load (ctest -j8)
+        for (uint32_t i = 0; i < n; ++i) CHECK(c.get(name_of(i), &t) == TexCache::PENDING);
+        TexCache::Stats s = c.stats();
+        CHECK(s.extra_started == 2); // 6 queued for 2 workers
+        CHECK(s.demand_peak == n);
+        while (c.stats().running < 4) std::this_thread::yield(); // each worker and extra holds one
+        c.hold_decoding(false);
+        c.wait();
+        bool all = true;
+        for (uint32_t i = 0; i < n; ++i) all = all && c.get(name_of(i), &t) == TexCache::READY && t && t->w == w;
+        CHECK(all);
+        s = c.stats();
+        CHECK(s.on_demand == n && s.extra_decoded >= 2);
+        std::printf("texcache: burst of %u: extra started %llu, decoded %llu\n", n, static_cast<unsigned long long>(s.extra_started),
+                    static_cast<unsigned long long>(s.extra_decoded));
+    }
+    if (pack) {
+        // the same with the budget full (report-06: preload stopped at the
+        // budget, workers idle; every texture asked makes room by eviction)
+        const size_t one = ps2gpu::mip_texels(w, h, 9) * 4u;
+        TexCache c(pack, 2 * one, 2, true, nullptr, 2);
+        c.wait();
+        TexCache::Stats s = c.stats();
+        CHECK(s.preload_full && s.preloaded == 2);
+        std::shared_ptr<const TexCache::Tex> t;
+        c.hold_decoding(true);
+        for (uint32_t i = 2; i < n; ++i) CHECK(c.get(name_of(i), &t) == TexCache::PENDING);
+        s = c.stats();
+        CHECK(s.extra_started == 2); // 4 queued for 2 workers
+        CHECK(s.demand_peak == 4);
+        c.hold_decoding(false);
+        std::printf("texcache: burst of 4 with the budget full: extra started %llu\n", static_cast<unsigned long long>(s.extra_started));
+        c.wait();
+        for (uint32_t i = 2; i < n; ++i) {
+            while (c.get(name_of(i), &t) == TexCache::PENDING) c.wait();
+            CHECK(t && t->w == w);
+        }
+    }
+    ps2_texpack_close(pack);
+    std::remove(kZip);
+}
+
 int main() {
     mips();
     preload_all();
     budget_and_demand();
     usage_file();
     usage_order();
+    extra_burst();
     CHECK(TexCache::auto_budget() >= (size_t{256} << 20));
     CHECK(TexCache::auto_workers() >= 1 && TexCache::auto_workers() <= 4);
     std::printf("texcache: %d checks, %d failures\n", checks, failures);

@@ -41,7 +41,7 @@ size_t mip_texels(uint32_t w, uint32_t h, uint32_t levels);
 // by alpha (no dark fringe around transparent parts).
 uint8_t* mip_chain(uint8_t* px, uint32_t w, uint32_t h, uint32_t* levels);
 
-// DEC-135: the pack's textures in the order a game first drew them (usage
+// DEC-132: the pack's textures in the order a game first drew them (usage
 // list, one file per game written by the runner in the player's data dir):
 // the next sessions decode them first, so a small memory budget holds what
 // the game asks for. bytes: decoded size (0: not known).
@@ -82,8 +82,9 @@ public:
         uint64_t bytes = 0;       // decoded bytes held now
         uint64_t preload_total = 0, preload_left = 0;
         bool preload_full = false; // preload stopped: budget reached
-        uint64_t extra_started = 0; // DEC-135: extra workers started while the game waited
+        uint64_t extra_started = 0; // DEC-132: extra workers started while the game waited
         uint64_t extra_decoded = 0; // textures they decoded
+        uint64_t demand_peak = 0;   // DEC-133: most textures asked for and not ready at once (queued + being decoded)
         int extra_live = 0;         // extra workers running now
         int running = 0;            // textures being decoded now
     };
@@ -106,8 +107,12 @@ public:
     uint64_t ready_gen() const { return gen_.load(std::memory_order_acquire); }
     // blocks until the preload and every pending request are done
     void wait();
+    // DEC-133, tests only: while on, a decode taken by a worker waits
+    // before decoding (counted as running), so a burst of requests is
+    // queued whatever the machine's load (wait() must not be called then)
+    void hold_decoding(bool on);
     Stats stats();
-    // DEC-135: the names asked for (get()), in the order of their first
+    // DEC-132: the names asked for (get()), in the order of their first
     // request, with their decoded size when known; unreadable ones left out
     std::vector<TexUsage> usage();
     static size_t auto_budget();
@@ -123,7 +128,7 @@ private:
         bool wanted = false; // get() while busy: kept as a demand when done
         bool bad = false;
         bool preloaded_unused = false;
-        bool asked = false;  // DEC-135: in asked_
+        bool asked = false;  // DEC-132: in asked_
         uint64_t bytes = 0;  // decoded size, once known
     };
     struct Extra {
@@ -141,11 +146,11 @@ private:
     Ps2TexPack* pack_;
     size_t budget_;
     std::mutex m_;
-    std::condition_variable cv_, idle_cv_;
+    std::condition_variable cv_, idle_cv_, hold_cv_;
     std::deque<uint64_t> demand_;
-    std::vector<uint64_t> order_;       // DEC-135: preload order (usage list, then the pack's order)
+    std::vector<uint64_t> order_;       // DEC-132: preload order (usage list, then the pack's order)
     std::unordered_set<uint64_t> listed_; // names of the usage list: kept before other preloaded ones
-    std::vector<uint64_t> asked_;       // DEC-135: first requests, in order
+    std::vector<uint64_t> asked_;       // DEC-132: first requests, in order
     std::list<Extra> extras_;
     int extra_max_ = 0, extra_live_ = 0;
     uint32_t preload_next_ = 0, preload_n_ = 0;
@@ -153,6 +158,7 @@ private:
     uint64_t stamp_ = 1; // 1: preloaded listed textures not drawn yet (0: other preloaded ones)
     int running_ = 0; // jobs being decoded
     bool stop_ = false;
+    bool hold_ = false; // (tests: hold_decoding)
     Stats st_;
     std::atomic<uint64_t> gen_{0};
     std::vector<std::thread> threads_;

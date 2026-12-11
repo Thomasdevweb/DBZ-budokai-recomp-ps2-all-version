@@ -917,7 +917,7 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     data_path(p, so, sizeof so, "game/" LC_GAMELIB);
     data_path(p, save, sizeof save, "save");
     data_path(p, disp, sizeof disp, "display.ini");
-    data_path(p, usage, sizeof usage, "texture-usage.txt"); /* DEC-135: next to the display settings */
+    data_path(p, usage, sizeof usage, "texture-usage.txt"); /* DEC-132: next to the display settings */
     SDL_CreateDirectory(save);
     display_defaults(p);
     SDL_Environment* env = SDL_CreateEnvironment(true);

@@ -109,7 +109,7 @@ int TexCache::auto_workers() {
     return std::clamp(hw / 2 - 2, 1, 4); // 12 threads: 4, Steam Deck (8): 2
 }
 
-// DEC-135: up to (host threads - 4, at most 8) decoding at once while the
+// DEC-132: up to (host threads - 4, at most 8) decoding at once while the
 // game waits: 12 threads: 4 more, Steam Deck (8): 2 more
 int TexCache::auto_extra(int workers) {
     int hw = static_cast<int>(std::thread::hardware_concurrency());
@@ -119,7 +119,7 @@ int TexCache::auto_extra(int workers) {
 TexCache::TexCache(Ps2TexPack* pack, size_t budget, int workers, bool preload, const std::vector<uint64_t>* first, int extra)
     : pack_(pack), budget_(budget ? budget : auto_budget()) {
     if (preload) {
-        // DEC-135: the usage list's names first (in the pack, once), then
+        // DEC-132: the usage list's names first (in the pack, once), then
         // the pack's own order
         const uint32_t n = ps2_texpack_count(pack);
         order_.reserve(n);
@@ -144,6 +144,7 @@ TexCache::~TexCache() {
         stop_ = true;
     }
     cv_.notify_all();
+    hold_cv_.notify_all();
     for (auto& t : threads_) t.join();
     for (auto& e : extras_) // (stop_: each one returns; none is added any more)
         if (e.t.joinable()) e.t.join();
@@ -152,7 +153,7 @@ TexCache::~TexCache() {
 TexCache::State TexCache::get(uint64_t name, std::shared_ptr<const Tex>* out) {
     std::lock_guard<std::mutex> lk(m_);
     Slot& s = slots_[name];
-    if (!s.asked) { // DEC-135: the usage list
+    if (!s.asked) { // DEC-132: the usage list
         s.asked = true;
         if (asked_.size() < (size_t{1} << 20)) asked_.push_back(name);
     }
@@ -173,9 +174,13 @@ TexCache::State TexCache::get(uint64_t name, std::shared_ptr<const Tex>* out) {
         s.queued = true;
         demand_.push_back(name);
         cv_.notify_one();
-        // DEC-135: every worker busy (the preload): one more for the game
-        // FR : tous les fils occupes : un fil de plus pendant que le jeu attend
-        if (extra_live_ < extra_max_ && running_ >= static_cast<int>(threads_.size()) + extra_live_) {
+        st_.demand_peak = std::max<uint64_t>(st_.demand_peak, demand_.size() + static_cast<size_t>(running_));
+        // DEC-133: more asked for (and being decoded) than workers: one
+        // more for the game. Counted with what is queued, not only what
+        // runs: a burst of requests is queued before idle workers wake up.
+        // FR : plus de demandes que de fils : un fil de plus pendant que le jeu attend
+        if (extra_live_ < extra_max_ &&
+            static_cast<int>(demand_.size()) + running_ > static_cast<int>(threads_.size()) + extra_live_) {
             for (auto it = extras_.begin(); it != extras_.end();) { // the ones gone (returned: joined at once)
                 if (it->done) {
                     it->t.join();
@@ -255,7 +260,7 @@ void TexCache::finish(uint64_t name, bool demand, Tex* t) {
             if (demand) evict_for(bytes, name);
             s.tex.reset(t);
             s.bytes = bytes;
-            // DEC-135: a listed texture preloaded and not drawn yet goes
+            // DEC-132: a listed texture preloaded and not drawn yet goes
             // after the other preloaded ones when making room
             if (!demand && !s.used && listed_.count(name)) s.used = 1;
             st_.bytes += bytes;
@@ -273,6 +278,7 @@ void TexCache::finish(uint64_t name, bool demand, Tex* t) {
 // one texture decoded, the lock released meanwhile
 void TexCache::decode(uint64_t name, bool demand, bool extra, std::unique_lock<std::mutex>& lk) {
     ++running_;
+    if (hold_) hold_cv_.wait(lk, [this] { return !hold_ || stop_; });
     lk.unlock();
     auto* t = new Tex;
     t->px = ps2_texpack_load(pack_, name, &t->w, &t->h);
@@ -300,7 +306,7 @@ void TexCache::run() {
     }
 }
 
-// DEC-135: an extra worker: only what the game asks for; returns after 1 s
+// DEC-132: an extra worker: only what the game asks for; returns after 1 s
 // without any
 void TexCache::run_extra(Extra* me) {
     lower_priority();
@@ -316,6 +322,14 @@ void TexCache::run_extra(Extra* me) {
     }
     --extra_live_;
     me->done = true;
+}
+
+void TexCache::hold_decoding(bool on) {
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        hold_ = on;
+    }
+    hold_cv_.notify_all();
 }
 
 void TexCache::wait() {
@@ -351,7 +365,7 @@ std::vector<TexUsage> TexCache::usage() {
     return out;
 }
 
-// ---- DEC-135: usage list file ----------------------------------------------
+// ---- DEC-132: usage list file ----------------------------------------------
 // "ps2-texture-usage 1", then one line per texture: 16 hex digits of its
 // name, a space, its decoded bytes in decimal.
 

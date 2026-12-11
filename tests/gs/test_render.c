@@ -1690,10 +1690,11 @@ static void texture_pack_areas(void) {
     remove("vk_texpack_whole.zip");
 }
 
-/* DEC-134: a texture's name does not depend on where it is. The same 4 x 4
+/* DEC-132: a texture's name does not depend on where it is. The same 4 x 4
  * texels at another page (TBP0 on a page: found by its page words, no
- * decoding) and at a block inside a page (found by its decoded contents,
- * no byte hash) get the pack's replacement; other texels are named anew. */
+ * decoding) and at a block inside a page (DEC-133: found by its texel
+ * values) get the pack's replacement; other texels are named anew. DEC-133:
+ * the naming log has one line per texture hashed. */
 static void texture_pack_moved(void) {
     clear();
     tex_env();
@@ -1721,6 +1722,7 @@ static void texture_pack_moved(void) {
     if (!pack) return;
     ps2_gpu_set_texpack(vk, pack, NULL);
     ps2_gpu_texpack_wait(vk);
+    CHECK_EQ(ps2_gpu_set_naming_log(vk, "vk_naming.log"), 1);
     Ps2GpuPackStats s0 = ps2_gpu_pack_stats(vk);
     for (int k = 0; k < 3; ++k) {
         ps2_gs_write(&gs, PS2_GS_TEX0_1, (t0 & ~(uint64_t)0x3fff) | at[k]);
@@ -1729,9 +1731,24 @@ static void texture_pack_moved(void) {
     flush();
     for (int k = 0; k < 3; ++k) CHECK_EQ(*pix(10u * (uint32_t)k + 1u, 1), 0x80a05a28u);
     Ps2GpuPackStats s1 = ps2_gpu_pack_stats(vk);
-    CHECK_EQ(s1.named - s0.named, 1);        /* hashed once */
-    CHECK_EQ(s1.content_hits - s0.content_hits, 1); /* the one inside a page */
+    CHECK_EQ(s1.named - s0.named, 1);           /* the first one */
+    CHECK_EQ(s1.moved_hits - s0.moved_hits, 1); /* the page-aligned one: by its page words */
+    CHECK_EQ(s1.zone_hits - s0.zone_hits, 1);   /* DEC-133: the one inside a page, by its texel values */
     CHECK_EQ(s1.lookups - s0.lookups, 3);
+    CHECK_EQ(ps2_gpu_set_naming_log(vk, NULL), 0); /* closed */
+    {
+        FILE* lf = fopen("vk_naming.log", "rb");
+        char line[512];
+        int lines = 0, matched = 0;
+        while (lf && fgets(line, sizeof line, lf)) {
+            ++lines;
+            matched += strstr(line, " psm=0 tw=2 th=2 ") && strstr(line, " match=1 ") ? 1 : 0;
+        }
+        if (lf) fclose(lf);
+        CHECK_EQ(lines, 1);
+        CHECK_EQ(matched, 1);
+        remove("vk_naming.log");
+    }
     /* other texels at the moved place: named anew, original drawn */
     ps2_gs_write_pixel(vram, PS2_PSMCT32, at[2], 1, 0, 0, 0x80010203u);
     gs.changed(gs.user, at[2], at[2] + 1u);
@@ -1743,7 +1760,7 @@ static void texture_pack_moved(void) {
     CHECK_EQ(s2.named - s1.named, 1);
     CHECK_EQ(s1.loaded - s0.loaded, 1); /* one replacement for the three places */
     CHECK_EQ(s2.loaded, s1.loaded);
-    /* DEC-135: no usage list set: nothing written */
+    /* DEC-132: no usage list set: nothing written */
     CHECK_EQ(ps2_gpu_texpack_usage_save(vk), 0);
     /* with one: the replacement drawn is listed, written once, read back
      * (decoded first) at the next ps2_gpu_set_texpack */
@@ -1765,6 +1782,100 @@ static void texture_pack_moved(void) {
     ps2_gpu_set_texpack(vk, NULL, NULL);
     ps2_texpack_close(pack);
     remove("vk_texpack_moved.zip");
+}
+
+/* DEC-133: (1) a zone's name found by the texel values it reads: texels
+ * changed outside the zone (same page) do not rename it; texels changed in
+ * it do. (2) a slot changing every picture, never in the pack, is not named
+ * from its 9th picture on, and named once when it stays the same a picture. */
+static void texture_pack_zone_stream(void) {
+    clear();
+    tex_env();
+    memset(&vram[(size_t)TBP * 64u], 0, 8u * 8192u);
+    for (uint32_t y = 0; y < 8; ++y)
+        for (uint32_t x = 0; x < 8; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, 0x80000000u | (x * 8 + y + 3) * 0x050b07u);
+    gs.changed(gs.user, TBP, TBP + 32u);
+    const uint64_t t0 = tex0v(PS2_PSMCT32, 1, 3, 3, 1, 1, 0, 0, 0); /* 8 x 8, TCC, DECAL */
+    uint8_t px[8 * 8 * 4], zone[4 * 4 * 4];
+    CHECK(ps2_texpack_decode(&gs, t0, TEXA, NULL, px));
+    for (int y = 0; y < 4; ++y) memcpy(zone + y * 16, px + y * 32, 16);
+    const uint64_t name = ps2_texpack_hash(zone, 4, 4); /* the 4 x 4 zone at (0, 0) */
+    uint8_t big[8 * 8 * 4];
+    for (int i = 0; i < 64; ++i) { big[i * 4] = 40; big[i * 4 + 1] = 90; big[i * 4 + 2] = 160; big[i * 4 + 3] = 255; }
+    size_t sz = 0;
+    uint8_t* png = ps2_png_write(big, 8, 8, &sz);
+    char entry[64];
+    snprintf(entry, sizeof entry, "%016llx.png", (unsigned long long)name);
+    zip1("vk_texpack_zs.zip", entry, png, sz);
+    free(png);
+    char err[256];
+    Ps2TexPack* pack = ps2_texpack_open("vk_texpack_zs.zip", err, sizeof err);
+    CHECK(pack != NULL);
+    if (!pack) return;
+    ps2_gpu_set_texpack(vk, pack, NULL);
+    ps2_gpu_texpack_wait(vk);
+    Ps2GpuPackStats s0 = ps2_gpu_pack_stats(vk);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(0, 0, 4, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(1, 1), 0x80a05a28u);
+    /* outside the zone, same page: found by the zone's texels */
+    ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, 6, 6, 0x80123456u);
+    gs.changed(gs.user, TBP, TBP + 1u);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(8, 0, 12, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(9, 1), 0x80a05a28u);
+    Ps2GpuPackStats s1 = ps2_gpu_pack_stats(vk);
+    CHECK_EQ(s1.named - s0.named, 1);
+    CHECK_EQ(s1.zone_hits - s0.zone_hits, 1);
+    /* in the zone: named anew, original drawn */
+    ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, 0, 0, 0x80010203u);
+    gs.changed(gs.user, TBP, TBP + 1u);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+    tsprite(16, 0, 20, 4, 0, 0, 4 * 16, 4 * 16, 0);
+    flush();
+    CHECK_EQ(*pix(16, 0), 0x80010203u);
+    Ps2GpuPackStats s2 = ps2_gpu_pack_stats(vk);
+    CHECK_EQ(s2.named - s1.named, 1);
+    CHECK_EQ(s2.zone_hits, s1.zone_hits);
+
+    /* (2) a 4 x 4 slot at another page, new texels every picture */
+    const uint32_t tbp2 = TBP + 128u;
+    const uint64_t t2 = (tex0v(PS2_PSMCT32, 1, 2, 2, 1, 1, 0, 0, 0) & ~(uint64_t)0x3fff) | tbp2;
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+    static uint8_t img[64 * 32 * 4];
+    uint32_t w = 0, h = 0;
+    Ps2GpuPackStats a = ps2_gpu_pack_stats(vk);
+    for (uint32_t k = 0; k < 12; ++k) {
+        CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, 0), 1); /* a new picture */
+        for (uint32_t y = 0; y < 4; ++y)
+            for (uint32_t x = 0; x < 4; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, tbp2, 1, x, y, 0x80000000u | (k * 16 + x * 4 + y + 1) * 0x010101u);
+        gs.changed(gs.user, tbp2, tbp2 + 1u);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, t2);
+        tsprite(24, 0, 28, 4, 0, 0, 4 * 16, 4 * 16, 0);
+        flush();
+        CHECK_EQ(*pix(24, 0), 0x80000000u | (k * 16 + 1) * 0x010101u); /* the original, always */
+    }
+    Ps2GpuPackStats b = ps2_gpu_pack_stats(vk);
+    CHECK_EQ(b.named - a.named, 8);          /* pictures 1 to 8 */
+    CHECK_EQ(b.streamed_skips - a.streamed_skips, 4); /* 9 to 12 */
+    /* unchanged for a picture: named once */
+    for (int k = 0; k < 2; ++k) {
+        CHECK_EQ(ps2_gs_display_field(&gs, img, 64 * 32, &w, &h, 0), 1);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, t2);
+        tsprite(32, 0, 36, 4, 0, 0, 4 * 16, 4 * 16, 0);
+        flush();
+        CHECK_EQ(*pix(32, 0), 0x80000000u | (11 * 16 + 1) * 0x010101u);
+    }
+    Ps2GpuPackStats c = ps2_gpu_pack_stats(vk);
+    CHECK_EQ(c.named - b.named, 1);
+    CHECK_EQ(c.streamed_skips, b.streamed_skips);
+    ps2_gpu_set_texpack(vk, NULL, NULL);
+    ps2_texpack_close(pack);
+    remove("vk_texpack_zs.zip");
 }
 
 /* DEC-133: new replacements loaded per picture are limited (the first one
@@ -1897,6 +2008,7 @@ int main(int argc, char** argv) {
         texture_pack_areas();
         texture_pack_limit();
         texture_pack_moved();
+        texture_pack_zone_stream();
         Ps2RenderStats st = stats();
         CHECK_EQ(st.api_errors, 0);
         CHECK_EQ(st.validation_messages, 0);

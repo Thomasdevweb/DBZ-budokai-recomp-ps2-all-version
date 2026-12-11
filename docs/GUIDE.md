@@ -327,6 +327,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 130 | Budokai 1 PAL en 60 Hz : 88 immédiats « 50 Hz » du PAL remis aux valeurs US par une variante de code recompilée | Même vitesse et même cadence qu'en JAP/US, image PAL conservée | `tools/dbz_pal60.py`, `games/dbz_budokai/dbz_pal60.inc`, `tools/ps2-recomp/variants.hpp`, `engine/ir/lift.cpp`, `engine/runtime/ps2_kernel.c` |
 | 131 | Le journal du jeu indique la sortie son réellement utilisée (pilote, périphérique) ; pas de faux périphérique hors des tests | Diagnostiquer un problème de son depuis `game.log` | `engine/platform/ps2_audio.c` (`ps2_audio_describe`), `engine/host/ps2_runner.c` |
 | 132 | Textures : remplacements et mémoire PS2 dans la mémoire du GPU (Vulkan), au plus 32 Mio de nouvelles textures par image, préchargement dans l'ordre où le jeu les affiche | Moins d'à-coups avec un pack HD, beaucoup moins de RAM à partir de la 2ᵉ partie | `engine/graphics/ps2_gpu_vk.cpp`, `ps2_gpu.cpp`, `ps2_texcache.cpp`, `texture-usage.txt` |
+| 133 | Textures en combat nommées par la zone lue ; image redessinée à chaque image plus nommée | Pack HD : surcoût du combat divisé par ~5 | `engine/graphics/ps2_gpu.cpp` (clé de zone, images en flux), `PS2_RUNNER_TEXTURE_NAMING_LOG` |
 
 ---
 
