@@ -131,6 +131,7 @@
 | ISSUE-128 | Lanceur Android : texte minuscule en portrait (capture dans l'émulateur, 1080 × 2340) ; l'interface n'est pas adaptée aux écrans de téléphone et de tablette | Moyenne | vu dans l'émulateur Android (DEC-118) | Ouvert |
 | ISSUE-129 | Build GitHub en échec à chaque envoi : liaison pthread manquante sous glibc 2.31 (`ps2-hwprofile-tests`) et quota de stockage des artefacts atteint | Haute | DEC-127 : liaisons ajoutées, paquets gardés 3 jours ; build GitHub 47646155685 réussi (dépôt des paquets compris) | Testé |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
+| ISSUE-130 | Portable Ryzen 3 5300U (Radeon intégrée) en NATIVE à la taille de l'écran (DEC-141) : 55 à 58 images/s dans l'ouverture, 110 à 240 images à plus de 25 ms et 20 à 45 trous du son par minute (1 200 × 900 en 4:3, 1 600 × 900 en 16:9). La carte graphique limite ; ni le disque (DEC-140, DEC-142) ni les variantes de shader (DEC-143) n'y changent rien | Moyenne | réglage OFF (résolution de la console) : 0 trou | Ouvert |
 
 ## Règles
 - Décrire les problèmes reproductibles.

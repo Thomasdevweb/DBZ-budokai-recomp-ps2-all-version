@@ -2063,3 +2063,46 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - « Jouer » scripté (`PS2_LAUNCHER_SCRIPT`, nouvelle étape `idle`) depuis un paquet neuf : recompilation, extraction, puis jeu lancé sur le dossier (`runner: disc …\game_files` dans `game.log`) ;
   - `game_files` supprimé : « Jouer » extrait seulement (le jeu n'est pas recompilé), puis lance le jeu sur le dossier.
 - **Résolution la plus haute (demande de l'utilisateur) :** NATIVE en plein écran 1 600 × 900, sans la limite du profil matériel (`PS2_RUNNER_PROFILE=off`), soit 1 200 × 900 dessinés. Le dossier et l'ISO donnent les mêmes chiffres, aux variations près : environ 57,7 i/s, 110 à 145 images à plus de 25 ms, 6 à 8 à plus de 50 ms, 19 à 23 trous du son. Images identiques entre les deux. Les ralentissements qui restent à cette résolution ne viennent pas du disque : la carte graphique limite.
+
+## DEC-141 — Résolution fixe pendant le jeu : plus de limite du profil matériel ni de limite adaptative
+
+- **Date :** 2026-12-11. **Statut :** acceptée (demande de l'utilisateur : « je ne veux pas qu'on ait de résolution adaptive […] en plein combat […] la résolution baisse d'un coup […] tout pixelé »).
+- **Changement :**
+  - NATIVE dessine dès le départ à la taille de l'image à l'écran et ne change plus pendant le jeu ;
+  - la limite de DEC-122 (profil matériel) et la limite adaptative de DEC-128 sont retirées (code, tests) ;
+  - le profil garde son niveau (journal) et le choix des fils de travail ;
+  - DYNAMIC (DEC-105) reste un choix du joueur, éteint par défaut.
+- **Conséquence mesurée (portable Ryzen 3 5300U, plein écran 1 600 × 900) :** NATIVE dessine 1 200 × 900 en 4:3 et 1 600 × 900 en 16:9 au lieu de 597 × 448. Avant DEC-143 : 58,0 i/s et 17 trous du son en 4:3 ; 56,3 i/s et 37 trous en 16:9 (ouverture, 1 minute).
+
+## DEC-142 — Fichiers du dossier extrait lus en arrière-plan à l'ouverture
+
+- **Date :** 2026-12-11. **Statut :** acceptée (demande de l'utilisateur : « précharger en RAM les assets […] derrière »).
+- **Changement :** à l'ouverture d'un dossier extrait (DEC-140), un fil à priorité basse (Windows : processeur et disque en mode arrière-plan) lit chaque fichier une fois du début à la fin, par morceaux de 1 Mio, avec son propre descripteur. Le cache de fichiers du système les garde ensuite en mémoire : les lectures du jeu ne touchent plus le disque.
+- **Pourquoi pas une copie dans la mémoire du jeu :** 1,36 Gio réservés en permanence sur une machine de 7,5 Gio. Le cache du système rend cette mémoire tout seul quand un autre programme en a besoin.
+- **Mesure :** 1 357,7 Mio lus en 2,3 s sur le portable (fichiers déjà dans le cache). Le gain se voit surtout au premier lancement après un redémarrage ; non mesuré à froid ⚠ (vider le cache demande des droits d'administrateur).
+- **Réglage :** `PS2_DISC_PREFETCH=0` le coupe. Une ligne `runner: disc prefetch …` dans le journal à la fin.
+- **Test :** `extract: disc folder reads like the image` attend la fin du préchargement et vérifie le nombre d'octets lus ; une ISO ne précharge rien.
+
+## DEC-143 — Variantes spécialisées du shader de dessin : essayées, sans gain, retirées ; outil de mesure des registres
+
+- **Date :** 2026-12-11. **Statut :** essai refusé (le code des variantes est retiré) ; l'outil de mesure est gardé.
+- **Mesure de départ :** sur la Radeon Vega du portable, le shader de pixels utilise 51 registres. Seuls 4 groupes de pixels tournent en même temps par unité, sur 10. Nouvel outil : `PS2_VK_SHADER_STATS=1` écrit les registres de chaque shader dans le journal (`VK_KHR_pipeline_executable_properties`).
+- **Essai :**
+  - les étapes du shader sont conditionnées par une constante de spécialisation ;
+  - 5 variantes compilées au démarrage :
+    - sans texture : 24 registres ;
+    - texture décodée (DEC-139) : 36 ;
+    - mémoire locale au plus proche : 36 ;
+    - mémoire locale bilinéaire : 41 ;
+    - complète : 51 ;
+  - les primitives d'une couche (DEC-112) sont triées par variante et dessinées sans barrière entre elles ;
+  - images de l'ouverture identiques (3 600), rendu 634 contrôles, 0 échec.
+- **Résultat (16:9, 1 600 × 900, runs alternés avec refroidissement) :**
+  - variantes : 55,95 à 56,66 i/s, 180 à 194 images à plus de 25 ms ;
+  - shader d'origine : 54,72 à 56,32 i/s, 209 à 271 images à plus de 25 ms ;
+  - la différence est dans les écarts d'un run à l'autre (le portable chauffe) : pas de gain établi ;
+  - le temps de dessin de la carte reste proche : environ 2 730 contre 2 900 à 3 000.
+- **Erreur de mesure corrigée :** une première série semblait montrer 58,4 i/s « sans variantes ». Elle était fausse : dans ce mode, l'essai dessinait tout avec la variante sans texture (mauvaises images, non comparées dans ce mode). Ces chiffres sont écartés.
+- **Conclusion :**
+  - sur cette carte, réduire les registres ne raccourcit pas le dessin : le coût est ailleurs (lectures et écritures de l'image et du Z, barrières entre couches, deux passes) ;
+  - le code des variantes est retiré pour ne pas garder une complexité sans gain.

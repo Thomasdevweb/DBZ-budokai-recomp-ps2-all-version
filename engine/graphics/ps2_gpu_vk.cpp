@@ -111,6 +111,8 @@ private:
     VkPhysicalDeviceMemoryProperties memprops_{};
     std::string name_;
     bool interlock_ = false;
+    bool stats_ = false; // PS2_VK_SHADER_STATS: the driver's figures of each shader in the log
+    void dump_stats(VkPipeline pl, const char* name);
     int kind_ = 0;          // DEC-122
     uint64_t vram_mib_ = 0; // DEC-122
     uint32_t max_dim_ = 4096, max_viewport_ = 4096;
@@ -698,6 +700,35 @@ bool VkDev::submit() {
     return ok;
 }
 
+void VkDev::dump_stats(VkPipeline pl, const char* name) {
+    if (!stats_) return;
+    auto props = reinterpret_cast<PFN_vkGetPipelineExecutablePropertiesKHR>(vkGetDeviceProcAddr(dev_, "vkGetPipelineExecutablePropertiesKHR"));
+    auto stats = reinterpret_cast<PFN_vkGetPipelineExecutableStatisticsKHR>(vkGetDeviceProcAddr(dev_, "vkGetPipelineExecutableStatisticsKHR"));
+    if (!props || !stats) return;
+    VkPipelineInfoKHR pi{VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR};
+    pi.pipeline = pl;
+    uint32_t n = 0;
+    props(dev_, &pi, &n, nullptr);
+    std::vector<VkPipelineExecutablePropertiesKHR> ex(n, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR});
+    props(dev_, &pi, &n, ex.data());
+    for (uint32_t i = 0; i < n; ++i) {
+        VkPipelineExecutableInfoKHR ei{VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR};
+        ei.pipeline = pl;
+        ei.executableIndex = i;
+        uint32_t m = 0;
+        stats(dev_, &ei, &m, nullptr);
+        std::vector<VkPipelineExecutableStatisticKHR> st(m, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+        stats(dev_, &ei, &m, st.data());
+        std::fprintf(stderr, "ps2_gpu (Vulkan): shader %s/%s:", name, ex[i].name);
+        for (auto& v : st) {
+            if (v.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR) std::fprintf(stderr, " %s=%llu", v.name, (unsigned long long)v.value.u64);
+            else if (v.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR) std::fprintf(stderr, " %s=%lld", v.name, (long long)v.value.i64);
+            else if (v.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR) std::fprintf(stderr, " %s=%.1f", v.name, v.value.f64);
+        }
+        std::fprintf(stderr, "\n");
+    }
+}
+
 bool VkDev::make_pipeline() {
     VkDescriptorSetLayoutBinding b[8]{};
     for (uint32_t i = 0; i < 8; ++i) {
@@ -786,7 +817,9 @@ bool VkDev::make_pipeline() {
     gp.pColorBlendState = &cb;
     gp.pDynamicState = &ds;
     gp.layout = layout_;
+    if (stats_) gp.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     bool ok = VKCHECK(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &pipeline_));
+    if (ok) dump_stats(pipeline_, "draw");
     vkDestroyShaderModule(dev_, vs, nullptr);
     vkDestroyShaderModule(dev_, fs, nullptr);
     return ok;
@@ -929,10 +962,26 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     dci.pNext = &f;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qi;
-    if (interlock_) {
-        dci.enabledExtensionCount = 1;
-        dci.ppEnabledExtensionNames = &il_ext;
+    std::vector<const char*> dev_exts;
+    if (interlock_) dev_exts.push_back(il_ext);
+    // PS2_VK_SHADER_STATS=1: registers and instructions of each shader as
+    // the driver compiled it (VK_KHR_pipeline_executable_properties)
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pe{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+    if (const char* sv = std::getenv("PS2_VK_SHADER_STATS"); sv && sv[0] == '1') {
+        uint32_t m = 0;
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, nullptr);
+        std::vector<VkExtensionProperties> all(m);
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, all.data());
+        for (auto& e : all) stats_ |= std::strcmp(e.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) == 0;
+        if (stats_) {
+            dev_exts.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+            pe.pipelineExecutableInfo = VK_TRUE;
+            pe.pNext = f13.pNext;
+            f13.pNext = &pe;
+        }
     }
+    dci.enabledExtensionCount = static_cast<uint32_t>(dev_exts.size());
+    dci.ppEnabledExtensionNames = dev_exts.data();
     if (vkCreateDevice(phys_, &dci, nullptr, &dev_) != VK_SUCCESS) return set_err("vkCreateDevice failed");
     vkGetDeviceQueue(dev_, family_, 0, &queue_);
     begin_rendering_ = reinterpret_cast<PFN_vkCmdBeginRendering>(vkGetDeviceProcAddr(dev_, "vkCmdBeginRendering"));
