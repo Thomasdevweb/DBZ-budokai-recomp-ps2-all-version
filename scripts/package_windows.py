@@ -56,8 +56,8 @@ Utilisation
 Rien a installer : toutes les bibliotheques sont dans le dossier.
 
 Au premier "Jouer" (et a "Recompiler" si l'ISO a change), le contenu de
-l'ISO est aussi extrait dans game_files\ a cote de Lancer.exe (environ
-1,4 Go : fichiers AFS du jeu dans game_files\USR\, modules, executable),
+l'ISO est aussi extrait dans game_files\\ a cote de Lancer.exe (environ
+1,4 Go : fichiers AFS du jeu dans game_files\\USR\\, modules, executable),
 verifie secteur par secteur, puis lu par le jeu a la place de l'ISO.
 Si ce dossier est supprime, il est refait au "Jouer" suivant.
 
