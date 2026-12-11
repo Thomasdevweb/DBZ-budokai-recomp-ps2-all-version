@@ -196,6 +196,10 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     connect(settings_, &SettingsPage::back, this, &MainWindow::showHome);
     connect(settings_, &SettingsPage::openDataFolderRequested, this, [this] { openPath(ctx_.layout.library()); });
     connect(settings_, &SettingsPage::openLogsRequested, this, [this] { openPath(ctx_.layout.logs()); });
+    connect(settings_, &SettingsPage::versionChosen, this, [this](const QString& id) {
+        selectProject(id); // same choice as the home page's version list (DEC-128)
+        refreshAll();
+    });
     connect(settings_, &SettingsPage::clearCacheRequested, this, &MainWindow::clearCache);
     connect(settings_, &SettingsPage::resetRequested, this, [this] {
         if (!confirm(this, QStringLiteral("Réinitialiser"),
@@ -270,6 +274,7 @@ void MainWindow::showLibrary() {
 
 void MainWindow::showSettings() {
     settings_->setDiagnostics(diagnostics());
+    refreshVersions();
     showPage(settings_);
     settings_->focusCategories();
 }
@@ -334,6 +339,23 @@ void MainWindow::homePrimary() {
     selectProject(p->id);
     if (p->state == ProjectState::Decompiled) play();
     else startPipeline(p->id, false);
+}
+
+// DEC-128: the versions of the selected game for Settings > Jeux
+void MainWindow::refreshVersions() {
+    QList<QPair<QString, QString>> vs;
+    QString title;
+    for (const auto& g : catalogGames(ctx_.catalog))
+        if (g.first == selectedGameId_) title = g.second;
+    for (const Project& q : ctx_.games.projects()) {
+        if (q.gameId != selectedGameId_) continue;
+        const auto cv = ctx_.catalog.find(q.serial);
+        QString label = QStringLiteral("%1 — %2").arg(q.region.isEmpty() ? GameCatalog::regionFromSerial(q.serial) : q.region, q.serial);
+        if (cv && !cv->folder.isEmpty()) label += QStringLiteral(" (%1)").arg(cv->folder);
+        if (q.state != ProjectState::Decompiled) label += QStringLiteral(" — à décompiler");
+        vs << qMakePair(q.id, label);
+    }
+    settings_->setVersions(title, vs, currentId_);
 }
 
 void MainWindow::refreshAll() {
@@ -455,6 +477,7 @@ void MainWindow::refreshAll() {
     QHash<QString, QString> covers;
     for (const Project& q : ps) covers.insert(q.id, ctx_.assets.coverFor(q));
     library_->setProjects(ps, covers, currentId_, busy());
+    refreshVersions();
 }
 
 // ================================================================= ISO ==

@@ -195,6 +195,26 @@ TEST_CASE("analysis: lui/addiu constant recorded as code pointer") {
     if (r.functions.count(A(6))) CHECK(r.functions.at(A(6)).origin == Origin::CodePointer);
 }
 
+// SLES-51233: a data word equal to the address of a jr $ra delay slot was
+// taken for a function start, hiding the real callback right after it (DEC-128)
+TEST_CASE("analysis: a delay slot is never a pointer-derived function start") {
+    Prog p;
+    p.words = {
+        /*0*/ JR_RA, /*1*/ NOP,
+        // only reached through data: its constant is scanned one round later
+        /*2*/ I(0x0f, 0, a0, static_cast<std::int32_t>(A(6) >> 16)),
+        /*3*/ I(0x09, a0, a0, static_cast<std::int32_t>(A(6) & 0xffff)),
+        /*4*/ JR_RA, /*5*/ NOP,                              // A(5): delay slot
+        /*6*/ I(0x09, zero, v0, 1), /*7*/ JR_RA, /*8*/ NOP, // callback
+        /*9*/ A(2), /*10*/ A(5),                             // data words
+    };
+    auto img = p.image();
+    auto r = analyze_code(img, BASE);
+    CHECK(r.functions.count(A(2)) == 1);
+    CHECK(r.functions.count(A(5)) == 0);
+    CHECK(r.functions.count(A(6)) == 1);
+}
+
 TEST_CASE("analysis: jump table with lui+addiu base (pattern seen in SLPS-25174)") {
     const std::uint32_t table = A(16);
     Prog p;

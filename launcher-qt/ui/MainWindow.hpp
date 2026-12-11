@@ -52,6 +52,7 @@ private:
     void showLibrary();
     void showSettings();
     void refreshAll();
+    void refreshVersions();
     std::optional<Project> currentProject() const;
     void selectProject(const QString& id);
     void step(int delta);

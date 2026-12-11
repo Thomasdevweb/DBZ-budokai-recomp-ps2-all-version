@@ -101,6 +101,8 @@ DEC-126 (RTX 5060 forcée sans interlock, cinématique sans cadence, empreintes 
 
 ## 5. Non mesuré ⚠
 
+- Versions US et PAL (DEC-128) : vitesse jamais mesurée (seulement des parties hors écran sans cadence) ; la version PAL affiche 50 images par seconde.
+
 - Steam Deck (pas d'appareil).
 - GPU Intel, Mali, Adreno (hors journal du téléphone) ; AMD : un seul GPU intégré.
 - Vraie fenêtre avec VSync sur l'écran : les mesures se font hors écran pour ne pas déranger le bureau.

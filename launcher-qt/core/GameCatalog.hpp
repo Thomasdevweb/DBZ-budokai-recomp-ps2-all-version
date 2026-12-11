@@ -26,6 +26,12 @@ struct CatalogVersion {
     SupportLevel support = SupportLevel::Unknown;
     bool verified = false;     // serial checked on a real disc by this project
     QStringList knownSha256;   // known good dumps (information only)
+    // multi-version install: folder below the data root ("DBZ1/JAP"), used for
+    // the installed game, save/<folder> and config/<folder>; empty: the old
+    // shared layout. FR : dossier de la version (installation, sauvegardes, réglages).
+    QString folder;
+    QString windowTitle; // title of the game's window (PS2_RUNNER_TITLE); empty: the default
+    bool legacyData = false; // used the shared save/ and display.ini before DEC-128: copied once into its folders
 };
 
 class GameCatalog {
@@ -45,6 +51,8 @@ public:
     // short code used in image names: "jp", "us", "eu", "kr", "cn", "asia" (empty if unknown)
     static QString regionCode(const QString& serial);
     static QString supportName(SupportLevel s);
+    // a version folder: 1 to 4 segments of letters, digits, '_' or '-', joined by '/'
+    static bool validFolder(const QString& folder);
 
 private:
     QList<CatalogVersion> versions_;

@@ -1928,3 +1928,29 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - les deux paquets : « Artifact storage quota has been hit ». Chaque envoi déposait ≈ 360 Mo de paquets gardés 90 jours (≈ 11,7 Go en place).
 - **Décision :** `ps2hwprofile` se lie à `Threads::Threads` ; `ps2sampler` se lie à `rt` sous Linux ; les paquets déposés par la CI sont gardés 3 jours (`retention-days: 3`) ; les versions publiées restent dans les Releases.
 - **Limites ⚠ :** le quota n'est recalculé que toutes les 6 à 12 heures ; les anciens paquets déjà déposés occupent la place jusqu'à leur expiration, sauf suppression manuelle.
+
+## DEC-128 — Versions européenne (SLES-51233) et américaine (SLUS-20591) de Budokai 1, installées côte à côte
+
+- **Date :** 2026-12-11. **Statut :** Testé (tests `launcher-qt-core`, `launcher-qt-ui`, `ps2-tests` ; parties scriptées hors écran des deux nouvelles versions, voir ci-dessous) ; jamais essayé par l'utilisateur ⚠. Branche `devtest`.
+- **Demande :** décompiler aussi les versions PAL et US en gardant tout ce qui marche pour la version japonaise ; pouvoir installer les trois en même temps, chacune dans son dossier, avec ses sauvegardes et ses réglages, et changer de version dans les paramètres du DBZ Launcher (Qt, DEC-093).
+- **Constat :** les trois disques ont le même moteur et les mêmes 12 modules IOP (CRI ADX, AMSOUND, MCSERV, PADMAN natifs). Sans changement du moteur, les deux nouvelles versions se recompilent sans instruction refusée (US : 4 515 fonctions ; PAL : 4 557) ; le mode PAL 50 Hz (512 lignes) était déjà pris en charge.
+- **Décision :**
+  - catalogue (`launcher-qt/resources/games.json`) : SLES-51233 et SLUS-20591 passent de « reconnu » à « jouable ». Chaque version jouable a un `folder` et un `windowTitle` :
+    - JAP : `DBZ1/JAP`, « ドラゴンボールZ PC RECOMP » ;
+    - EUR : `DBZ1/EUR`, « DRAGON BALL Z BUDOKAI PC RECOMP » ;
+    - USA : `DBZ1/USA`, même titre ;
+  - le dossier est vérifié au chargement (lettres, chiffres, `_`, `-`, 4 niveaux au plus, jamais `..` ni chemin absolu, jamais partagé entre deux versions) ;
+  - JOUER installe la version (`core/VersionInstall.cpp`) : bibliothèque du jeu, `image.bin` et `recomp.json` copiés de l'espace de travail vers `<données>/<folder>` (copie dans un `.part` puis renommage ; seulement les fichiers changés ; `version.json` décrit l'installation) ;
+  - sauvegardes dans `<données>/save/<folder>`, réglages d'affichage dans `<données>/config/<folder>/display.ini` ;
+  - la version japonaise (`legacyData`) reprend une seule fois les cartes mémoire de `save/` et `display.ini` d'avant DEC-128 ; les originaux sont gardés (l'ancien lanceur SDL3 s'en sert encore) ;
+  - Paramètres → Jeux : liste « Version de Dragon Ball Z: Budokai » ; elle choisit la version que JOUER lance (même choix que la liste de l'accueil).
+- **Correction du recompilateur trouvée en route :** la version PAL s'arrêtait après 10 916 VBLANK (« call fault at pc=001b32a8 addr=00156850 »). Un mot de données valait `0x0015684c`, le delay slot d'un `jr $ra` ; l'analyse l'avait pris pour un début de fonction. Le vrai début `0x156850`, juste après, passait alors pour du code déjà connu et n'était jamais traduit. Désormais un delay slot n'est jamais un début de fonction déduit d'un pointeur (`plausible_start`, `engine/ee/analysis.cpp`, test « a delay slot is never a pointer-derived function start », qui échoue sans la correction). Effet : JAP perd 3 faux débuts (`0x10163c`, `0x101e3c`, `0x151100`, tous des delay slots), US 3, PAL 4 ; PAL gagne les vraies fonctions `0x156850` et `0x232060`.
+- **Essais (hors écran, Vulkan, appuis scriptés) :**
+  - US : intro 3D, menu New Game / Load Game, puis mode histoire (scène de la Kame House) à 16 500 VBLANK, sans faute ; carte mémoire : 128 appels ;
+  - PAL : choix de la langue, titre, démo, puis (après la correction) menu principal en français « Nv Partie / Charger », lecture de la carte mémoire (« Pas de données… »), le jeu répond aux appuis jusqu'à 18 500 VBLANK sans faute ; mode histoire pas encore atteint par le script ⚠ ;
+  - JAP : intro identique après la correction (3 000 VBLANK, sans faute).
+- **Limites ⚠ :**
+  - les greffes de `games/dbz_budokai/dbz_graft.c` (écran グラフィクス, échange ○/×, DEC-076, DEC-110) sont vérifiées par empreinte sur le code japonais ; elles restent éteintes en US et PAL ;
+  - combats, sons et sauvegardes US/PAL vérifiés seulement par ces parties scriptées ; aucun combat complet joué ;
+  - l'ancien lanceur SDL3 lance toujours une seule version avec `save/` et `display.ini` communs ;
+  - Windows, paquets et Steam Deck non essayés avec les nouvelles versions.

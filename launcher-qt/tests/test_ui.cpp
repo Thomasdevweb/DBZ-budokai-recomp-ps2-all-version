@@ -1,6 +1,7 @@
 // FR : Tests de l'interface (plateforme offscreen) : enchaînement des pages, texte jamais coupé, raccourci secret, navigation manette.
 // Captures d'écran : DBZL_UI_SHOTS=<dossier> enregistre chaque page à chaque taille.
 #include "core/GameManager.hpp"
+#include "core/SettingsManager.hpp"
 #include "core/AssetManager.hpp"
 #include "core/Toolchain.hpp"
 #include "ui/Theme.hpp"
@@ -18,6 +19,7 @@
 
 #include <QAbstractButton>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QApplication>
 #include <QDir>
 #include <QGridLayout>
@@ -126,6 +128,7 @@ private Q_SLOTS:
     void regionalCover();
     void emptyLibrary();
     void pagesWithProjects();
+    void settingsVersionSwitch();
     void realIsoPlay();
 
 private:
@@ -502,6 +505,31 @@ void UiTests::realIsoPlay() {
     if (game) game->kill();
     QTRY_VERIFY_WITH_TIMEOUT(w.gameProcess_ == nullptr, 30000);
     qInfo("%lld images rendues par le jeu natif", (long long)frames);
+}
+
+// DEC-128: Settings > Jeux lists the versions and sends the one chosen
+void UiTests::settingsVersionSwitch() {
+    SettingsManager sm(tmp_.filePath(QStringLiteral("versions-settings.json")));
+    QVERIFY(sm.load());
+    dbzl::ui::SettingsPage page(sm);
+    auto* combo = page.findChild<QComboBox*>(QStringLiteral("versionCombo"));
+    QVERIFY(combo);
+    QVERIFY(!combo->isEnabled());
+    page.setVersions(QStringLiteral("Dragon Ball Z: Budokai"), {{QStringLiteral("jp"), QStringLiteral("Japon — SLPS-25174 (DBZ1/JAP)")}},
+                     QStringLiteral("jp"));
+    QVERIFY(!combo->isEnabled()); // one version: nothing to switch
+    page.setVersions(QStringLiteral("Dragon Ball Z: Budokai"),
+                     {{QStringLiteral("jp"), QStringLiteral("Japon — SLPS-25174 (DBZ1/JAP)")},
+                      {QStringLiteral("eu"), QStringLiteral("Europe — SLES-51233 (DBZ1/EUR)")},
+                      {QStringLiteral("us"), QStringLiteral("États-Unis — SLUS-20591 (DBZ1/USA)")}},
+                     QStringLiteral("eu"));
+    QVERIFY(combo->isEnabled());
+    QCOMPARE(combo->count(), 3);
+    QCOMPARE(combo->currentData().toString(), QStringLiteral("eu"));
+    QSignalSpy chosen(&page, &dbzl::ui::SettingsPage::versionChosen);
+    QVERIFY(QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 2)));
+    QCOMPARE(chosen.count(), 1);
+    QCOMPARE(chosen.first().first().toString(), QStringLiteral("us"));
 }
 
 QTEST_MAIN(UiTests)

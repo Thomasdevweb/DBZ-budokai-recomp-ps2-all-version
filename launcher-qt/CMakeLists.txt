@@ -20,6 +20,7 @@ add_library(dbzlauncher_core STATIC
   core/ProcessRunner.cpp
   core/DecompilePipeline.cpp
   core/GameRunner.cpp
+  core/VersionInstall.cpp
   core/AssetManager.cpp
   ${CMAKE_SOURCE_DIR}/launcher/launcher_core.c
   resources/core.qrc

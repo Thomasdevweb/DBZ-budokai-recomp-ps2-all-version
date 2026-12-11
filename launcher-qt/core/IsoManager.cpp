@@ -212,9 +212,14 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         return finish(Verdict::Unsupported, m);
     }
     if (r.support == SupportLevel::Recognized) {
-        const QString m = QStringLiteral("%1 (%2, %3) est reconnu, mais le moteur ne reconstruit pour l'instant que la version "
-                                         "japonaise SLPS-25174 : son code est différent et n'a jamais été traduit ni testé.")
-                              .arg(r.title, r.region, r.serial);
+        // the versions of the same game the engine rebuilds (DEC-128: JAP, EUR, USA for Budokai 1)
+        QStringList rebuilt;
+        for (const CatalogVersion& v : catalog_.versions())
+            if (v.support == SupportLevel::Playable && (v.gameId == r.gameId || r.gameId.isEmpty())) rebuilt << v.serial;
+        const QString m = QStringLiteral("%1 (%2, %3) est reconnu, mais le moteur ne reconstruit pour l'instant que %4 : "
+                                         "le code de cette version est différent et n'a jamais été traduit ni testé.")
+                              .arg(r.title, r.region, r.serial,
+                                   rebuilt.isEmpty() ? QStringLiteral("d'autres jeux") : QStringLiteral("les versions ") + rebuilt.join(QStringLiteral(", ")));
         add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }

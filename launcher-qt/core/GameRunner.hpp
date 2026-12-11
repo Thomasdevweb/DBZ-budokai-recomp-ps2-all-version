@@ -6,6 +6,7 @@
 #pragma once
 
 #include "core/DataLayout.hpp"
+#include "core/GameCatalog.hpp"
 #include "core/GameManager.hpp"
 #include "core/Toolchain.hpp"
 
@@ -21,18 +22,23 @@ struct LaunchPlan {
     QProcessEnvironment environment;
     QString logFile; // stdout + stderr of the game
     QString error;   // non-empty: cannot launch
+    QString versionFolder; // DEC-128: "DBZ1/EUR" when the version is installed in its own folder
     bool ok() const { return error.isEmpty(); }
 };
 
 class GameRunner {
 public:
-    GameRunner(DataLayout layout, Toolchain tools);
-    // Everything needed to start the game of a decompiled project; nothing is started here.
+    GameRunner(DataLayout layout, Toolchain tools, GameCatalog catalog = GameCatalog::builtin());
+    // Everything needed to start the game of a decompiled project; nothing is
+    // started here. A catalogued version with a folder (DEC-128) is first
+    // installed in it (copies only what changed) and gets its own save,
+    // display settings and window title.
     LaunchPlan plan(const Project& project) const;
 
 private:
     DataLayout layout_;
     Toolchain tools_;
+    GameCatalog catalog_;
 };
 
 } // namespace dbzl

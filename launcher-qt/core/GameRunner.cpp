@@ -1,6 +1,7 @@
 // FR : Préparation du lancement du jeu (repris de game_launch dans launcher/ps2_launcher.c).
 #include "core/GameRunner.hpp"
 
+#include "core/VersionInstall.hpp"
 #include "launcher_core.h"
 
 #include <QDir>
@@ -18,7 +19,8 @@ QByteArray readSmall(const QString& path) {
 }
 } // namespace
 
-GameRunner::GameRunner(DataLayout layout, Toolchain tools) : layout_(std::move(layout)), tools_(std::move(tools)) {}
+GameRunner::GameRunner(DataLayout layout, Toolchain tools, GameCatalog catalog)
+    : layout_(std::move(layout)), tools_(std::move(tools)), catalog_(std::move(catalog)) {}
 
 LaunchPlan GameRunner::plan(const Project& project) const {
     LaunchPlan p;
@@ -30,24 +32,50 @@ LaunchPlan GameRunner::plan(const Project& project) const {
         p.error = QStringLiteral("ISO introuvable : %1").arg(project.isoPath);
         return p;
     }
-    const QString lib = project.dir + QStringLiteral("/build/") + gameLibName();
-    const QString image = project.dir + QStringLiteral("/source/image.bin");
-    const QString report = project.dir + QStringLiteral("/source/recomp.json");
+    QString lib = project.dir + QStringLiteral("/build/") + gameLibName();
+    QString image = project.dir + QStringLiteral("/source/image.bin");
+    QString report = project.dir + QStringLiteral("/source/recomp.json");
     for (const QString& f : {lib, image, report}) {
         if (!QFileInfo(f).isFile()) {
             p.error = QStringLiteral("Fichier du jeu manquant : %1. Relancez DÉCOMPILER pour le reconstruire.").arg(f);
             return p;
         }
     }
+    // shared with the SDL launcher (DEC-092): saves, display settings, gamepad, texture pack
+    const QString data = layout_.root();
+    QString save = data + QStringLiteral("/save");
+    QString display = data + QStringLiteral("/display.ini");
+    QString lastPicture = data + QStringLiteral("/last.ppm");
+    QString title = QStringLiteral("Dragon Ball Z Budokai");
+    // DEC-128: a version with its own folder is installed there and keeps its
+    // own save and settings (DBZ1/JAP, DBZ1/EUR, DBZ1/USA)
+    // FR : version installée dans son dossier, avec ses sauvegardes et ses réglages
+    if (const auto cv = catalog_.find(project.serial); cv && !cv->folder.isEmpty()) {
+        const VersionPaths vp = versionPaths(layout_, cv->folder);
+        const InstallResult ir = installVersion(project, vp);
+        if (!ir.ok) {
+            p.error = ir.error;
+            return p;
+        }
+        QString err;
+        if (prepareVersionData(layout_, vp, cv->legacyData, &err) < 0) {
+            p.error = err;
+            return p;
+        }
+        lib = vp.install + QLatin1Char('/') + gameLibName();
+        image = vp.install + QStringLiteral("/image.bin");
+        report = vp.install + QStringLiteral("/recomp.json");
+        save = vp.save;
+        display = vp.display();
+        lastPicture = vp.install + QStringLiteral("/last.ppm");
+        if (!cv->windowTitle.isEmpty()) title = cv->windowTitle;
+        p.versionFolder = cv->folder;
+    }
     char entry[9] = {0};
     if (!lc_report_entry(readSmall(report).constData(), entry)) {
         p.error = QStringLiteral("Rapport de traduction illisible : %1").arg(report);
         return p;
     }
-    // shared with the SDL launcher (DEC-092): saves, display settings, gamepad, texture pack
-    const QString data = layout_.root();
-    const QString save = data + QStringLiteral("/save");
-    const QString display = data + QStringLiteral("/display.ini");
     QDir().mkpath(save);
     if (!QFileInfo::exists(display)) {
         // same first settings as the SDL launcher (display_defaults)
@@ -71,7 +99,7 @@ LaunchPlan GameRunner::plan(const Project& project) const {
     auto setDefault = [&env](const char* k, const char* v) {
         if (!env.contains(QString::fromLatin1(k))) env.insert(QString::fromLatin1(k), QString::fromLatin1(v));
     };
-    setDefault("PS2_RUNNER_TITLE", "Dragon Ball Z Budokai");
+    if (!env.contains(QStringLiteral("PS2_RUNNER_TITLE"))) env.insert(QStringLiteral("PS2_RUNNER_TITLE"), title);
     setDefault("PS2_RUNNER_THREADS", "1");
     setDefault("PS2_VK_HARDWARE", "1");
     setDefault("PS2_RUNNER_HOLD", "0");
@@ -90,7 +118,7 @@ LaunchPlan GameRunner::plan(const Project& project) const {
         env.insert(QStringLiteral("PS2_RUNNER_TEXTURE_EXPORT"), tex);
     }
     p.program = tools_.game();
-    p.arguments = {image, QString::fromLatin1(entry), data + QStringLiteral("/last.ppm")};
+    p.arguments = {image, QString::fromLatin1(entry), lastPicture};
     p.environment = env;
     p.logFile = project.dir + QStringLiteral("/logs/game.log");
     return p;

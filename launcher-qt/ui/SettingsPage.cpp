@@ -65,7 +65,31 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     l->addStretch(1);
 
     // ---- Jeux -----------------------------------------------------------
-    l = page(QStringLiteral("Jeux"), QStringLiteral("Emplacement des ISO et vérifications."));
+    l = page(QStringLiteral("Jeux"), QStringLiteral("Version jouée, emplacement des ISO et vérifications."));
+    {
+        // DEC-128: switch between the installed versions (JAP, EUR, USA)
+        // FR : choix de la version lancée par JOUER
+        versionsTitle_ = new QLabel(QStringLiteral("Version du jeu"));
+        versions_ = new QComboBox;
+        versions_->setObjectName(QStringLiteral("versionCombo"));
+        versions_->setEnabled(false);
+        // long labels ("États-Unis — SLUS-20591 (DBZ1/USA) — à décompiler") must not widen the page
+        versions_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        versions_->setMinimumContentsLength(18);
+        versionsTitle_->setWordWrap(true);
+        auto* row = new QHBoxLayout;
+        row->addWidget(versionsTitle_, 1);
+        row->addWidget(versions_);
+        l->addLayout(row);
+        addHelp(l, QStringLiteral("Chaque version décompilée est installée dans son propre dossier (DBZ1/JAP, DBZ1/EUR, DBZ1/USA), "
+                                  "avec ses sauvegardes (save/DBZ1/…) et ses réglages d'affichage (config/DBZ1/…). "
+                                  "JOUER lance la version choisie ici."));
+        connect(versions_, &QComboBox::activated, this, [this](int i) {
+            const QString id = versions_->itemData(i).toString();
+            if (!id.isEmpty()) Q_EMIT versionChosen(id);
+        });
+        l->addSpacing(6);
+    }
     {
         auto* lab = new QLabel(QStringLiteral("Dossier des ISO (proposé à l'ouverture du sélecteur)"));
         auto* row = new QHBoxLayout;
@@ -179,6 +203,17 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
 
     categories_->setCurrentRow(0);
     reload();
+}
+
+void SettingsPage::setVersions(const QString& gameTitle, const QList<QPair<QString, QString>>& versions, const QString& currentId) {
+    const QSignalBlocker b(versions_);
+    versions_->clear();
+    for (const auto& v : versions) versions_->addItem(v.second, v.first);
+    versionsTitle_->setText(gameTitle.isEmpty() ? QStringLiteral("Version du jeu") : QStringLiteral("Version de %1").arg(gameTitle));
+    if (versions.isEmpty()) versions_->addItem(QStringLiteral("Aucune version ajoutée"));
+    const int i = versions_->findData(currentId);
+    versions_->setCurrentIndex(std::max(0, i));
+    versions_->setEnabled(versions.size() > 1);
 }
 
 QVBoxLayout* SettingsPage::page(const QString& title, const QString& subtitle) {

@@ -625,6 +625,11 @@ AnalysisResult analyze_code(const CodeImage& image, std::uint32_t entry, const A
     auto plausible_start = [&](std::uint32_t a, bool allow_b) {
         if (!image.contains_word(a)) return false;
         if (a == image.base()) return true;
+        // A delay slot belongs to the transfer before it: never a function
+        // start (SLES-51233: data word 0x15684c, the slot of a jr $ra, hid the
+        // real entry 0x156850 behind it, DEC-128).
+        // FR : un delay slot n'est jamais le début d'une fonction.
+        if (image.contains_word(a - 4) && decode_at(a - 4, *image.word(a - 4)).has_delay_slot()) return false;
         std::uint32_t p = a - 4;
         for (int pad = 0; pad < 4 && image.contains_word(p) && *image.word(p) == 0; ++pad) p -= 4;
         // p is the last non-nop word (delay slot) or a nop delay slot itself.

@@ -52,6 +52,13 @@ std::optional<GameCatalog> GameCatalog::fromJson(const QByteArray& json, QString
         cv.region = o.value(QStringLiteral("region")).toString();
         cv.edition = o.value(QStringLiteral("edition")).toString();
         cv.verified = o.value(QStringLiteral("verified")).toBool();
+        cv.folder = o.value(QStringLiteral("folder")).toString();
+        cv.windowTitle = o.value(QStringLiteral("windowTitle")).toString();
+        cv.legacyData = o.value(QStringLiteral("legacyData")).toBool();
+        if (!cv.folder.isEmpty() && !validFolder(cv.folder)) return fail(QStringLiteral("catalogue : dossier invalide pour %1").arg(cv.serial));
+        for (const CatalogVersion& other : cat.versions_)
+            if (!cv.folder.isEmpty() && other.folder.compare(cv.folder, Qt::CaseInsensitive) == 0)
+                return fail(QStringLiteral("catalogue : dossier en double %1").arg(cv.folder));
         const QString support = o.value(QStringLiteral("support")).toString();
         if (support == QStringLiteral("playable")) cv.support = SupportLevel::Playable;
         else if (support == QStringLiteral("recognized")) cv.support = SupportLevel::Recognized;
@@ -79,6 +86,11 @@ std::optional<CatalogVersion> GameCatalog::find(const QString& serial) const {
     for (const CatalogVersion& v : versions_)
         if (v.serial.compare(serial, Qt::CaseInsensitive) == 0) return v;
     return std::nullopt;
+}
+
+bool GameCatalog::validFolder(const QString& folder) {
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+){0,3}$"));
+    return re.match(folder).hasMatch();
 }
 
 QString GameCatalog::regionFromSerial(const QString& serial) {

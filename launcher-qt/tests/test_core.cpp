@@ -3,6 +3,9 @@
 #include "core/DiscImage.hpp"
 #include "core/GameCatalog.hpp"
 #include "core/GameManager.hpp"
+#include "core/GameRunner.hpp"
+#include "core/Toolchain.hpp"
+#include "core/VersionInstall.hpp"
 #include "core/IsoManager.hpp"
 #include "core/JsonFile.hpp"
 #include "core/PlatformDetector.hpp"
@@ -65,6 +68,14 @@ QString writeFile(const QString& dir, const QString& name, const std::vector<std
     return path;
 }
 
+QString writeFile(const QString& dir, const QString& name, const QByteArray& data) {
+    const QString path = dir + QLatin1Char('/') + name;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return {};
+    f.write(data);
+    return path;
+}
+
 std::optional<DetectionResult> detectFile(const QString& path) {
     QString err;
     auto disc = DiscImage::open(path, &err);
@@ -90,8 +101,20 @@ private Q_SLOTS:
         QVERIFY(jp->knownSha256.contains(QStringLiteral("9ca06c05b30f98e9d97ead5c77b1ec85cc9e43b82aa44197a886b36ff5a8c025")));
         int playable = 0;
         for (const auto& v : c.versions()) playable += v.support == SupportLevel::Playable;
-        QCOMPARE(playable, 1); // only the version the engine really rebuilds
-        QCOMPARE(c.find(QStringLiteral("SLES-51233"))->support, SupportLevel::Recognized);
+        QCOMPARE(playable, 3); // the versions the engine really rebuilds: Budokai 1 JAP, EUR, USA (DEC-128)
+        QCOMPARE(c.find(QStringLiteral("SLKA-25046"))->support, SupportLevel::Recognized);
+        // DEC-128: each rebuilt version has its own folder and window title
+        QCOMPARE(jp->folder, QStringLiteral("DBZ1/JAP"));
+        QCOMPARE(jp->windowTitle, QStringLiteral("ドラゴンボールZ PC RECOMP"));
+        QVERIFY(jp->legacyData);
+        const auto eu = c.find(QStringLiteral("SLES-51233")), us = c.find(QStringLiteral("SLUS-20591"));
+        QVERIFY(eu && us);
+        QCOMPARE(eu->support, SupportLevel::Playable);
+        QCOMPARE(eu->folder, QStringLiteral("DBZ1/EUR"));
+        QCOMPARE(us->folder, QStringLiteral("DBZ1/USA"));
+        QCOMPARE(eu->windowTitle, QStringLiteral("DRAGON BALL Z BUDOKAI PC RECOMP"));
+        QCOMPARE(us->windowTitle, QStringLiteral("DRAGON BALL Z BUDOKAI PC RECOMP"));
+        QVERIFY(!eu->legacyData && !us->legacyData);
         QVERIFY(!c.find(QStringLiteral("SLUS-99999")));
     }
     void catalogRejectsBadData() {
@@ -101,6 +124,13 @@ private Q_SLOTS:
         QVERIFY(!GameCatalog::fromJson(
             R"({"games":[{"id":"a","title":"A"}],"versions":[{"serial":"SLPS-00001","game":"a","support":"playable"},{"serial":"SLPS-00001","game":"a","support":"recognized"}]})"));
         QVERIFY(!GameCatalog::fromJson(R"({"games":[{"id":"a","title":"A"}],"versions":[{"serial":"SLPS-00001","game":"a","support":"playable","sha256":["xyz"]}]})"));
+        // DEC-128: a version folder stays below the data root and is not shared
+        const QByteArray head = "{\"games\":[{\"id\":\"a\",\"title\":\"A\"}],\"versions\":[{\"serial\":\"SLPS-00001\",\"game\":\"a\",\"support\":\"playable\",\"folder\":\"";
+        for (const char* bad : {"../x", "/abs", "a//b", "a/./b", "a b", "a/b/c/d/e", "C:"})
+            QVERIFY2(!GameCatalog::fromJson(head + bad + "\"}]}"), bad);
+        QVERIFY(!GameCatalog::fromJson(
+            R"({"games":[{"id":"a","title":"A"}],"versions":[{"serial":"SLPS-00001","game":"a","support":"playable","folder":"G/X"},{"serial":"SLPS-00002","game":"a","support":"playable","folder":"g/x"}]})"));
+        QVERIFY(GameCatalog::fromJson(R"({"games":[{"id":"a","title":"A"}],"versions":[{"serial":"SLPS-00001","game":"a","support":"playable","folder":"G1/JAP"}]})"));
     }
     void regions() {
         QCOMPARE(GameCatalog::regionFromSerial(QStringLiteral("SLPS-25174")), QStringLiteral("Japon"));
@@ -299,13 +329,15 @@ private Q_SLOTS:
     }
     void inspectUnsupportedVersion() {
         QTemporaryDir dir;
-        const QString path = writeFile(dir.path(), QStringLiteral("eu.iso"), ps2Image("SLES_512.33"));
+        const QString path = writeFile(dir.path(), QStringLiteral("kr.iso"), ps2Image("SLKA_250.46"));
         IsoManager m(GameCatalog::builtin(), {});
         const DiscReport r = m.inspect(path);
         QCOMPARE(r.verdict, Verdict::Unsupported);
         QCOMPARE(r.title, QStringLiteral("Dragon Ball Z: Budokai"));
-        QCOMPARE(r.region, QStringLiteral("Europe"));
+        QCOMPARE(r.region, QStringLiteral("Corée"));
         QVERIFY(r.verdictMessage.contains(QStringLiteral("SLPS-25174")));
+        QVERIFY(r.verdictMessage.contains(QStringLiteral("SLES-51233")));
+        QVERIFY(r.verdictMessage.contains(QStringLiteral("SLUS-20591")));
         const QString other = writeFile(dir.path(), QStringLiteral("other.iso"), ps2Image("SLUS_999.99"));
         const DiscReport o = m.inspect(other);
         QCOMPARE(o.verdict, Verdict::Unsupported);
@@ -322,7 +354,7 @@ private Q_SLOTS:
         const DiscReport t = m.inspect(writeFile(dir.path(), QStringLiteral("cut.iso"), img));
         QCOMPARE(t.verdict, Verdict::Invalid);
         QCOMPARE(t.check(QStringLiteral("filesystem"))->state, CheckState::Failed);
-        const QString empty = writeFile(dir.path(), QStringLiteral("empty.iso"), {});
+        const QString empty = writeFile(dir.path(), QStringLiteral("empty.iso"), QByteArray());
         QCOMPARE(m.inspect(empty).verdict, Verdict::Invalid);
 #ifndef _WIN32
         const QString locked = writeFile(dir.path(), QStringLiteral("locked.iso"), ps2Image());
@@ -399,13 +431,127 @@ private Q_SLOTS:
     }
     void unsupportedNotRegistered() {
         QTemporaryDir isoDir, dataDir;
-        const QString path = writeFile(isoDir.path(), QStringLiteral("eu.iso"), ps2Image("SLES_512.33"));
+        const QString path = writeFile(isoDir.path(), QStringLiteral("kr.iso"), ps2Image("SLKA_250.46"));
         GameManager gm{DataLayout(dataDir.path())};
         QVERIFY(gm.load());
         const RegisterResult r = gm.registerDisc(IsoManager(GameCatalog::builtin(), {}).inspect(path));
         QVERIFY(!r.project);
         QVERIFY(!r.error.isEmpty());
         QVERIFY(QDir(dataDir.filePath(QStringLiteral("Library/Games"))).isEmpty());
+    }
+    // ---- versions side by side (DEC-128) --------------------------------
+    static Project fakeProject(const QString& root, const QString& serial, const QByteArray& lib) {
+        Project p;
+        p.serial = serial;
+        p.id = serial + QStringLiteral("_0123456789ab");
+        p.dir = root + QStringLiteral("/Library/Games/") + p.id;
+        p.gameId = QStringLiteral("budokai1");
+        p.state = ProjectState::Decompiled;
+        QDir().mkpath(p.dir + QStringLiteral("/build"));
+        QDir().mkpath(p.dir + QStringLiteral("/source"));
+        writeFile(p.dir + QStringLiteral("/build"), gameLibName(), lib);
+        writeFile(p.dir + QStringLiteral("/source"), QStringLiteral("image.bin"), QByteArray("image of ") + serial.toUtf8());
+        writeFile(p.dir + QStringLiteral("/source"), QStringLiteral("recomp.json"), QByteArray(R"({"format":"ps2-recomp-report/1","entry":"00100008"})"));
+        p.isoPath = writeFile(root, serial + QStringLiteral(".iso"), QByteArray("iso"));
+        return p;
+    }
+    static QByteArray readAll(const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+    void versionInstallCopiesOnlyChanges() {
+        QTemporaryDir dir;
+        const DataLayout layout(dir.path());
+        QVERIFY(versionPaths(layout, QStringLiteral("../x")).install.isEmpty());
+        const VersionPaths vp = versionPaths(layout, QStringLiteral("DBZ1/EUR"));
+        QCOMPARE(vp.install, dir.path() + QStringLiteral("/DBZ1/EUR"));
+        QCOMPARE(vp.save, dir.path() + QStringLiteral("/save/DBZ1/EUR"));
+        QCOMPARE(vp.display(), dir.path() + QStringLiteral("/config/DBZ1/EUR/display.ini"));
+        Project p = fakeProject(dir.path(), QStringLiteral("SLES-51233"), "native game v1");
+        InstallResult r = installVersion(p, vp);
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.copied, 3);
+        QCOMPARE(readAll(vp.install + QLatin1Char('/') + gameLibName()), QByteArray("native game v1"));
+        QCOMPARE(readAll(vp.install + QStringLiteral("/image.bin")), QByteArray("image of SLES-51233"));
+        QVERIFY(!QFileInfo::exists(vp.install + QLatin1Char('/') + gameLibName() + QStringLiteral(".part")));
+        const auto v = readJsonObject(vp.install + QStringLiteral("/version.json"));
+        QVERIFY(v);
+        QCOMPARE(v->value(QStringLiteral("project")).toString(), p.id);
+        QCOMPARE(v->value(QStringLiteral("serial")).toString(), QStringLiteral("SLES-51233"));
+        r = installVersion(p, vp); // nothing changed
+        QVERIFY(r.ok);
+        QCOMPARE(r.copied, 0);
+        // a rebuild: only the library is copied again
+        const QString lib = p.dir + QStringLiteral("/build/") + gameLibName();
+        writeFile(p.dir + QStringLiteral("/build"), gameLibName(), "native game v2, rebuilt");
+        QFile f(lib);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        QVERIFY(f.setFileTime(QDateTime::currentDateTime().addSecs(10), QFileDevice::FileModificationTime));
+        f.close();
+        r = installVersion(p, vp);
+        QVERIFY(r.ok);
+        QCOMPARE(r.copied, 1);
+        QCOMPARE(readAll(vp.install + QLatin1Char('/') + gameLibName()), QByteArray("native game v2, rebuilt"));
+        // a missing output is an error, the installed copy is kept
+        QVERIFY(QFile::remove(p.dir + QStringLiteral("/source/image.bin")));
+        r = installVersion(p, vp);
+        QVERIFY(!r.ok);
+        QVERIFY(r.error.contains(QStringLiteral("image.bin")));
+        QCOMPARE(readAll(vp.install + QStringLiteral("/image.bin")), QByteArray("image of SLES-51233"));
+    }
+    void versionDataLegacyCopiedOnce() {
+        QTemporaryDir dir;
+        const DataLayout layout(dir.path());
+        QDir().mkpath(dir.filePath(QStringLiteral("save")));
+        writeFile(dir.filePath(QStringLiteral("save")), QStringLiteral("card0.ps2"), "old card");
+        writeFile(dir.path(), QStringLiteral("display.ini"), "window = 1440x1080\n");
+        const VersionPaths jp = versionPaths(layout, QStringLiteral("DBZ1/JAP"));
+        const VersionPaths eu = versionPaths(layout, QStringLiteral("DBZ1/EUR"));
+        QCOMPARE(prepareVersionData(layout, eu, false), 0); // a new version starts empty
+        QVERIFY(QDir(eu.save).exists() && QDir(eu.config).exists());
+        QVERIFY(QDir(eu.save).isEmpty());
+        QCOMPARE(prepareVersionData(layout, jp, true), 2);
+        QCOMPARE(readAll(jp.save + QStringLiteral("/card0.ps2")), QByteArray("old card"));
+        QCOMPARE(readAll(jp.display()), QByteArray("window = 1440x1080\n"));
+        // the originals stay (the SDL launcher still uses them)
+        QCOMPARE(readAll(dir.filePath(QStringLiteral("save/card0.ps2"))), QByteArray("old card"));
+        QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("display.ini"))));
+        // once only: the version's own files are never replaced
+        writeFile(jp.save, QStringLiteral("card0.ps2"), "played in JAP");
+        writeFile(dir.filePath(QStringLiteral("save")), QStringLiteral("card0.ps2"), "old card, changed");
+        QCOMPARE(prepareVersionData(layout, jp, true), 0);
+        QCOMPARE(readAll(jp.save + QStringLiteral("/card0.ps2")), QByteArray("played in JAP"));
+    }
+    void launchPlanPerVersion() {
+        QTemporaryDir dir;
+        const DataLayout layout(dir.path());
+        Toolchain tools;
+        tools.toolsDir = dir.path();
+        const GameRunner runner(layout, tools);
+        const struct {
+            const char *serial, *folder, *title;
+        } cases[] = {{"SLPS-25174", "DBZ1/JAP", "ドラゴンボールZ PC RECOMP"},
+                     {"SLES-51233", "DBZ1/EUR", "DRAGON BALL Z BUDOKAI PC RECOMP"},
+                     {"SLUS-20591", "DBZ1/USA", "DRAGON BALL Z BUDOKAI PC RECOMP"}};
+        for (const auto& c : cases) {
+            const QString serial = QString::fromLatin1(c.serial), folder = QString::fromLatin1(c.folder);
+            const Project p = fakeProject(dir.path(), serial, QByteArray("game of ") + c.serial);
+            const LaunchPlan plan = runner.plan(p);
+            QVERIFY2(plan.ok(), qPrintable(plan.error));
+            QCOMPARE(plan.versionFolder, folder);
+            const QString root = dir.path() + QLatin1Char('/');
+            QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_GAMELIB")), root + folder + QLatin1Char('/') + gameLibName());
+            QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_MC_DIR")), root + QStringLiteral("save/") + folder);
+            QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_DISPLAY")), root + QStringLiteral("config/") + folder + QStringLiteral("/display.ini"));
+            if (!qEnvironmentVariableIsSet("PS2_RUNNER_TITLE"))
+                QCOMPARE(plan.environment.value(QStringLiteral("PS2_RUNNER_TITLE")), QString::fromUtf8(c.title));
+            QCOMPARE(plan.arguments.value(0), root + folder + QStringLiteral("/image.bin"));
+            QCOMPARE(plan.arguments.value(1), QStringLiteral("00100008"));
+            QCOMPARE(readAll(root + folder + QLatin1Char('/') + gameLibName()), QByteArray("game of ") + c.serial);
+            QVERIFY(QFileInfo::exists(root + QStringLiteral("config/") + folder + QStringLiteral("/display.ini")));
+        }
+        // the three installs are separate
+        QCOMPARE(QDir(dir.filePath(QStringLiteral("DBZ1"))).entryList(QDir::Dirs | QDir::NoDotAndDotDot), QStringList({"EUR", "JAP", "USA"}));
     }
     void foreignFolderNeverOverwritten() {
         QTemporaryDir isoDir, dataDir;
