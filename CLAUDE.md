@@ -246,6 +246,13 @@ Fonctionnalités : bibliothèque, import d'ISO, analyse, extraction, décompilat
 
 Interface moderne, professionnelle et intuitive. Ne pas mélanger la logique du launcher avec celle du compilateur.
 
+DBZ Launcher (DEC-093, `launcher-qt/`, spécification `docs/launcher/AUDIT.md`) :
+- `core/` n'inclut jamais Qt Widgets ; aucune opération lourde dans le thread de l'interface ; processus externes avec arguments séparés, jamais de shell.
+- L'ancien lanceur `launcher/` (SDL3) est conservé et reste accessible par la combinaison secrète ; ne pas le supprimer.
+- Une ISO n'est jamais identifiée par son extension ; jamais modifiée ; un espace de travail n'est jamais supprimé ni écrasé sans confirmation explicite.
+- Un jeu reconnu mais non reconstruit par le moteur est affiché « non pris en charge », jamais présenté comme jouable.
+- Le launcher doit rester utilisable à la manette seule (Steam Deck).
+
 # 16. TESTS ET VALIDATION
 
 Aucune fonctionnalité ne doit être considérée comme terminée sans validation.

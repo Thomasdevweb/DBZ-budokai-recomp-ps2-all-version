@@ -1,0 +1,51 @@
+/* FR : Palette claire, mêmes variables que palette-dark.qss. */
+
+$bg: #f2f3f7;
+$surface: #ffffff;
+$surfaceAlt: #f0f2f6;
+$field: #e8eaf0;
+$fieldHover: #dde1e8;
+$coverBg: #e4e7ee;
+$border: #d6dae2;
+$borderStrong: #bfc5d0;
+
+$text: #161a22;
+$textStrong: #0b0e14;
+$muted: #5d6676;
+$dim: #7a8292;
+
+$primary: #0090d4;
+$primaryBorder: #0a7fbd;
+$primaryHover: #13a3e6;
+$onPrimary: #ffffff;
+
+$accent: #e8700c;
+$accentAlt: #f29a2e;
+$accentSoft: rgba(232,112,12,0.08);
+$accentHover: rgba(232,112,12,0.12);
+$onAccent: #ffffff;
+
+$success: #15964f;
+$successText: #137a42;
+$successBg: #e5f6ec;
+$successBorder: #8fd1a9;
+$warning: #b7791f;
+$warningBg: #fbf2df;
+$warningBorder: #e0c27a;
+$danger: #c9302c;
+$dangerText: #b3261e;
+$dangerBg: #fbe6e5;
+$dangerBorder: #e3a09c;
+$info: #0090d4;
+
+$badgeBg: #e8eaf0;
+$badgeBorder: #bfc5d0;
+$badgeText: #2a303b;
+
+$sectionText: #3a414d;
+$countText: #4d5564;
+$statusInfo: #4f6658;
+$statusInfoBad: #8a4b50;
+$disabledBg: #e3e6ec;
+$disabledBorder: #d3d7df;
+$disabledText: #8b92a0;

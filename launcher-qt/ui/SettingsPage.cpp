@@ -1,0 +1,288 @@
+// FR : Page Paramètres.
+#include "ui/SettingsPage.hpp"
+
+#include "core/SettingsManager.hpp"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QFileDialog>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QThread>
+#include <QVBoxLayout>
+
+#include <functional>
+
+namespace dbzl::ui {
+
+SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget(parent), s_(settings) {
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(40, 28, 40, 20);
+    root->setSpacing(12);
+    auto* title = new QLabel(QStringLiteral("Paramètres"));
+    title->setObjectName(QStringLiteral("pageTitle"));
+    root->addWidget(title);
+
+    auto* body = new QHBoxLayout;
+    body->setSpacing(20);
+    categories_ = new QListWidget;
+    categories_->setObjectName(QStringLiteral("categories"));
+    categories_->setFixedWidth(210);
+    stack_ = new QStackedWidget;
+    body->addWidget(categories_);
+    body->addWidget(stack_, 1);
+    root->addLayout(body, 1);
+
+    auto* bottom = new QHBoxLayout;
+    auto* note = new QLabel(QStringLiteral("Les changements sont enregistrés immédiatement."));
+    note->setObjectName(QStringLiteral("muted"));
+    auto* back = new QPushButton(QStringLiteral("Retour"));
+    bottom->addWidget(note, 1);
+    bottom->addWidget(back);
+    root->addLayout(bottom);
+    connect(back, &QPushButton::clicked, this, &SettingsPage::back);
+    connect(categories_, &QListWidget::currentRowChanged, stack_, &QStackedWidget::setCurrentIndex);
+
+    // ---- Général --------------------------------------------------------
+    QVBoxLayout* l = page(QStringLiteral("Général"), QStringLiteral("Langue, thème, démarrage et notifications."));
+    addCombo(l, QStringLiteral("general/language"), QStringLiteral("Langue"), {{QStringLiteral("Français"), QStringLiteral("fr")}},
+             QStringLiteral("Seul le français est disponible pour l'instant."));
+    addCombo(l, QStringLiteral("general/theme"), QStringLiteral("Thème"),
+             {{QStringLiteral("Sombre"), QStringLiteral("dark")}, {QStringLiteral("Clair"), QStringLiteral("light")}}, {});
+    addCheck(l, QStringLiteral("general/startWithSystem"), QStringLiteral("Démarrer avec le système"),
+             QStringLiteral("Linux : fichier ~/.config/autostart/dbz-launcher.desktop. Windows : clé « Run » de l'utilisateur. Aucun droit administrateur."));
+    addCheck(l, QStringLiteral("general/notifications"), QStringLiteral("Notifications"),
+             QStringLiteral("Signale la fin d'une décompilation quand la fenêtre n'est pas au premier plan."));
+    addCheck(l, QStringLiteral("general/checkUpdates"), QStringLiteral("Rechercher les mises à jour"),
+             QStringLiteral("Pas encore disponible : la mise à jour signée du lanceur est en développement (phase 7). Ce réglage sera respecté dès qu'elle existera."));
+    l->addStretch(1);
+
+    // ---- Jeux -----------------------------------------------------------
+    l = page(QStringLiteral("Jeux"), QStringLiteral("Emplacement des ISO et vérifications."));
+    {
+        auto* lab = new QLabel(QStringLiteral("Dossier des ISO (proposé à l'ouverture du sélecteur)"));
+        auto* row = new QHBoxLayout;
+        auto* edit = new QLineEdit;
+        edit->setPlaceholderText(QStringLiteral("Aucun (dernier dossier utilisé)"));
+        auto* browse = new QPushButton(QStringLiteral("Parcourir…"));
+        auto* clear = new QPushButton(QStringLiteral("Effacer"));
+        row->addWidget(edit, 1);
+        row->addWidget(browse);
+        row->addWidget(clear);
+        l->addWidget(lab);
+        l->addLayout(row);
+        const QString key = QStringLiteral("games/isoFolder");
+        loaders_ << [this, edit, key] { edit->setText(s_.stringValue(key)); };
+        connect(edit, &QLineEdit::editingFinished, this, [this, edit, key] { set(key, edit->text().trimmed()); });
+        connect(browse, &QPushButton::clicked, this, [this, edit, key] {
+            const QString d = QFileDialog::getExistingDirectory(this, QStringLiteral("Dossier des ISO"), edit->text());
+            if (d.isEmpty()) return;
+            edit->setText(d);
+            set(key, d);
+        });
+        connect(clear, &QPushButton::clicked, this, [this, edit, key] {
+            edit->clear();
+            set(key, QString());
+        });
+    }
+    addCheck(l, QStringLiteral("games/verifyBeforePlay"), QStringLiteral("Vérifier l'ISO avant de jouer"),
+             QStringLiteral("Recalcule l'empreinte SHA-256 de l'ISO avant JOUER (instantané si le fichier n'a pas changé et que le cache est actif)."));
+    addCheck(l, QStringLiteral("games/reverifyExtracted"), QStringLiteral("Revérifier les fichiers extraits lors d'une reprise"),
+             QStringLiteral("Plus sûr après un plantage, mais relit tous les fichiers déjà extraits."));
+    addHelp(l, QStringLiteral("Les ISO ne sont jamais copiées ni modifiées : chaque projet garde son chemin et son empreinte SHA-256."));
+    l->addStretch(1);
+
+    // ---- Performances ---------------------------------------------------
+    const int cpus = QThread::idealThreadCount();
+    l = page(QStringLiteral("Performances"), QStringLiteral("Ressources utilisées par la décompilation et la compilation."));
+    addSpin(l, QStringLiteral("performance/threads"), QStringLiteral("Processus de compilation en parallèle"), 0, 64, 1,
+            QStringLiteral("Automatique (%1)").arg(std::max(1, cpus - 1)), {},
+            QStringLiteral("Automatique = nombre de processeurs logiques moins un, pour garder l'ordinateur réactif."));
+    addSpin(l, QStringLiteral("performance/memoryLimitMiB"), QStringLiteral("Limite de mémoire"), 0, 262144, 512, QStringLiteral("Aucune"),
+            QStringLiteral(" Mio"), QStringLiteral("Limite le nombre de compilations simultanées (une par 600 Mio environ) et la taille des tampons de lecture."));
+    addCheck(l, QStringLiteral("performance/lowPriority"), QStringLiteral("Priorité basse"),
+             QStringLiteral("Les compilations tournent en arrière-plan sans ralentir le reste du système."));
+    addCheck(l, QStringLiteral("performance/cacheEnabled"), QStringLiteral("Cache des empreintes et de la compilation"),
+             QStringLiteral("Évite de relire une ISO inchangée et de recompiler les unités inchangées."));
+    {
+        auto* b = new QPushButton(QStringLiteral("Vider le cache…"));
+        l->addWidget(b, 0, Qt::AlignLeft);
+        connect(b, &QPushButton::clicked, this, &SettingsPage::clearCacheRequested);
+    }
+    l->addStretch(1);
+
+    // ---- Interface ------------------------------------------------------
+    l = page(QStringLiteral("Interface"), QStringLiteral("Apparence de la fenêtre."));
+    addCheck(l, QStringLiteral("interface/animations"), QStringLiteral("Animations"), {});
+    addCombo(l, QStringLiteral("interface/scalePercent"), QStringLiteral("Taille de l'interface"),
+             {{QStringLiteral("75 %"), 75}, {QStringLiteral("100 %"), 100}, {QStringLiteral("125 %"), 125}, {QStringLiteral("150 %"), 150},
+              {QStringLiteral("175 %"), 175}, {QStringLiteral("200 %"), 200}},
+             QStringLiteral("Appliquée au prochain démarrage du lanceur."));
+    addCheck(l, QStringLiteral("interface/showTechnicalInfo"), QStringLiteral("Afficher les informations techniques"),
+             QStringLiteral("Chemins complets, empreintes entières, détail de chaque vérification."));
+    l->addStretch(1);
+
+    // ---- Avancé ---------------------------------------------------------
+    l = page(QStringLiteral("Avancé"), QStringLiteral("Journaux, diagnostic et options pour les développeurs."));
+    addCombo(l, QStringLiteral("advanced/logLevel"), QStringLiteral("Niveau du journal"),
+             {{QStringLiteral("Débogage"), QStringLiteral("debug")}, {QStringLiteral("Informations"), QStringLiteral("info")},
+              {QStringLiteral("Avertissements"), QStringLiteral("warning")}, {QStringLiteral("Erreurs"), QStringLiteral("error")}},
+             {});
+    addCheck(l, QStringLiteral("advanced/developerMode"), QStringLiteral("Mode développeur"),
+             QStringLiteral("Ajoute « Reconstruire seulement » au menu du jeu (recompile les sources C modifiées sans lancer le jeu)."));
+    {
+        auto* lab = new QLabel(QStringLiteral("Raccourci secret"));
+        auto* edit = new QLineEdit;
+        edit->setMaxLength(64);
+        const QString key = QStringLiteral("advanced/legacyLauncherShortcut");
+        loaders_ << [this, edit, key] { edit->setText(s_.stringValue(key)); };
+        connect(edit, &QLineEdit::editingFinished, this, [this, edit, key] {
+            const QString t = edit->text().trimmed();
+            if (!t.isEmpty()) set(key, t);
+            else edit->setText(s_.stringValue(key));
+        });
+        l->addWidget(lab);
+        l->addWidget(edit);
+        addHelp(l, QStringLiteral("Touches maintenues ensemble, séparées par « + » (ex. Ctrl+Shift+Alt+D+B). Ignoré pendant la saisie de texte."));
+    }
+    {
+        auto* row = new QHBoxLayout;
+        auto* dataBtn = new QPushButton(QStringLiteral("Ouvrir le dossier des données"));
+        auto* logs = new QPushButton(QStringLiteral("Ouvrir les journaux"));
+        auto* reset = new QPushButton(QStringLiteral("Réinitialiser les paramètres…"));
+        reset->setObjectName(QStringLiteral("danger"));
+        row->addWidget(dataBtn);
+        row->addWidget(logs);
+        row->addStretch(1);
+        l->addLayout(row);
+        l->addWidget(reset, 0, Qt::AlignLeft);
+        connect(dataBtn, &QPushButton::clicked, this, &SettingsPage::openDataFolderRequested);
+        connect(logs, &QPushButton::clicked, this, &SettingsPage::openLogsRequested);
+        connect(reset, &QPushButton::clicked, this, &SettingsPage::resetRequested);
+    }
+    auto* dTitle = new QLabel(QStringLiteral("<b>Diagnostic</b>"));
+    diagnostics_ = new QLabel;
+    diagnostics_->setObjectName(QStringLiteral("mono"));
+    diagnostics_->setWordWrap(true);
+    diagnostics_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    l->addSpacing(8);
+    l->addWidget(dTitle);
+    l->addWidget(diagnostics_);
+    l->addStretch(1);
+
+    categories_->setCurrentRow(0);
+    reload();
+}
+
+QVBoxLayout* SettingsPage::page(const QString& title, const QString& subtitle) {
+    categories_->addItem(title);
+    auto* scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto* w = new QWidget;
+    scroll->setWidget(w);
+    auto* l = new QVBoxLayout(w);
+    l->setContentsMargins(4, 0, 12, 0);
+    l->setSpacing(8);
+    auto* t = new QLabel(QStringLiteral("<span style='font-size:15pt;font-weight:800'>%1</span>").arg(title));
+    auto* s = new QLabel(subtitle);
+    s->setObjectName(QStringLiteral("muted"));
+    s->setWordWrap(true);
+    l->addWidget(t);
+    l->addWidget(s);
+    l->addSpacing(6);
+    stack_->addWidget(scroll);
+    return l;
+}
+
+void SettingsPage::addHelp(QVBoxLayout* l, const QString& help) {
+    if (help.isEmpty()) return;
+    auto* h = new QLabel(help);
+    h->setObjectName(QStringLiteral("muted"));
+    h->setWordWrap(true);
+    h->setContentsMargins(30, 0, 0, 6);
+    l->addWidget(h);
+}
+
+void SettingsPage::addCheck(QVBoxLayout* l, const QString& key, const QString& label, const QString& help) {
+    auto* c = new QCheckBox(label);
+    l->addWidget(c);
+    addHelp(l, help);
+    loaders_ << [this, c, key] {
+        const QSignalBlocker b(c);
+        c->setChecked(s_.boolValue(key));
+    };
+    connect(c, &QCheckBox::toggled, this, [this, key](bool on) { set(key, on); });
+}
+
+void SettingsPage::addCombo(QVBoxLayout* l, const QString& key, const QString& label, const QList<QPair<QString, QJsonValue>>& items,
+                            const QString& help) {
+    auto* row = new QHBoxLayout;
+    auto* lab = new QLabel(label);
+    auto* c = new QComboBox;
+    for (const auto& it : items) c->addItem(it.first, it.second.toVariant());
+    c->setEnabled(items.size() > 1);
+    row->addWidget(lab, 1);
+    row->addWidget(c);
+    l->addLayout(row);
+    addHelp(l, help);
+    loaders_ << [this, c, key] {
+        const QSignalBlocker b(c);
+        const int i = c->findData(s_.value(key).toVariant());
+        c->setCurrentIndex(std::max(0, i));
+    };
+    connect(c, &QComboBox::currentIndexChanged, this, [this, c, key] { set(key, QJsonValue::fromVariant(c->currentData())); });
+}
+
+void SettingsPage::addSpin(QVBoxLayout* l, const QString& key, const QString& label, int min, int max, int step, const QString& special,
+                           const QString& suffix, const QString& help) {
+    auto* row = new QHBoxLayout;
+    auto* lab = new QLabel(label);
+    auto* sp = new QSpinBox;
+    sp->setRange(min, max);
+    sp->setSingleStep(step);
+    sp->setSpecialValueText(special);
+    sp->setSuffix(suffix);
+    sp->setMinimumWidth(170);
+    row->addWidget(lab, 1);
+    row->addWidget(sp);
+    l->addLayout(row);
+    addHelp(l, help);
+    loaders_ << [this, sp, key] {
+        const QSignalBlocker b(sp);
+        sp->setValue(s_.intValue(key));
+    };
+    connect(sp, &QSpinBox::valueChanged, this, [this, key](int v) { set(key, v); });
+}
+
+void SettingsPage::set(const QString& key, const QJsonValue& v) {
+    if (s_.value(key) == v) return;
+    if (s_.setValue(key, v)) Q_EMIT changed(key);
+}
+
+void SettingsPage::reload() {
+    for (const auto& f : loaders_) f();
+}
+
+void SettingsPage::setDiagnostics(const QString& text) {
+    if (diagnostics_) diagnostics_->setText(text);
+}
+
+void SettingsPage::focusCategories() { categories_->setFocus(Qt::OtherFocusReason); }
+
+void SettingsPage::keyPressEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Escape) {
+        Q_EMIT back();
+        return;
+    }
+    QWidget::keyPressEvent(e);
+}
+
+} // namespace dbzl::ui

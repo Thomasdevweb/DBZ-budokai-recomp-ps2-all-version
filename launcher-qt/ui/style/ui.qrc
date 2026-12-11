@@ -1,0 +1,8 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+  <qresource prefix="/dbzl/style">
+    <file>launcher.qss</file>
+    <file>palette-dark.qss</file>
+    <file>palette-light.qss</file>
+  </qresource>
+</RCC>

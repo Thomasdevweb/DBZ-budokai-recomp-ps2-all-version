@@ -1,0 +1,143 @@
+/* FR : Feuille de style du DBZ Launcher (QSS = CSS de Qt Widgets).
+   Les variables (préfixe dollar) viennent de palette-dark.qss / palette-light.qss.
+   Personnalisation sans recompiler : <données>/Library/theme/user.qss est
+   ajouté après cette feuille (mêmes variables disponibles).
+   Les sélecteurs #nom correspondent aux objectName() des widgets. */
+
+/* ---------------------------------------------------------------- base -- */
+QWidget {
+    color: $text;
+    font-family: "Segoe UI", "Noto Sans", Arial, sans-serif;
+    font-size: 10.5pt;
+}
+QMainWindow, QWidget#root, QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget {
+    background: $bg;
+}
+QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 6px; }
+QMessageBox { background: $surface; }
+
+/* -------------------------------------------------------------- en-tête -- */
+QWidget#topBar { background: $bg; border-bottom: 1px solid $border; }
+QLabel#appTitle { color: $textStrong; font-size: 17pt; font-weight: 700; }
+QLabel#appSubtitle { color: $dim; font-size: 9pt; }
+
+/* ------------------------------------------------------------- panneaux -- */
+QFrame#libraryFrame, QFrame#detailFrame, QFrame#card {
+    background: $surface;
+    border: 1px solid $border;
+    border-radius: 16px;
+}
+QLabel#sectionTitle { color: $sectionText; font-size: 9pt; font-weight: 700; letter-spacing: 1px; }
+QLabel#countBadge {
+    background: $border; color: $countText; border-radius: 9px;
+    padding: 2px 7px; font-size: 8.5pt; font-weight: 700;
+}
+
+/* logos des jeux (colonne de gauche) */
+QFrame#gameLogo { background: transparent; border: 2px solid transparent; border-radius: 12px; }
+QFrame#gameLogo:hover { background: $accentHover; }
+QFrame#gameLogo[selected="true"] { background: $accentSoft; border: 2px solid $accent; }
+QFrame#gameLogo:focus { border: 2px solid $accentAlt; }
+QLabel#logoText { color: $text; font-size: 12pt; font-weight: 800; letter-spacing: 1px; }
+QLabel#logoText[installed="false"] { color: $dim; }
+
+/* ---------------------------------------------------------------- textes -- */
+QLabel#pageTitle { color: $textStrong; font-size: 17pt; font-weight: 700; }
+QLabel#detailTitle, QLabel#gameTitle { color: $textStrong; font-size: 17pt; font-weight: 700; }
+QLabel#meta, QLabel#subtitle, QLabel#muted { color: $muted; }
+QLabel#hint { color: $dim; font-size: 10pt; }
+QLabel#mono, QLabel#hashValue {
+    font-family: Consolas, "JetBrains Mono", "DejaVu Sans Mono", monospace;
+    font-size: 8.5pt; color: $muted;
+}
+QLabel#regionBadge, QLabel#badge {
+    background: $badgeBg; color: $badgeText; border: 1px solid $badgeBorder;
+    border-radius: 8px; padding: 2px 11px; font-size: 8pt; font-weight: 700;
+}
+
+/* ------------------------------------------- bloc de vérification (ISO) -- */
+QFrame#statusPanel, QFrame#verdictOk { background: $successBg; border: 1px solid $successBorder; border-radius: 12px; }
+QFrame#statusPanel[state="bad"], QFrame#verdictBad { background: $dangerBg; border: 1px solid $dangerBorder; border-radius: 12px; }
+QFrame#statusPanel[state="warn"], QFrame#verdictWarn { background: $warningBg; border: 1px solid $warningBorder; border-radius: 12px; }
+QFrame#statusPanel[state="none"] { background: $surfaceAlt; border: 1px solid $border; border-radius: 12px; }
+QLabel#statusIcon { color: $success; font-size: 24pt; font-weight: 900; }
+QLabel#statusText { color: $successText; font-size: 13pt; font-weight: 800; }
+QLabel#statusInfo { color: $statusInfo; font-size: 8.5pt; }
+QFrame#statusPanel[state="bad"] QLabel#statusIcon { color: $danger; }
+QFrame#statusPanel[state="bad"] QLabel#statusText { color: $dangerText; }
+QFrame#statusPanel[state="bad"] QLabel#statusInfo { color: $statusInfoBad; }
+QFrame#statusPanel[state="warn"] QLabel#statusIcon, QFrame#statusPanel[state="warn"] QLabel#statusText { color: $warning; }
+QFrame#statusPanel[state="none"] QLabel#statusIcon, QFrame#statusPanel[state="none"] QLabel#statusText { color: $muted; }
+
+/* --------------------------------------------------------------- boutons -- */
+QPushButton {
+    min-height: 22px;
+    border-radius: 10px;
+    border: 1px solid $borderStrong;
+    background: $field;
+    color: $text;
+    font-size: 9.5pt;
+    font-weight: 700;
+    padding: 9px 16px;
+}
+QPushButton:hover { background: $fieldHover; }
+QPushButton:focus { border: 2px solid $accent; }
+QPushButton:pressed { background: $border; }
+QPushButton:disabled { color: $dim; border-color: $border; background: $surfaceAlt; }
+
+/* action principale : LANCER / JOUER / DÉCOMPILER (bleu, comme la référence) */
+QPushButton#primary, QPushButton#installLaunch {
+    min-height: 30px;
+    background: $primary;
+    border: 1px solid $primaryBorder;
+    color: $onPrimary;
+    font-size: 11pt;
+    font-weight: 800;
+    letter-spacing: 1px;
+    padding: 12px 24px;
+}
+QPushButton#primary:hover, QPushButton#installLaunch:hover { background: $primaryHover; }
+QPushButton#primary:focus, QPushButton#installLaunch:focus { border: 2px solid $accent; }
+QPushButton#primary:disabled, QPushButton#installLaunch:disabled { background: $disabledBg; border-color: $disabledBorder; color: $disabledText; }
+
+QPushButton#secondary, QPushButton#selectIso { min-height: 30px; padding: 12px 20px; font-size: 10pt; }
+QPushButton#nav { background: transparent; border: none; border-radius: 8px; padding: 8px 14px; color: $muted; }
+QPushButton#nav:hover, QPushButton#nav:focus { color: $text; background: $surface; }
+QPushButton#nav:checked { color: $accent; background: $surface; }
+QPushButton#danger { color: $dangerText; }
+QPushButton#arrow { font-size: 16pt; padding: 4px 12px; border-radius: 20px; }
+
+/* ----------------------------------------------------- progression -- */
+QProgressBar {
+    background: $field; border: 1px solid $border; border-radius: 8px;
+    height: 16px; text-align: center; font-weight: 700; color: $text;
+}
+QProgressBar::chunk { border-radius: 7px; background: $primary; }
+QProgressBar#thin { max-height: 8px; min-height: 8px; }
+QProgressBar#thin::chunk { background: $accent; }
+
+/* --------------------------------------------------------- listes -- */
+QListWidget { background: $surface; border: 1px solid $border; border-radius: 12px; padding: 6px; outline: none; }
+QListWidget::item { border-radius: 10px; padding: 4px; margin: 2px; border: 2px solid transparent; }
+QListWidget::item:selected { background: $accentSoft; border: 2px solid $accent; color: $text; }
+QListWidget::item:hover { background: $accentHover; }
+QListWidget#categories::item { padding: 10px 14px; font-weight: 700; }
+
+/* ------------------------------------------------------ formulaires -- */
+QPlainTextEdit, QLineEdit, QSpinBox, QComboBox {
+    background: $field; border: 1px solid $borderStrong; border-radius: 8px;
+    padding: 6px 10px; selection-background-color: $primary; min-height: 22px;
+}
+QComboBox:focus, QSpinBox:focus, QLineEdit:focus { border-color: $accent; }
+QComboBox QAbstractItemView { background: $surface; border: 1px solid $border; selection-background-color: $field; }
+QCheckBox { spacing: 10px; }
+QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid $borderStrong; background: $field; }
+QCheckBox::indicator:checked { background: $primary; border-color: $primaryBorder; }
+QCheckBox:focus { color: $accentAlt; }
+
+/* -------------------------------------------------------- défilement -- */
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: $borderStrong; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: $borderStrong; border-radius: 4px; min-width: 30px; }

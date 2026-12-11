@@ -644,3 +644,15 @@ if(Python3_FOUND)
                    ${CMAKE_SOURCE_DIR} ${PS2_HOMEBREW_VK_ARGS})
   set_tests_properties(homebrew-selftest PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
 endif()
+
+# DBZ Launcher (DEC-093): Qt 6 launcher next to the SDL3 one. Built only
+# when Qt 6 is found; the engine and the old launcher never depend on it.
+option(PS2_QT_LAUNCHER "Build the Qt 6 DBZ Launcher (launcher-qt/)" ON)
+if(PS2_QT_LAUNCHER)
+  find_package(Qt6 6.5 QUIET COMPONENTS Core Gui Widgets Network Concurrent Test)
+  if(Qt6_FOUND)
+    add_subdirectory(launcher-qt)
+  else()
+    message(STATUS "Qt 6 not found: DBZ Launcher (launcher-qt) not built")
+  endif()
+endif()

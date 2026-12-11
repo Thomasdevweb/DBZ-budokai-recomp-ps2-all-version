@@ -1,0 +1,26 @@
+# Images du lanceur (jaquettes, logos, bannières)
+
+Dossier lu en lecture seule par le lanceur, après `<données>/Library/covers/`.
+Noms reconnus (png, jpg, jpeg, webp) :
+
+| Rôle | Nom | Exemple |
+|---|---|---|
+| Jaquette d'une région | `<jeu>_<région>` | `budokai1_jp.jpg` pour SLPS-25174 |
+| Jaquette d'une version | `<serial>` | `SLPS-25174.png` |
+| Jaquette par défaut d'un jeu | `<jeu>` | `budokai1.jpg` |
+| Bannière | `banner_<jeu>` | `banner_budokai1.jpg` |
+| Logo (colonne JEUX) | `logo_<jeu>` | `logo_budokai1.png` |
+| Icône de la fenêtre | `launcher_icon` | `launcher_icon.jpg` |
+
+Régions : `jp`, `us`, `eu`, `kr`, `cn`, `asia`. Jeux : `budokai1`, `budokai2`, `budokai3`, `infinite_world`.
+
+## Provenance
+
+Les 7 images présentes (`banner_budokai1.jpg`, `budokai1_eu.jpg`, `budokai1_jp.jpg`,
+`budokai2_eu.jpg`, `budokai3_jp.jpg`, `infinite_world_jp.jpg`, `launcher_icon.jpg`) viennent
+du dépôt de référence `github.com/Thomasdevweb/DBZ_Launcher_recompiled` (commit `54a86c2`,
+dossier `assets/`), copiées sans modification et versionnées à la demande de l'utilisateur
+(2026-12-03, DEC-093). Ce dépôt ne déclare pas de licence et les images représentent la
+licence Dragon Ball : leur redistribution relève de l'utilisateur.
+
+Une image placée par le joueur dans `<données>/Library/covers/` sous le même nom est prioritaire.
