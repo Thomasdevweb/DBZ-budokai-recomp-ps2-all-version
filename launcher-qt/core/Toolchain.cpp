@@ -29,10 +29,12 @@ QString Toolchain::vurecomp() const { return toolsDir + QLatin1Char('/') + exeNa
 QString Toolchain::game() const { return toolsDir + QLatin1Char('/') + exeName(QStringLiteral("ps2-game")); }
 QString Toolchain::legacyLauncher() const {
     // packages: the old launcher keeps its place (Lancer.exe / ps2-launcher next to us or in bin/)
-    for (const QString& d : {appDir, toolsDir}) {
-        const QString p = d + QLatin1Char('/') + exeName(QStringLiteral("ps2-launcher"));
-        if (QFileInfo(p).isFile()) return p;
-    }
+    // (the Windows package names it Lancer.exe, scripts/package_windows.py)
+    for (const QString& d : {appDir, toolsDir})
+        for (const QString& name : {QStringLiteral("ps2-launcher"), QStringLiteral("Lancer")}) {
+            const QString p = d + QLatin1Char('/') + exeName(name);
+            if (QFileInfo(p).isFile()) return p;
+        }
     return {};
 }
 
