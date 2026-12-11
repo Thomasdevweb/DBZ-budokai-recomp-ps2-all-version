@@ -325,6 +325,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 128 | Versions européenne et américaine de Budokai 1, installées côte à côte | Jouer à la version de son disque ; garder les trois | `games.json` (`folder`, `windowTitle`), `core/VersionInstall.cpp`, Paramètres → Jeux (`launcher-qt/`) ; `plausible_start` (`engine/ee/analysis.cpp`) |
 | 129 | Page Graphismes du menu Écran en US et PAL, traduite (anglais, français, allemand, italien, espagnol) | Mêmes réglages dans toutes les versions | Table d'adresses par version dans `dbz_graft.c` ; libellés composés avec les lettres du jeu (`tools/dbz_latin_glyphs.py` → `dbz_latin_labels.inc`) ; PAL : 50 / 25 i/s |
 | 130 | Budokai 1 PAL en 60 Hz : 88 immédiats « 50 Hz » du PAL remis aux valeurs US par une variante de code recompilée | Même vitesse et même cadence qu'en JAP/US, image PAL conservée | `tools/dbz_pal60.py`, `games/dbz_budokai/dbz_pal60.inc`, `tools/ps2-recomp/variants.hpp`, `engine/ir/lift.cpp`, `engine/runtime/ps2_kernel.c` |
+| 131 | Le journal du jeu indique la sortie son réellement utilisée (pilote, périphérique) ; pas de faux périphérique hors des tests | Diagnostiquer un problème de son depuis `game.log` | `engine/platform/ps2_audio.c` (`ps2_audio_describe`), `engine/host/ps2_runner.c` |
 
 ---
 

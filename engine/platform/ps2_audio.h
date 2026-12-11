@@ -12,6 +12,7 @@
 #ifndef PS2_AUDIO_H
 #define PS2_AUDIO_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -42,6 +43,11 @@ void ps2_audio_push(void* user, const int16_t* lr, uint32_t frames);
 /* Frames currently queued (not yet played). */
 uint32_t ps2_audio_queued(const Ps2Audio* a);
 Ps2AudioStats ps2_audio_stats(const Ps2Audio* a);
+
+/* Writes the SDL driver and the playback device actually opened (system
+ * default), e.g. "pipewire, Headset", for the game log.
+ * FR : pilote et sortie son reellement utilises (journal du jeu). */
+void ps2_audio_describe(const Ps2Audio* a, char* out, size_t out_size);
 void ps2_audio_close(Ps2Audio* a);
 
 #ifdef __cplusplus

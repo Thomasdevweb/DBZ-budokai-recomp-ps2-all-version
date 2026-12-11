@@ -3,6 +3,7 @@
 #include "platform/ps2_audio.h"
 
 #include <SDL3/SDL.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 struct Ps2Audio {
@@ -66,6 +67,18 @@ void ps2_audio_push(void* user, const int16_t* lr, uint32_t frames) {
 }
 
 Ps2AudioStats ps2_audio_stats(const Ps2Audio* a) { return a->st; }
+
+void ps2_audio_describe(const Ps2Audio* a, char* out, size_t out_size) {
+    const char* drv = SDL_GetCurrentAudioDriver();
+    const SDL_AudioDeviceID id = SDL_GetAudioStreamDevice(a->stream);
+    SDL_AudioSpec spec;
+    int frames = 0;
+    const int have = id && SDL_GetAudioDeviceFormat(id, &spec, &frames);
+    /* the stream opened the system default: the name is that of the device it plays on */
+    const char* name = id ? SDL_GetAudioDeviceName(id) : NULL;
+    snprintf(out, out_size, "driver=%s device=\"%s\" device_rate=%d channels=%d buffer_frames=%d", drv ? drv : "?",
+             name ? name : "?", have ? spec.freq : 0, have ? spec.channels : 0, frames);
+}
 
 void ps2_audio_close(Ps2Audio* a) {
     if (!a) return;

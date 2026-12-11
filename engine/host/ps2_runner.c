@@ -1110,6 +1110,11 @@ int main(int argc, char** argv) {
             report_audio = raud.host;
 #endif
             if (!raud.host) fprintf(stderr, "runner: audio: %s\n", why ? why : "no device");
+            else {
+                char d[256];
+                ps2_audio_describe(raud.host, d, sizeof d);
+                fprintf(stderr, "runner: audio output %s\n", d); /* which real output plays the game */
+            }
         }
         if (raud.host || raud.wav) {
 #else
