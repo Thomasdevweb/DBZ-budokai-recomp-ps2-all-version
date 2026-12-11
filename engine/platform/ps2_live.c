@@ -27,11 +27,6 @@ struct Ps2Live {
     int auto_cap;     /* DEC-070: highest scale the auto setting may use */
     int native_w, native_h; /* native resolution: size last sent to the renderer (0: none) */
     int native_frac;  /* native resolution, DYNAMIC: eighths of that size drawn (8: all) */
-    int max_scale;    /* DEC-122: limit of the auto setting (0: none) */
-    /* DEC-128: adaptive limit of the auto setting on the machines the
-     * hardware profile limits (ad.cap 0: not started) */
-    int adapt;
-    Ps2LiveAdapt ad;
     uint64_t win_wait_ns;  /* pacing wait of the current window */
     uint32_t win_frames, win_late; /* frames / late frames of the current window */
     int bad_windows;  /* windows in a row with too many late frames */
@@ -227,15 +222,9 @@ static void auto_scale(Ps2Live* l, int pal) {
         ps2_window_picture_size(l->win, pal ? 512u : 448u, &pw, &ph);
         pw = pw * l->native_frac / 8;
         ph = ph * l->native_frac / 8;
-        const int lines = pal ? 512 : 448;
-        /* DEC-122: the hardware profile's limit, same shape; DEC-128: on
-         * those machines the limit moves with the measured pace */
-        if (l->adapt && !l->ad.cap) l->ad.cap = l->max_scale * lines;
-        const int limit = l->adapt ? l->ad.cap : l->max_scale >= 1 ? l->max_scale * lines : 0;
-        if (limit && ph > limit) {
-            pw = (int)((int64_t)pw * limit / ph);
-            ph = limit;
-        }
+        /* DEC-141: no limit from the hardware profile and no adaptive
+         * limit: the resolution never changes during play (a fall in the
+         * middle of a fight looked pixelated, user's request) */
         if (pw > 0 && ph > 0 && (pw != l->native_w || ph != l->native_h)) {
             l->menu.set_native(l->menu.user, pw, ph);
             if (l->native_w) ++l->st.scale_changes;
@@ -250,68 +239,10 @@ static void auto_scale(Ps2Live* l, int pal) {
     ps2_window_output_size(l->win, &ww, &wh);
     int want = ps2_window_auto_scale(ww, wh, pal ? 512u : 448u);
     if (l->auto_cap >= 1 && want > l->auto_cap) want = l->auto_cap;
-    if (l->max_scale >= 1 && want > l->max_scale) want = l->max_scale; /* DEC-122 */
     if (want != l->scale) {
         l->scale = l->menu.set_scale(l->menu.user, want);
         ++l->st.scale_changes;
     }
-}
-
-void ps2_live_set_max_scale(Ps2Live* l, int max_scale) {
-    l->max_scale = max_scale > 0 ? max_scale : 0;
-    const char* e = getenv("PS2_RUNNER_ADAPT"); /* =0: the fixed limit of DEC-122 (measurements) */
-    l->adapt = l->max_scale >= 1 && !(e && e[0] == '0'); /* DEC-128 */
-    memset(&l->ad, 0, sizeof l->ad);
-    l->native_w = l->native_h = 0; /* applied from the next picture */
-}
-
-/* DEC-128: adaptive resolution where the hardware profile limits the auto
- * setting (weak or interlock-less GPU). The limit starts at the profile's
- * (the console's lines on the weakest, never lower), goes up one step after 20 s with no
- * late picture and at least 8 ms of each picture's time to spare (half), up to the
- * screen; it goes down one step after a window with more than 10 % of late
- * pictures (2 to 50 ms; longer ones are loadings). The level that was too
- * slow is not tried again for 5 minutes, then 10, 20...: no back and forth. Measured on the
- * Ryzen 3 5300U laptop (PERFORMANCE_AUDIT.md section 3 quater). */
-int ps2_live_adapt_step(Ps2LiveAdapt* a, int base, int top, int bad, uint32_t frames, uint32_t late, uint64_t wait_ns, uint64_t n) {
-    if (top < base) top = base;
-    if (a->cap < base) a->cap = base;
-    if (bad) {
-        a->good = 0;
-        if (a->cap > base) {
-            /* each fall doubles the wait before the next try (5, 10, 20,
-             * 40... minutes): the GPU's load is not seen from here, a try
-             * may cost a short slowdown */
-            a->fail = a->cap;
-            a->fail_until = n + ((uint64_t)PS2_ADAPT_RETRY << (a->falls < 6 ? a->falls : 6));
-            ++a->falls;
-            a->cap = a->cap - PS2_ADAPT_STEP < base ? base : a->cap - PS2_ADAPT_STEP;
-        }
-    } else if (frames && late == 0 && wait_ns >= (uint64_t)PS2_ADAPT_SPARE_NS * frames) {
-        if (++a->good >= PS2_ADAPT_GOOD) {
-            a->good = 0;
-            int next = a->cap + PS2_ADAPT_STEP > top ? top : a->cap + PS2_ADAPT_STEP;
-            if (next > a->cap && !(next >= a->fail && n < a->fail_until)) a->cap = next;
-        }
-    } else {
-        a->good = 0;
-    }
-    if (a->cap > top) a->cap = top; /* a smaller window */
-    return a->cap;
-}
-
-static int adapt_window(Ps2Live* l, int bad, int pal) {
-    if (!l->adapt || !l->ad.cap || l->setting != PS2_SCALE_AUTO || !l->menu.set_native) return 0;
-    const int base = pal ? 512 : 448; /* never below the console's lines */
-    int pw, ph;
-    ps2_window_picture_size(l->win, pal ? 512u : 448u, &pw, &ph);
-    const int was = l->ad.cap;
-    const int to = ps2_live_adapt_step(&l->ad, base, ph, bad, l->win_frames, l->win_late, l->win_wait_ns, l->n);
-    if (to != was) {
-        if (to < was) ++l->st.scale_downs;
-        fprintf(stderr, "live: adaptive resolution %d -> %d lines (%s, screen %d)\n", was, to, bad ? "late pictures" : "time to spare", ph);
-    }
-    return 1;
 }
 
 void ps2_live_destroy(Ps2Live* l) {
@@ -372,9 +303,7 @@ static void pace(Ps2Live* l, int pal) {
         }
         if (++l->win_frames >= 120) {
             int bad = l->win_late * 10u > l->win_frames;
-            if (adapt_window(l, bad, pal)) {
-                bad = 0; /* DEC-128 handles it */
-            } else if (bad && l->bad_windows >= 1 && l->setting == PS2_SCALE_AUTO && l->menu.set_native && l->native_frac > 4 &&
+            if (bad && l->bad_windows >= 1 && l->setting == PS2_SCALE_AUTO && l->menu.set_native && l->native_frac > 4 &&
                 ps2_window_options(l->win).dynamic_scale) {
                 --l->native_frac; /* native resolution, DYNAMIC: an eighth less, down to half */
                 ++l->st.scale_downs;

@@ -38,9 +38,6 @@ enum { PS2_TIER_LOW = 0, PS2_TIER_MEDIUM, PS2_TIER_HIGH };
 
 typedef struct Ps2HwProfile {
     int tier;            /* PS2_TIER_* */
-    int max_scale;       /* highest internal resolution the "auto" setting
-                          * may use, in times the console's lines (1: the
-                          * console's; 0: no limit) */
     int worker_threads;  /* 1: VIF / GS on worker threads (ps2_pipe.h), 0: not */
     char why[256];       /* the figures that decided, for the log */
 } Ps2HwProfile;

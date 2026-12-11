@@ -138,24 +138,19 @@ int ps2_hw_cpu_speed_all(int threads) {
 void ps2_hw_pick(const Ps2HwInfo* hw, Ps2HwProfile* out) {
     memset(out, 0, sizeof *out);
     out->tier = PS2_TIER_HIGH;
-    out->max_scale = 0;
-    const char* reason = "fast enough for the native resolution";
+    const char* reason = "fast machine";
     if (hw->gpu_kind == PS2_GPU_KIND_SOFTWARE) {
         out->tier = PS2_TIER_LOW;
-        out->max_scale = 1;
-        reason = "GPU run by the CPU: console resolution";
+        reason = "GPU run by the CPU";
     } else if (!hw->interlock) {
         out->tier = PS2_TIER_LOW;
-        out->max_scale = 1;
-        reason = "no pixel interlock (cost grows with the pixels): console resolution";
+        reason = "no pixel interlock (cost grows with the pixels)";
     } else if (hw->cpu_speed > 0 && hw->cpu_speed < 50) {
         out->tier = PS2_TIER_LOW;
-        out->max_scale = 1;
-        reason = "slow CPU core: console resolution";
+        reason = "slow CPU core";
     } else if (hw->gpu_kind == PS2_GPU_KIND_INTEGRATED || hw->cpu_threads <= 2 || (hw->cpu_speed > 0 && hw->cpu_speed < 75)) {
         out->tier = PS2_TIER_MEDIUM;
-        out->max_scale = 2;
-        reason = "integrated GPU, few threads or modest CPU: at most twice the console's lines";
+        reason = "integrated GPU, few threads or modest CPU";
     }
     out->worker_threads = hw->cpu_threads >= 2;
     snprintf(out->why, sizeof out->why, "%s (cpu %d threads speed %d, gpu %s %llu MiB, interlock %d)", reason, hw->cpu_threads, hw->cpu_speed,

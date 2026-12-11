@@ -1385,7 +1385,6 @@ int main(int argc, char** argv) {
             if (vk && (want != 1 || scalable)) { m.user = vk; m.set_scale = runner_set_scale; m.set_native = runner_set_native; }
 #endif
             ps2_live_menu(frames.live, &m);
-            ps2_live_set_max_scale(frames.live, prof.max_scale); /* DEC-122 */
         }
 #endif
     }

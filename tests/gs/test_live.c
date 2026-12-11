@@ -316,41 +316,6 @@ int main(void) {
         free(mine);
         ps2_live_destroy(l);                       /* frees `first` */
     }
-    /* DEC-128: adaptive limit: up one step after 10 good windows (no late
-     * picture, half of each picture's time to spare), down one step after a
-     * bad window, never below the console's lines nor above the screen's,
-     * the level found too slow not tried again for 5 minutes */
-    {
-        Ps2LiveAdapt a = {448, 0, 0, 0, 0};
-        const uint64_t spare = 120ull * PS2_ADAPT_SPARE_NS;
-        uint64_t n = 0;
-        for (int i = 0; i < 9; ++i) CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120), 448);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120), 512);
-        /* not enough to spare, or one late picture: the count starts again */
-        for (int i = 0; i < 9; ++i) ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare - 1, n += 120), 512);
-        for (int i = 0; i < 9; ++i) ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 1, spare, n += 120), 512);
-        /* bad window: down, and 512 is not tried again for 5 minutes */
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 1, 120, 30, 0, n += 120), 448);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 1, 120, 30, 0, n += 120), 448); /* floor */
-        for (int i = 0; i < 30; ++i) CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120), 448);
-        n += PS2_ADAPT_RETRY;
-        for (int i = 0; i < 9; ++i) ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120), 512);
-        /* a second fall: 10 minutes before the next try */
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 1, 120, 30, 0, n += 120), 448);
-        n += PS2_ADAPT_RETRY;
-        for (int i = 0; i < 10; ++i) CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120), 448);
-        n += PS2_ADAPT_RETRY;
-        for (int i = 0; i < 9; ++i) ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120), 512);
-        /* the screen is the top; a smaller window lowers the limit */
-        a.cap = 880;
-        for (int i = 0; i < 9; ++i) ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 900, 0, 120, 0, spare, n += 120), 900);
-        CHECK_EQ(ps2_live_adapt_step(&a, 448, 720, 0, 120, 0, 0, n += 120), 720);
-    }
     printf("live: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
