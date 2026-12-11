@@ -12,7 +12,7 @@
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_kernel.h"
 
-#include <setjmp.h>
+#include "../test_jmp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +29,7 @@ static Ps2Kernel k;
 static Ps2Gs gs;
 static Ps2Hw hw;
 static uint32_t* vram;
-static jmp_buf jb;
+static test_jmp_buf jb;
 static int fault_kind;
 static uint32_t fault_pc, fault_addr;
 static char trace[256];
@@ -40,7 +40,7 @@ static void on_fault(Ps2Ctx* cc, int kind, uint32_t pc, uint32_t addr) {
     fault_kind = kind;
     fault_pc = pc;
     fault_addr = addr;
-    longjmp(jb, 1);
+    TEST_LONGJMP(jb);
 }
 static void log_c(char ch) { if (ntrace + 1 < sizeof trace) { trace[ntrace++] = ch; trace[ntrace] = 0; } }
 
@@ -581,7 +581,7 @@ static int run(uint32_t entry, uint32_t main_prio) {
     ps2_gs_init(&gs, vram);
     ps2_hw_install(&c, &hw, &gs);
     if (hook_on) { k.vblank_hook = vblank_hook; k.vblank_user = &hook_calls; }
-    if (setjmp(jb) == 0) ps2_kernel_run(&c, &k, entry);
+    if (TEST_SETJMP(jb) == 0) ps2_kernel_run(&c, &k, entry);
     ps2_kernel_free(&k);
     return fault_kind;
 }

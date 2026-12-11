@@ -7,7 +7,7 @@
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_float.h"
 
-#include <setjmp.h>
+#include "../test_jmp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -382,9 +382,9 @@ static void vif_unsupported(void) {
 
 /* ---- DMA channel 1 and COP2 control ---------------------------------------- */
 static Ps2Ctx ctx;
-static jmp_buf jb;
+static test_jmp_buf jb;
 static int fault_kind;
-static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) { (void)c; (void)pc; (void)addr; fault_kind = kind; longjmp(jb, 1); }
+static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) { (void)c; (void)pc; (void)addr; fault_kind = kind; TEST_LONGJMP(jb); }
 static void put64(uint32_t a, uint64_t v) { for (int i = 0; i < 8; ++i) ctx.ram[a + (uint32_t)i] = (uint8_t)(v >> (8 * i)); }
 static void put32(uint32_t a, uint32_t v) { for (int i = 0; i < 4; ++i) ctx.ram[a + (uint32_t)i] = (uint8_t)(v >> (8 * i)); }
 
@@ -461,7 +461,7 @@ static void dma1(void) {
     CHECK(!ctx.io_load(&ctx, PS2_HW_D2_SADR, 4, &v, 0));
     CHECK_EQ(hw.d1_sadr_writes, 1);
     /* COP2 control: FBRST write keeps DE1/TE1, VPU-STAT reads idle */
-    if (setjmp(jb) == 0) {
+    if (TEST_SETJMP(jb) == 0) {
         ps2_ctc2(&ctx, 28, 0xffffffffu, 0, 0);
         CHECK_EQ(vu.fbrst, 0x0f0fu);           /* FBRST bits 0-3 (VU0) and 8-11 (VU1) */
         ps2_ctc2(&ctx, 28, 0x0c0cu | 0x400u, 0, 0);
@@ -470,7 +470,7 @@ static void dma1(void) {
         CHECK_EQ(ps2_cfc2(&ctx, 28, 0, 0), 0);
     } else CHECK(0);
     fault_kind = 0;
-    if (setjmp(jb) == 0) { (void)ps2_cfc2(&ctx, 27, 0x100, 0x48420000u); CHECK(0); }
+    if (TEST_SETJMP(jb) == 0) { (void)ps2_cfc2(&ctx, 27, 0x100, 0x48420000u); CHECK(0); }
     CHECK_EQ(fault_kind, PS2_FAULT_UNSUPPORTED);
     free(ctx.ram);
 }
@@ -615,7 +615,7 @@ static void vif_regs(void) {
         /* destination past RAM: address fault */
         ps2_gs_write(&gs, PS2_GS_TRXDIR, 1);
         fault_kind = 0;
-        if (setjmp(jb) == 0) {
+        if (TEST_SETJMP(jb) == 0) {
             ctx.io_store(&ctx, PS2_HW_D1_MADR, 4, PS2_RAM_SIZE - 16, 0);
             ctx.io_store(&ctx, PS2_HW_D1_QWC, 4, 2, 0);
             ctx.io_store(&ctx, PS2_HW_D1_CHCR, 4, 0x100, 0);

@@ -252,6 +252,24 @@ struct Ps2Gpu {
     // those are copied to the GPU at the flush (DEC-042)
     uint8_t tex_page[PS2_GS_VRAM_BYTES / 8192u] = {};
     std::vector<uint32_t> tex_pages;
+    // DEC-139: textures of the pending primitives, decoded once at the flush
+    // (when the device can) if they are sampled more often than they have
+    // texels: the shader then reads RGBA8 words instead of swizzling local
+    // memory and looking up the CLUT for every texel it reads
+    struct TexUse {
+        uint32_t t0, t1, texa, clut; // what texel() reads (key)
+        uint32_t prim;               // first primitive using it
+        double samples;              // texel reads of the GS-resolution pass
+        uint32_t tc;                 // word + 1 in B_TEXC, 0: not decoded
+    };
+    static constexpr size_t kTexUses = 64;              // per flush
+    static constexpr uint32_t kTexCacheWords = 4u << 20; // 16 MiB per flush
+    bool texcache = false;
+    std::vector<TexUse> tex_uses;
+    std::vector<int32_t> prim_tex; // per pending primitive: index in tex_uses, -1: none
+    std::vector<Decode> decodes;   // scratch of the flush
+    struct { uint64_t decoded = 0, texels = 0; } texcache_stats;
+    uint32_t tex_last = 0;
 
     Ps2RenderStats stats{};
 
@@ -1223,6 +1241,30 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         r.c0 = field(p->clamp, 0, 24);
         r.c1 = field(p->clamp, 24, 20);
         r.texa = field(p->texa, 0, 8) | field(p->texa, 15, 1) << 15 | field(p->texa, 32, 8) << 16;
+        if (gp->texcache && r.rep_wh == 0 && tw <= 8 && th <= 8) {
+            // DEC-139: key = the fields texel() reads; the CLUT version only
+            // for indexed formats
+            const uint32_t psm = r.t0 >> 20 & 63u;
+            const bool indexed = psm == 0x13u || psm == 0x14u || psm == 0x1bu || psm == 0x24u || psm == 0x2cu;
+            const uint32_t k1 = r.t1 & 0xff8fu, kc = indexed ? r.clut : 0u;
+            const double samples = static_cast<double>(box.x1 - box.x0 + 1) * static_cast<double>(box.y1 - box.y0 + 1) *
+                                   ((r.t1 >> 16 & 15u) ? 4.0 : 1.0); // bilinear: 4 texels
+            auto same = [&](const Ps2Gpu::TexUse& u) { return u.t0 == r.t0 && u.t1 == k1 && u.texa == r.texa && u.clut == kc; };
+            int32_t idx = -1;
+            if (gp->tex_last < gp->tex_uses.size() && same(gp->tex_uses[gp->tex_last])) idx = static_cast<int32_t>(gp->tex_last);
+            for (size_t i = 0; idx < 0 && i < gp->tex_uses.size(); ++i)
+                if (same(gp->tex_uses[i])) idx = static_cast<int32_t>(i);
+            if (idx < 0 && gp->tex_uses.size() < Ps2Gpu::kTexUses) {
+                idx = static_cast<int32_t>(gp->tex_uses.size());
+                gp->tex_uses.push_back({r.t0, k1, r.texa, kc, static_cast<uint32_t>(gp->prims.size()), 0.0, 0u});
+            }
+            if (idx >= 0) {
+                gp->tex_uses[static_cast<size_t>(idx)].samples += samples;
+                gp->tex_last = static_cast<uint32_t>(idx);
+            }
+            gp->prim_tex.resize(gp->prims.size(), -1);
+            gp->prim_tex.push_back(idx);
+        }
         if (p->type == 6) {
             r.spx0 = static_cast<int>(p->v[0].x) - ofx;
             r.spx1 = static_cast<int>(p->v[1].x) - ofx;
@@ -1888,6 +1930,8 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
 void reset_pending(Ps2Gpu* gp) {
     for (uint32_t q : gp->tex_pages) gp->tex_page[q] = 0;
     gp->tex_pages.clear();
+    gp->tex_uses.clear(); // DEC-139
+    gp->prim_tex.clear();
     gp->cluts.clear();
     gp->verts.clear();
     gp->prims.clear();
@@ -1956,6 +2000,9 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->hd_textures = opt && opt->hd_textures;
     Ctx ctx(gp);
     gp->interlock = d->interlock();
+    // DEC-139: PS2_GPU_TEXCACHE=0 reads every texel from local memory
+    gp->texcache = d->texcache();
+    if (const char* tc = std::getenv("PS2_GPU_TEXCACHE")) gp->texcache = gp->texcache && std::strcmp(tc, "0") != 0;
     // DEC-136: with Vulkan (two submissions in flight) a long list goes in
     // parts, the GPU drawing one while the next is built; PS2_GPU_BATCH=0
     // sends whole lists (the other renderers: see DEC-125)
@@ -1979,6 +2026,9 @@ void ps2_gpu_destroy(Ps2Gpu* gp) {
 #ifdef PS2_REFRESH_CHECK
     std::fprintf(stderr, "refresh check: skipped=%llu wrong=%llu\n", (unsigned long long)gp->gen_skips, (unsigned long long)gp->gen_wrong);
 #endif
+    if (const char* tc = std::getenv("PS2_GPU_TEXCACHE"); tc && std::strcmp(tc, "stats") == 0) // DEC-139
+        std::fprintf(stderr, "texture cache: decoded=%llu texels=%llu\n", (unsigned long long)gp->texcache_stats.decoded,
+                     (unsigned long long)gp->texcache_stats.texels);
     up_stop(gp);
     gp->tcache.reset(); // its workers read the pack, which the caller closes after this
     if (gp->dev) {
@@ -2122,6 +2172,27 @@ void draw_pending(Ps2Gpu* gp) {
     // (fg / zg not empty: prepare() already resolved that buffer.)
     if (hf && fg.empty() && !ft->dirty.empty() && hd_missing(*hf, r)) resolve(gp, *ft);
     if (hz && zg.empty() && zt && !zt->dirty.empty() && hd_missing(*hz, r)) resolve(gp, *zt);
+    // DEC-139: textures sampled more often than they have texels are decoded
+    // once (the larger pass samples scale^2 times more)
+    gp->decodes.clear();
+    if (!gp->tex_uses.empty()) {
+        const double reads = 1.0 + (hf ? static_cast<double>(gp->scx.f()) * static_cast<double>(gp->scy.f()) : 0.0);
+        uint32_t words = 0;
+        for (Ps2Gpu::TexUse& u : gp->tex_uses) {
+            const uint32_t w = 1u << (u.t0 >> 26 & 15u), h = 1u << (u.t1 & 15u);
+            u.tc = 0;
+            if (u.samples * reads < static_cast<double>(w * h) || words + w * h > Ps2Gpu::kTexCacheWords) continue;
+            u.tc = words + 1u;
+            gp->decodes.push_back({u.prim, words, w, h});
+            words += w * h;
+        }
+        if (words && !d->ensure(B_TEXC, size_t{words} * 4u)) gp->decodes.clear();
+        if (!gp->decodes.empty())
+            for (size_t i = 0; i < gp->prim_tex.size(); ++i)
+                if (gp->prim_tex[i] >= 0) gp->prims[i].tc = gp->tex_uses[static_cast<size_t>(gp->prim_tex[i])].tc;
+        gp->texcache_stats.decoded += gp->decodes.size();
+        gp->texcache_stats.texels += words;
+    }
     d->upload(B_VERT, 0, gp->verts.data(), gp->verts.size() * sizeof(Vertex));
     d->upload(B_PRIM, 0, gp->prims.data(), gp->prims.size() * sizeof(PrimRec));
     if (gp->uses_tex) { // textures read local memory as it is before this flush's primitives
@@ -2131,6 +2202,7 @@ void draw_pending(Ps2Gpu* gp) {
     }
 
     d->begin();
+    if (!gp->decodes.empty()) d->decode(gp->decodes.data(), gp->decodes.size()); // DEC-139
     uint32_t staged = 0; // pages staged in ST_REFRESH by this submission
     if (hf) {
         if (hs) {

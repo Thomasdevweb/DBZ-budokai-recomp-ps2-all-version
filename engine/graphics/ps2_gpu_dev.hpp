@@ -44,8 +44,10 @@ struct PrimRec {
     uint32_t rep_zo, rep_zs;
     // DEC-098: fog (PRIM.FGE): FOGCOL (bits 0-23) | F of the last vertex << 24
     uint32_t fog;
+    // DEC-139: texture decoded at word tc - 1 of B_TEXC (0: read from B_VRAM)
+    uint32_t tc;
 };
-static_assert(sizeof(PrimRec) == 120, "std430 layout of struct Prim");
+static_assert(sizeof(PrimRec) == 124, "std430 layout of struct Prim");
 struct Vertex {
     float x, y, r, g, b, a, z;
     uint32_t pid;
@@ -71,8 +73,13 @@ struct Image {
 
 // host memory the backend can copy from / to (mapped staging memory)
 enum Stage { ST_FB, ST_ZB, ST_REFRESH, ST_READ, ST_COUNT };
-// buffers read by the shaders: vertices, then bindings 2, 3, 4, 6
-enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_COUNT };
+// buffers read by the shaders: vertices, then bindings 2, 3, 4, 6; B_TEXC:
+// binding 7, written by decode() (DEC-139, never uploaded)
+enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_TEXC, B_COUNT };
+
+// DEC-139: texture of primitive `prim` (B_PRIM), as the shader's texel()
+// reads it, decoded to words [off, off + w * h) of B_TEXC (RGBA8, row by row)
+struct Decode { uint32_t prim, off, w, h; };
 
 struct Group { uint32_t first, count; }; // vertices of one draw
 
@@ -137,6 +144,10 @@ public:
         draw(a, groups, n);
         draw(b, groups, n);
     }
+    // DEC-139: decode() supported (the shader reads PrimRec::tc)
+    virtual bool texcache() const { return false; }
+    // records the decodes, before the draws of this submission that read them
+    virtual void decode(const Decode* jobs, size_t n) { (void)jobs; (void)n; }
     virtual bool submit() = 0; // runs the recorded work and waits; false on failure
     // submit() timed (DEC-115): submit_ns = time spent running and waiting
     // for the GPU, read by the periodic report from another thread

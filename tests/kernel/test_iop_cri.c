@@ -11,7 +11,7 @@
 #include "runtime/ps2_iop_am.h"
 #include "runtime/ps2_kernel.h"
 
-#include <setjmp.h>
+#include "../test_jmp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,14 +28,14 @@ static Ps2Hw hw;
 static Ps2Iop iop;
 static uint32_t* vram;
 static uint8_t* ram;
-static jmp_buf jb;
+static test_jmp_buf jb;
 static int fault_kind;
 static uint32_t fault_addr;
 static void on_fault(Ps2Ctx* cc, int kind, uint32_t pc, uint32_t addr) {
     (void)cc; (void)pc;
     fault_kind = kind;
     fault_addr = addr;
-    longjmp(jb, 1);
+    TEST_LONGJMP(jb);
 }
 
 #define BUF 0x00150000u  /* server buffer (IOP) */
@@ -58,7 +58,7 @@ static uint32_t rpc(uint32_t fno, int n, const uint32_t* w) {
 #define RPC(fno, ...) rpc(fno, (int)(sizeof((uint32_t[]){__VA_ARGS__}) / 4), (uint32_t[]){__VA_ARGS__})
 static int faults(uint32_t fno, int n, const uint32_t* w) {
     fault_kind = 0;
-    if (setjmp(jb) == 0) rpc(fno, n, w);
+    if (TEST_SETJMP(jb) == 0) rpc(fno, n, w);
     return fault_kind == PS2_FAULT_IOP;
 }
 #define FAULTS(fno, ...) faults(fno, (int)(sizeof((uint32_t[]){__VA_ARGS__}) / 4), (uint32_t[]){__VA_ARGS__})
@@ -403,7 +403,7 @@ static void rna(void) {
     rna_rec(iop.ram + WORK + 0x1010, 0, r, 0, 0);
     ee_send(WORK + 0x1000, 0x400, 5);
     fault_kind = 0;
-    if (setjmp(jb) == 0) tick();
+    if (TEST_SETJMP(jb) == 0) tick();
     CHECK_EQ(fault_kind, PS2_FAULT_IOP);
     CHECK_EQ(iop.fault_fno, 0x400);
     /* destroy frees PSM's own SJRBF too */
@@ -710,7 +710,7 @@ static void twofold(void) {
     rna_cmd(r, 1, 0, 0);
     rna_cmd(r, 4, 44100, 0);
     fault_kind = 0;
-    if (setjmp(jb) == 0) rna_cmd(r, 0, 0, 0);
+    if (TEST_SETJMP(jb) == 0) rna_cmd(r, 0, 0, 0);
     CHECK_EQ(fault_kind, PS2_FAULT_IOP);
     CHECK(strstr(iop.fault_what, "44100") != NULL);
     iop.audio_out = NULL;

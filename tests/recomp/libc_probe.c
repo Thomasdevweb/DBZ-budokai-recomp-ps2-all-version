@@ -20,7 +20,7 @@
  */
 #include "runtime/ps2_runtime.h"
 
-#include <setjmp.h>
+#include "../test_jmp.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -37,7 +37,7 @@ static Ps2Ctx C;
 static uint8_t *ram, *pristine;
 static uint8_t spr[PS2_SPR_SIZE];
 static uint32_t image_lo = 0xffffffffu, image_hi = 0;
-static jmp_buf jb;
+static test_jmp_buf jb;
 
 static int last_fault;
 static uint32_t last_fault_pc, last_fault_addr;
@@ -46,7 +46,7 @@ static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) {
     last_fault = kind;
     last_fault_pc = pc;
     last_fault_addr = addr;
-    longjmp(jb, kind);
+    TEST_LONGJMP(jb); /* call() returns last_fault */
 }
 
 static uint64_t rng = 0x243f6a8885a308d3u;
@@ -66,12 +66,11 @@ static int call(uint32_t f, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) 
     C.budget = 4000000;
     C.depth = 0; /* a previous fault may have left it non-zero (longjmp) */
     last_fault = 0;
-    int k = setjmp(jb);
-    if (k == 0) {
+    if (TEST_SETJMP(jb) == 0) {
         ps2_call(&C, f, 0);
         return 0;
     }
-    return k;
+    return last_fault;
 }
 static uint32_t ret32(void) { return (uint32_t)C.gpr[V0][0]; }
 static int32_t rets(void) { return (int32_t)ret32(); }

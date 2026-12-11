@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "gs_decode.h"
 #include "gs_draw_frag.h"
 #include "gs_draw_frag_il.h"
 #include "gs_draw_vert.h"
@@ -64,6 +65,8 @@ public:
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
     void draw2(const Pass& a, const Pass& b, const Group* groups, size_t n) override; // DEC-133
+    bool texcache() const override { return dec_pipeline_ != VK_NULL_HANDLE; } // DEC-139
+    void decode(const Decode* jobs, size_t n) override;
     bool submit() override;
     bool submit_async() override; // DEC-124
     uint32_t* stage_done(Stage s, uint64_t ticket) override; // DEC-136
@@ -86,7 +89,9 @@ private:
     void wait_other();    // DEC-136: the other slot's submission finished
     void wait_all() { wait_other(); wait_gpu(); }
     static bool shared(Stage s) { return s == ST_READ; } // DEC-136: one for both slots
-    static bool shared(Buf b) { return b == B_REP; }
+    // B_TEXC: written by the GPU only, and each submission starts after
+    // all earlier work (DEC-139)
+    static bool shared(Buf b) { return b == B_REP || b == B_TEXC; }
     void stamp();         // DEC-135: a timestamp once the work recorded so far is done
     void collect();       // DEC-135: the timestamps of the finished submission added up
     VkDescriptorSet pass_set(const Pass& p);
@@ -119,6 +124,14 @@ private:
     size_t sets_used_ = 0;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
+    // DEC-139: texture decoding (compute): bindings 2, 3, 4, 7
+    VkDescriptorSetLayout dec_dsl_ = VK_NULL_HANDLE;
+    VkDescriptorPool dec_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet dec_sets_[2] = {}; // one per slot (dec_sets_[0]: current)
+    bool dec_written_ = false;         // dec_sets_[0] written in this submission
+    VkPipelineLayout dec_layout_ = VK_NULL_HANDLE;
+    VkPipeline dec_pipeline_ = VK_NULL_HANDLE;
+    bool make_decode_pipeline();
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
@@ -332,6 +345,7 @@ void VkDev::begin() {
     }
     dirty_ = true; // DEC-136: after the submission still running (barrier first)
     sets_used_ = 0;
+    dec_written_ = false;
 }
 
 void VkDev::use(Image* im) {
@@ -455,10 +469,11 @@ VkDescriptorSet VkDev::pass_set(const Pass& p) {
     VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, V(p.fb)->view, VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, V(p.zb)->view, VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, V(src)->view, VK_IMAGE_LAYOUT_GENERAL}};
-    VkDescriptorBufferInfo bi[4] = {{bufs_[B_PRIM].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_VRAM].buf, 0, VK_WHOLE_SIZE},
-                                    {bufs_[B_CLUT].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_REP].buf, 0, VK_WHOLE_SIZE}};
-    VkWriteDescriptorSet w[7]{};
-    for (uint32_t i = 0; i < 7; ++i) {
+    VkDescriptorBufferInfo bi[5] = {{bufs_[B_PRIM].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_VRAM].buf, 0, VK_WHOLE_SIZE},
+                                    {bufs_[B_CLUT].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_REP].buf, 0, VK_WHOLE_SIZE},
+                                    {bufs_[B_TEXC].buf, 0, VK_WHOLE_SIZE}};
+    VkWriteDescriptorSet w[8]{};
+    for (uint32_t i = 0; i < 8; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[i].dstSet = set;
         w[i].dstBinding = i;
@@ -466,9 +481,9 @@ VkDescriptorSet VkDev::pass_set(const Pass& p) {
         bool img = i < 2 || i == 5;
         w[i].descriptorType = img ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         if (img) w[i].pImageInfo = &ii[i == 5 ? 2 : i];
-        else w[i].pBufferInfo = &bi[i == 6 ? 3 : i - 2];
+        else w[i].pBufferInfo = &bi[i == 7 ? 4 : i == 6 ? 3 : i - 2];
     }
-    vkUpdateDescriptorSets(dev_, 7, w, 0, nullptr);
+    vkUpdateDescriptorSets(dev_, 8, w, 0, nullptr);
     return set;
 }
 
@@ -521,6 +536,84 @@ void VkDev::draw_passes(const Pass* const* ps, size_t np, const Group* groups, s
     if (timed) stamp();
 }
 
+// DEC-139: one dispatch per texture, then the barrier before the draws
+// (sync() orders it after earlier draws that read B_TEXC)
+void VkDev::decode(const Decode* jobs, size_t n) {
+    if (!n || !dec_pipeline_ || bufs_[B_TEXC].buf == VK_NULL_HANDLE) return;
+    sync();
+    VkDescriptorBufferInfo bi[4] = {{bufs_[B_PRIM].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_VRAM].buf, 0, VK_WHOLE_SIZE},
+                                    {bufs_[B_CLUT].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_TEXC].buf, 0, VK_WHOLE_SIZE}};
+    const uint32_t binding[4] = {2, 3, 4, 7};
+    VkWriteDescriptorSet w[4]{};
+    for (uint32_t i = 0; i < 4; ++i) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = dec_sets_[0];
+        w[i].dstBinding = binding[i];
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[i].pBufferInfo = &bi[i];
+    }
+    // the set is this slot's (begin() waited for the slot's previous
+    // submission); written once: the buffers do not change between begin()
+    // and the submission, and a bound set must not be rewritten
+    if (!dec_written_) vkUpdateDescriptorSets(dev_, 4, w, 0, nullptr);
+    dec_written_ = true;
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, dec_pipeline_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, dec_layout_, 0, 1, &dec_sets_[0], 0, nullptr);
+    for (size_t i = 0; i < n; ++i) {
+        vkCmdPushConstants(cmd_, dec_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Decode), &jobs[i]);
+        vkCmdDispatch(cmd_, (jobs[i].w + 7u) / 8u, (jobs[i].h + 7u) / 8u, 1);
+    }
+}
+
+bool VkDev::make_decode_pipeline() {
+    VkDescriptorSetLayoutBinding b[4]{};
+    const uint32_t binding[4] = {2, 3, 4, 7};
+    for (uint32_t i = 0; i < 4; ++i) {
+        b[i].binding = binding[i];
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 4;
+    dl.pBindings = b;
+    if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dec_dsl_))) return false;
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 8};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = 2;
+    dp.poolSizeCount = 1;
+    dp.pPoolSizes = &ps;
+    if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dec_pool_))) return false;
+    VkDescriptorSetLayout layouts[2] = {dec_dsl_, dec_dsl_};
+    VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    da.descriptorPool = dec_pool_;
+    da.descriptorSetCount = 2;
+    da.pSetLayouts = layouts;
+    if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, dec_sets_))) return false;
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Decode)};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &dec_dsl_;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &dec_layout_))) return false;
+    VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    si.codeSize = sizeof gs_decode;
+    si.pCode = gs_decode;
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (!VKCHECK(vkCreateShaderModule(dev_, &si, nullptr, &m))) return false;
+    VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cp.stage.module = m;
+    cp.stage.pName = "main";
+    cp.layout = dec_layout_;
+    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cp, nullptr, &dec_pipeline_));
+    vkDestroyShaderModule(dev_, m, nullptr);
+    return ok;
+}
+
 void VkDev::stamp() {
     vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, qpool_, q_used_++);
 }
@@ -547,6 +640,7 @@ void VkDev::swap_slot() {
     std::swap(q_used_, other_.q_used);
     std::swap(q_draws_, other_.q_draws);
     std::swap(sets_, other_.sets);
+    std::swap(dec_sets_[0], dec_sets_[1]);
     for (int s = 0; s < ST_COUNT; ++s)
         if (!shared(static_cast<Stage>(s))) std::swap(stages_[s], other_.stages[s]);
     for (int b = 0; b < B_COUNT; ++b)
@@ -605,20 +699,20 @@ bool VkDev::submit() {
 }
 
 bool VkDev::make_pipeline() {
-    VkDescriptorSetLayoutBinding b[7]{};
-    for (uint32_t i = 0; i < 7; ++i) {
+    VkDescriptorSetLayoutBinding b[8]{};
+    for (uint32_t i = 0; i < 8; ++i) {
         b[i].binding = i;
         b[i].descriptorType = i < 2 || i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     }
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dl.bindingCount = 7;
+    dl.bindingCount = 8;
     dl.pBindings = b;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_))) return false;
     // sets: one per draw of a submission (two: GS resolution, internal resolution)
     constexpr uint32_t kSets = 16; // DEC-136: two slots
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * kSets}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * kSets}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = kSets;
     dp.poolSizeCount = 2;
@@ -865,6 +959,10 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
         swap_slot();
     }
     ok = ok && make_pipeline();
+    // DEC-139: optional (without it textures are read from local memory as before)
+    if (ok && !make_decode_pipeline()) dec_pipeline_ = VK_NULL_HANDLE;
+    // binding 7 needs a buffer even when nothing is decoded
+    ok = ok && make_buffer(bufs_[B_TEXC], 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false);
     ok = ok && (tmp_ = make_image(kTmpW, kTmpH)) != nullptr;
     if (!ok) return set_err("Vulkan resource creation failed");
     return true;
@@ -875,6 +973,10 @@ VkDev::~VkDev() {
         vkDeviceWaitIdle(dev_);
         free_image(tmp_);
         if (pipeline_) vkDestroyPipeline(dev_, pipeline_, nullptr);
+        if (dec_pipeline_) vkDestroyPipeline(dev_, dec_pipeline_, nullptr);
+        if (dec_layout_) vkDestroyPipelineLayout(dev_, dec_layout_, nullptr);
+        if (dec_pool_) vkDestroyDescriptorPool(dev_, dec_pool_, nullptr);
+        if (dec_dsl_) vkDestroyDescriptorSetLayout(dev_, dec_dsl_, nullptr);
         if (layout_) vkDestroyPipelineLayout(dev_, layout_, nullptr);
         if (dpool_) vkDestroyDescriptorPool(dev_, dpool_, nullptr);
         if (dsl_) vkDestroyDescriptorSetLayout(dev_, dsl_, nullptr);

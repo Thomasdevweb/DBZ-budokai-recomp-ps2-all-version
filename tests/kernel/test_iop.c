@@ -17,7 +17,7 @@
 #include "runtime/ps2_kernel.h"
 #include "mcard_fixture.h"
 
-#include <setjmp.h>
+#include "../test_jmp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,7 +35,7 @@ static Ps2Gs gs;
 static Ps2Hw hw;
 static Ps2Iop iop;
 static uint32_t* vram;
-static jmp_buf jb;
+static test_jmp_buf jb;
 static int fault_kind;
 static uint32_t fault_addr;
 
@@ -43,7 +43,7 @@ static void on_fault(Ps2Ctx* cc, int kind, uint32_t pc, uint32_t addr) {
     (void)cc; (void)pc;
     fault_kind = kind;
     fault_addr = addr;
-    longjmp(jb, 1);
+    TEST_LONGJMP(jb);
 }
 static uint32_t sys(int32_t n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
     c.gpr[V1][0] = ps2_sext32((uint32_t)n);
@@ -2609,7 +2609,7 @@ static int run(uint32_t entry) {
     iop.disc = (Ps2IopDisc){NULL, disc_find, disc_read};
     iop.reboot_cycles = 50000;
     if (!ps2_iop_install(&c, &k, &hw, &iop)) return -1;
-    if (setjmp(jb) == 0) ps2_kernel_run(&c, &k, entry);
+    if (TEST_SETJMP(jb) == 0) ps2_kernel_run(&c, &k, entry);
     ps2_kernel_free(&k);
     return fault_kind;
 }

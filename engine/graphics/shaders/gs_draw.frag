@@ -24,7 +24,9 @@ layout(pixel_interlock_ordered) in;
 // Keep the block identical in both stages (one OpenGL program).
 #ifdef VULKAN
 #define BIND(n) set = 0, binding = n
+#ifndef GS_DECODE
 layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc; // src: DEC-069; den: native resolution (scale / den)
+#endif
 #else
 #define BIND(n) binding = n
 layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc;
@@ -60,6 +62,7 @@ struct Prim {
     uint rep_zo;  // DEC-078: texel area of the original it covers: u0 | v0 << 16,
     uint rep_zs;  // width | height << 16
     uint fog;     // DEC-098: FOGCOL 0..23 | F of the last vertex 24..31
+    uint tc;      // DEC-139: texture decoded at word tc - 1 of TexCache, 2^TW x 2^TH (0: none)
 };
 layout(std430, BIND(2)) readonly buffer Prims { Prim prims[]; };
 layout(std430, BIND(3)) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
@@ -69,16 +72,22 @@ layout(std430, BIND(4)) readonly buffer Clut { uint clut[]; }; // CLUT buffer ve
 layout(BIND(5), r32ui) uniform readonly uimage2D hdtex;
 // DEC-073: texels of the texture pack replacements, RGBA8 (A on the GS scale)
 layout(std430, BIND(6)) readonly buffer Rep { uint rep[]; };
+#ifdef GS_TEXCACHE
+// DEC-139 (Vulkan): textures decoded once by texel() (GS_DECODE pass), RGBA8
+layout(std430, BIND(7)) buffer TexCache { uint tcache[]; };
+#endif
 
 const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
            F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u,
            F_FOG = 4096u, F_FOG_INTERP = 8192u;
 
+#ifndef GS_DECODE
 layout(location = 0) in vec4 v_col;
 layout(location = 1) in float v_z;
 layout(location = 2) flat in uint v_pid;
 layout(location = 3) in vec3 v_stq; // UV mode: texels (U/16, V/16, 1); STQ mode: S, T, Q
 layout(location = 4) in float v_f;  // DEC-098: fog coefficient F
+#endif
 ivec2 g_xy; // image pixel drawn (gl_FragCoord)
 
 // ---- local memory layouts: same tables as ps2_gs.c (generated from it) ----
@@ -174,6 +183,15 @@ uvec4 expand16(uint v, uint texa) {
 }
 
 uvec4 texel(Prim p, int u, int v) {
+#if defined(GS_TEXCACHE) && !defined(GS_DECODE)
+    if (p.tc != 0u) { // DEC-139: decoded by this very function (GS_DECODE)
+        const uint tw = 1u << ((p.t0 >> 26) & 15u), th = 1u << (p.t1 & 15u);
+        if (uint(u) < tw && uint(v) < th) {
+            const uint w = tcache[p.tc - 1u + uint(v) * tw + uint(u)];
+            return uvec4(w & 255u, (w >> 8) & 255u, (w >> 16) & 255u, w >> 24);
+        }
+    }
+#endif
     uint psm = (p.t0 >> 20) & 63u;
     uint raw = read_pixel(psm, p.t0 & 0x3fffu, (p.t0 >> 14) & 63u, uint(u), uint(v));
     if (psm == 0x13u || psm == 0x14u || psm == 0x1bu || psm == 0x24u || psm == 0x2cu) {
@@ -195,6 +213,18 @@ uvec4 texel(Prim p, int u, int v) {
     return expand16(raw, p.texa);
 }
 
+#ifdef GS_DECODE
+// DEC-139: texture of prims[dc.prim] decoded to tcache[dc.off ...], one
+// invocation per texel (w x h = 2^TW x 2^TH)
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform DC { uint prim, off, w, h; } dc;
+void main() {
+    const uvec2 i = gl_GlobalInvocationID.xy;
+    if (i.x >= dc.w || i.y >= dc.h) return;
+    const uvec4 c = texel(prims[dc.prim], int(i.x), int(i.y));
+    tcache[dc.off + i.y * dc.w + i.x] = c.r | c.g << 8 | c.b << 16 | c.a << 24;
+}
+#else
 // CLAMP register wrap modes on an integer texel coordinate.
 int wrap(int c, uint mode, uint size_log2, uint mn, uint mx) {
     int size = 1 << size_log2;
@@ -522,3 +552,4 @@ void main() {
     draw();
 #endif
 }
+#endif // GS_DECODE

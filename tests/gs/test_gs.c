@@ -5,7 +5,7 @@
 #include "graphics/ps2_gs.h"
 #include "runtime/ps2_hw.h"
 
-#include <setjmp.h>
+#include "../test_jmp.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -967,10 +967,10 @@ static void display(void) {
 }
 
 /* ---- hardware registers: DMA channel 2, GIF FIFO ---------------------------- */
-static jmp_buf jb;
+static test_jmp_buf jb;
 static int fault_kind;
 static uint32_t fault_addr;
-static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) { (void)c; (void)pc; fault_kind = kind; fault_addr = addr; longjmp(jb, 1); }
+static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) { (void)c; (void)pc; fault_kind = kind; fault_addr = addr; TEST_LONGJMP(jb); }
 
 static Ps2Ctx ctx;
 static Ps2Hw hw;
@@ -1090,7 +1090,7 @@ static void dma(void) {
     /* out-of-range source address faults */
     hw_reset();
     fault_kind = 0;
-    if (setjmp(jb) == 0) {
+    if (TEST_SETJMP(jb) == 0) {
         ps2_st(&ctx, 0xb000a010u, 4, PS2_RAM_SIZE - 16, 0);
         ps2_st(&ctx, 0xb000a020u, 4, 2, 0);
         ps2_st(&ctx, 0xb000a000u, 4, 0x101, 0);
@@ -1123,7 +1123,7 @@ static void dma(void) {
 
     /* unknown hardware register still faults */
     fault_kind = 0;
-    if (setjmp(jb) == 0) ps2_st(&ctx, 0x10008000u, 4, 1, 0);
+    if (TEST_SETJMP(jb) == 0) ps2_st(&ctx, 0x10008000u, 4, 1, 0);
     CHECK_EQ(fault_kind, PS2_FAULT_ADDRESS);
 }
 
@@ -1192,7 +1192,7 @@ static void spr_dma(void) {
     /* channel 8 uses no TADR, but the game's generic DMA routine writes it
      * (DEC-060): kept as written (quadword-aligned) and read back */
     fault_kind = 0;
-    if (setjmp(jb) == 0) ps2_st(&ctx, 0x1000d030u, 4, 0x1239, 0);
+    if (TEST_SETJMP(jb) == 0) ps2_st(&ctx, 0x1000d030u, 4, 0x1239, 0);
     CHECK_EQ(fault_kind, 0);
     CHECK_EQ(ps2_ld(&ctx, 0x1000d030u, 4, 0, 0), 0x1230);
 
@@ -1230,7 +1230,7 @@ static void spr_dma(void) {
     /* RAM bounds: the quadword past the end faults */
     hw_reset();
     fault_kind = 0;
-    if (setjmp(jb) == 0) {
+    if (TEST_SETJMP(jb) == 0) {
         ps2_st(&ctx, 0x1000d010u, 4, PS2_RAM_SIZE - 16, 0);
         ps2_st(&ctx, 0x1000d020u, 4, 2, 0);
         ps2_st(&ctx, 0x1000d000u, 4, 0x100, 0);

@@ -261,12 +261,17 @@ set(PS2_GPU_DEFS)
 set(PS2_GPU_LIBS)
 set(PS2_SHADER_HEADERS)
 if(PS2_GLSLANG)
+  # Vulkan fragment shaders read the decoded textures (DEC-139)
   foreach(stage vert frag)
     set(out ${PS2_SHADER_DIR}/gs_draw_${stage}.h)
+    set(defs)
+    if(stage STREQUAL "frag")
+      set(defs -DGS_TEXCACHE)
+    endif()
     add_custom_command(
       OUTPUT ${out}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
-      COMMAND ${PS2_GLSLANG} -V --quiet --vn gs_draw_${stage} -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.${stage}
+      COMMAND ${PS2_GLSLANG} -V --quiet ${defs} --vn gs_draw_${stage} -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.${stage}
       DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.${stage}
       COMMENT "Compiling gs_draw.${stage} to SPIR-V")
     list(APPEND PS2_SHADER_HEADERS ${out})
@@ -276,9 +281,18 @@ if(PS2_GLSLANG)
   add_custom_command(
     OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
-    COMMAND ${PS2_GLSLANG} -V --quiet -DPS2_INTERLOCK --vn gs_draw_frag_il -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
+    COMMAND ${PS2_GLSLANG} -V --quiet -DPS2_INTERLOCK -DGS_TEXCACHE --vn gs_draw_frag_il -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
     DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
     COMMENT "Compiling gs_draw.frag (interlock) to SPIR-V")
+  list(APPEND PS2_SHADER_HEADERS ${out})
+  # DEC-139: texture decoding (compute), the fragment shader's own texel()
+  set(out ${PS2_SHADER_DIR}/gs_decode.h)
+  add_custom_command(
+    OUTPUT ${out}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+    COMMAND ${PS2_GLSLANG} -V --quiet -S comp -DGS_DECODE -DGS_TEXCACHE --vn gs_decode -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
+    DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
+    COMMENT "Compiling gs_draw.frag (texture decoding) to SPIR-V")
   list(APPEND PS2_SHADER_HEADERS ${out})
 endif()
 if(Vulkan_FOUND AND PS2_GLSLANG)

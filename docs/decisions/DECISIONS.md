@@ -2019,3 +2019,23 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - copies de noms tronquées (IOP, carte mémoire) écrites sans `strncpy` ; boucle du test `sampler` en 64 bits sous Windows.
 - **Mesures (portable, cinématique) :** x2 57,41 i/s (inchangé : la carte graphique limite) ; x3 43,21 → 44,72 (images à plus de 25 ms 1 260 → 1 114).
 - **Examiné, laissé tel quel :** la conversion de l'image affichée (`write_picture`, 19 % du fil GS en x2) est déjà vectorisée et lit une mémoire en cache : son coût est la copie elle-même (environ 9 Mo par image) ; la copie des paquets vers le fil GS (`memmove` du fil du jeu) est nécessaire, le jeu pouvant réécrire sa mémoire juste après l'envoi ; le classement en couches (`layer_for`, 12 % du fil GS) est déjà optimisé (DEC-124) et décide de l'exactitude de l'image.
+
+## DEC-139 — Textures décodées une fois par lot (Vulkan)
+
+- **Date :** 2026-12-11. **Statut :** Testé (suite `ctest` complète : 40 tests, 0 échec ; `ps2-vk-tests` sur lavapipe et sur la Radeon, 125 textures passées par le cache, `ps2-gl-tests`, `ps2-d3d11-tests` : 634 vérifications, 0 échec ; jeu en x2 : 3 600 images identiques à DEC-137, deux fois).
+- **Constat (mesure avant de changer) :** essai jetable où le shader renvoie une couleur de texture constante : en x3, 45,8 → 53,8 i/s et 958 → 274 images à plus de 25 ms. La lecture des textures est donc le plus gros coût par pixel qui reste. Chaque texel lu refaisait le travail du GS : adresse dans la mémoire locale entrelacée (tables de blocs et de colonnes), puis la palette (CLUT) et le format (16, 24 ou 32 bits, TEXA). En filtrage bilinéaire, quatre fois par pixel, et 9 fois plus de pixels en x3.
+- **Inspiration :** les autres recompilations et rendus reconstruits ne refont pas ce travail par pixel. paraLLEl-RDP (N64) spécialise ses shaders sur l'état réellement utilisé. Le renderer d'Unleashed Recompiled (Xbox 360) prépare à l'avance tout ce que le jeu va dessiner, au lieu de le faire pendant le dessin. Le même principe appliqué au GS : convertir chaque texture une fois, puis la lire comme une texture ordinaire.
+- **Fait :**
+  - à chaque lot, le cœur (`ps2_gpu.cpp`) regroupe les primitives par texture ; la clé est ce que lit `texel()` : TEX0, CPSM / CSA, TEXA, et la version de la CLUT pour les formats à palette ;
+  - une texture d'au plus 256 × 256 texels est décodée si le lot la lit plus de fois qu'elle n'a de texels (la passe agrandie compte échelle² fois plus) ; au plus 64 textures et 16 Mio par lot ;
+  - le décodage est un shader de calcul (`gs_decode`) compilé depuis le même `gs_draw.frag`, avec la même fonction `texel()` : le résultat est identique par construction, et le fragment shader lit ensuite un mot RGBA8 (`PrimRec::tc`) ;
+  - hors de la texture (REGION_CLAMP au-delà de sa taille), pour les packs de textures, et avec OpenGL et Direct3D 11 : lecture de la mémoire locale comme avant ;
+  - `PS2_GPU_TEXCACHE=0` éteint le cache (comparaisons) ; `PS2_GPU_TEXCACHE=stats` affiche à la fin le nombre de textures et de texels décodés.
+- **Mesures (portable, cinématique, même programme, cache allumé / éteint) :**
+  - x2 : 57,4 → 58,1 i/s, 1 % low 24,0 → 25,9, images à plus de 25 ms 101 → 63, trous du son 24 → 18 ;
+  - x3 : 45,6 → 48,0 i/s, images à plus de 25 ms 1 027 → 777 ;
+  - x4 : 29,2 → 31,5 i/s ;
+  - le décodage lui-même représente environ 3 % des lectures de texels.
+- **Essayé, sans gain mesurable, retiré :** textures jusqu'à 1 024 × 1 024 (le décodage en plus compense) ; rangement des texels décodés en carreaux de 8 × 8 pour regrouper les quatre lectures du bilinéaire (47,9 et 47,8 i/s contre 48,0 et 47,5 : dans le bruit).
+- **Limites :** x3 et x4 restent sous 60 i/s sur ce portable. Le reste de l'écart avec l'essai à texture constante vient des calculs de coordonnées et du bilinéaire eux-mêmes. Le cache ne sert pas avec OpenGL et Direct3D 11.
+- **Corrigé en passant :** le test `iop-cri` plantait une fois sur trois (300 lancements) dans `RtlUnwindEx`. C'est le problème de `setjmp` / `longjmp` de MinGW-w64 déjà contourné dans le lanceur. Les 7 fichiers de test qui sautaient hors d'une faute utilisent maintenant `tests/test_jmp.h` (builtins de GCC sous Windows) : 0 échec sur 300 lancements, et 0 sur 40 pour chacun des tests `gs`, `iop`, `kernel`, `pipe`, `vu`.

@@ -13,7 +13,6 @@
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_pipe.h"
 
-#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

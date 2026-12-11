@@ -124,6 +124,12 @@ Cinématique d'ouverture, 5 400 VBLANK, plein écran 1600 × 900, VSync, image 4
 | DEC-136 | x4 | 27,15 | 9,23 | 2 847 | 199 |
 | comparaisons de pages évitées (DEC-138) | x2 | 57,41 | 23,99 | 101 | 24 |
 | DEC-138 | x3 | 44,72 | 15,32 | 1 114 | 155 |
+| essai jetable : texture constante (borne haute du gain sur les textures) | x3 | 53,81 | 15,82 | 274 | — |
+| textures décodées une fois par lot (DEC-139) | x2 | 58,08 | 25,92 | 63 | 18 |
+| DEC-139, même programme, cache éteint (`PS2_GPU_TEXCACHE=0`) | x3 | 45,57 | 15,41 | 1 027 | 147 |
+| DEC-139 | x3 | 48,02 | 16,05 | 777 | 126 |
+| DEC-139, cache éteint | x4 | 29,20 | 9,42 | 2 672 | 234 |
+| DEC-139 | x4 | 31,46 | 10,21 | 2 542 | 254 |
 
 - Sur secteur, la cinématique tient 60 i/s à la résolution de la console avec la version actuelle. Le jeu de l'utilisateur (paquet du 6/12 à 00:34, avant DEC-122 à DEC-126, sur batterie) avait 1 199 images en retard sur 2 388 et 69 trous de son.
 - À x2, le fil GS est saturé (`gs_idle` ≈ 0) et passe environ 750 ms/s à attendre le GPU (`ZwWaitForMultipleObjects` sous les barrières Vulkan) : la Radeon intégrée est la limite.

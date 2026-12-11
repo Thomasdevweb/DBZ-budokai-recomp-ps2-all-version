@@ -10,7 +10,7 @@
 
 #include <fenv.h>
 #include <math.h>
-#include <setjmp.h>
+#include "../test_jmp.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -24,7 +24,7 @@ enum { V0 = 2, V1 = 3, A0 = 4, A1 = 5, SP = 29, RA = 31 };
 static Ps2Ctx C;
 static uint8_t* ram;
 static uint8_t spr[PS2_SPR_SIZE];
-static jmp_buf jb;
+static test_jmp_buf jb;
 static int fault_kind;
 static uint32_t fault_pc, fault_addr;
 static long checks, failures, case_failures;
@@ -35,7 +35,7 @@ static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) {
     fault_kind = kind;
     fault_pc = pc;
     fault_addr = addr;
-    longjmp(jb, 1);
+    TEST_LONGJMP(jb);
 }
 
 static uint64_t rng = 0x9e3779b97f4a7c15u;
@@ -81,7 +81,7 @@ static void reset(void) {
 static int run(uint32_t addr) {
     fault_kind = 0;
     C.depth = 0; /* a previous fault may have left it non-zero (longjmp) */
-    if (setjmp(jb) == 0) {
+    if (TEST_SETJMP(jb) == 0) {
         ps2_call(&C, addr, 0);
         return 0;
     }
