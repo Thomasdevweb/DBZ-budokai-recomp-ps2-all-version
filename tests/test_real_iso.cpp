@@ -7,6 +7,7 @@
 #include "analyzer/report.hpp"
 #include "platform/file.hpp"
 
+#include <cstdio>
 #include <cstdlib>
 
 using namespace ps2;
@@ -106,8 +107,11 @@ TEST_CASE("real-iso: SLPS-25174 EE analysis baseline") {
     CHECK(r.converged);
     /* 4523 before 5.5: lui/addiu pairs found by constant propagation (7 functions checked by hand);
      * 4530 before 5.17: a lui/addiu target after "b" (VBLANK handler 0x1558b0) and its 5 callees (checked by hand) */
-    CHECK_EQ(r.functions.size(), 4536u);
-    CHECK_EQ(r.count(ee::WordClass::Code), 364668u);
+    std::printf("  SLPS-25174 : %zu fonctions, %zu mots de code\n", r.functions.size(), r.count(ee::WordClass::Code));
+    /* 4536 / 364668 before DEC-128: a delay slot is never a function start (3 such
+     * starts and 9 code words gone; with the rule off the old counts come back) */
+    CHECK_EQ(r.functions.size(), 4533u);
+    CHECK_EQ(r.count(ee::WordClass::Code), 364659u);
     CHECK_EQ(r.count(ee::WordClass::JumpTableData), 571u);
     std::size_t tables = 0, unresolved = 0;
     for (const auto& [e, f] : r.functions) {

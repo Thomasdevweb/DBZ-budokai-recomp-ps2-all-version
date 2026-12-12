@@ -99,7 +99,7 @@ EOF
     mkdir -p "$work/dist/studio-linux"
     podman run --rm -v "$src:/src" -v "$dl:/dl:ro" -v "$work/dist/studio-linux:/dist" -w /src \
         -e V="$STUDIO_VERSION" -e QV="$QT_VERSION" -e SV="$SDL_VERSION" "$image" bash -euc '
-        cmake -S . -B build/studio -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/opt/qt6;/opt/sdl3" >/dev/null
+        cmake -S . -B build/studio -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="/opt/qt6;/opt/sdl3" -DPS2_QT_LAUNCHER=OFF >/dev/null
         cmake --build build/studio --parallel --target dbz-studio dbz-studio-tests
         QT_QPA_PLATFORM=offscreen LD_LIBRARY_PATH=/opt/sdl3/lib build/studio/dbz-studio-tests
         python3 -I scripts/package_studio.py linux --exe build/studio/dbz-studio --qt /opt/qt6 \
@@ -110,9 +110,9 @@ EOF
         n=DBZ-Studio-$V-Linux-x86_64
         # the packaged program, without the build tree: one picture per page
         XDG_DATA_HOME=/tmp/d1 QT_QPA_PLATFORM=offscreen DBZ_STUDIO_SCREENSHOTS=/tmp/s1 /tmp/dist/$n/dbz-studio.sh
-        test "$(ls /tmp/s1 | wc -l)" = 6
+        test "$(ls /tmp/s1 | wc -l)" = 11
         XDG_DATA_HOME=/tmp/d2 QT_QPA_PLATFORM=offscreen DBZ_STUDIO_SCREENSHOTS=/tmp/s2 APPIMAGE_EXTRACT_AND_RUN=1 /tmp/dist/$n.AppImage
-        test "$(ls /tmp/s2 | wc -l)" = 6
+        test "$(ls /tmp/s2 | wc -l)" = 11
         cp /tmp/dist/$n.tar.gz /tmp/dist/$n.AppImage /tmp/package.txt /dist/
         cp /tmp/s2/page-3.png /dist/screenshot-page-3.png'
     # a system without any development package: only what a desktop has
@@ -124,7 +124,7 @@ EOF
             LD_LIBRARY_PATH=$d/lib ldd $f | grep "not found" && { echo "$f: library missing"; exit 1; } || true
         done
         XDG_DATA_HOME=/tmp/d QT_QPA_PLATFORM=offscreen DBZ_STUDIO_SCREENSHOTS=/tmp/s $d/dbz-studio.sh
-        test "$(ls /tmp/s | wc -l)" = 6 && echo "clean Ubuntu 24.04: OK"' | tee -a "$work/dist/studio-linux/package.txt"
+        test "$(ls /tmp/s | wc -l)" = 11 && echo "clean Ubuntu 24.04: OK"' | tee -a "$work/dist/studio-linux/package.txt"
 }
 
 windows() {
@@ -150,7 +150,7 @@ EOF
     mkdir -p "$work/dist/studio-windows"
     podman run --rm -v "$src:/src" -v "$work/dist/studio-windows:/dist" -w /src \
         -e V="$STUDIO_VERSION" -e QV="$QT_VERSION" -e SV="$SDL_VERSION" -e QT6_MINGW=/opt/qt6-win "$image" bash -euc '
-        cmake -S . -B build/studio-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=scripts/llvm-mingw-x86_64.cmake \
+        cmake -S . -B build/studio-win -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=scripts/llvm-mingw-x86_64.cmake -DPS2_QT_LAUNCHER=OFF \
           -DQT_HOST_PATH=/opt/qt6-host -DPS2_SPIRV_CROSS=/opt/spirv-cross/bin/spirv-cross | grep -E "Qt 6|DBZ Studio" || true
         cmake --build build/studio-win --parallel --target dbz-studio
         python3 -I scripts/package_studio.py windows --exe build/studio-win/dbz-studio.exe --qt /opt/qt6-win \
