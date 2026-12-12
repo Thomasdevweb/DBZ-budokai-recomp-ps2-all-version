@@ -2131,3 +2131,14 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 ## DEC-126 (complément du 2026-12-12) — rendu par tuiles mesuré sur le portable AMD
 
 Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contre 49,45 images/s, 1 % low 19,22 contre 19,24. Aucun gain : sur ce portable la limite est le fil GS côté processeur, pas le GPU. Le mode reste désactivé par défaut ; le journal dit maintenant s'il est actif ou pourquoi il est refusé.
+
+## DEC-145 — Ce que le jeu demande au système PS2 est fait par des appels natifs, sans recréer le système
+
+- **Date :** 2026-12-12. **Statut :** Décidé (orientation). Première application : l'affichage (DEC-146).
+- **Contexte :** le code du jeu est traduit en natif, mais sous lui le projet a recréé, en natif, des pièces du système de la console : serveurs de l'IOP appelés par RPC (carte mémoire `card0.ps2` de 8 Mo derrière MCSERV, son, manette, disque), DMA, VIF, mémoire locale du GS relue à chaque image. L'utilisateur juge à raison que cela revient à un émulateur écrit en natif, et la mesure lui donne raison sur le coût : 85 % du fil GS part dans la lecture de l'image affichée depuis la mémoire du GS imitée (`NATIVE_ARCHITECTURE.md` §3 bis).
+- **Décision :** chaque service que le jeu demande au système est remplacé **au niveau des fonctions du jeu ou des bibliothèques Sony liées dans son exécutable** (libmc, libpad, libsd, libgraph, accès disque…), par du code natif qui appelle directement le PC : fichiers dans un dossier de sauvegarde, GPU (Vulkan, Direct3D 11, OpenGL), SDL pour la manette et le son, système de fichiers pour les données. Exemple donné par l'utilisateur : la sauvegarde devient un dossier `save/` lu comme si c'était la carte mémoire.
+  - Le code reste portable : Windows et Linux, x86-64 et ARM64 (téléphones, Raspberry Pi), sans code propre à une architecture hors des chemins accélérés déjà prévus (SSE2 / NEON).
+  - Une couche PS2 recréée est retirée dès que plus rien du jeu ne l'utilise ; d'ici là elle reste, pour que le jeu tourne à chaque étape.
+  - Chaque remplacement est vérifié contre le comportement actuel (sommes d'images, sauvegarde rechargée, parties scriptées).
+  - On n'étend plus les réimplémentations de l'IOP, du GS, du VIF ou du DMA, sauf impossibilité expliquée.
+- **Ordre :** affichage (gain mesuré le plus grand), sauvegardes, dessin des personnages (`vu1_002c8064`), manette, son, disque.
