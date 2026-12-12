@@ -2037,3 +2037,64 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - `engine/host/ps2_runner.c` : la ligne `runner: live period …` (attente du GPU, du fil GS, trous du son) est écrite toutes les 600 VBLANK (≈ 10 s) par défaut sur tous les systèmes ; `PS2_RUNNER_STATS_EVERY=n` la règle, 0 la coupe. Les journaux des joueurs disent ainsi si la machine manque de processeur ou de GPU ;
   - test `texcache` rendu déterministe (décodages retenus pendant les rafales).
 - **Limites ⚠ :** effet sur le portable et les téléphones non mesuré ; réserve de son plus grande écartée (mesure : le silence total ne change pas).
+
+## DEC-135 — Analyse du matériel au lancement et plafonds mémoire des textures HD (20 % de la RAM disponible, 10 % de la mémoire du GPU)
+
+- **Date :** 2026-12-12. **Statut :** Testé sur Linux x86-64 (RTX 5060 : ligne `runner: hardware scan …` écrite, budgets 11 276 Mio RAM / 839 Mio GPU, cache de textures `mib=11271 budget_full` avec le pack HD ; fonction de calcul testée par `tests/gs/test_hwprofile.c`). ⚠ Windows x86-64 / ARM64 et Android : compilé, jamais exécuté ; effet sur la fluidité non mesuré (mesure faussée : un autre programme occupait le GPU à 95 %).
+- **Contexte :** mission « scanner matériel » de l'utilisateur : ne jamais prendre plus de 20 % de la RAM disponible ni plus de 10 % de la VRAM pour les ressources HD, avec une configuration simple à modifier.
+- **Décision :**
+  - `engine/platform/ps2_hwconfig.h`, lignes 1 à 4 : `HARDWARE_SCANNER_ENABLED`, `MAX_RAM_USAGE_PERCENT`, `MAX_VRAM_USAGE_PERCENT` ; budgets standard (lignes 8-9) et minimums techniques (lignes 12-13) ;
+  - `engine/platform/ps2_hwprofile.{c,h}` : processeur, cœurs, architecture, RAM totale et disponible, système (Windows, Linux, SteamOS, Android), Steam Deck, écran, classe d'appareil ; le GPU et sa mémoire viennent du moteur de rendu (`ps2_gpu_info`, `VK_EXT_memory_budget`) ;
+  - `ps2_hw_budget` (fonction pure) : plafond RAM du cache des PNG décodés, plafond GPU du tampon des remplacements (toujours ≤ 256 Mio et ≤ le plus grand tampon du GPU) ; GPU à mémoire partagée : la part GPU est retirée du plafond RAM ;
+  - appliqué par `ps2_gpu_set_texture_budgets` ; `PS2_RUNNER_TEXTURE_CACHE_MB` garde la priorité (ligne de journal dédiée).
+- **Conséquences :** ce sont des plafonds, jamais des objectifs. Plafond atteint : les textures les moins récemment dessinées sont libérées et rechargées ensuite (l'original est dessiné quelques images), la qualité n'est jamais réduite. Documentation complète avec les numéros de ligne : `docs/GUIDE.md` §3.7 bis.
+
+## DEC-136 — Mods : priorité par l'ordre de `mods.ini`, gestionnaire de mods dans le launcher Qt
+
+- **Date :** 2026-12-12. **Statut :** Testé (tests `mods`, `mods-scan`, `launcher-qt-mods`, `launcher-qt-mods-ui` ; capture de la page à 800 px de large). ⚠ Jamais essayé par un joueur.
+- **Contexte :** la mission demande un gestionnaire de mods dans le launcher Qt (import, liste, interrupteur réel, conflits, priorités, ordre de chargement, restauration).
+- **Décision :**
+  - priorité = ordre des lignes `id=` de `mods.ini` (première ligne = plus haute priorité) ; les anciens fichiers gardent le même sens. Le jeu applique les entrées AFS de la plus basse priorité à la plus haute (la plus haute gagne) ; textures : le premier mod trouvé gagne ;
+  - `launcher-qt/core/ModManager` : liste, import d'un dossier ou d'une archive, état, ordre, analyse des conflits (même entrée AFS, octets de mémoire communs, même texture ; conflit critique = même entrée AFS remplacée par des contenus différents ou illisibles, ou mêmes octets de mémoire écrits avec des valeurs différentes ; le même contenu n'est pas critique), sauvegarde et restauration de `mods.ini` ; `launcher-qt/ui/ModsPage` : interrupteurs, monter / descendre, conflits, travaux hors du thread de l'interface ;
+  - `GameRunner` passe `PS2_RUNNER_MODS_DIR`, `PS2_RUNNER_MODS_STATE` et `PS2_RUNNER_GAME_ID` : un mod fait pour une autre version n'est pas chargé.
+- **Correction pendant les tests :** le contrôle des conflits critiques était lancé avant la fin réelle du travail (le travail en cours bloquait l'avertissement) : déplacé à la fin du fil.
+
+## DEC-137 — DBZ Studio médias : ADX, WAV, FLAC écrits par le projet ; vidéos SFD converties sans perte en MKV, MP4, AVI
+
+- **Date :** 2026-12-12. **Statut :** Testé (test `dbz-media` : allers-retours ADX / WAV / FLAC, entrées abîmées ; flux SFD synthétique ; avec les disques réels : chaque ADX décodé, les 14 SFD des disques Budokai 2 et 3 (Japon, Europe) démultiplexés et convertis, sorties relues par GStreamer, MKV et MP4 décodés en images identiques). ⚠ Lecture des images MPEG-1 dans le studio : non disponible.
+- **Contexte :** mission « gestionnaire ADX » et « vidéo SFD ». ffmpeg, LAME et libFLAC absents de la machine ; aucune bibliothèque ajoutée sans accord.
+- **Décision :**
+  - `tools/dbz-studio/media/` : codec ADX (décodage, encodage avec boucles, en-tête gardé), FLAC (écriture et lecture), WAV, lecteur SDL3 (lecture, pause, reprise, arrêt, position, durée), page « Audio ADX » (archives de l'ISO, import et export par lots) ;
+  - MP3 : écriture seulement par un programme externe (`ffmpeg` ou `lame`) s'il est installé, jamais fourni ; lecture MP3 en attente de l'accord pour minimp3 (CC0) ;
+  - `sfd.c` : démultiplexage borné du flux MPEG système (vidéo 0xE0, ADX 0xC0..0xC3), index des images MPEG-1 (type, ordre d'affichage) ; `mux.c` : Matroska, MP4 (décalages de composition et liste d'édition) et AVI (ordre de décodage), vidéo recopiée telle quelle, son ADX en PCM 16 bits ;
+  - page « Vidéo SFD » : informations, extraction brute (.sfd, .m1v, .adx, .wav), conversion par lots sur un fil de travail avec annulation, aperçu par le lecteur vidéo du système ; aucun fichier existant remplacé.
+- **Limites :** pas de décodeur MPEG-1 dans le projet (pl_mpeg, MIT, en attente d'accord) : pas de lecture ni d'agrandissement des vidéos dans le studio ; remplacer une cinématique dans le jeu est impossible (les mods ne remplacent que des entrées AFS ; Budokai 1 PS2 n'a pas de SFD).
+
+## DEC-138 — Lecteurs des disques GameCube de Budokai (GCM, textures GX, #ACT, #ACO, TPL, bannière)
+
+- **Date :** 2026-12-12. **Statut :** Testé (test `gamecube` ; `gamecube-real-iso` sur GD7E70 et GZBJB2). ⚠ Budokai 2 GameCube : aucune ISO, non vérifié.
+- **Décision :** `games/dbz_budokai/assets/gc/` : `gc_disc` (en-tête, table de fichiers FST, lectures bornées en gros-boutiste), `gc_gx` (formats de texture GX I4 à CMPR, palettes), `gc_formats` (#ACT, .tpl, bannière 96 × 32, #ACO : os, noms, parties ; #ACB ; reconnaissance du type de chaque fichier). La géométrie des modèles GameCube n'est pas décodée (pas de VIF : le décodeur #AMG PS2 ne s'applique pas).
+
+## DEC-139 — Disques GameCube nommés par le launcher (« non pris en charge »), page GameCube de DBZ Studio
+
+- **Date :** 2026-12-12. **Statut :** Testé (`dbz-launcher-cli inspect` sur les deux ISO : « disque GameCube (GCM) », GD7E70 — États-Unis, GZBJB2 — Japon, verdict non pris en charge ; test `inspectGameCubeRecognized` ; capture de la page du studio avec l'ISO USA).
+- **Décision :**
+  - launcher Qt : codes de jeu GameCube à 6 caractères acceptés par le catalogue, GD7E70 et GZBJB2 ajoutés à `games.json` (« reconnu ») ; région et code lus dans l'en-tête ; message : le jeu est reconnu mais ce moteur ne reconstruit que des jeux PlayStation 2 (règle CLAUDE.md) ;
+  - page « GameCube » du studio : ouverture d'une ISO en lecture seule, en-tête et bannière, fichiers par type, vue hexadécimale, textures #ACT / .tpl, structure #ACO, extraction de fichiers et export PNG sur un fil de travail (annulation, fichiers existants jamais remplacés), version choisie à la main si l'en-tête n'est pas reconnu (seuls les noms affichés et les dossiers en dépendent).
+- **Hors périmètre :** exécuter un jeu GameCube (il faudrait un recompilateur PowerPC et un runtime GameCube) : non commencé.
+
+## DEC-140 — Kit de mod de textures HD x4 dans DBZ Studio
+
+- **Date :** 2026-12-12. **Statut :** Testé (vérifications par `dbz-studio-tests` ; capture de la page). ⚠ Export complet jamais fait depuis l'interface par un utilisateur.
+- **Décision :** page « Kit mod HD x4 » : version visée (Budokai 1, 2, 3 de chaque région de `games.json`, ou toutes), import de dossiers ou d'images nommées par le nom de texture (16 chiffres hexadécimaux, même règle que le jeu), vérifications (`modkit/hd_check` : nom, image lisible, 8 192 px au plus, mêmes proportions que l'original pris dans le catalogue du disque ou les textures exportées par le jeu, facteur x4 attendu, transparence, doublons), comparaison côte à côte, export dans `mods/<jeu>-<code>-<nom>` avec `game` = code de la version. Les images refusées ne sont jamais exportées ; un mod existant n'est complété qu'après confirmation.
+- **Limite :** les mods pour Budokai 2 et 3 ne peuvent pas être essayés en jeu (versions reconnues, pas reconstruites).
+
+## DEC-141 — Visionneuse 3D de DBZ Studio, géométrie #AMG vérifiée, export OBJ et réécriture d'un OBJ sur le même modèle
+
+- **Date :** 2026-12-12. **Statut :** Testé (Budokai 1 Japon : les 3 658 parties #AMG des 1 014 modèles décodées, indices valides, valeurs finies, 4 763 565 normales unitaires, 1 293 190 poids tous rattachés ; rendu de personnages en pose de repos avec leurs textures ; OBJ réécrit sur 3 personnages animés, sommets relevés de 0,5 relus à 2·10⁻⁶ près). ⚠ Autres versions non essayées.
+- **Décision :**
+  - `games/dbz_budokai/assets/dbz_amg.{c,h}` : os, groupes par matériau, bandes de triangles (lots VIF UNPACK du microcode VU1), sommets, listes de poids ;
+  - `tools/dbz-studio/model3d/` : `soft_raster` (rendu logiciel : tampon de profondeur, textures avec correction de perspective, éclairage, fil de fer, normales ; le Qt du studio n'a pas OpenGL), `amo_mesh` (modèle en maillage ; textures : le #AMT suivant dans un paquet #AMB, sinon celles de l'entrée, sinon l'entrée suivante), `obj_io`, page « Visionneuse 3D » (orbite, déplacement, zoom, parties masquées ou mises en évidence, matériaux, source des textures au choix, image PNG) ;
+  - export OBJ + MTL + PNG, un sommet par sommet du jeu dans son ordre, liste de ce qui est perdu (os et poids, couleurs de sommets, registres GS, bandes, animations) ;
+  - OBJ → AMO : seulement sur le modèle d'origine, même nombre et même ordre de sommets (positions, normales, coordonnées de texture) ; les listes de poids sont réécrites pour que les os placent le sommet au même endroit ; écrit dans un nouveau fichier `.amo`. Autre topologie refusée avec la raison (les lots du microcode ont des tailles fixes).
+- **Limites ⚠ :** quelques triangles parasites relient deux bandes ; textures « automatiques » introuvables pour 1 999 groupes sur 21 480 ; un modèle dans un paquet #AMB ne peut pas encore être remis dans le jeu (l'entrée entière serait à reconstruire) ; glTF et FBX non faits.

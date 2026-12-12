@@ -53,11 +53,11 @@ Règles : verrous `build.lock` / `bench.lock` (création atomique, seul le créa
 | Phase | Contenu | Statut |
 |---|---|---|
 | 1 — Audit | Ce document | Implémenté |
-| 2 — Architecture | Registre des pages du studio, dossiers de modules compilés automatiquement (`CMakeLists.txt`), en-tête de configuration matérielle | En développement |
-| 3 — Implémentation | Par agent, fondations d'abord : décodeur ADX, lecteur GCM, budgets mémoire, gestion des mods Qt ; puis lecteurs, conversions, visualiseur | Non commencé |
-| 4 — Intégration | Pages du studio, launcher Qt, scanner | Non commencé |
-| 5 — Tests | Compilation complète, ctest, tests sur ISO réelles, mesures | Non commencé |
-| 6 — Documentation | `docs/GUIDE.md` (numéros de ligne vérifiés), DECISIONS, KNOWN_ISSUES, ROADMAP, COMPATIBILITY | Non commencé |
+| 2 — Architecture | Registre des pages du studio, dossiers de modules compilés automatiquement (`CMakeLists.txt`), en-tête de configuration matérielle | Implémenté |
+| 3 — Implémentation | DEC-135 à DEC-141 (matériel, mods Qt, audio, SFD, GameCube, kit HD x4, visionneuse 3D) ; éditeur de menus non commencé (ISSUE-139) ; lecture vidéo / MP3 bloquée (ISSUE-135, ISSUE-136) | Testé |
+| 4 — Intégration | Pages du studio, launcher Qt, scanner | Testé |
+| 5 — Tests | Compilation complète, ctest, tests sur ISO réelles ; mesure de fluidité des plafonds non faite | Testé |
+| 6 — Documentation | `docs/GUIDE.md` §3.6 ter et §3.7 bis (numéros de ligne vérifiés), DECISIONS, KNOWN_ISSUES, ROADMAP, COMPATIBILITY | Implémenté |
 
 ## 6. Risques
 

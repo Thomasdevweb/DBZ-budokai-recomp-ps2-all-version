@@ -118,6 +118,7 @@ Profil du fil GS en combat avec le pack : ~93 % du surcoût est le nommage (`ps2
 
 - Versions US et PAL (DEC-128) : vitesse jamais mesurée (seulement des parties hors écran sans cadence) ; la version PAL affiche 50 images par seconde.
 
+- Plafonds mémoire des textures HD (DEC-135) : effet sur la fluidité avec le pack HD non mesuré (mesure du 2026-12-12 faussée : un autre programme occupait le GPU à 95 %). Avec le pack sur la RTX 5060 : cache de textures plafonné à 11 271 Mio (20 % des 56 381 Mio disponibles), mémoire du processus 12 038 Mio.
 - Steam Deck (pas d'appareil).
 - GPU Intel, Mali, Adreno (hors journal du téléphone) ; AMD : un seul GPU intégré.
 - Vraie fenêtre avec VSync sur l'écran : les mesures se font hors écran pour ne pas déranger le bureau.

@@ -242,12 +242,88 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 - Mémoire des textures de remplacement (256 Mo, libération des non affichées) : `add_rep` / `load_rep` (`engine/graphics/ps2_gpu.cpp:485`, `:521`).
 - Images d'un pack nommées par leur place sur le disque (`DATA_JP/eNNNN_0x…_tNNN.png`, DEC-107) : nommées au lancement par `dbz_texplaces_name` (`games/dbz_budokai/dbz_texplaces.c`), dessinées sur leur zone par `pack_area` (`engine/graphics/ps2_gpu.cpp:721`) ; ligne `runner: texture pack: N textures named by their place on the disc`.
 - Décodage des PNG d'un pack (DEC-106) : `engine/graphics/ps2_texcache.cpp`, sur des threads à part ; tout le pack est préchargé en mémoire au lancement, dans la limite d'un quart de la RAM (`auto_budget`, ligne ~87 ; `PS2_RUNNER_TEXTURE_CACHE_MB=N` pour une autre limite) ; nombre de threads : `auto_workers` (ligne ~103). Une texture pas encore prête est dessinée avec l'original quelques images. Niveaux réduits (mipmaps) faits par `mip_chain`, lus par `rep_sample` dans `gs_draw.frag` (~ligne 263).
-- DBZ Studio : préréglages d'agrandissement `kPresets` (`tools/dbz-studio/studio_window.cpp:69`), côté maximum `kMaxSide` (`:62`), création du mod HD `makeHdMod` (`:846`), remplacement d'une texture `replaceTextureInMod` (`:704`), d'une entrée d'archive `replaceEntryInMod` (`:485`). Lancer : `build/dbz-studio`. Captures sans écran : `DBZ_STUDIO_SCREENSHOTS=<dossier> QT_QPA_PLATFORM=offscreen build/dbz-studio`.
+- DBZ Studio : préréglages d'agrandissement `kPresets` (`tools/dbz-studio/studio_window.cpp:70`), côté maximum `kMaxSide` (`:63`), création du mod HD `makeHdMod` (`:858`), remplacement d'une texture `replaceTextureInMod` (`:716`), d'une entrée d'archive `replaceEntryInMod` (`:497`). Lancer : `build/dbz-studio`. Captures sans écran : `DBZ_STUDIO_SCREENSHOTS=<dossier> QT_QPA_PLATFORM=offscreen build/dbz-studio`.
 - Nom de pack d'une texture du disque : `dbz_amt_pack_name` (`games/dbz_budokai/assets/dbz_amt.c:92`).
+
+### 3.6 ter DBZ Studio : audio, vidéo, 3D, GameCube, kit HD x4 (DEC-137 à DEC-141)
+
+Chaque page est un fichier qui s'enregistre avec `DBZ_STUDIO_PAGE(ordre, "Nom", fabrique)` (`tools/dbz-studio/pages/page_registry.h`) ; un nouveau fichier `.cpp` dans `media/`, `model3d/`, `gamecube/`, `modkit/` ou `menus/` est compilé sans toucher à `CMakeLists.txt`.
+
+- **Audio ADX** (`tools/dbz-studio/media/audio_page.cpp:658`) : codec ADX `adx_codec.c`, FLAC `flac_codec.c`, WAV `wav_io.c` ; MP3 écrit seulement par `ffmpeg` ou `lame` trouvés dans le PATH (`mp3EncoderPath`, `audio_convert.cpp:192`), lecture MP3 bloquée (ISSUE-136).
+- **Vidéo SFD** (`media/video_page.cpp:505`, travail par lots `run`, ligne 343) : démultiplexage `sfd_demux` (`media/sfd.c:56`), index des images `sfd_video_index` (`sfd.c:149`), conteneurs `build_mkv` / `build_avi` / `build_mp4` (`media/mux.c:154`, `:275`, `:384`). Sortie par défaut : `<données>/textures/video`. Aperçu : copie MKV dans `<données>/cache/video-preview`, ouverte par le lecteur du système.
+- **Visionneuse 3D** (`model3d/model_page.cpp:443`) : décodage `dbz_amg_decode` (`games/dbz_budokai/assets/dbz_amg.c:158`), maillage `buildAmoMesh` (`model3d/amo_mesh.cpp:119`, règle des textures ligne 125), rendu `renderMesh` (`model3d/soft_raster.cpp:76`), export `objWrite` (`model3d/obj_io.cpp:22`), réécriture `objApplyToAmo` (`obj_io.cpp:140`) qui s'appuie sur `dbz_amg_set_vertex` (`dbz_amg.c:365`). Un OBJ ne se réécrit que sur le modèle dont il vient, sans ajouter ni retirer de sommet.
+- **GameCube** (`gamecube/gamecube_page.cpp:547`) : lecteurs `games/dbz_budokai/assets/gc/` (`gc_disc`, `gc_gx`, `gc_formats`). Captures sans écran avec un disque : `DBZ_STUDIO_GC_ISO=<iso>`.
+- **Kit mod HD x4** (`modkit/modkit_page.cpp:387`) : versions visées `hdTargets` (`modkit/hd_check.cpp:8`, à tenir à jour avec `launcher-qt/resources/games.json`), lecture du nom `hdParseName` (`:33`), vérifications `hdCheck` (`:74`). Captures sans écran avec des images : `DBZ_STUDIO_HDKIT_DIR=<dossier>`.
+- Launcher Qt, écran Mods (DEC-136) : `launcher-qt/core/ModManager.hpp:81` (analyse des conflits `analyse`, ligne 107), page `launcher-qt/ui/ModsPage.cpp` ; ordre de priorité lu par `ps2_mods_sort` (`engine/platform/ps2_mods_scan.c:65`).
 
 ### 3.7 Mémoire GPU réservée aux images de rendu
 
 `engine/graphics/ps2_gpu.cpp:110` — `kTargetsMax = 6` : nombre de tampons (image / Z) gardés sur le GPU, 16 Mo chacun. Plus = moins de relectures, mais plus de mémoire vidéo. Sur le Steam Deck (mémoire partagée), 6 suffit pour le jeu (DEC-086).
+
+### 3.7 bis Analyse du matériel et plafonds mémoire des textures HD (DEC-135)
+
+Statut : **Testé** (Linux x86-64, RTX 5060). Windows x86-64 / ARM64 et Android arm64 : code compilé, jamais exécuté (⚠).
+
+**Fichier à modifier : `engine/platform/ps2_hwconfig.h`** (tout en haut, recompiler le jeu après modification) :
+
+| Ligne | Valeur par défaut | Rôle |
+|---|---|---|
+| 1 | `// HARDWARE RESOURCE CONFIGURATION` | titre du bloc |
+| 2 | `#define HARDWARE_SCANNER_ENABLED true` | `true` : la machine est analysée au lancement ; `false` : aucune analyse, budgets standard |
+| 3 | `#define MAX_RAM_USAGE_PERCENT 20` | plafond des textures HD décodées en RAM, en % de la RAM **disponible** au lancement |
+| 4 | `#define MAX_VRAM_USAGE_PERCENT 10` | plafond du tampon GPU des textures de remplacement, en % de la mémoire du GPU |
+| 8 | `#define STANDARD_TEXTURE_RAM_BUDGET_MB 2048` | budget RAM quand l'analyse est désactivée ou que la RAM est inconnue |
+| 9 | `#define STANDARD_TEXTURE_VRAM_BUDGET_MB 256` | budget GPU quand l'analyse est désactivée ou que la mémoire du GPU est inconnue (OpenGL, Direct3D 11) |
+| 12 | `#define MIN_TEXTURE_RAM_BUDGET_MB 256` | minimum technique RAM (en dessous, une seule texture HD ne tiendrait pas) |
+| 13 | `#define MIN_TEXTURE_VRAM_BUDGET_MB 64` | minimum technique GPU |
+
+Ce sont des **plafonds, jamais des objectifs** : rien n'est alloué pour les atteindre. Sans pack de textures, ils n'ont aucun effet.
+
+**Ce que l'analyse détecte** (`engine/platform/ps2_hwprofile.c`, `ps2_hw_scan_system`) :
+- processeur : nom (instruction CPUID sur x86, `/proc/cpuinfo` sur Linux ARM / Android, registre sur Windows ARM64), architecture (x86-64 / ARM64), cœurs physiques, threads de la machine et threads utilisables par le processus ;
+- RAM totale et RAM disponible (`/proc/meminfo` `MemAvailable` sous Linux / Android, `GlobalMemoryStatusEx` sous Windows) ;
+- GPU (par le moteur de rendu Vulkan) : nom, fabricant (identifiant PCI), pilote, intégré / dédié / logiciel, mémoire du GPU (tas « device-local »), mémoire encore libre si le pilote offre `VK_EXT_memory_budget` ;
+- écran principal : résolution en pixels et fréquence (SDL) ;
+- système : Windows (10 / 11 et build), Linux (nom de la distribution, `/etc/os-release`), SteamOS, Android ; Steam Deck reconnu par la carte mère (`/sys/class/dmi/id/board_name` = `Jupiter` ou `Galileo`, fabricant `Valve`) ;
+- classe d'appareil : PC haut de gamme, milieu de gamme, entrée de gamme, Steam Deck, Android, limité (`ps2_hw_device_class`). Elle est écrite dans le journal ; elle ne change aucun réglage. Le profil DEC-122 (résolution interne en « auto », fils de travail) reste décidé comme avant.
+
+Tout est en lecture seule ; aucune mesure de performance n'est ajoutée (la mesure du cœur DEC-122 est inchangée).
+
+**Calcul des plafonds** (`ps2_hw_budget`, fonction pure testée) :
+- RAM : `MAX_RAM_USAGE_PERCENT` % de la RAM disponible (de la RAM totale si la disponible est inconnue). Le cache garde aussi sa propre limite (un quart de la RAM, ou la taille de la liste d'usage DEC-132) : c'est la plus petite des deux qui s'applique.
+- GPU : `MAX_VRAM_USAGE_PERCENT` % de la mémoire du GPU, et jamais plus de 256 Mo ni du plus grand tampon lisible par le GPU (limites déjà existantes).
+- GPU intégré, Steam Deck, Android, GPU logiciel : la mémoire « vidéo » est de la RAM ; la part GPU est donc **retirée** du plafond RAM (les deux ensemble restent dans `MAX_RAM_USAGE_PERCENT`).
+- Chaque plafond vaut au moins son minimum technique (`MIN_*`) ; le journal le signale (« raised to the technical minimum »).
+
+Exemples (fonction testée, `tests/gs/test_hwprofile.c`) : PC Ryzen 5 5600 + RTX 5060 8 Go, 40 Go libres → RAM 8000 Mo, GPU 815 Mo (en pratique 256 Mo, limite existante). Steam Deck, 11 Go libres, 1 Go de mémoire GPU annoncée → GPU 102 Mo, RAM 2098 Mo. Portable Ryzen 3 5300U, 5 Go libres, 512 Mo → GPU 64 Mo (minimum), RAM 949 Mo.
+
+**Où c'est appliqué** :
+- cache des PNG décodés : `ps2_gpu_set_texpack` (`engine/graphics/ps2_gpu.cpp`, commentaire « DEC-135: an automatic budget ») ;
+- tampon GPU des remplacements (`B_REP`, et sa copie en RAM `rep_data`) : `ps2_gpu_set_texture_budgets` (`ps2_gpu.cpp`) ;
+- appel au lancement, avant l'ouverture du pack : `runner_hw_scan` (`engine/host/ps2_runner.c:708`), calcul `ps2_hw_budget` (`engine/platform/ps2_hwprofile.c:326`), analyse `ps2_hw_scan_system` (`ps2_hwprofile.c:426`), application `ps2_gpu_set_texture_budgets` (`engine/graphics/ps2_gpu.cpp:2515`).
+
+**Quand un plafond est atteint** : comme avant, les textures dessinées le moins récemment sont libérées et rechargées quand elles réapparaissent ; en attendant (quelques images) la texture d'origine est dessinée. La qualité n'est jamais réduite. Message unique dans `game.log` : `texture pack: N MiB of replacements reached (GPU budget), the unused ones are dropped`.
+
+**Journal** (`game.log`), une ligne au lancement :
+```text
+runner: hardware scan class high-end PC; os Linux Ubuntu 26.04.1 LTS; cpu "AMD Ryzen 5 5600 6-Core Processor" x86-64, 6 cores, 12 threads (12 usable); ram 62173 MiB, available 51317 MiB; gpu "NVIDIA GeForce RTX 5060" NVIDIA discrete, driver NVIDIA, vram 8151 MiB, available 7300 MiB; screen 1920x1080 60 Hz; budgets: textures ram 10263 MiB, gpu 815 MiB (20 % of available RAM, 10 % of GPU memory)
+```
+Analyse désactivée : `runner: hardware scan off (ps2_hwconfig.h): budgets: textures ram 2048 MiB, gpu 256 MiB (scanner off: standard budgets)`.
+
+**Désactiver l'analyse** : ligne 2, `#define HARDWARE_SCANNER_ENABLED false`, puis recompiler. Les budgets deviennent `STANDARD_*` (lignes 8 et 9), sans lire le matériel.
+
+**Conséquences d'un changement** :
+- `MAX_RAM_USAGE_PERCENT` plus haut : plus de textures HD gardées décodées, moins de rechargements (moins d'images d'origine affichées brièvement), plus de RAM utilisée par le jeu. Plus bas : moins de RAM, plus de décodages pendant le jeu (processeur plus occupé, textures d'origine visibles un instant plus souvent).
+- `MAX_VRAM_USAGE_PERCENT` plus haut : sans effet au-delà de 256 Mo (limite existante). Plus bas : moins de textures HD présentes sur le GPU en même temps ; avec un pack très lourd (4K / 8K), certaines textures d'une même scène peuvent rester à l'original jusqu'à ce que de la place se libère.
+- Minimums `MIN_*` : à ne pas baisser (en dessous, une texture HD 4K avec ses niveaux réduits, 85 Mo, ne tient plus).
+- `PS2_RUNNER_TEXTURE_CACHE_MB=N` (variable d'environnement, existante) fixe toujours le cache RAM à N Mo exactement, sans plafond (ligne `runner: texture cache N MiB (PS2_RUNNER_TEXTURE_CACHE_MB, over the hardware budget)`).
+
+**Limites connues** :
+- mémoire du GPU et nom du pilote lus seulement avec le moteur Vulkan ; OpenGL et Direct3D 11 : budget GPU standard ;
+- l'architecture du GPU (génération) n'est pas nommée : seuls le fabricant, le nom et le pilote le sont ;
+- la limite mémoire d'un conteneur (cgroups) n'est pas lue ;
+- les plafonds sont fixés au lancement ; ils ne suivent pas la mémoire libérée ou prise ensuite par d'autres programmes ;
+- la zone de transfert vers le GPU (64 Mo en RAM avec un pack) n'est pas comptée dans les plafonds.
 
 ### 3.8 Cadence d'affichage
 
@@ -329,6 +405,13 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 132 | Textures : remplacements et mémoire PS2 dans la mémoire du GPU (Vulkan), au plus 32 Mio de nouvelles textures par image, préchargement dans l'ordre où le jeu les affiche | Moins d'à-coups avec un pack HD, beaucoup moins de RAM à partir de la 2ᵉ partie | `engine/graphics/ps2_gpu_vk.cpp`, `ps2_gpu.cpp`, `ps2_texcache.cpp`, `texture-usage.txt` |
 | 133 | Textures en combat nommées par la zone lue ; image redessinée à chaque image plus nommée | Pack HD : surcoût du combat divisé par ~5 | `engine/graphics/ps2_gpu.cpp` (clé de zone, images en flux), `PS2_RUNNER_TEXTURE_NAMING_LOG` |
 | 134 | Rendu sans interlock : couches calculées plus vite ; bilan de vitesse toutes les 10 s dans `game.log` | PC portable, téléphones : moins de travail du fil GS ; journaux exploitables | `engine/graphics/ps2_gpu.cpp`, `PS2_RUNNER_STATS_EVERY` |
+| 135 | Analyse du matériel au lancement ; textures HD plafonnées à 20 % de la RAM disponible et 10 % de la mémoire du GPU | Ne jamais prendre trop de mémoire avec un pack HD, réglage simple | `engine/platform/ps2_hwconfig.h` (lignes 1-4), `ps2_hwprofile.c`, `ps2_gpu_set_texture_budgets` |
+| 136 | Écran Mods du launcher Qt : import, interrupteurs, priorité, conflits, restauration | Gérer ses mods sans éditer de fichier | `launcher-qt/core/ModManager.*`, `launcher-qt/ui/ModsPage.*`, `engine/platform/ps2_mods_scan.c` (`ps2_mods_sort`) |
+| 137 | DBZ Studio : pages Audio ADX et Vidéo SFD (conversion sans perte en MKV / MP4 / AVI) | Écouter, convertir et extraire les sons et cinématiques | `tools/dbz-studio/media/` |
+| 138 | Lecteurs des disques GameCube de Budokai | Lire textures, modèles (structure), sons et bannière des versions GameCube | `games/dbz_budokai/assets/gc/` |
+| 139 | Disques GameCube reconnus par le launcher (non pris en charge) ; page GameCube du studio | Ne pas présenter un disque GameCube comme jouable, mais lire ses fichiers | `launcher-qt/core/GameCatalog.cpp`, `games.json`, `tools/dbz-studio/gamecube/` |
+| 140 | Kit de mod de textures HD x4 par version du jeu | Créer un mod HD vérifié pour une version précise | `tools/dbz-studio/modkit/` |
+| 141 | Visionneuse 3D, export OBJ, réécriture d'un OBJ du même modèle | Voir et retoucher les modèles du jeu | `games/dbz_budokai/assets/dbz_amg.c`, `tools/dbz-studio/model3d/` |
 
 ---
 
