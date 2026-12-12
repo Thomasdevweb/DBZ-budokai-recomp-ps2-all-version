@@ -48,11 +48,17 @@ Ce travail se fait **fonction par fonction** et ne doit pas être présenté com
 | Microprogramme VU1 `vu1_002cee24` | 1,3 s | 1,7 % | 4,2 M |
 | 10 autres microprogrammes, chemin EE | < 0,5 s chacun | < 1 % chacun | — |
 
-Lecture : traiter les primitives coûte peu. Le temps part dans la marque de fin d'image : le fil GS envoie tout au GPU, **attend** qu'il ait fini (`gpu` ≈ 710 ms/s), relit l'image affichée vers la mémoire centrale, la convertit, puis la fenêtre la renvoie au GPU. C'est une pièce du « système PS2 » (l'image lue dans la mémoire du GS) qui sérialise le CPU et le GPU.
+Lecture, corrigée par une seconde mesure (`runner: gpu period`, même intro) : traiter les primitives coûte peu au processeur ; le fil GS passe l'essentiel de la marque de fin d'image à **attendre le GPU** (`gpu` ≈ 700 ms/s). La relecture elle-même est petite (une par image, 560 Kio). Ce qui occupe le GPU :
 
-Ordre retenu :
-1. Présenter directement l'image du GPU, sans relecture par image, et laisser le fil GS préparer l'image suivante pendant que le GPU dessine.
-2. Puis les greffes de dessin natives, en commençant par la fonction du jeu qui charge `vu1_002c8064` (la plus grosse source de primitives).
+| Période de 10 s (VBLANK) | Images/s | Primitives | Appels de dessin (`groups`) | Envois |
+|---|---|---|---|---|
+| 1 800 (menus) | 59,9 | 41 k | 21 k | 600 |
+| 3 000 (scène 3D) | 34,6 | 3,79 M | 651 k | 971 |
+| 3 600 (scène 3D) | 36,8 | 3,28 M | 493 k | 822 |
+
+Dans les scènes 3D, le GPU reçoit de l'ordre de 1 000 à 2 000 petits appels de dessin par image, séparés par des barrières : c'est l'ordre des pixels du GS reproduit sans « pixel interlock » (DEC-112/123/124), parce que le mélange des couleurs est refait dans le shader en relisant l'image. Présenter l'image sans relecture (idée de départ) ne réduirait pas ce travail : gain attendu faible, abandonné.
+
+Ordre retenu (DEC-145) : dessiner nativement les modèles 3D du jeu, en commençant par la fonction du jeu qui charge `vu1_002c8064` (la plus grosse source de primitives) : sommets transformés par le GPU, mélange par les états du GPU, quelques gros appels de dessin par image au lieu de centaines de couches ordonnées. Le chemin GS de ces objets est supprimé une fois le dessin natif vérifié.
 
 ## 4. Séparation des responsabilités (état et cible)
 

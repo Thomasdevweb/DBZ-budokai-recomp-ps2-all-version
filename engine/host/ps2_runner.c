@@ -816,6 +816,17 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     fflush(stderr);
     }
     if (f->hw->pipe && gs_sources_live) report_gs_sources(f->hw->pipe);
+#ifdef PS2_RUNNER_VK
+    if (report_gpu && gs_sources_live) { /* GPU work of the period (read while the GS thread runs: approximate) */
+        static Ps2RenderStats pr;
+        const Ps2RenderStats r = ps2_gpu_stats(report_gpu);
+        fprintf(stderr, "runner: gpu period prims=%llu groups=%llu flushes=%llu resolves=%llu readback_kib=%llu direct_pictures=%llu\n",
+                (unsigned long long)(r.prims_drawn - pr.prims_drawn), (unsigned long long)(r.groups - pr.groups),
+                (unsigned long long)(r.flushes - pr.flushes), (unsigned long long)(r.resolves - pr.resolves),
+                (unsigned long long)(r.readback_kib - pr.readback_kib), (unsigned long long)(r.direct_pictures - pr.direct_pictures));
+        pr = r;
+    }
+#endif
     export_log();
     prev = s;
     prev_ns = now;
