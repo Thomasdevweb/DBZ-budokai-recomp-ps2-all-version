@@ -18,6 +18,11 @@ const QRegularExpression& serialPattern() {
     static const QRegularExpression re(QStringLiteral("^[A-Z]{4}-[0-9]{5}$"));
     return re;
 }
+// DEC-139: GameCube discs are named by their game code (4) + maker (2), e.g. GD7E70
+const QRegularExpression& gameCubePattern() {
+    static const QRegularExpression re(QStringLiteral("^[A-Z0-9]{6}$"));
+    return re;
+}
 } // namespace
 
 std::optional<GameCatalog> GameCatalog::fromJson(const QByteArray& json, QString* error) {
@@ -42,7 +47,8 @@ std::optional<GameCatalog> GameCatalog::fromJson(const QByteArray& json, QString
         CatalogVersion cv;
         cv.serial = o.value(QStringLiteral("serial")).toString();
         cv.gameId = o.value(QStringLiteral("game")).toString();
-        if (!serialPattern().match(cv.serial).hasMatch()) return fail(QStringLiteral("catalogue : serial invalide « %1 »").arg(cv.serial));
+        const bool gameCube = o.value(QStringLiteral("platform")).toString() == QStringLiteral("gamecube");
+        if (!(gameCube ? gameCubePattern() : serialPattern()).match(cv.serial).hasMatch()) return fail(QStringLiteral("catalogue : serial invalide « %1 »").arg(cv.serial));
         if (!titles.contains(cv.gameId)) return fail(QStringLiteral("catalogue : jeu inconnu « %1 »").arg(cv.gameId));
         for (const CatalogVersion& other : cat.versions_)
             if (other.serial == cv.serial) return fail(QStringLiteral("catalogue : serial en double %1").arg(cv.serial));

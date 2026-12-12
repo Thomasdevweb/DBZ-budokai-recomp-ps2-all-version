@@ -149,6 +149,13 @@ public:
             m.confidence = Confidence::Certain;
             m.evidence = QStringLiteral("en-tête de disque GameCube (0xC2339F3D à 0x1C), code jeu %1")
                              .arg(QString::fromLatin1(reinterpret_cast<const char*>(h.data()), 6));
+            // DEC-139: the game code is the catalogue's serial for a GameCube disc
+            if (const auto& g = disc.gameCube()) {
+                m.facts.insert(QStringLiteral("serial"), g->gameId);
+                m.facts.insert(QStringLiteral("version"), QString::number(g->version));
+                m.facts.insert(QStringLiteral("region"), gameCubeRegionName(*g));
+                m.facts.insert(QStringLiteral("title"), g->title);
+            }
         } else if (be32(0x18) == 0x5D1C9EA3u) {
             m.id = QStringLiteral("wii");
             m.name = QStringLiteral("Wii");

@@ -285,6 +285,26 @@ private Q_SLOTS:
         QVERIFY(d && !d->gameCube());
         QCOMPARE(d->format(), ContainerFormat::Iso2048);
     }
+    // DEC-139: a GameCube Budokai disc is named from the catalogue and shown not supported
+    void inspectGameCubeRecognized() {
+        QTemporaryDir dir;
+        std::vector<std::uint8_t> gc(0x8000, 0);
+        std::memcpy(gc.data(), "GD7E70", 6);
+        gc[0x1C] = 0xC2; gc[0x1D] = 0x33; gc[0x1E] = 0x9F; gc[0x1F] = 0x3D;
+        std::memcpy(gc.data() + 0x20, "Dragon Ball Z Budokai", 21);
+        gc[0x440 + 0x1B] = 1;
+        IsoManager m(GameCatalog::builtin(), dir.filePath(QStringLiteral("hashes.json")));
+        const DiscReport r = m.inspect(writeFile(dir.path(), QStringLiteral("disc.img"), gc));
+        QCOMPARE(r.platformId, QStringLiteral("gamecube"));
+        QCOMPARE(r.serial, QStringLiteral("GD7E70"));
+        QCOMPARE(r.title, QStringLiteral("Dragon Ball Z: Budokai"));
+        QCOMPARE(r.region, QStringLiteral("États-Unis"));
+        QCOMPARE(r.support, SupportLevel::Recognized);
+        QCOMPARE(r.verdict, Verdict::Unsupported);
+        QVERIFY(!r.canDecompile());
+        const ValidationCheck* f = r.check(QStringLiteral("format"));
+        QVERIFY(f && f->state == CheckState::Passed);
+    }
     void detectXbox() {
         QTemporaryDir dir;
         std::vector<std::uint8_t> x(0x10000 + 2048, 0);

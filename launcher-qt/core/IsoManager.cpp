@@ -115,7 +115,9 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
 
     // 3. container and file system
     r.container = disc->format();
-    if (r.container == ContainerFormat::Unknown) {
+    if (r.container == ContainerFormat::Unknown && disc->gameCube()) {
+        add("format", QStringLiteral("Format de l'image"), CheckState::Passed, QStringLiteral("disque GameCube (GCM)")); // DEC-139
+    } else if (r.container == ContainerFormat::Unknown) {
         add("format", QStringLiteral("Format de l'image"), CheckState::Warning, containerName(r.container));
     } else {
         add("format", QStringLiteral("Format de l'image"), CheckState::Passed, containerName(r.container));
@@ -187,13 +189,16 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         r.region = GameCatalog::regionFromSerial(r.serial);
         r.support = SupportLevel::Unknown;
     }
+    // DEC-139: other platforms tell their region themselves (GameCube header)
+    if (r.region.isEmpty()) r.region = det.best->facts.value(QStringLiteral("region"));
     add("sha256", QStringLiteral("Empreinte SHA-256"), CheckState::Passed,
         r.sha256Known ? QStringLiteral("%1 (copie de référence connue)").arg(r.sha256)
                       : QStringLiteral("%1 (copie non répertoriée : vérifiée par sa structure)").arg(r.sha256));
     add("platform", QStringLiteral("Plateforme"),
         det.best->confidence == Confidence::Certain ? CheckState::Passed : CheckState::Warning, det.message);
     add("serial", QStringLiteral("Serial et région"), r.serial.isEmpty() ? CheckState::Warning : CheckState::Passed,
-        r.serial.isEmpty() ? QStringLiteral("serial introuvable dans SYSTEM.CNF")
+        r.serial.isEmpty() ? (r.platformId == QStringLiteral("ps2") ? QStringLiteral("serial introuvable dans SYSTEM.CNF")
+                                                                    : QStringLiteral("code du jeu introuvable"))
                            : QStringLiteral("%1 — %2").arg(r.serial, r.region.isEmpty() ? QStringLiteral("région inconnue") : r.region));
 
     // 9. supported?
@@ -202,8 +207,15 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         return finish(Verdict::Invalid, det.message);
     }
     if (!r.platformEnabled) {
-        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, det.message);
-        return finish(Verdict::Unsupported, det.message);
+        // DEC-139: a game of the catalogue on another platform (GameCube) is
+        // named, and shown not supported: only PS2 code is rebuilt
+        const QString m = r.title.isEmpty()
+                              ? det.message
+                              : QStringLiteral("%1 (%2, %3, %4) est reconnu, mais ce moteur ne reconstruit que des jeux PlayStation 2 : "
+                                               "non pris en charge (DBZ Studio peut lire ses fichiers).")
+                                    .arg(r.title, r.platformName, r.region.isEmpty() ? QStringLiteral("région inconnue") : r.region, r.serial);
+        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
+        return finish(Verdict::Unsupported, m);
     }
     if (r.support == SupportLevel::Unknown) {
         const QString m = QStringLiteral("Jeu PlayStation 2 %1 : il ne fait pas partie des jeux reconstruits par ce moteur.")

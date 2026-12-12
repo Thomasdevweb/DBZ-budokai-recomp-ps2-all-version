@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "Serial -> game. 'support': 'playable' = rebuilt by this engine and tested; 'recognized' = identified only. 'verified': the serial was checked on a real disc by this project; 'folder': where the version is installed, with save/<folder> and config/<folder> (several versions side by side, DEC-128); 'windowTitle': the game window's title; the other serials come from the reference launcher (Thomasdevweb/DBZ_Launcher_recompiled) and are not verified. 'sha256': known good dumps (information only: a different dump is still accepted when its structure checks out).",
+  "comment": "Serial -> game. 'support': 'playable' = rebuilt by this engine and tested; 'recognized' = identified only. 'verified': the serial was checked on a real disc by this project; 'folder': where the version is installed, with save/<folder> and config/<folder> (several versions side by side, DEC-128); 'windowTitle': the game window's title; the other serials come from the reference launcher (Thomasdevweb/DBZ_Launcher_recompiled) and are not verified. GameCube versions ('platform': 'gamecube', DEC-139) use the 6-character game code of the disc header as serial and are recognized only (no GameCube recompiler); 'sha256': known good dumps (information only: a different dump is still accepted when its structure checks out).",
   "games": [
     { "id": "budokai1", "title": "Dragon Ball Z: Budokai" },
     { "id": "budokai2", "title": "Dragon Ball Z: Budokai 2" },
@@ -33,6 +33,8 @@
     { "serial": "SLES-55347", "game": "infinite_world", "platform": "ps2", "region": "Europe", "support": "recognized" },
     { "serial": "SLUS-21842", "game": "infinite_world", "platform": "ps2", "region": "États-Unis", "support": "recognized" },
     { "serial": "SLPS-25905", "game": "infinite_world", "platform": "ps2", "region": "Japon", "support": "recognized" },
-    { "serial": "SLKA-25444", "game": "infinite_world", "platform": "ps2", "region": "Corée", "support": "recognized" }
+    { "serial": "SLKA-25444", "game": "infinite_world", "platform": "ps2", "region": "Corée", "support": "recognized" },
+    { "serial": "GD7E70", "game": "budokai1", "platform": "gamecube", "region": "États-Unis", "support": "recognized", "verified": true },
+    { "serial": "GZBJB2", "game": "budokai1", "platform": "gamecube", "region": "Japon", "localTitle": "ドラゴンボールZ", "support": "recognized", "verified": true }
   ]
 }
