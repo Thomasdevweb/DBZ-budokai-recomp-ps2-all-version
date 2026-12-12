@@ -1,4 +1,4 @@
-// FR : Tests des formats médias de DBZ Studio (ADX, WAV, FLAC, MD5 ; SFD et conteneurs plus tard) : allers-retours, erreurs, fichiers réels des ISO.
+// FR : Tests des formats médias de DBZ Studio (ADX, WAV, FLAC, MD5, SFD, conteneurs MKV/AVI/MP4) : allers-retours, erreurs, fichiers réels des ISO.
 // DBZ Studio media formats, no Qt: ADX encode -> decode (SNR bound, header
 // fields exact, loops), WAV and FLAC round trips (bit exact), MD5 vectors,
 // malformed input (truncations, random mutations: no crash under the
@@ -10,6 +10,8 @@ extern "C" {
 #include "adx_codec.h"
 #include "flac_codec.h"
 #include "media_pcm.h"
+#include "mux.h"
+#include "sfd.h"
 #include "wav_io.h"
 }
 
@@ -298,6 +300,245 @@ static void test_flac() {
     flac_case(ext, 2, 44100, false, "extrêmes");
 }
 
+
+static uint32_t be32_fwd(const uint8_t* p) { return static_cast<uint32_t>(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
+
+// ---------- SFD and containers ----------
+// A small MPEG-1 video stream (64x48, 29.97 fps): two GOPs, I P B B P B B / I,
+// slices as opaque bytes (only the start codes matter to the index).
+static std::vector<uint8_t> sfd_video_es(std::vector<uint32_t>& pic_starts) {
+    std::vector<uint8_t> es;
+    auto code = [&](uint8_t c) { es.insert(es.end(), {0, 0, 1, c}); };
+    auto seq = [&] {
+        code(0xB3);
+        es.insert(es.end(), {0x04, 0x00, 0x30, 0x14, 0xFF, 0xFF, 0xE0, 0x00});
+    };
+    auto gop = [&] {
+        code(0xB8);
+        es.insert(es.end(), {0x00, 0x08, 0x00, 0x00});
+    };
+    auto pic = [&](uint32_t tref, uint8_t type, bool head) {
+        if (!head) pic_starts.push_back(static_cast<uint32_t>(es.size()));
+        code(0x00);
+        es.push_back(static_cast<uint8_t>(tref >> 2));
+        es.push_back(static_cast<uint8_t>((tref & 3) << 6 | type << 3));
+        es.insert(es.end(), {0xFF, 0xF8});
+        for (int sl = 1; sl <= 3; ++sl) {
+            code(static_cast<uint8_t>(sl));
+            for (int k = 0; k < 40 + static_cast<int>(tref) * 3; ++k) es.push_back(static_cast<uint8_t>(0x11 + k % 200));
+        }
+    };
+    pic_starts.push_back(0);
+    seq();
+    gop();
+    pic(0, 1, true);
+    pic(3, 2, false);
+    pic(1, 3, false);
+    pic(2, 3, false);
+    pic(6, 2, false);
+    pic(4, 3, false);
+    pic(5, 3, false);
+    pic_starts.push_back(static_cast<uint32_t>(es.size()));
+    seq();
+    gop();
+    pic(0, 1, true);
+    code(0xB7);
+    return es;
+}
+
+static void put_pes(std::vector<uint8_t>& o, uint8_t sid, const uint8_t* d, size_t n, int64_t pts) {
+    o.insert(o.end(), {0, 0, 1, 0xBA, 0x21, 0x00, 0x01, 0x00, 0x01, 0x80, 0x00, 0x01}); // pack
+    const size_t hl = pts >= 0 ? 5 : 1;
+    const size_t len = hl + n;
+    o.insert(o.end(), {0, 0, 1, sid, static_cast<uint8_t>(len >> 8), static_cast<uint8_t>(len)});
+    if (pts >= 0) {
+        o.push_back(static_cast<uint8_t>(0x21 | ((pts >> 29) & 0x0E)));
+        o.push_back(static_cast<uint8_t>(pts >> 22));
+        o.push_back(static_cast<uint8_t>(((pts >> 14) & 0xFE) | 1));
+        o.push_back(static_cast<uint8_t>(pts >> 7));
+        o.push_back(static_cast<uint8_t>(((pts << 1) & 0xFE) | 1));
+    } else {
+        o.push_back(0x0F);
+    }
+    o.insert(o.end(), d, d + n);
+}
+
+static bool contains(const uint8_t* hay, size_t n, const uint8_t* needle, size_t m) {
+    if (m > n) return false;
+    for (size_t i = 0; i + m <= n; ++i)
+        if (hay[i] == needle[0] && std::memcmp(hay + i, needle, m) == 0) return true;
+    return false;
+}
+
+// Walks the boxes of an MP4 file: every size must stay inside its parent.
+static bool mp4_boxes_ok(const uint8_t* d, size_t n, int depth = 0) {
+    static const char* containers[] = {"moov", "trak", "mdia", "minf", "stbl", "dinf", "edts"};
+    size_t i = 0;
+    while (i + 8 <= n) {
+        const uint32_t sz = be32_fwd(d + i);
+        if (sz < 8 || sz > n - i) return false;
+        for (const char* c : containers)
+            if (std::memcmp(d + i + 4, c, 4) == 0 && depth < 8 && !mp4_boxes_ok(d + i + 8, sz - 8, depth + 1)) return false;
+        i += sz;
+    }
+    return i == n;
+}
+
+static void check_containers(const std::vector<uint8_t>& es, const SfdVideo& v, const int16_t* pcm, uint32_t frames, uint32_t rate, uint32_t ch,
+                             const char* save_prefix) {
+    MuxInput in{};
+    in.es = es.data();
+    in.video = &v;
+    in.pcm = pcm;
+    in.frames = frames;
+    in.rate = rate;
+    in.channels = ch;
+    in.app = "dbz-media-tests";
+    for (int kind : {MUX_MKV, MUX_AVI, MUX_MP4}) {
+        uint8_t* out = nullptr;
+        size_t n = 0;
+        CHECK(mux_build(kind, &in, &out, &n) == MUX_OK);
+        if (!out) continue;
+        if (kind == MUX_MKV) CHECK(n > 4 && out[0] == 0x1A && out[1] == 0x45 && out[2] == 0xDF && out[3] == 0xA3);
+        if (kind == MUX_AVI) {
+            CHECK(n > 12 && std::memcmp(out, "RIFF", 4) == 0 && std::memcmp(out + 8, "AVI ", 4) == 0);
+            CHECK((out[4] | out[5] << 8 | out[6] << 16 | static_cast<uint32_t>(out[7]) << 24) == n - 8);
+        }
+        if (kind == MUX_MP4) CHECK(mp4_boxes_ok(out, n));
+        // every picture is in the file unchanged (no re-encoding)
+        bool all = true;
+        for (uint32_t i = 0; i < v.count && i < 64; ++i) all = all && contains(out, n, es.data() + v.pic[i].offset, std::min<uint32_t>(v.pic[i].size, 256));
+        CHECK(all);
+        if (save_prefix) {
+            const std::string path = std::string(save_prefix) + "." + mux_extension(kind);
+            if (FILE* f = std::fopen(path.c_str(), "wb")) {
+                std::fwrite(out, 1, n, f);
+                std::fclose(f);
+                std::printf("  écrit %s (%zu octets)\n", path.c_str(), n);
+            }
+        }
+        std::free(out);
+    }
+}
+
+static void test_sfd() {
+    std::vector<uint32_t> starts;
+    const auto es = sfd_video_es(starts);
+    // sound: ADX stereo 44.1 kHz, 1/3 s
+    const uint32_t frames = 14700;
+    auto pcm = music(frames, 2, 44100, 7);
+    AdxEncodeParams p{};
+    p.rate = 44100;
+    p.channels = 2;
+    uint8_t* adx = nullptr;
+    size_t adx_size = 0;
+    CHECK(adx_encode(pcm.data(), frames, &p, &adx, &adx_size) == ADX_OK);
+    std::vector<uint8_t> sfd;
+    for (size_t o = 0, k = 0; o < es.size() || k < adx_size;) {
+        if (o < es.size()) {
+            const size_t n = std::min<size_t>(100, es.size() - o);
+            put_pes(sfd, 0xE0, es.data() + o, n, o == 0 ? 9000 : -1);
+            o += n;
+        }
+        if (k < adx_size) {
+            const size_t n = std::min<size_t>(300, adx_size - k);
+            put_pes(sfd, 0xC0, adx + k, n, k == 0 ? 9000 : -1);
+            k += n;
+        }
+    }
+    sfd.insert(sfd.end(), {0, 0, 1, 0xB9});
+    CHECK(sfd_probe(sfd.data(), sfd.size()));
+    SfdStreams st;
+    CHECK(sfd_demux(sfd.data(), sfd.size(), &st) == SFD_OK);
+    CHECK(st.video.n == es.size() && std::memcmp(st.video.p, es.data(), es.size()) == 0);
+    CHECK(st.audio[0].n == adx_size && std::memcmp(st.audio[0].p, adx, adx_size) == 0);
+    CHECK(st.video_pts == 9000 && st.audio_pts[0] == 9000 && st.resyncs == 0);
+    SfdVideo v;
+    CHECK(sfd_video_index(st.video.p, st.video.n, &v) == SFD_OK);
+    CHECK(v.width == 64 && v.height == 48 && v.rate_num == 30000 && v.rate_den == 1001 && v.bitrate == 0);
+    CHECK(v.count == 8 && v.seq_offset == 0 && v.seq_size == 12);
+    static const uint8_t types[8] = {1, 2, 3, 3, 2, 3, 3, 1};
+    static const uint32_t disp[8] = {0, 3, 1, 2, 6, 4, 5, 7};
+    uint64_t total = 0;
+    for (uint32_t i = 0; i < v.count && i < 8; ++i) {
+        CHECK(v.pic[i].type == types[i] && v.pic[i].display == disp[i]);
+        CHECK(v.pic[i].offset == starts[i]);
+        total += v.pic[i].size;
+    }
+    CHECK(total == es.size() - 4); // everything but the end code
+    AdxHeader h;
+    CHECK(adx_parse(st.audio[0].p, st.audio[0].n, &h) == ADX_OK);
+    std::vector<int16_t> dec(static_cast<size_t>(h.total_samples) * h.channels);
+    CHECK(adx_decode(&h, st.audio[0].p, st.audio[0].n, dec.data()) == frames);
+    check_containers(es, v, dec.data(), frames, 44100, 2, std::getenv("DBZ_MEDIA_TEST_OUT") ? "sfd-synth" : nullptr);
+    check_containers(es, v, nullptr, 0, 0, 0, nullptr); // video only
+    // malformed input: truncations and random bytes, no crash, no overread
+    std::mt19937 rng(5);
+    for (int t = 0; t < 300; ++t) {
+        std::vector<uint8_t> bad(sfd.begin(), sfd.begin() + static_cast<long>(rng() % sfd.size()));
+        for (int k = 0; k < 8 && !bad.empty(); ++k) bad[rng() % bad.size()] = static_cast<uint8_t>(rng());
+        SfdStreams b;
+        if (sfd_demux(bad.data(), bad.size(), &b) == SFD_OK) {
+            SfdVideo bv;
+            if (sfd_video_index(b.video.p, b.video.n, &bv) == SFD_OK) {
+                for (uint32_t i = 0; i < bv.count; ++i) CHECK(static_cast<uint64_t>(bv.pic[i].offset) + bv.pic[i].size <= b.video.n);
+            }
+            sfd_video_free(&bv);
+        }
+        sfd_streams_free(&b);
+    }
+    sfd_video_free(&v);
+    sfd_streams_free(&st);
+    std::free(adx);
+}
+
+// Every SFD movie of a PS2 disc: demuxed, indexed, its ADX decoded, put in
+// the three containers (in memory; written to DBZ_MEDIA_TEST_OUT if set).
+static void test_disc_sfd(ps2::IsoImage& iso, const std::string& path) {
+    int movies = 0;
+    for (const auto& e : iso.entries()) {
+        if (e.is_directory || e.path.size() < 4 || strcasecmp(e.path.c_str() + e.path.size() - 4, ".SFD") != 0) continue;
+        ++movies;
+        ps2::IsoFileSource src = iso.open(e);
+        auto b = src.read_vec(0, e.size);
+        SfdStreams st;
+        const int r = sfd_demux(b.data(), b.size(), &st);
+        CHECK(r == SFD_OK);
+        SfdVideo v{};
+        const int ri = r == SFD_OK ? sfd_video_index(st.video.p, st.video.n, &v) : r;
+        CHECK(ri == SFD_OK);
+        uint32_t keys = 0, bs = 0;
+        for (uint32_t i = 0; i < v.count; ++i) {
+            keys += v.pic[i].type == SFD_PIC_I;
+            bs += v.pic[i].type == SFD_PIC_B;
+        }
+        AdxHeader h{};
+        std::vector<int16_t> pcm;
+        const bool snd = st.audio[0].n && adx_parse(st.audio[0].p, st.audio[0].n, &h) == ADX_OK;
+        if (snd) {
+            pcm.resize(static_cast<size_t>(h.total_samples) * h.channels);
+            CHECK(adx_decode(&h, st.audio[0].p, st.audio[0].n, pcm.data()) == h.total_samples);
+        }
+        std::printf("  %s%s : %ux%u, %.3f i/s, %u images (%u I, %u B), %.1f s ; son %s %u Hz %u voies %.1f s ; %u paquets, %u resynchronisations\n",
+                    path.c_str(), e.path.c_str(), v.width, v.height, v.rate_den ? double(v.rate_num) / v.rate_den : 0.0, v.count, keys, bs,
+                    v.rate_num ? double(v.count) * v.rate_den / v.rate_num : 0.0, snd ? "ADX" : "absent", h.rate, h.channels,
+                    snd ? double(h.total_samples) / h.rate : 0.0, st.packs, st.resyncs);
+        CHECK(v.count > 0 && keys > 0);
+        if (ri == SFD_OK) {
+            std::string prefix;
+            if (const char* out = std::getenv("DBZ_MEDIA_TEST_OUT")) {
+                prefix = std::string(out) + "/" + e.path.substr(e.path.rfind('/') + 1);
+                prefix.resize(prefix.size() - 4);
+            }
+            std::vector<uint8_t> es(st.video.p, st.video.p + st.video.n);
+            check_containers(es, v, snd ? pcm.data() : nullptr, snd ? h.total_samples : 0, h.rate, h.channels, prefix.empty() ? nullptr : prefix.c_str());
+        }
+        sfd_video_free(&v);
+        sfd_streams_free(&st);
+    }
+    std::printf("  %s : %d vidéos SFD\n", path.c_str(), movies);
+}
+
 // ---------- real discs ----------
 static void check_adx_blob(const std::vector<uint8_t>& b, const std::string& where, int& files, int& errors, int& refused, int& reenc) {
     AdxHeader h;
@@ -372,6 +613,7 @@ static void test_disc(const std::string& path) {
             }
         } else {
             ps2::IsoImage iso(file);
+            test_disc_sfd(iso, path);
             for (const auto& e : iso.entries()) {
                 if (e.is_directory || e.path.size() < 4 || strcasecmp(e.path.c_str() + e.path.size() - 4, ".AFS") != 0) continue;
                 ps2::IsoFileSource src = iso.open(e);
@@ -405,6 +647,7 @@ int main() {
     test_adx_errors();
     test_wav();
     test_flac();
+    test_sfd();
     if (const char* isos = std::getenv("DBZ_MEDIA_TEST_ISOS")) {
         std::string s = isos;
         size_t pos = 0;
