@@ -2109,3 +2109,25 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - `mp3_decode.{c,h}` : MP3 en PCM 16 bits, branché dans `decodeAudio` (page Audio ADX) ;
   - page « Vidéo SFD » : onglet Lecture (décodage sur un fil à part, file de 6 images, l'image suit l'horloge du son ADX, ou un chronomètre sans son ; lire, pause, arrêt, barre de position) ; image affichée en PNG ; toutes les images en PNG + `son.wav` dans un nouveau dossier, à la taille d'origine ou agrandies ×2 à ×4 par l'agrandisseur des textures (`ps2_upscale`, styles lissé et art numérique). Un dossier existant n'est jamais réutilisé.
 - **Limites ⚠ :** pas de vidéo HD : le projet n'a pas d'encodeur vidéo (les PNG et le WAV sont ce qu'il faut à un outil externe) ; saut en arrière = décodage depuis le début, sans conversion des couleurs (environ 1 s pour 300 images) ; pas d'encodeur MP3.
+
+## DEC-143 — Le jeu démarre indépendamment du launcher Qt, qui se ferme une fois la fenêtre du jeu ouverte
+
+- **Date :** 2026-12-12. **Statut :** Implémenté. Côté jeu testé sur le portable de référence (parent terminé, jeu actif 25,6 s après, journal écrit par le jeu, ligne de démarrage 1,3 s après, chemin avec accent) ; ⚠ launcher Qt jamais compilé ni lancé avec ce code (Qt 6 absent du portable), tests Qt écrits non exécutés ; Steam Deck non vérifié.
+- **Contexte :** le launcher Qt restait ouvert et parent du jeu pendant toute la partie (`QProcess`, sortie du jeu lue par le launcher), sans utilité et avec sa mémoire. Demande de l'utilisateur : vérifier, préparer, démarrer, confirmer le démarrage, puis se fermer complètement sans arrêter le jeu ; afficher l'erreur si le jeu ne démarre pas.
+- **Décision :**
+  - `ps2_runner.c` : `PS2_RUNNER_LOG` sur toutes les plateformes (Android gardait seul `PS2_ANDROID_LOG`, toujours lu) : le jeu ouvre lui-même son journal (stderr et stdout ; chemin UTF-8 converti pour `_wfreopen` sous Windows). Sans la variable, rien ne change ;
+  - `launcher-qt/core/DetachedGame` (sans Qt Widgets) : démarrage par `QProcess::startDetached` (arguments séparés, aucun tube, pas de console sous Windows), ancien journal gardé en `game.prev.log`, puis surveillance non bloquante : prêt quand le journal contient `runner: presentation ` (écrit juste après la création de la fenêtre), échec si le processus se termine avant (code de sortie sous Windows, aucun sous Linux où le jeu n'est plus notre enfant), prêt aussi après 45 s si le processus vit encore ;
+  - `MainWindow::launchDetached` : prêt → journal du launcher puis fermeture ; arrêt pendant le démarrage → code 7 « déjà lancé », 0 / 5 retour normal, autre → message avec la fin du journal et « Réessayer » ;
+  - réglage `games/closeLauncherOnPlay` (activé par défaut) dans Paramètres : désactivé, l'ancien lancement (launcher parent) est gardé tel quel.
+- **Limites ⚠ :** un launcher lancé dans un objet job Windows qui tue ses enfants à la fermeture (certains lanceurs tiers) arrêterait aussi le jeu ; non rencontré, non traité. Steam (Deck) suit les descendants par son « reaper » : supposé, non vérifié.
+
+## DEC-144 — Nombre de compilations simultanées réglé par la mémoire disponible
+
+- **Date :** 2026-12-12. **Statut :** Implémenté, testé par `tests/launcher` (179 vérifications, 0 échec) sur le portable de référence ; ⚠ recompilation complète avec le correctif non mesurée (launcher Qt non compilable sur le portable).
+- **Contexte :** l'utilisateur voit la mémoire disponible tomber de 2,4 Go à 500 Mo pendant la recompilation. Mesures (`docs/performance/MEMORY_OPTIMIZATION.md`) : une compilation `zig cc -O2` d'une unité générée monte à ≈ 440 Mio de mémoire physique (≈ 660 Mio engagés) ; 3 en parallèle : 799 Mio ; la traduction `ps2-recomp` lit l'ISO par secteurs (136 Mio). Le réglage automatique lançait `fils − 1` = 7 compilations sur 4 cœurs.
+- **Décision :** `launcher_core.c` : `lc_ram_avail_mib`, `lc_jobs_for_memory` (⌊(disponible − 768 Mio) / 450 Mio⌋ entre 1 et la limite du processeur) et `lc_memory_allows_job` (une compilation de plus seulement s'il reste 768 + 450 Mio ; la première toujours). Appliqué au launcher Qt (réglage automatique ; un nombre choisi ou une limite mémoire explicite restent prioritaires ; garde dynamique dans `ProcessRunner`, attente notée dans `build.log`) et au launcher SDL. `performance/lowPriority` agit enfin sous Windows (`BELOW_NORMAL_PRIORITY_CLASS`).
+- **Rejeté :** `-O1` (jeu plus lent), plus de 16 parties (non mesuré).
+
+## DEC-126 (complément du 2026-12-12) — rendu par tuiles mesuré sur le portable AMD
+
+Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contre 49,45 images/s, 1 % low 19,22 contre 19,24. Aucun gain : sur ce portable la limite est le fil GS côté processeur, pas le GPU. Le mode reste désactivé par défaut ; le journal dit maintenant s'il est actif ou pourquoi il est refusé.

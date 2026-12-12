@@ -2057,9 +2057,16 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     Ctx ctx(gp);
     gp->interlock = d->interlock();
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
-    if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0 && !gp->interlock && d->tiles()) { // DEC-126 (test)
-        gp->tiles_mode = true;
-        gp->tile_tris.resize(size_t{kTileGrid} * kTileGrid);
+    if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0) { // DEC-126 (test)
+        // said in the journal: a measurement without it cannot tell whether the mode ran
+        if (!gp->interlock && d->tiles()) {
+            gp->tiles_mode = true;
+            gp->tile_tris.resize(size_t{kTileGrid} * kTileGrid);
+            std::fprintf(stderr, "ps2_gpu: PS2_GPU_TILES=1: tiled compute rendering on (DEC-126)\n");
+        } else {
+            std::fprintf(stderr, "ps2_gpu: PS2_GPU_TILES=1 ignored: %s\n",
+                         gp->interlock ? "pixel interlock present (not needed)" : "this API has no tile pass (Vulkan only)");
+        }
     }
     gp->max_dim = d->max_dim();
     gp->max_viewport = d->max_viewport();

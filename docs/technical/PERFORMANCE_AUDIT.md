@@ -126,6 +126,10 @@ Outil seulement (le jeu n'est pas concerné). Ryzen de la machine de développem
 
 Soit 5 à 7 fois le temps réel (30 ou 25 images/s). Avant le passage au tampon tournant (pl_mpeg recopiait le reste du flux à chaque image) : 136 à 154 images/s en 512 × 448. Export PNG à la taille d'origine de `ENDING00` (6 930 images + WAV) : 29 s, plusieurs fils.
 
+## 4 quater. Portable de référence sur secteur (2026-12-12)
+
+Mesures sur secteur, machine décrite dans `docs/performance/REFERENCE_LAPTOP.md`, chiffres dans `docs/performance/BENCHMARKS.md` (intro 5 400 VBLANK : 49,4 images/s, 1 % low 19,2 ; rendu par tuiles sans gain) et mémoire de la recompilation dans `docs/performance/MEMORY_OPTIMIZATION.md` (DEC-144).
+
 ## 5. Non mesuré ⚠
 
 - Versions US et PAL (DEC-128) : vitesse jamais mesurée (seulement des parties hors écran sans cadence) ; la version PAL affiche 50 images par seconde.
