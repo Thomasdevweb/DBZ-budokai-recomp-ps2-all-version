@@ -650,7 +650,8 @@ if(PS2_BUILD_STUDIO AND TARGET ps2modsscan)
     target_link_libraries(dbz-studio PRIVATE dbzassets ps2modsscan ps2texpack ps2engine Qt6::Widgets Qt6::Concurrent)
     ps2_win_app(dbz-studio)
     add_executable(dbz-studio-tests tests/tools/test_dbz_studio.cpp tools/dbz-studio/game_data.cpp tools/dbz-studio/mod_store.cpp
-                   tools/dbz-studio/modkit/hd_check.cpp)
+                   tools/dbz-studio/modkit/hd_check.cpp tools/dbz-studio/model3d/amo_mesh.cpp tools/dbz-studio/model3d/soft_raster.cpp
+                   tools/dbz-studio/model3d/obj_io.cpp)
     target_include_directories(dbz-studio-tests PRIVATE tools/dbz-studio)
     target_link_libraries(dbz-studio-tests PRIVATE dbzassets ps2modsscan ps2texpack ps2engine Qt6::Gui)
     add_test(NAME dbz-studio COMMAND dbz-studio-tests)

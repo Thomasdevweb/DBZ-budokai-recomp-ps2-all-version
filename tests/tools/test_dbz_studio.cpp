@@ -6,7 +6,15 @@
 // as a mod texture and found under its texture pack name.
 #include "game_data.h"
 #include "mod_store.h"
+#include "model3d/amo_mesh.h"
+#include "model3d/obj_io.h"
 #include "modkit/hd_check.h"
+
+extern "C" {
+#include "dbz_budokai/assets/dbz_amg.h"
+}
+
+#include <cmath>
 
 extern "C" {
 #include "graphics/ps2_texpack.h"
@@ -76,6 +84,173 @@ static void mods(const QString& root) {
     CHECK(l.size() == 1 && l[0].enabled);
 }
 
+
+// DEC-141: every #AMG part of every model read: geometry decoded, indices in
+// range, finite values, unit normals, bones before their children.
+static void amgCheck(GameData& g) {
+    size_t parts = 0, ok = 0, verts = 0, tris = 0, badNormals = 0, normals = 0, unmatched = 0, weights = 0;
+    QStringList firstErrors;
+    for (const auto& m : g.models()) {
+        if (!m.valid) continue;
+        const QByteArray b = g.entry(m.arch, m.entry);
+        if (b.size() < static_cast<qsizetype>(m.off + m.size)) continue;
+        const auto* base = reinterpret_cast<const uint8_t*>(b.constData()) + m.off;
+        for (uint32_t p = 0; p < m.amo.parts; ++p) {
+            if (!m.amo.part[p]) continue;
+            ++parts;
+            DbzAmg a{};
+            char err[160] = {0};
+            const uint32_t psz = dbz_amo_part_size(m.size, &m.amo, p);
+            if (!dbz_amg_decode(base + m.amo.part[p], psz, &a, err, sizeof err)) {
+                if (firstErrors.size() < 8) firstErrors << QStringLiteral("e%1 p%2: %3").arg(m.entry).arg(p).arg(QString::fromUtf8(err));
+                continue;
+            }
+            ++ok;
+            bool good = true;
+            for (uint32_t i = 0; i < a.bone_count; ++i) good = good && a.bones[i].parent < static_cast<int32_t>(i);
+            for (uint32_t s = 0; s < a.strip_count; ++s) good = good && a.strips[s].first + a.strips[s].count <= a.vertex_count;
+            for (uint32_t i = 0; i < a.vertex_count; ++i) {
+                const DbzAmgVertex& v = a.vertices[i];
+                for (float f : v.pos) good = good && std::isfinite(f) && std::fabs(f) < 1e5f;
+                for (float f : v.uv) good = good && std::isfinite(f);
+                const float l = v.nrm[0] * v.nrm[0] + v.nrm[1] * v.nrm[1] + v.nrm[2] * v.nrm[2];
+                if (l > 0) {
+                    ++normals;
+                    badNormals += std::fabs(l - 1.0f) > 0.05f;
+                }
+            }
+            for (uint32_t s = 0; s < a.strip_count; ++s) tris += dbz_amg_strip_triangles(&a.strips[s]);
+            verts += a.vertex_count;
+            weights += a.weight_count;
+            unmatched += a.weights_unmatched;
+            CHECK(good);
+            dbz_amg_free(&a);
+        }
+    }
+    std::printf("amg: %zu parts, %zu decoded, %zu vertices, %zu triangles, %zu/%zu normals not unit, %zu weights (%zu unmatched)\n", parts, ok, verts,
+                tris, badNormals, normals, weights, unmatched);
+    for (const auto& e : firstErrors) std::printf("  amg refused %s\n", qPrintable(e));
+    CHECK(parts > 0 && ok * 100 >= parts * 95);
+}
+
+
+// DEC-141: meshes of real models; with DBZ_AMG_RENDER_DIR, pictures of some
+// of them (textured and not) for a visual check.
+static void meshCheck(GameData& g) {
+    const QString dir = qEnvironmentVariable("DBZ_AMG_RENDER_DIR");
+    int built = 0, failed = 0, rendered = 0;
+    uint32_t misses = 0, groupsWithTex = 0;
+    for (const auto& m : g.models()) {
+        if (!m.valid) continue;
+        AmoMesh mesh;
+        QString err;
+        if (!buildAmoMesh(g, m, &mesh, &err)) {
+            ++failed;
+            continue;
+        }
+        ++built;
+        misses += mesh.textureMisses;
+        for (const auto& mt : mesh.materials) groupsWithTex += mt.gameTexture != 0xffffffffu;
+        CHECK(mesh.mesh.triTex.size() * 3 == mesh.mesh.tri.size() && mesh.vertexPart.size() * 3 == mesh.mesh.pos.size());
+        if (!dir.isEmpty() && rendered < 16 && mesh.mesh.tri.size() / 3 > 1500 && built % 7 == 0) {
+            ++rendered;
+            RenderView v;
+            const QString stem = QStringLiteral("%1/e%2_%3").arg(dir).arg(m.entry, 4, 10, QLatin1Char('0')).arg(m.bundleFile);
+            renderMesh(mesh.mesh, v, 480, 480).save(stem + QStringLiteral("_tex.png"));
+            v.textured = false;
+            v.wireframe = true;
+            renderMesh(mesh.mesh, v, 480, 480).save(stem + QStringLiteral("_wire.png"));
+            std::printf("  rendered %s: %s\n", qPrintable(stem), qPrintable(mesh.describe().replace(QLatin1Char('\n'), QStringLiteral(" | "))));
+        }
+    }
+    std::printf("meshes: %d built, %d without geometry, %u of %u textured groups point past the model's textures\n", built, failed, misses, groupsWithTex);
+    CHECK(built >= 398);
+}
+
+
+// Probe (DBZ_AMG_PROBE=<entry>): the model of that entry rendered with the
+// textures of each nearby entry.
+static void meshProbe(GameData& g) {
+    bool okn = false;
+    const int e = qEnvironmentVariable("DBZ_AMG_PROBE").toInt(&okn);
+    const QString dir = qEnvironmentVariable("DBZ_AMG_RENDER_DIR");
+    if (!okn || dir.isEmpty()) return;
+    const ModelRef* mr = nullptr;
+    for (const auto& m : g.models())
+        if (m.entry == e && m.valid) { mr = &m; break; }
+    if (!mr) return;
+    const QByteArray entry = g.entry(mr->arch, mr->entry);
+    const QByteArray amo = entry.mid(mr->off, mr->size);
+    for (int k = e - 3; k <= e + 3; ++k) {
+        std::vector<const TexRef*> refs;
+        for (const TexRef& t : g.textures())
+            if (t.arch == mr->arch && t.entry == k) refs.push_back(&t);
+        std::printf("  entry %d: %zu textures, sig %s\n", k, refs.size(), k >= 0 && k < (int)g.archives()[mr->arch].entries.size() ? qPrintable(g.archives()[mr->arch].entries[k].sig) : "-");
+        if (refs.empty()) continue;
+        std::vector<QImage> tex;
+        for (const TexRef* t : refs) tex.push_back(g.textureImage(*t).convertToFormat(QImage::Format_RGBA8888));
+        AmoMesh mesh;
+        QString err;
+        if (!buildAmoMeshFromBytes(amo, tex, &mesh, &err)) continue;
+        uint32_t mx = 0;
+        for (auto& mt : mesh.materials) if (mt.gameTexture != 0xffffffffu) mx = std::max(mx, mt.gameTexture);
+        std::printf("     max texture index %u, misses %u\n", mx, mesh.textureMisses);
+        RenderView v;
+        v.yaw = 0;
+        v.pitch = 0;
+        renderMesh(mesh.mesh, v, 400, 400).save(QStringLiteral("%1/probe_e%2_t%3.png").arg(dir).arg(e).arg(k));
+        v.flipV = true;
+        renderMesh(mesh.mesh, v, 400, 400).save(QStringLiteral("%1/probe_e%2_t%3_flip.png").arg(dir).arg(e).arg(k));
+    }
+}
+
+
+// DEC-141: OBJ export of real models and write-back onto the same model.
+static void objCheck(GameData& g, const QString& root) {
+    int tested = 0;
+    for (const auto& m : g.models()) {
+        if (!m.valid || tested >= 3) continue;
+        AmoMesh mesh;
+        QString err;
+        if (!buildAmoMesh(g, m, &mesh, &err) || mesh.skinnedVertices == 0 || mesh.mesh.textures.empty()) continue; // a textured, skinned character
+        ++tested;
+        ObjExport ex;
+        CHECK(objWrite(mesh, root + QStringLiteral("/obj"), QStringLiteral("m%1").arg(m.entry), &ex, &err));
+        CHECK(ex.losses.size() >= 5 && ex.written.size() >= 3);
+        QFile f(ex.objPath);
+        CHECK(f.open(QIODevice::ReadOnly));
+        ObjData od;
+        CHECK(objRead(f.readAll(), &od, &err));
+        CHECK(od.pos.size() == mesh.mesh.pos.size() && od.faces * 3 == mesh.mesh.tri.size() && od.faceIndicesMatch);
+        const QByteArray amo = g.entry(m.arch, m.entry).mid(m.off, m.size);
+        // unchanged file: nothing written, bytes identical
+        QByteArray same = amo;
+        ObjApply ap;
+        CHECK(objApplyToAmo(same, mesh, od, &ap, &err));
+        CHECK(ap.moved == 0 && same == amo);
+        // every vertex raised by 0.5 (skinned ones included): read back raised
+        ObjData up = od;
+        for (size_t i = 1; i < up.pos.size(); i += 3) up.pos[i] += 0.5f;
+        QByteArray moved = amo;
+        CHECK(objApplyToAmo(moved, mesh, up, &ap, &err));
+        CHECK(ap.moved == mesh.mesh.pos.size() / 3 && moved.size() == amo.size() && moved != amo);
+        AmoMesh again;
+        CHECK(buildAmoMeshFromBytes(moved, mesh.mesh.textures, &again, &err));
+        float worst = 0;
+        for (size_t i = 0; i < mesh.mesh.pos.size() && i < again.mesh.pos.size(); ++i)
+            worst = std::max(worst, std::fabs(again.mesh.pos[i] - mesh.mesh.pos[i] - (i % 3 == 1 ? 0.5f : 0.0f)));
+        std::printf("obj: entry %d, %zu vertices (%u skinned), written back raised by 0.5, worst error %g\n", m.entry, mesh.mesh.pos.size() / 3,
+                    mesh.skinnedVertices, static_cast<double>(worst));
+        CHECK(again.mesh.pos.size() == mesh.mesh.pos.size() && worst < 1e-3f);
+        // another topology: refused
+        ObjData fewer = od;
+        fewer.pos.resize(fewer.pos.size() - 3);
+        QByteArray x = amo;
+        CHECK(!objApplyToAmo(x, mesh, fewer, &ap, &err) && x == amo);
+    }
+    CHECK(tested == 3);
+}
+
 static void disc(const QString& root) {
     QString iso = qEnvironmentVariable("PS2_TEST_ISO_SLPS25174");
     if (iso.isEmpty()) return;
@@ -103,6 +278,10 @@ static void disc(const QString& root) {
                 g.textures().size());
     CHECK(inData == 8472 && named == 4165);
     CHECK(amoValid >= 398);
+    amgCheck(g);
+    if (qEnvironmentVariableIsSet("DBZ_AMG_PROBE")) { meshProbe(g); return; }
+    meshCheck(g);
+    objCheck(g, root);
     // a named texture: decoded, written as a mod texture, found by its name
     const TexRef* r = nullptr;
     for (const auto& t : g.textures())

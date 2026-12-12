@@ -959,21 +959,11 @@ QWidget* StudioWindow::buildModels() {
     auto* row = new QHBoxLayout;
     auto* one = new QPushButton(QStringLiteral("Extraire le modèle (.amo)..."));
     auto* all = new QPushButton(QStringLiteral("Extraire tous les modèles..."));
-    auto* obj = new QPushButton(QStringLiteral("Exporter en OBJ / glTF"));
-    auto* imp = new QPushButton(QStringLiteral("Importer (OBJ, glTF, FBX → #AMO)"));
-    const QString why = QStringLiteral("En développement : la géométrie des blocs #AMG (sommets par poids d'os, ordre des triangles) "
-                                       "n'est pas encore décodée (DEC-102). Rien n'est converti tant qu'elle n'est pas vérifiée.");
-    for (auto* b : {obj, imp}) {
-        b->setEnabled(false);
-        b->setToolTip(why);
-    }
     row->addWidget(one);
     row->addWidget(all);
     row->addStretch(1);
-    row->addWidget(obj);
-    row->addWidget(imp);
     v->addLayout(row);
-    auto* note = new QLabel(QStringLiteral("Conversion de modèles : ") + why);
+    auto* note = new QLabel(QStringLiteral("Affichage en 3D, export OBJ avec textures et réécriture d'un OBJ modifié : page Visionneuse 3D (DEC-141)."));
     note->setWordWrap(true);
     note->setObjectName(QStringLiteral("muted"));
     v->addWidget(note);
