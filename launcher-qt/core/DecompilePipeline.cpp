@@ -8,6 +8,7 @@
 #include "core/Logger.hpp"
 #include "core/ProcessRunner.hpp"
 #include "core/SettingsManager.hpp"
+#include "launcher_core.h" // lc_jobs_for_memory (memory audit 2026-12-12)
 
 #include "analyzer/report.hpp"
 #include "extractor/extract.hpp"
@@ -162,6 +163,10 @@ PipelineOptions pipelineOptionsFrom(const SettingsManager& s) {
     if (mem > 0) {
         o.threads = std::max(1, std::min(o.threads, mem / 600));
         o.bufferBytes = std::clamp<qint64>(qint64(mem) * 1024 * 1024 / 16, 1 << 20, 4 << 20);
+    } else if (s.intValue(QStringLiteral("performance/threads")) <= 0) {
+        // automatic: as many compilations as the available memory holds
+        // (measured ~450 MiB each on the 8 GB laptop), not one per thread
+        o.threads = lc_jobs_for_memory(o.threads, lc_ram_avail_mib(), LC_COMPILE_JOB_MIB, LC_RAM_RESERVE_MIB);
     }
     o.lowPriority = s.boolValue(QStringLiteral("performance/lowPriority"));
     o.useHashCache = s.boolValue(QStringLiteral("performance/cacheEnabled"));
@@ -547,6 +552,7 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
                                                           .arg(opt_.threads)
                                                           .arg(tools_.compilerLabel));
     ProcessRunner runner(c.env, c.log.get(), opt_.lowPriority);
+    runner.setMemoryGuard(LC_COMPILE_JOB_MIB, LC_RAM_RESERVE_MIB); // never start one more when memory runs low
     const JobOutcome o = runner.run(jobs, opt_.threads, c.cancel, [&](std::size_t i, qint64 ms) {
         const QString u = jobUnits[qsizetype(i)];
         const QString obj = objDir + QLatin1Char('/') + u + QStringLiteral(".o");

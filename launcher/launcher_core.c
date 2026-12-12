@@ -10,6 +10,13 @@
 
 #include "formats/ps2_zip.h"
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> /* GlobalMemoryStatusEx (lc_ram_avail_mib) */
+#endif
+
 static void copy(char* out, size_t out_size, const char* s, size_t n) {
     if (!out_size) return;
     if (n >= out_size) n = out_size - 1;
@@ -120,6 +127,41 @@ void lc_host_cpu(char* out, size_t out_size) {
 #else
     copy(out, out_size, "unknown", 7);
 #endif
+}
+
+uint64_t lc_ram_avail_mib(void) {
+#if defined(_WIN32)
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof ms;
+    return GlobalMemoryStatusEx(&ms) ? (uint64_t)(ms.ullAvailPhys >> 20) : 0;
+#elif defined(__linux__)
+    FILE* f = fopen("/proc/meminfo", "r");
+    if (!f) return 0;
+    char line[256];
+    uint64_t kb = 0;
+    while (fgets(line, sizeof line, f))
+        if (strncmp(line, "MemAvailable:", 13) == 0) {
+            kb = strtoull(line + 13, NULL, 10);
+            break;
+        }
+    fclose(f);
+    return kb / 1024u;
+#else
+    return 0;
+#endif
+}
+
+int lc_jobs_for_memory(int cpu_jobs, uint64_t avail_mib, uint64_t per_job_mib, uint64_t reserve_mib) {
+    if (cpu_jobs < 1) cpu_jobs = 1;
+    if (!avail_mib || !per_job_mib) return cpu_jobs;
+    const uint64_t fit = avail_mib > reserve_mib ? (avail_mib - reserve_mib) / per_job_mib : 0;
+    if (fit < 1) return 1;
+    return fit < (uint64_t)cpu_jobs ? (int)fit : cpu_jobs;
+}
+
+int lc_memory_allows_job(int running, uint64_t avail_mib, uint64_t per_job_mib, uint64_t reserve_mib) {
+    if (running <= 0 || !avail_mib) return 1;
+    return avail_mib >= reserve_mib + per_job_mib;
 }
 
 void lc_settings_write(const LcSettings* s, char* out, size_t out_size) {

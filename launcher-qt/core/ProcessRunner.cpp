@@ -7,7 +7,17 @@
 
 #ifndef _WIN32
 #include <unistd.h>
+#else
+#ifndef NOMINMAX
+#define NOMINMAX
 #endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> // BELOW_NORMAL_PRIORITY_CLASS
+#endif
+
+#include "launcher_core.h"
 
 namespace dbzl {
 
@@ -32,6 +42,7 @@ JobOutcome ProcessRunner::run(const std::vector<Job>& jobs, int parallel, const 
     JobOutcome out;
     std::vector<Slot> running;
     std::size_t next = 0;
+    bool heldBack = false; // a job is waiting for memory (logged once per wait)
     if (parallel < 1) parallel = 1;
 
     auto drain = [this](Slot& s) {
@@ -61,6 +72,18 @@ JobOutcome ProcessRunner::run(const std::vector<Job>& jobs, int parallel, const 
             return out;
         }
         while (next < jobs.size() && int(running.size()) < parallel) {
+            if (perJobMiB_ && !running.empty() &&
+                !lc_memory_allows_job(int(running.size()), lc_ram_avail_mib(), perJobMiB_, reserveMiB_)) {
+                if (!heldBack) {
+                    ++memoryWaits_;
+                    logLine(QStringLiteral("-- mémoire disponible faible (%1 Mio) : %2 tâche(s) en cours, la suivante attend")
+                                .arg(lc_ram_avail_mib())
+                                .arg(running.size()));
+                }
+                heldBack = true;
+                break;
+            }
+            heldBack = false;
             const Job& j = jobs[next];
             Slot s;
             s.index = next++;
@@ -70,6 +93,12 @@ JobOutcome ProcessRunner::run(const std::vector<Job>& jobs, int parallel, const 
             if (!j.workingDir.isEmpty()) s.proc->setWorkingDirectory(j.workingDir);
 #ifndef _WIN32
             if (lowPriority_) s.proc->setChildProcessModifier([] { (void)::nice(10); });
+#else
+            // was Linux-only: on Windows the compilers ran at normal priority and
+            // competed with the desktop (laptop test of 2026-12-12)
+            if (lowPriority_)
+                s.proc->setCreateProcessArgumentsModifier(
+                    [](QProcess::CreateProcessArguments* a) { a->flags |= BELOW_NORMAL_PRIORITY_CLASS; });
 #endif
             s.proc->setProgram(j.argv.value(0));
             s.proc->setArguments(j.argv.mid(1));

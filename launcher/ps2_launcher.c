@@ -685,6 +685,8 @@ static void build_start(const Paths* p, Build* b, const char* iso) {
     b->started = SDL_GetTicks();
     int cores = SDL_GetNumLogicalCPUCores();
     b->jobs = cores < 1 ? 1 : cores > MAX_JOBS ? MAX_JOBS : cores;
+    /* memory audit 2026-12-12: no more compilations than the free memory holds */
+    b->jobs = lc_jobs_for_memory(b->jobs, lc_ram_avail_mib(), LC_COMPILE_JOB_MIB, LC_RAM_RESERVE_MIB);
     char lf[LC_PATH];
     data_path(p, lf, sizeof lf, "build.log");
     if (g_log) SDL_CloseIO(g_log);
@@ -733,6 +735,7 @@ static void start_units(const Paths* p, Build* b) {
     while (b->running < b->jobs && b->next_unit < b->units) {
         int s = free_slot(b);
         if (s < 0) return;
+        if (!lc_memory_allows_job(b->running, lc_ram_avail_mib(), LC_COMPILE_JOB_MIB, LC_RAM_RESERVE_MIB)) return;
         int u = b->next_unit++;
         static char inc[MAX_JOBS][LC_PATH + 4];
         const char* argv[LC_MAX_ARGS];

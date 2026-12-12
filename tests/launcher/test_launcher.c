@@ -325,6 +325,23 @@ static void display_ini(void) {
     CHECK(!lc_ini_set(t, "renderer", "vulkan", out, 20)); /* too small */
 }
 
+/* memory audit 2026-12-12: compilations from the available memory */
+static void memory_jobs(void) {
+    /* the laptop of the audit: ~2.2 GiB available, 7 threads -> 3 jobs (measured: 3 at once left 1.59 GiB) */
+    CHECK(lc_jobs_for_memory(7, 2218, LC_COMPILE_JOB_MIB, LC_RAM_RESERVE_MIB) == 3);
+    CHECK(lc_jobs_for_memory(7, 500, 450, 768) == 1);   /* less than the reserve: still one */
+    CHECK(lc_jobs_for_memory(7, 1218, 450, 768) == 1);  /* exactly one fits */
+    CHECK(lc_jobs_for_memory(7, 60000, 450, 768) == 7); /* big machine: the processor decides */
+    CHECK(lc_jobs_for_memory(7, 0, 450, 768) == 7);     /* unknown memory: unchanged */
+    CHECK(lc_jobs_for_memory(0, 60000, 450, 768) == 1);
+    CHECK(lc_jobs_for_memory(4, 5000, 0, 768) == 4);
+    CHECK(lc_memory_allows_job(0, 10, 450, 768));       /* the first job always starts */
+    CHECK(!lc_memory_allows_job(1, 1217, 450, 768));
+    CHECK(lc_memory_allows_job(1, 1218, 450, 768));
+    CHECK(lc_memory_allows_job(3, 0, 450, 768));        /* unknown: not held back */
+    CHECK(lc_ram_avail_mib() > 0);                      /* Windows / Linux: always readable */
+}
+
 int main(void) {
     display_ini();
     boot_names();
@@ -334,6 +351,7 @@ int main(void) {
     report();
     commands();
     picker();
+    memory_jobs();
     printf("launcher: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

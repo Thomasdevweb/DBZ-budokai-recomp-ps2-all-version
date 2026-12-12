@@ -67,6 +67,25 @@ int lc_stamp_equal(const LcStamp* a, const LcStamp* b);
  * feature bits; elsewhere the architecture name), for the build stamp. */
 void lc_host_cpu(char* out, size_t out_size);
 
+/* Compilations at once from the memory (memory audit of 2026-12-12, Ryzen 3
+ * 5300U / 8 GB): one `zig cc -O2` of a generated unit peaks at ~440 MiB of
+ * physical memory (~660 MiB committed); 3 at once took 800 MiB together (the
+ * peaks do not coincide). Before, the job count only followed the processor
+ * (7 on 4 cores / 8 threads): about 2 to 3 GiB, the drop from 2.4 GB to
+ * 500 MB of available memory the user saw. LC_RAM_RESERVE_MIB stays free for
+ * the system and the other programs. */
+#define LC_COMPILE_JOB_MIB 450u
+#define LC_RAM_RESERVE_MIB 768u
+/* Physical memory available to programs now, MiB (Windows AvailPhys,
+ * Linux / Android MemAvailable); 0 if unknown. */
+uint64_t lc_ram_avail_mib(void);
+/* Jobs that fit: floor((avail - reserve) / per_job), between 1 and cpu_jobs;
+ * avail_mib 0 (unknown) or per_job_mib 0: cpu_jobs. Pure (tests). */
+int lc_jobs_for_memory(int cpu_jobs, uint64_t avail_mib, uint64_t per_job_mib, uint64_t reserve_mib);
+/* 1 if one more job may start now: nothing runs yet, or the memory is
+ * unknown, or avail >= reserve + per_job. Pure (tests). */
+int lc_memory_allows_job(int running, uint64_t avail_mib, uint64_t per_job_mib, uint64_t reserve_mib);
+
 /* Launcher settings (launcher.ini): last ISO and last folder of the picker;
  * gamepad of player 1 (DEC-072: SDL GUID and name, empty = the last one used). */
 typedef struct LcSettings {

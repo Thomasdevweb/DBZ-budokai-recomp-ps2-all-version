@@ -39,11 +39,22 @@ public:
     JobOutcome run(const std::vector<Job>& jobs, int parallel, const std::atomic_bool* cancel,
                    const std::function<void(std::size_t, qint64)>& onDone = {});
 
+    // Memory guard (2026-12-12 audit): a second, third... job starts only while
+    // the system still has reserveMiB + perJobMiB available (lc_memory_allows_job);
+    // the first job always starts. 0 = no guard.
+    void setMemoryGuard(quint64 perJobMiB, quint64 reserveMiB) {
+        perJobMiB_ = perJobMiB;
+        reserveMiB_ = reserveMiB;
+    }
+    int memoryWaits() const { return memoryWaits_; } // times a job was held back
+
 private:
     void logLine(const QString& s);
     QProcessEnvironment env_;
     QFile* log_;
     bool lowPriority_;
+    quint64 perJobMiB_ = 0, reserveMiB_ = 0;
+    int memoryWaits_ = 0;
 };
 
 } // namespace dbzl
