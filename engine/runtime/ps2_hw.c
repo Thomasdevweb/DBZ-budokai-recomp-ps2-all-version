@@ -4,6 +4,8 @@
 
 #include "runtime/ps2_pipe.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHCR_DIR 0x001u
@@ -80,6 +82,31 @@ static uint64_t rd64(const uint8_t* p) {
  * VIF channel, the upper 64 bits of each tag (two VIF codes) are sent
  * before the data. The whole tag quadword goes through the VIF, which
  * ignores its lower half: the stream position (DIRECT alignment) counts it. */
+/* Diagnostics (DEC-145, finding the game's drawing code): PS2_DMA_TRACE=addr
+ * prints, for the first 300 channel 1 CALL tags to addr, where the tag is,
+ * the EE return address of the transfer start and the 16 tags that follow
+ * the call's return. FR : trace des balises DMA autour d'un appel donné. */
+static uint32_t trace_target, trace_left, trace_tags;
+static int trace_init;
+static void trace_tag(Ps2Hw* hw, Ps2DmaChan* ch, Ps2Ctx* c, uint32_t tadr, uint32_t id, uint32_t qwc, uint32_t addr) {
+    if (!trace_init) {
+        trace_init = 1;
+        const char* e = getenv("PS2_DMA_TRACE");
+        if (e && *e) { trace_target = (uint32_t)strtoul(e, NULL, 16); trace_left = 300; }
+    }
+    if (!trace_target || ch != &hw->d1) return;
+    if (id == 5 && addr == trace_target && trace_left) {
+        --trace_left;
+        trace_tags = 17;
+        fprintf(stderr, "dma-trace: call %08x from tag %08x ra=%08x\n", addr, tadr, (uint32_t)c->gpr[31][0]);
+        return;
+    }
+    if (trace_tags) {
+        --trace_tags;
+        fprintf(stderr, "dma-trace:   tag %08x id=%u qwc=%u addr=%08x\n", tadr, id, qwc, addr);
+    }
+}
+
 static void chain(Ps2Ctx* c, Ps2Hw* hw, Ps2DmaChan* ch, uint64_t* budget, uint32_t pc) {
     for (;;) {
         if (*budget == 0) { ++hw->unsupported[PS2_HWU_DMA_RUNAWAY]; return; }
@@ -89,6 +116,7 @@ static void chain(Ps2Ctx* c, Ps2Hw* hw, Ps2DmaChan* ch, uint64_t* budget, uint32
         ++hw->dma_tags;
         uint32_t qwc = (uint32_t)(tag & 0xffff), id = (uint32_t)(tag >> 28) & 7, addr = (uint32_t)(tag >> 32);
         int irq = (int)((tag >> 31) & 1);
+        trace_tag(hw, ch, c, ch->tadr, id, qwc, addr);
         ch->chcr = (ch->chcr & 0xffffu) | (uint32_t)(tag & 0xffff0000u); /* CHCR.TAG = tag bits 16..31 */
         if (ch == &hw->d1 && (ch->chcr & CHCR_TTE)) {
             if (hw->vif1 && !hw->pipe) hw->vif1->words_in += 2; /* DMAtag half, ignored by the VIF */
