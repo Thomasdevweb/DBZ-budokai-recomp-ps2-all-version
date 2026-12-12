@@ -118,6 +118,9 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     }
     addCheck(l, QStringLiteral("games/verifyBeforePlay"), QStringLiteral("Vérifier l'ISO avant de jouer"),
              QStringLiteral("Recalcule l'empreinte SHA-256 de l'ISO avant JOUER (instantané si le fichier n'a pas changé et que le cache est actif)."));
+    addCheck(l, QStringLiteral("games/closeLauncherOnPlay"), QStringLiteral("Fermer le lanceur quand le jeu démarre"),
+             QStringLiteral("Le jeu tourne seul : le lanceur se ferme dès que la fenêtre du jeu est ouverte et libère sa mémoire. "
+                            "En cas d'échec du démarrage, l'erreur est affichée avant."));
     addCheck(l, QStringLiteral("games/reverifyExtracted"), QStringLiteral("Revérifier les fichiers extraits lors d'une reprise"),
              QStringLiteral("Plus sûr après un plantage, mais relit tous les fichiers déjà extraits."));
     addHelp(l, QStringLiteral("Les ISO ne sont jamais copiées ni modifiées : chaque projet garde son chemin et son empreinte SHA-256."));

@@ -1,5 +1,6 @@
 // FR : Tests du cœur du DBZ Launcher : catalogue, paramètres, détection de plateforme, vérification ISO, projets.
 #include "core/DataLayout.hpp"
+#include "core/DetachedGame.hpp"
 #include "core/DiscImage.hpp"
 #include "core/GameCatalog.hpp"
 #include "core/GameManager.hpp"
@@ -89,6 +90,68 @@ class CoreTests : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+
+    // ---- DEC-143: game started detached, launcher closed once it runs -----
+    void detachedMarkerScan() {
+        QByteArray carry;
+        QVERIFY(!DetachedGame::scanForMarker(carry, "runner: renderer vulkan\nrunner: presen"));
+        QVERIFY(DetachedGame::scanForMarker(carry, "tation vulkan\n")); // split across two reads
+        carry.clear();
+        QVERIFY(!DetachedGame::scanForMarker(carry, "runner: display: windowed\n"));
+        QVERIFY(carry.size() < int(std::strlen(DetachedGame::kReadyMarker)));
+    }
+    static LaunchPlan shellPlan(const QString& script, const QString& log) {
+        LaunchPlan plan;
+#ifdef _WIN32
+        plan.program = QStringLiteral("cmd.exe");
+        plan.arguments = {QStringLiteral("/c"), script};
+#else
+        plan.program = QStringLiteral("/bin/sh");
+        plan.arguments = {QStringLiteral("-c"), script};
+#endif
+        plan.environment = QProcessEnvironment::systemEnvironment();
+        plan.logFile = log;
+        return plan;
+    }
+    static DetachedGame::State waitStart(DetachedGame& g) {
+        QElapsedTimer t;
+        t.start();
+        DetachedGame::State st = DetachedGame::State::Starting;
+        while (st == DetachedGame::State::Starting && t.elapsed() < 15000) {
+            QTest::qWait(50);
+            st = g.poll(t.elapsed());
+        }
+        return st;
+    }
+    void detachedGameFailedStart() {
+        QTemporaryDir dir;
+        const QString log = dir.path() + QStringLiteral("/game.log");
+        { QFile old(log); QVERIFY(old.open(QIODevice::WriteOnly)); old.write("runner: presentation vulkan\n"); } // previous run
+        DetachedGame g;
+        QString err;
+        QVERIFY2(g.start(shellPlan(QStringLiteral("exit 3"), log), dir.path(), &err), qPrintable(err));
+        QCOMPARE(waitStart(g), DetachedGame::State::Exited); // the old journal's marker is not this start's
+        QVERIFY(QFileInfo::exists(dir.path() + QStringLiteral("/game.prev.log")));
+#ifdef _WIN32
+        QCOMPARE(g.exitCode(), 3);
+#else
+        QCOMPARE(g.exitCode(), -1); // a detached process gives no exit status
+#endif
+    }
+    void detachedGameReady() {
+        QTemporaryDir dir;
+        const QString log = dir.path() + QStringLiteral("/game.log");
+#ifdef _WIN32
+        const QString script = QStringLiteral("echo runner: presentation vulkan>>\"%PS2_RUNNER_LOG%\"& ping -n 3 127.0.0.1 >nul");
+#else
+        const QString script = QStringLiteral("echo 'runner: presentation vulkan' >> \"$PS2_RUNNER_LOG\"; sleep 2");
+#endif
+        DetachedGame g;
+        QString err;
+        QVERIFY2(g.start(shellPlan(script, log), dir.path(), &err), qPrintable(err));
+        QCOMPARE(waitStart(g), DetachedGame::State::Ready);
+        QVERIFY(g.pid() > 0);
+    }
     // ---- catalogue ------------------------------------------------------
     void catalogBuiltin() {
         const GameCatalog c = GameCatalog::builtin();

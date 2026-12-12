@@ -20,6 +20,7 @@ add_library(dbzlauncher_core STATIC
   core/ProcessRunner.cpp
   core/DecompilePipeline.cpp
   core/GameRunner.cpp
+  core/DetachedGame.cpp
   core/VersionInstall.cpp
   core/AssetManager.cpp
   core/ModManager.cpp

@@ -125,6 +125,13 @@
 #include <string.h>
 #if !defined(_WIN32)
 #include <sys/resource.h> /* getrusage (DEC-117) */
+#include <unistd.h>       /* dup2 (runner_open_log, DEC-143) */
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> /* MultiByteToWideChar (runner_open_log, DEC-143) */
+#include <io.h>      /* _dup2, _fileno */
 #endif
 #if defined(__ANDROID__)
 /* DEC-109: libps2game.so; main becomes SDL_main, run by GameActivity
@@ -1023,17 +1030,35 @@ static int load_image(uint8_t* ram, const char* path) {
     return ok && count > 0;
 }
 
+/* DEC-143: stderr (and stdout) into the file PS2_RUNNER_LOG names, or
+ * PS2_ANDROID_LOG (DEC-109); line buffered so a crash keeps the last lines.
+ * Nothing changes without the variable (terminal, tests). */
+static void runner_open_log(void) {
+    const char* log = getenv("PS2_RUNNER_LOG");
+    if (!log || !*log) log = getenv("PS2_ANDROID_LOG");
+    if (!log || !*log) return;
+#ifdef _WIN32
+    wchar_t w[4096]; /* UTF-8 path: freopen would take it in the ANSI code page */
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, log, -1, w, (int)(sizeof w / sizeof w[0]))) return;
+    if (!_wfreopen(w, L"w", stderr)) return;
+    setvbuf(stderr, NULL, _IONBF, 0); /* the CRT has no line buffering: unbuffered */
+    _dup2(_fileno(stderr), _fileno(stdout));
+#else
+    if (!freopen(log, "w", stderr)) return;
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    dup2(fileno(stderr), fileno(stdout));
+#endif
+}
+
 int main(int argc, char** argv) {
 #if defined(__ANDROID__)
     argc = ps2_android_take_env(argc, argv); /* DEC-118: variables as arguments */
-    /* DEC-109: an app's stdout / stderr go nowhere: the journal is the file
-     * the launcher names (PS2_ANDROID_LOG, its game.log) */
-    const char* alog = getenv("PS2_ANDROID_LOG");
-    if (alog && *alog && freopen(alog, "w", stderr)) {
-        setvbuf(stderr, NULL, _IOLBF, 0);
-        dup2(fileno(stderr), fileno(stdout));
-    }
 #endif
+    /* The game writes its own journal (PS2_RUNNER_LOG, the launcher's
+     * game.log): the Qt launcher starts it detached and quits (DEC-143), so
+     * nobody reads its stdout / stderr. DEC-109: same need on Android, where
+     * an app's output goes nowhere (PS2_ANDROID_LOG, kept). */
+    runner_open_log();
 #ifdef PS2_RUNNER_GAMELIB
     /* --check-lib: loads PS2_RUNNER_GAMELIB (every symbol resolved now) and
      * stops: the launcher's check of a freshly built library and toolchain */

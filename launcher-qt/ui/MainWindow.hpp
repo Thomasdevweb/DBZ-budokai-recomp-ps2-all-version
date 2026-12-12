@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/DecompilePipeline.hpp"
+#include "core/DetachedGame.hpp"
 #include "core/IsoManager.hpp"
 #include "ui/AppContext.hpp"
 
@@ -72,6 +73,9 @@ private:
     void requestCancel();
     void play();
     void launchGame(const Project& p);
+    // DEC-143: the game runs on its own; the launcher quits once its window is open
+    void launchDetached(const Project& p, const LaunchPlan& plan);
+    bool gameActive() const { return gameProcess_ || startingGame_; }
     void removeProject(const QString& id);
     void changeCover();
     void openPath(const QString& path);
@@ -116,6 +120,7 @@ private:
     QString jobProjectId_;
     QHash<QString, QStringList> modified_; // project -> sources edited by the player (last build)
     QProcess* gameProcess_ = nullptr;
+    std::unique_ptr<DetachedGame> startingGame_; // DEC-143: started, window not open yet
     QString gameProjectId_;
     QString lastIsoDir_;
     bool playAfterBuild_ = false; // JOUER: launch once the incremental build succeeds

@@ -28,6 +28,7 @@ QJsonObject SettingsManager::defaults() {
     d.insert(QStringLiteral("games"), section({{"isoFolder", QString()},
                                                {"copyIsoIntoWorkspace", false}, // DEC-093: ISO referenced by path + SHA-256
                                                {"verifyBeforePlay", true},
+                                               {"closeLauncherOnPlay", true}, // DEC-143: the launcher quits once the game runs
                                                {"reverifyExtracted", false}}));
     d.insert(QStringLiteral("performance"), section({{"threads", 0}, // 0 = automatic
                                                      {"memoryLimitMiB", 0}, // 0 = automatic

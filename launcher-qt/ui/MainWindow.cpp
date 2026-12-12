@@ -35,6 +35,7 @@
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QThread>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -421,13 +422,13 @@ void MainWindow::refreshAll() {
             if (q.gameId == selectedGameId_)
                 d.versions << qMakePair(q.id, QStringLiteral("%1 · %2 · %3").arg(q.region, q.serial, q.isoFileName));
         d.hash = QStringLiteral("SHA-256 %1").arg(hp->sha256);
-        const bool blocked = busy() || gameProcess_ || !ctx_.toolsError.isEmpty();
+        const bool blocked = busy() || gameActive() || !ctx_.toolsError.isEmpty();
         switch (hp->state) {
         case ProjectState::Decompiled:
             d.state = HomeDetail::State::Ok;
             d.statusText = QStringLiteral("ISO vérifiée · prêt à jouer");
             d.statusInfo = QStringLiteral("Jeu reconstruit en code natif (sans émulation). JOUER recompile seulement les sources modifiées.");
-            d.primaryText = gameProcess_ ? QStringLiteral("JEU EN COURS…") : QStringLiteral("▶  JOUER");
+            d.primaryText = gameActive() ? QStringLiteral("JEU EN COURS…") : QStringLiteral("▶  JOUER");
             break;
         case ProjectState::Registered:
             d.state = HomeDetail::State::Warn;
@@ -483,7 +484,7 @@ void MainWindow::refreshAll() {
     if (p) {
         GamePageInfo gi;
         gi.isoPresent = QFileInfo::exists(p->isoPath);
-        gi.gameRunning = gameProcess_ != nullptr;
+        gi.gameRunning = gameActive();
         gi.busy = busy();
         gi.toolsError = ctx_.toolsError;
         gi.modifiedSources = modified_.value(p->id);
@@ -687,7 +688,7 @@ void MainWindow::requestCancel() {
 // ================================================================ game ==
 void MainWindow::play() {
     const auto p = currentProject();
-    if (!p || busy() || gameProcess_) return;
+    if (!p || busy() || gameActive()) return;
     if (p->state != ProjectState::Decompiled) return;
     // incremental: verifies the ISO (if enabled), recompiles only edited sources, then launches
     playAfterBuild_ = true;
@@ -699,6 +700,10 @@ void MainWindow::launchGame(const Project& p) {
     const LaunchPlan plan = GameRunner(ctx_.layout, ctx_.tools).plan(p);
     if (!plan.ok()) {
         info(this, QStringLiteral("Lancement impossible"), plan.error, QMessageBox::Warning);
+        return;
+    }
+    if (ctx_.settings.boolValue(QStringLiteral("games/closeLauncherOnPlay"))) {
+        launchDetached(p, plan);
         return;
     }
     QDir().mkpath(QFileInfo(plan.logFile).absolutePath());
@@ -756,6 +761,68 @@ void MainWindow::launchGame(const Project& p) {
     if (pad_) pad_->setPaused(true); // the game owns the gamepad now
     setStatus(QStringLiteral("● Jeu en cours"));
     refreshAll();
+}
+
+void MainWindow::launchDetached(const Project& p, const LaunchPlan& plan) {
+    auto g = std::make_unique<DetachedGame>();
+    QString err;
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("lancement indépendant : %1 %2").arg(plan.program, plan.arguments.join(QLatin1Char(' '))));
+    if (!g->start(plan, p.dir, &err)) {
+        Logger::instance().warning(QStringLiteral("ui"), err);
+        info(this, QStringLiteral("Lancement impossible"), QStringLiteral("Le jeu n'a pas pu démarrer : %1").arg(err), QMessageBox::Warning);
+        return;
+    }
+    startingGame_ = std::move(g);
+    gameProjectId_ = p.id;
+    if (pad_) pad_->setPaused(true); // the game owns the gamepad now
+    setStatus(QStringLiteral("● Démarrage du jeu…"));
+    refreshAll();
+    auto* timer = new QTimer(this);
+    auto clock = std::make_shared<QElapsedTimer>();
+    clock->start();
+    const Project project = p;
+    connect(timer, &QTimer::timeout, this, [this, timer, clock, project] {
+        if (!startingGame_) { // launcher closing
+            timer->stop();
+            timer->deleteLater();
+            return;
+        }
+        const DetachedGame::State st = startingGame_->poll(clock->elapsed());
+        if (st == DetachedGame::State::Starting) return;
+        timer->stop();
+        timer->deleteLater();
+        const std::unique_ptr<DetachedGame> g = std::move(startingGame_);
+        if (st == DetachedGame::State::Ready) {
+            // the game does not depend on this process: quit and give the memory back
+            Logger::instance().info(QStringLiteral("ui"), QStringLiteral("jeu démarré (pid %1, fenêtre ouverte en %2 ms) : fermeture du lanceur")
+                                                             .arg(g->pid())
+                                                             .arg(clock->elapsed()));
+            close();
+            QCoreApplication::quit();
+            return;
+        }
+        const int code = g->exitCode();
+        Logger::instance().info(QStringLiteral("ui"), QStringLiteral("jeu arrêté pendant son démarrage (code %1)").arg(code));
+        if (pad_) pad_->setPaused(false);
+        setStatus({});
+        refreshAll();
+        raise();
+        activateWindow();
+        // ps2-game codes (as in launchGame): 5 = window closed by the player, 7 = save folder used by another game
+        if (code == 7) {
+            info(this, QStringLiteral("Le jeu est déjà lancé"), QStringLiteral("Une seule partie à la fois, pour protéger votre sauvegarde."));
+            return;
+        }
+        if (code == 0 || code == 5) return;
+        QMessageBox box(QMessageBox::Warning, QStringLiteral("Le jeu n'a pas démarré"),
+                        code < 0 ? QStringLiteral("Le jeu s'est arrêté pendant son démarrage.")
+                                 : QStringLiteral("Le jeu s'est arrêté pendant son démarrage (code %1).").arg(code),
+                        QMessageBox::Retry | QMessageBox::Close, this);
+        box.setInformativeText(QStringLiteral("Journal : %1").arg(g->logFile()));
+        box.setDetailedText(g->logTail());
+        if (box.exec() == QMessageBox::Retry) launchGame(project);
+    });
+    timer->start(200);
 }
 
 // ============================================================= library ==
