@@ -217,6 +217,43 @@ uint8_t* ps2_mod_read(const Ps2Mod* m, const char* rel, size_t max, size_t* size
     return out;
 }
 
+/* "pack-" + the file name without .zip, lowercase, other characters as '-' */
+static void legacy_id(const char* file, char* id, size_t n) {
+    size_t k = (size_t)snprintf(id, n, "pack-");
+    size_t fl = strlen(file);
+    for (size_t i = 0; i + 4 < fl && k + 1 < n; ++i) {
+        char ch = file[i] >= 'A' && file[i] <= 'Z' ? (char)(file[i] + 32) : file[i];
+        id[k++] = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ? ch : '-';
+    }
+    id[k < n ? k : n - 1] = 0;
+}
+
+int ps2_mod_open(Ps2Mod* m, const char* root, const char* file_name, int zipped, char* err, size_t err_size) {
+    memset(m, 0, sizeof *m);
+    if (err_size) err[0] = 0;
+    snprintf(m->root, sizeof m->root, "%s", root);
+    m->zipped = zipped ? 1 : 0;
+    size_t sz = 0;
+    uint8_t* text = ps2_mod_read(m, "mod.json", MAX_MANIFEST, &sz);
+    if (text) {
+        int ok = ps2_mod_parse(m, (const char*)text, sz, err, err_size); /* root and zipped are kept */
+        free(text);
+        if (!ok) return 0;
+    } else if (zipped) {
+        size_t fl = strlen(file_name);
+        if (fl <= 4) { snprintf(err, err_size, "%s: not a mod", file_name); return 0; }
+        legacy_id(file_name, m->id, sizeof m->id);
+        snprintf(m->name, sizeof m->name, "%.*s", (int)(fl - 4 < sizeof m->name - 1 ? fl - 4 : sizeof m->name - 1), file_name);
+        snprintf(m->description, sizeof m->description, "Pack de textures (.zip sans mod.json)");
+        m->legacy_pack = 1;
+        m->scope = PS2_MOD_SCOPE_LAUNCHER;
+    } else {
+        return 0; /* a folder without mod.json: not a mod */
+    }
+    m->enabled = m->enabled_by_default;
+    return 1;
+}
+
 /* ---- patches */
 
 static uint32_t load(const uint8_t* ram, uint32_t a, uint32_t size) {
@@ -227,7 +264,8 @@ static uint32_t load(const uint8_t* ram, uint32_t a, uint32_t size) {
 
 uint32_t ps2_mods_patch(Ps2Mod* mods, uint32_t n, uint8_t* ram, uint32_t ram_size) {
     uint32_t written = 0;
-    for (uint32_t k = 0; k < n; ++k) {
+    /* lowest priority first: the highest-priority mod writes last and wins */
+    for (uint32_t k = n; k-- > 0;) {
         Ps2Mod* m = &mods[k];
         if (!m->enabled) continue;
         for (uint32_t i = 0; i < m->patches; ++i) {
@@ -261,9 +299,62 @@ int ps2_mods_state(const char* text, const char* id, int def) {
     return def;
 }
 
+/* the id of a state line l (n bytes, no newline) when it is one: "id=0" / "id=1" */
+static int state_line(const char* l, size_t n, const char** id, size_t* il) {
+    while (n && (l[n - 1] == '\r' || l[n - 1] == ' ')) --n;
+    if (n < 3 || l[0] == '#' || l[n - 2] != '=' || (l[n - 1] != '0' && l[n - 1] != '1')) return 0;
+    *id = l;
+    *il = n - 2;
+    return 1;
+}
+
+int ps2_mods_rank(const char* text, const char* id) {
+    size_t want = strlen(id);
+    int rank = 0;
+    for (const char* l = text; l && *l;) {
+        const char* e = strchr(l, '\n');
+        size_t n = e ? (size_t)(e - l) : strlen(l);
+        const char* s;
+        size_t sl;
+        if (state_line(l, n, &s, &sl)) {
+            if (sl == want && memcmp(s, id, sl) == 0) return rank;
+            ++rank;
+        }
+        l = e ? e + 1 : NULL;
+    }
+    return -1;
+}
+
+/* qsort is not stable: the keys (rank, id) are unique, ids being unique */
+typedef struct SortKey { int rank; uint32_t index; const char* id; } SortKey;
+static int cmp_key(const void* a, const void* b) {
+    const SortKey *x = a, *y = b;
+    unsigned rx = (unsigned)x->rank, ry = (unsigned)y->rank; /* -1 (no line) after every rank */
+    if (rx != ry) return rx < ry ? -1 : 1;
+    int c = strcmp(x->id, y->id);
+    return c ? c : (x->index < y->index ? -1 : x->index > y->index);
+}
+
+void ps2_mods_sort(Ps2Mod* mods, uint32_t n, const char* state_text) {
+    if (n < 2) return;
+    SortKey* k = malloc(n * sizeof *k);
+    Ps2Mod* tmp = malloc(n * sizeof *tmp);
+    if (!k || !tmp) { free(k); free(tmp); return; } /* left as it was */
+    for (uint32_t i = 0; i < n; ++i) {
+        k[i].rank = state_text ? ps2_mods_rank(state_text, mods[i].id) : -1;
+        k[i].index = i;
+        k[i].id = mods[i].id;
+    }
+    qsort(k, n, sizeof *k, cmp_key);
+    for (uint32_t i = 0; i < n; ++i) tmp[i] = mods[k[i].index]; /* moves the pointers too: no double free */
+    memcpy(mods, tmp, n * sizeof *tmp);
+    free(tmp);
+    free(k);
+}
+
 size_t ps2_mods_state_write(const Ps2Mod* mods, uint32_t n, char* out, size_t out_size) {
     size_t k = 0;
-    int w = snprintf(out, out_size, "# Mods switched on (1) or off (0), DEC-101\n");
+    int w = snprintf(out, out_size, "# Mods switched on (1) or off (0), DEC-101; highest priority first (the line order is the load order)\n");
     if (w < 0 || (size_t)w >= out_size) return 0;
     k = (size_t)w;
     for (uint32_t i = 0; i < n; ++i) {

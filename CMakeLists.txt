@@ -453,12 +453,24 @@ target_link_libraries(ps2-upscale-tests PRIVATE ps2texpack)
 add_test(NAME upscale COMMAND ps2-upscale-tests)
 # DEC-102: formats of SLPS-25174's files (textures #AMT, models #AMO, bundles
 # #AMB), read by the dbz-studio tool; files of the disc are untrusted input.
-add_library(dbzassets STATIC games/dbz_budokai/assets/dbz_amt.c games/dbz_budokai/assets/dbz_amo.c)
+# every reader of the game's formats (PS2 #AMT/#AMO/#AMG..., GameCube gc/)
+file(GLOB DBZ_ASSET_SOURCES CONFIGURE_DEPENDS games/dbz_budokai/assets/*.c games/dbz_budokai/assets/gc/*.c)
+add_library(dbzassets STATIC ${DBZ_ASSET_SOURCES})
 target_include_directories(dbzassets PUBLIC games)
 add_executable(dbz-assets-tests tests/formats/test_dbz_assets.c)
 target_link_libraries(dbz-assets-tests PRIVATE dbzassets ps2texpack ps2engine)
 set_target_properties(dbz-assets-tests PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME dbz-assets COMMAND dbz-assets-tests)
+# GameCube readers (GCM, GX textures, #ACT, .tpl, .bnr, #ACO, #ACB): synthetic
+# data and mutations always; the user's discs with GC_TEST_ISO_GD7E70 /
+# GC_TEST_ISO_GZBJB2 (skipped otherwise). FR : lecteurs GameCube (DEC-139).
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_gamecube.cpp)
+  add_executable(gamecube-tests tests/tools/test_gamecube.cpp)
+  target_link_libraries(gamecube-tests PRIVATE dbzassets)
+  add_test(NAME gamecube COMMAND gamecube-tests)
+  add_test(NAME gamecube-real-iso COMMAND gamecube-tests --real)
+  set_tests_properties(gamecube-real-iso PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
+endif()
 add_executable(ps2-mods-tests tests/formats/test_mods.c)
 target_link_libraries(ps2-mods-tests PRIVATE ps2mods ps2texpack)
 add_test(NAME mods COMMAND ps2-mods-tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -602,6 +614,19 @@ add_executable(ps2-launcher-tests tests/launcher/test_launcher.c launcher/launch
 target_include_directories(ps2-launcher-tests PRIVATE launcher)
 target_link_libraries(ps2-launcher-tests PRIVATE ps2packformats)
 add_test(NAME launcher COMMAND ps2-launcher-tests)
+
+# DBZ Studio media formats (ADX, WAV, FLAC, SFD, muxers): pure C, tested without Qt.
+# FR : formats médias du studio (ADX, WAV, FLAC, SFD, conteneurs), testés sans Qt.
+file(GLOB DBZ_MEDIA_CORE CONFIGURE_DEPENDS tools/dbz-studio/media/*.c)
+if(DBZ_MEDIA_CORE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_media.cpp)
+  add_executable(dbz-media-tests tests/tools/test_media.cpp ${DBZ_MEDIA_CORE})
+  target_include_directories(dbz-media-tests PRIVATE tools/dbz-studio/media engine)
+  target_link_libraries(dbz-media-tests PRIVATE ps2engine)
+  if(NOT WIN32)
+    target_link_libraries(dbz-media-tests PRIVATE m)
+  endif()
+  add_test(NAME dbz-media COMMAND dbz-media-tests)
+endif()
 
 # DEC-102: DBZ Studio, the modding tool (Qt 6 Widgets): textures, AFS
 # archives, models, HD upscaling into a mod, mod editor. Optional: built only

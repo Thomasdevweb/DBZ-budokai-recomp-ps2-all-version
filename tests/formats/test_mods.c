@@ -334,11 +334,82 @@ static void packs(void) {
     free(p2);
 }
 
+/* priority (load order): the order of the state lines, the highest first;
+ * the mod with the higher priority wins the same memory and the same
+ * texture; an older state file (lines by id) keeps the order by id */
+static Ps2Mod* order_mods(Ps2Mod* m, const char* const ids[], int n) {
+    memset(m, 0, (size_t)n * sizeof *m);
+    for (int i = 0; i < n; ++i) snprintf(m[i].id, sizeof m[i].id, "%s", ids[i]);
+    return m;
+}
+static void order(void) {
+    const char* st = "# comment\nzeta=1\nalpha=0\r\nnot a line\nmid=1\n";
+    CHECK(ps2_mods_rank(st, "zeta") == 0 && ps2_mods_rank(st, "alpha") == 1 && ps2_mods_rank(st, "mid") == 2);
+    CHECK(ps2_mods_rank(st, "comment") == -1 && ps2_mods_rank(st, "none") == -1 && ps2_mods_rank(st, "zet") == -1);
+    Ps2Mod m[5];
+    const char* ids[] = {"alpha", "beta", "mid", "zeta", "aaa"};
+    ps2_mods_sort(order_mods(m, ids, 5), 5, st);
+    CHECK(!strcmp(m[0].id, "zeta") && !strcmp(m[1].id, "alpha") && !strcmp(m[2].id, "mid") && !strcmp(m[3].id, "aaa") &&
+          !strcmp(m[4].id, "beta")); /* listed first in the file's order, the others by id */
+    ps2_mods_sort(order_mods(m, ids, 5), 5, NULL);
+    CHECK(!strcmp(m[0].id, "aaa") && !strcmp(m[1].id, "alpha") && !strcmp(m[4].id, "zeta"));
+    /* an older file, written by id: the same order as before */
+    ps2_mods_sort(order_mods(m, ids, 5), 5, "aaa=0\nalpha=1\nbeta=1\nmid=0\nzeta=1\n");
+    CHECK(!strcmp(m[0].id, "aaa") && !strcmp(m[2].id, "beta") && !strcmp(m[4].id, "zeta"));
+    /* written back in priority order, read back the same */
+    const char* ids2[] = {"b", "a", "c"};
+    order_mods(m, ids2, 3);
+    m[0].enabled = m[2].enabled = 1;
+    char out[300];
+    CHECK(ps2_mods_state_write(m, 3, out, sizeof out) > 0 && strstr(out, "\nb=1\na=0\nc=1\n"));
+    const char* ids3[] = {"c", "a", "b"};
+    ps2_mods_sort(order_mods(m, ids3, 3), 3, out);
+    CHECK(!strcmp(m[0].id, "b") && !strcmp(m[1].id, "a") && !strcmp(m[2].id, "c"));
+    /* the same memory: the first (highest priority) wins */
+    static uint8_t ram[0x1000];
+    Ps2ModPatch ph = {.addr = 0x100, .value = 0x11111111u, .size = 4}, pl = {.addr = 0x100, .value = 0x22222222u, .size = 4};
+    const char* ids4[] = {"high", "low"};
+    order_mods(m, ids4, 2);
+    m[0].patch = &ph; m[0].patches = 1; m[0].enabled = 1;
+    m[1].patch = &pl; m[1].patches = 1; m[1].enabled = 1;
+    CHECK(ps2_mods_patch(m, 2, ram, sizeof ram) == 2 && ram[0x100] == 0x11 && ram[0x103] == 0x11);
+    m[0].enabled = 0;
+    CHECK(ps2_mods_patch(m, 2, ram, sizeof ram) == 1 && ram[0x100] == 0x22);
+    /* opening entries of the mods folder: a folder mod, a folder without
+     * mod.json, a .zip without one (older pack), a bad manifest */
+    MKDIR("mods_order_test");
+    MKDIR("mods_order_test/f");
+    MKDIR("mods_order_test/empty");
+    MKDIR("mods_order_test/bad");
+    const char* jf = "{\"format\":1,\"id\":\"f\",\"name\":\"F\",\"enabled_by_default\":true}";
+    const char* jb = "{\"format\":1,\"id\":\"B\",\"name\":\"x\"}";
+    write_file("mods_order_test/f/mod.json", jf, strlen(jf));
+    write_file("mods_order_test/bad/mod.json", jb, strlen(jb));
+    const char* zn[] = {"0123456789abcdef.png"};
+    const uint8_t* zd[] = {(const uint8_t*)"x"};
+    const size_t zs[] = {1};
+    write_zip("mods_order_test/My Pack!.zip", 1, zn, zd, zs);
+    char err[300];
+    Ps2Mod o;
+    CHECK(ps2_mod_open(&o, "mods_order_test/f", "f", 0, err, sizeof err) && !strcmp(o.id, "f") && o.enabled && !o.zipped &&
+          !strcmp(o.root, "mods_order_test/f"));
+    ps2_mod_free(&o);
+    CHECK(!ps2_mod_open(&o, "mods_order_test/empty", "empty", 0, err, sizeof err) && err[0] == 0);
+    CHECK(!ps2_mod_open(&o, "mods_order_test/bad", "bad", 0, err, sizeof err) && strstr(err, "id"));
+    CHECK(ps2_mod_open(&o, "mods_order_test/My Pack!.zip", "My Pack!.zip", 1, err, sizeof err) && o.legacy_pack && o.zipped &&
+          !strcmp(o.id, "pack-my-pack-") && !strcmp(o.name, "My Pack!") && !o.enabled);
+    ps2_mod_free(&o);
+    remove("mods_order_test/f/mod.json");
+    remove("mods_order_test/bad/mod.json");
+    remove("mods_order_test/My Pack!.zip");
+}
+
 int main(void) {
     json();
     manifest();
     overlay();
     packs();
+    order();
     printf("mods: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -27,6 +27,7 @@ class GamepadNavigator;
 class HomePage;
 class IsoPage;
 class LibraryPage;
+class ModsPage;
 class ProgressPage;
 class SecretShortcut;
 class SettingsPage;
@@ -51,6 +52,7 @@ private:
     void showGame();
     void showLibrary();
     void showSettings();
+    void showMods(); // DEC-136
     void refreshAll();
     void refreshVersions();
     std::optional<Project> currentProject() const;
@@ -93,6 +95,7 @@ private:
     QPushButton* navHome_;
     QPushButton* navLibrary_;
     QPushButton* navSettings_;
+    QPushButton* navMods_;
     QPushButton* status_;
     HomePage* home_;
     GamePage* game_;
@@ -100,6 +103,7 @@ private:
     ProgressPage* progress_;
     LibraryPage* library_;
     SettingsPage* settings_;
+    ModsPage* mods_;
 
     QString currentId_;
     QString selectedGameId_; // game highlighted in the JEUX column

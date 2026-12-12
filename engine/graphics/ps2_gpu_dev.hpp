@@ -17,6 +17,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "graphics/ps2_gpu.h" // Ps2GpuInfo (DEC-135)
+
 namespace ps2gpu {
 
 constexpr uint32_t kDim = 2048; // GS coordinate space and size of the GS-resolution images
@@ -96,6 +98,8 @@ public:
     // DEC-122: 0 unknown, 1 software (runs on the CPU), 2 integrated, 3 discrete
     virtual int kind() const { return 0; }
     virtual uint64_t vram_mib() const { return 0; } // device-local memory (0: unknown)
+    // DEC-135: ids, driver and free device-local memory (hardware scan)
+    virtual void info(Ps2GpuInfo* out) const { (void)out; }
     virtual uint32_t max_dim() const = 0;     // largest image side
     virtual uint32_t max_viewport() const = 0;
     virtual size_t max_storage() const = 0;   // ISSUE-120: largest storage buffer a shader may read

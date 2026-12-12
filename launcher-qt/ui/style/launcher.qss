@@ -101,7 +101,7 @@ QPushButton#primary:focus, QPushButton#installLaunch:focus { border: 2px solid $
 QPushButton#primary:disabled, QPushButton#installLaunch:disabled { background: $disabledBg; border-color: $disabledBorder; color: $disabledText; }
 
 QPushButton#secondary, QPushButton#selectIso { min-height: 30px; padding: 12px 20px; font-size: 10pt; }
-QPushButton#nav { background: transparent; border: none; border-radius: 8px; padding: 8px 14px; color: $muted; }
+QPushButton#nav { background: transparent; border: none; border-radius: 8px; padding: 8px 12px; color: $muted; }
 QPushButton#nav:hover, QPushButton#nav:focus { color: $text; background: $surface; }
 QPushButton#nav:checked { color: $accent; background: $surface; }
 QPushButton#danger { color: $dangerText; }

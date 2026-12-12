@@ -178,6 +178,23 @@ Ps2GpuPackStats ps2_gpu_pack_stats(const Ps2Gpu* g);
  * room. budget: bytes (0: a quarter of the RAM), workers (0: from the
  * number of host threads); applies to the next ps2_gpu_set_texpack. */
 void ps2_gpu_set_texpack_cache(Ps2Gpu* g, size_t budget, int workers);
+/* DEC-135: ceilings from the hardware scanner (ps2_hwconfig.h): ram_bytes
+ * for the texture cache when ps2_gpu_set_texpack_cache gave no budget (the
+ * cache then takes the smaller of this and its own choice), vram_bytes for
+ * the GPU buffer of the replacements (also at most 256 MiB and the
+ * device's largest storage buffer). 0: no ceiling. Call before
+ * ps2_gpu_set_texpack / ps2_gpu_set_upscale (the buffer is not shrunk).
+ * FR : plafonds RAM / memoire GPU des textures HD (ps2_hwconfig.h). */
+void ps2_gpu_set_texture_budgets(Ps2Gpu* g, size_t ram_bytes, size_t vram_bytes);
+/* DEC-135: what the renderer knows of the device, for the hardware scan
+ * (Vulkan; zeros elsewhere). FR : informations du GPU pour l'analyse. */
+typedef struct Ps2GpuInfo {
+    uint32_t vendor_id, device_id; /* PCI ids (0: unknown) */
+    char driver[64];               /* driver name ("" if unknown) */
+    uint64_t vram_avail_mib;       /* free device-local memory for this process now */
+    int has_budget;                /* 1: vram_avail_mib from VK_EXT_memory_budget */
+} Ps2GpuInfo;
+void ps2_gpu_info(const Ps2Gpu* g, Ps2GpuInfo* out);
 /* DEC-132: usage list of the pack's textures (a file per game in the
  * player's data dir; NULL or "": none). At the next ps2_gpu_set_texpack,
  * the textures it names (drawn in earlier sessions, in that order) are

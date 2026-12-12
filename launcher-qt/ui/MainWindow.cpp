@@ -8,6 +8,7 @@
 #include "ui/HomePage.hpp"
 #include "ui/IsoPage.hpp"
 #include "ui/LibraryPage.hpp"
+#include "ui/ModsPage.hpp"
 #include "ui/ProgressPage.hpp"
 #include "ui/SecretShortcut.hpp"
 #include "ui/SettingsPage.hpp"
@@ -74,7 +75,8 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     auto* top = new QWidget;
     top->setObjectName(QStringLiteral("topBar"));
     auto* tl = new QHBoxLayout(top);
-    tl->setContentsMargins(24, 14, 20, 10);
+    tl->setContentsMargins(16, 14, 12, 10); // room for the Mods button at 800 px (DEC-136)
+    tl->setSpacing(4);
     // header of the reference: "DRAGON BALL Z: BUDOKAI LAUNCHER" + subtitle
     auto* brandBox = new QVBoxLayout;
     brandBox->setSpacing(1);
@@ -87,7 +89,8 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     navHome_ = new QPushButton(QStringLiteral("Accueil"));
     navLibrary_ = new QPushButton(QStringLiteral("Mes jeux"));
     navSettings_ = new QPushButton(QStringLiteral("Paramètres"));
-    for (QPushButton* b : {navHome_, navLibrary_, navSettings_}) {
+    navMods_ = new QPushButton(QStringLiteral("Mods"));
+    for (QPushButton* b : {navHome_, navLibrary_, navMods_, navSettings_}) {
         b->setObjectName(QStringLiteral("nav"));
         b->setCheckable(true);
     }
@@ -97,9 +100,10 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     tl->addLayout(brandBox);
     tl->addStretch(1);
     tl->addWidget(status_);
-    tl->addSpacing(8);
+    tl->addSpacing(4);
     tl->addWidget(navHome_);
     tl->addWidget(navLibrary_);
+    tl->addWidget(navMods_);
     tl->addWidget(navSettings_);
     rl->addWidget(top);
 
@@ -110,7 +114,8 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     progress_ = new ProgressPage;
     library_ = new LibraryPage;
     settings_ = new SettingsPage(ctx_.settings);
-    for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_}) stack_->addWidget(w);
+    mods_ = new ModsPage(ctx_);
+    for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_, mods_}) stack_->addWidget(w);
     rl->addWidget(stack_, 1);
     setCentralWidget(root);
 
@@ -118,6 +123,8 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     connect(navHome_, &QPushButton::clicked, this, &MainWindow::showHome);
     connect(navLibrary_, &QPushButton::clicked, this, &MainWindow::showLibrary);
     connect(navSettings_, &QPushButton::clicked, this, &MainWindow::showSettings);
+    connect(navMods_, &QPushButton::clicked, this, &MainWindow::showMods);
+    connect(mods_, &ModsPage::back, this, &MainWindow::showHome);
     connect(status_, &QPushButton::clicked, this, [this] {
         if (job_ == Job::Inspect) showPage(iso_);
         else if (busy()) showPage(progress_);
@@ -250,6 +257,7 @@ void MainWindow::showPage(QWidget* page) {
     navHome_->setChecked(page == home_ || page == game_);
     navLibrary_->setChecked(page == library_);
     navSettings_->setChecked(page == settings_);
+    navMods_->setChecked(page == mods_);
     if (changed) fadeIn(page);
 }
 
@@ -270,6 +278,15 @@ void MainWindow::showLibrary() {
     refreshAll();
     showPage(library_);
     library_->focusList();
+}
+
+// DEC-136: mods of the shared mods folder, checked against the selected version
+void MainWindow::showMods() {
+    const auto p = currentProject() ? currentProject() : homeProject();
+    mods_->setCurrentVersion(p ? p->serial : QString());
+    showPage(mods_);
+    mods_->reload(); // worker thread: scan and conflicts
+    mods_->focusFirst();
 }
 
 void MainWindow::showSettings() {

@@ -17,9 +17,10 @@
 extern "C" {
 #endif
 
-/* Mods of mods_dir into out (sorted by id; an id met twice: the mod whose
- * file name comes first, in byte order, is kept), enabled from state_text
- * (the mods.ini text, may be NULL) or the manifest's default. Bad manifests are reported on log (may be NULL) and
+/* Mods of mods_dir into out (in priority order, highest first: the order of
+ * the state_text lines, then by id, ps2_mods_sort; an id met twice: the mod
+ * whose file name comes first, in byte order, is kept), enabled from
+ * state_text (the mods.ini text, may be NULL) or the manifest's default. Bad manifests are reported on log (may be NULL) and
  * skipped. Returns the number found. Free each with ps2_mod_free. */
 uint32_t ps2_mods_scan(const char* mods_dir, Ps2Mod* out, uint32_t max, const char* state_text, FILE* log);
 

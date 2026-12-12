@@ -29,18 +29,7 @@ static int is_zip(const char* n) {
     return l > 4 && n[l - 4] == '.' && (n[l - 3] | 0x20) == 'z' && (n[l - 2] | 0x20) == 'i' && (n[l - 1] | 0x20) == 'p';
 }
 
-/* "pack-" + the file name without .zip, lowercase, other characters as '-' */
-static void legacy_id(const char* file, char* id, size_t n) {
-    size_t k = (size_t)snprintf(id, n, "pack-");
-    for (const char* c = file; *c && k + 1 < n && c < file + strlen(file) - 4; ++c) {
-        char ch = *c >= 'A' && *c <= 'Z' ? (char)(*c + 32) : *c;
-        id[k++] = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ? ch : '-';
-    }
-    id[k < n ? k : n - 1] = 0;
-}
-
 static int cmp_name(const void* a, const void* b) { return strcmp(*(char* const*)a, *(char* const*)b); }
-static int cmp_mod(const void* a, const void* b) { return strcmp(((const Ps2Mod*)a)->id, ((const Ps2Mod*)b)->id); }
 
 uint32_t ps2_mods_scan(const char* mods_dir, Ps2Mod* out, uint32_t max, const char* state_text, FILE* log) {
     int count = 0;
@@ -51,30 +40,16 @@ uint32_t ps2_mods_scan(const char* mods_dir, Ps2Mod* out, uint32_t max, const ch
         const char* nm = names[i];
         if (strchr(nm, '/') || nm[0] == '.') continue;
         Ps2Mod* m = &out[n];
-        memset(m, 0, sizeof *m);
-        snprintf(m->root, sizeof m->root, "%s/%s", mods_dir, nm);
+        char root[PS2_MOD_PATH_MAX], err[300];
+        snprintf(root, sizeof root, "%s/%s", mods_dir, nm);
         SDL_PathInfo info;
-        if (!SDL_GetPathInfo(m->root, &info)) continue;
-        if (info.type == SDL_PATHTYPE_FILE && is_zip(nm)) m->zipped = 1;
-        else if (info.type != SDL_PATHTYPE_DIRECTORY) continue;
-        size_t sz = 0;
-        uint8_t* text = ps2_mod_read(m, "mod.json", MAX_MANIFEST, &sz);
-        char err[300];
-        if (text) {
-            int ok = ps2_mod_parse(m, (const char*)text, sz, err, sizeof err);
-            free(text);
-            if (!ok) {
-                if (log) fprintf(log, "mods: %s: %s (ignored)\n", m->root, err);
-                continue;
-            }
-        } else if (m->zipped) {
-            legacy_id(nm, m->id, sizeof m->id);
-            snprintf(m->name, sizeof m->name, "%.*s", (int)(strlen(nm) - 4), nm);
-            snprintf(m->description, sizeof m->description, "Pack de textures (.zip sans mod.json)");
-            m->legacy_pack = 1;
-            m->scope = PS2_MOD_SCOPE_LAUNCHER;
-        } else {
-            continue; /* a folder without mod.json: not a mod */
+        if (!SDL_GetPathInfo(root, &info)) continue;
+        int zipped = info.type == SDL_PATHTYPE_FILE && is_zip(nm);
+        if (!zipped && info.type != SDL_PATHTYPE_DIRECTORY) continue;
+        /* the same reading as the launchers (ps2_mod_open) */
+        if (!ps2_mod_open(m, root, nm, zipped, err, sizeof err)) {
+            if (err[0] && log) fprintf(log, "mods: %s: %s (ignored)\n", root, err);
+            continue;
         }
         int dup = 0;
         for (uint32_t k = 0; k < n; ++k) dup |= strcmp(out[k].id, m->id) == 0;
@@ -87,7 +62,7 @@ uint32_t ps2_mods_scan(const char* mods_dir, Ps2Mod* out, uint32_t max, const ch
         ++n;
     }
     SDL_free(names);
-    qsort(out, n, sizeof *out, cmp_mod);
+    ps2_mods_sort(out, n, state_text); /* priority: the state file's line order, then by id */
     return n;
 }
 

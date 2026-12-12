@@ -257,6 +257,7 @@ struct Ps2Gpu {
     // ISSUE-120: the pack's PNG files decoded by worker threads (preloaded)
     std::unique_ptr<TexCache> tcache;
     size_t tc_budget = 0; // 0: auto
+    size_t tc_cap = 0;    // DEC-135: ceiling of the hardware scan for an auto budget (0: none)
     int tc_workers = 0;   // 0: auto
     // DEC-132: usage list of the pack's textures (empty path: none)
     std::string usage_path;
@@ -733,7 +734,8 @@ int32_t add_rep(Ps2Gpu* gp, uint64_t name, const uint8_t* px, uint32_t w, uint32
             gp->rep_compact = true;
             if (!gp->up_n && !gp->rep_full_reported) {
                 gp->rep_full_reported = true;
-                std::fprintf(stderr, "texture pack: 256 MiB of replacements reached, the unused ones are dropped\n");
+                std::fprintf(stderr, "texture pack: %zu MiB of replacements reached (GPU budget), the unused ones are dropped\n",
+                             gp->rep_max_words >> 18);
             }
         }
     }
@@ -2428,6 +2430,10 @@ void ps2_gpu_set_texpack(Ps2Gpu* gp, Ps2TexPack* pack, const char* export_dir) {
             gp->pack_stats.usage_listed = first.size();
             if (!budget && !first.empty()) budget = texusage_budget(bytes);
         }
+        // DEC-135: an automatic budget stays within the hardware scan's
+        // ceiling (one set by ps2_gpu_set_texpack_cache is kept as is)
+        // FR : budget automatique plafonne par l'analyse du materiel
+        if (!gp->tc_budget && gp->tc_cap) budget = std::min(budget ? budget : TexCache::auto_budget(), gp->tc_cap);
         gp->tcache = std::make_unique<TexCache>(pack, budget, gp->tc_workers, true, &first);
     }
     gp->pack_rects.clear();
@@ -2505,6 +2511,17 @@ void ps2_gpu_set_texpack_cache(Ps2Gpu* gp, size_t budget, int workers) {
     gp->tc_budget = budget;
     gp->tc_workers = workers;
 }
+
+void ps2_gpu_set_texture_budgets(Ps2Gpu* gp, size_t ram_bytes, size_t vram_bytes) {
+    gp->tc_cap = ram_bytes;
+    // DEC-135: the replacements' GPU buffer within the ceiling too; when it
+    // is full, the replacements not drawn lately make room (compact_reps)
+    // and are loaded again when drawn again
+    gp->rep_max_words = std::min(kRepMaxWords, gp->dev->max_storage() / 4u);
+    if (vram_bytes) gp->rep_max_words = std::min(gp->rep_max_words, vram_bytes / 4u);
+}
+
+void ps2_gpu_info(const Ps2Gpu* gp, Ps2GpuInfo* out) { gp->dev->info(out); }
 
 void ps2_gpu_set_texpack_limit(Ps2Gpu* gp, size_t bytes_per_picture) { gp->rep_pic_limit = bytes_per_picture; }
 

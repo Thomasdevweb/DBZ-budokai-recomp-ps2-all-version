@@ -46,7 +46,8 @@
  * PS2_RUNNER_TEXTURE_EXPORT=dir: textures written to dir as <name>.png to
  * make packs (DEC-073, Vulkan renderer only; set by the launcher).
  * PS2_RUNNER_TEXTURE_CACHE_MB=N: memory for the pack's decoded textures
- * (ISSUE-120; default a quarter of the RAM). PS2_RUNNER_TEXTURE_WAIT=1:
+ * (ISSUE-120; default a quarter of the RAM, within the ceiling of
+ * engine/platform/ps2_hwconfig.h, DEC-135; N is used as is). PS2_RUNNER_TEXTURE_WAIT=1:
  * start the game once the pack is decoded (tests that must not depend on
  * how fast the background decoding goes).
  * PS2_RUNNER_TEXTURE_USAGE=file: usage list of the pack's textures (DEC-132,
@@ -104,6 +105,7 @@
 #endif
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
 #include "platform/ps2_hwprofile.h" /* DEC-122: hardware detection and profile */
+#include "platform/ps2_hwconfig.h" /* DEC-135: hardware resource configuration (budgets) */
 #include "platform/ps2_window.h" /* display settings (DEC-062) */
 #endif
 #include "input/ps2_input.h" /* ps2_input_swap_confirm (DEC-110) */
@@ -695,6 +697,54 @@ static void export_log(void) {
 #ifdef PS2_RUNNER_VK
 static Ps2Gpu* report_gpu;
 #endif
+#ifdef PS2_RUNNER_WINDOW
+/* DEC-135: the hardware scan (once, before the texture pack is set) and the
+ * budgets of the HD textures from ps2_hwconfig.h, logged on one line.
+ * FR : analyse du materiel (une fois) et plafonds des textures HD. */
+static Ps2HwScan runner_scan;
+static Ps2HwBudget runner_budget;
+static int runner_scanned;
+#ifdef PS2_RUNNER_VK
+static void runner_hw_scan(Ps2Gpu* g)
+#else
+static void runner_hw_scan(void* g)
+#endif
+{
+    if (runner_scanned) return;
+    runner_scanned = 1;
+    const int on = HARDWARE_SCANNER_ENABLED ? 1 : 0;
+    memset(&runner_scan, 0, sizeof runner_scan);
+    if (on) {
+        ps2_hw_scan_system(&runner_scan, 1);
+#ifdef PS2_RUNNER_VK
+        if (g) {
+            Ps2GpuInfo gi;
+            ps2_gpu_info(g, &gi);
+            snprintf(runner_scan.gpu_name, sizeof runner_scan.gpu_name, "%s", ps2_gpu_device_name(g));
+            snprintf(runner_scan.gpu_driver, sizeof runner_scan.gpu_driver, "%s", gi.driver);
+            runner_scan.gpu_vendor_id = gi.vendor_id;
+            runner_scan.gpu_device_id = gi.device_id;
+            runner_scan.gpu_kind = ps2_gpu_kind(g);
+            runner_scan.vram_mib = ps2_gpu_vram_mib(g);
+            runner_scan.vram_avail_mib = gi.vram_avail_mib;
+            runner_scan.vram_budget_ext = gi.has_budget;
+        }
+#else
+        (void)g;
+#endif
+        runner_scan.device_class = ps2_hw_device_class(&runner_scan);
+    }
+    ps2_hw_budget(&runner_scan, on, MAX_RAM_USAGE_PERCENT, MAX_VRAM_USAGE_PERCENT, &runner_budget);
+    if (on) {
+        char line[1024];
+        ps2_hw_scan_format(&runner_scan, &runner_budget, line, sizeof line);
+        fprintf(stderr, "runner: hardware scan %s\n", line);
+    } else {
+        fprintf(stderr, "runner: hardware scan off (ps2_hwconfig.h): budgets: textures ram %llu MiB, gpu %llu MiB (%s)\n",
+                (unsigned long long)runner_budget.tex_ram_mib, (unsigned long long)runner_budget.tex_vram_mib, runner_budget.why);
+    }
+}
+#endif
 #ifdef PS2_RUNNER_AUDIO
 static Ps2Audio* report_audio; /* DEC-117: sound gaps per period */
 #endif
@@ -1058,7 +1108,9 @@ int main(int argc, char** argv) {
     /* DEC-101: files of the enabled mods replace AFS entries of the disc
      * (read through an overlay; the image is never written) */
     mods_load();
-    for (uint32_t i = 0; i < runner_nmods; ++i) {
+    /* lowest priority first (mods are in priority order, highest first): an
+     * entry replaced twice keeps the newer data, the higher-priority mod's */
+    for (uint32_t i = runner_nmods; i-- > 0;) {
         Ps2Mod* m = &runner_mods[i];
         for (uint32_t fk = 0; m->enabled && fk < m->files; ++fk) {
             if (!mod_disc && !(mod_disc = ps2_mod_disc_new(disc, disc_find, disc_read, ps2_disc_sectors(disc)))) break;
@@ -1218,6 +1270,11 @@ int main(int argc, char** argv) {
                 rn = ps2_gpu_api_name(ps2_gpu_api(vk));
                 runner_api = rn;
                 fprintf(stderr, "runner: renderer %s %s%s\n", rn, ps2_gpu_device_name(vk), ps2_gpu_interlock(vk) ? "" : " (no pixel interlock)");
+#ifdef PS2_RUNNER_WINDOW
+                /* DEC-135: budgets of the HD textures before the pack is set */
+                runner_hw_scan(vk);
+                ps2_gpu_set_texture_budgets(vk, (size_t)runner_budget.tex_ram_mib << 20, (size_t)runner_budget.tex_vram_mib << 20);
+#endif
                 /* texture packs (DEC-073): a pack that cannot be read leaves the originals */
                 const char* pk = getenv("PS2_RUNNER_TEXTURE_PACK");
                 const char* ex = getenv("PS2_RUNNER_TEXTURE_EXPORT");
@@ -1244,7 +1301,10 @@ int main(int argc, char** argv) {
 #endif
                 if (ex && *ex) fprintf(stderr, "runner: textures exported to %s\n", ex);
                 const char* tcm = getenv("PS2_RUNNER_TEXTURE_CACHE_MB");
-                if (tcm && *tcm) ps2_gpu_set_texpack_cache(vk, (size_t)strtoull(tcm, NULL, 10) << 20, 0);
+                if (tcm && *tcm) {
+                    ps2_gpu_set_texpack_cache(vk, (size_t)strtoull(tcm, NULL, 10) << 20, 0);
+                    fprintf(stderr, "runner: texture cache %s MiB (PS2_RUNNER_TEXTURE_CACHE_MB, over the hardware budget)\n", tcm);
+                }
                 const char* nl = getenv("PS2_RUNNER_TEXTURE_NAMING_LOG"); /* DEC-133, development */
                 if (nl && *nl && !ps2_gpu_set_naming_log(vk, nl)) fprintf(stderr, "runner: cannot write %s\n", nl);
                 const char* tu = getenv("PS2_RUNNER_TEXTURE_USAGE"); /* DEC-132 */
@@ -1299,6 +1359,7 @@ int main(int argc, char** argv) {
     /* DEC-122: the machine measured, a profile for the settings left on
      * auto. PS2_RUNNER_PROFILE=off: none (tests, comparisons).
      * FR : mesure de la machine, profil pour les reglages laisses sur auto. */
+    runner_hw_scan(NULL); /* DEC-135: without the GPU renderer, scanned here */
     Ps2HwProfile prof;
     memset(&prof, 0, sizeof prof);
     prof.worker_threads = 1;

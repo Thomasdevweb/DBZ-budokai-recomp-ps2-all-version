@@ -246,6 +246,45 @@ private Q_SLOTS:
         QVERIFY(r && r->best);
         QCOMPARE(r->best->id, QStringLiteral("wii"));
     }
+    // compat (DEC-139): GameCube header read by DiscImage from the bytes, whatever the file name
+    void discImageGameCubeHeader() {
+        QTemporaryDir dir;
+        std::vector<std::uint8_t> gc(0x8000, 0);
+        std::memcpy(gc.data(), "GD7E70", 6);
+        gc[7] = 1;
+        gc[0x1C] = 0xC2; gc[0x1D] = 0x33; gc[0x1E] = 0x9F; gc[0x1F] = 0x3D;
+        std::memcpy(gc.data() + 0x20, "Dragon Ball Z Budokai", 21);
+        gc[0x440 + 0x1B] = 1; // bi2.bin region: USA
+        QString err;
+        auto d = DiscImage::open(writeFile(dir.path(), QStringLiteral("budokai.bin"), gc), &err);
+        QVERIFY(d && d->gameCube());
+        QCOMPARE(d->format(), ContainerFormat::Unknown); // no ISO 9660 file system
+        QCOMPARE(d->gameCube()->gameId, QStringLiteral("GD7E70"));
+        QCOMPARE(d->gameCube()->maker, QStringLiteral("70"));
+        QCOMPARE(d->gameCube()->version, 1);
+        QCOMPARE(d->gameCube()->region, 1);
+        QCOMPARE(d->gameCube()->title, QStringLiteral("Dragon Ball Z Budokai"));
+        QCOMPARE(gameCubeRegionName(*d->gameCube()), QStringLiteral("États-Unis"));
+        // region unknown in bi2: the 4th letter of the code decides
+        GameCubeHeader h;
+        h.gameCode = QStringLiteral("GZBJ");
+        QCOMPARE(gameCubeRegionName(h), QStringLiteral("Japon"));
+        // no magic, bad game id, too short: not a GameCube disc
+        auto bad = gc;
+        bad[0x1C] = 0;
+        d = DiscImage::open(writeFile(dir.path(), QStringLiteral("a.iso"), bad), &err);
+        QVERIFY(d && !d->gameCube());
+        bad = gc;
+        bad[2] = 'x';
+        d = DiscImage::open(writeFile(dir.path(), QStringLiteral("b.iso"), bad), &err);
+        QVERIFY(d && !d->gameCube());
+        d = DiscImage::open(writeFile(dir.path(), QStringLiteral("c.iso"), std::vector<std::uint8_t>(gc.begin(), gc.begin() + 0x100)), &err);
+        QVERIFY(d && !d->gameCube());
+        // a PS2 image is not taken for a GameCube one
+        d = DiscImage::open(writeFile(dir.path(), QStringLiteral("gc.iso"), ps2Image()), &err);
+        QVERIFY(d && !d->gameCube());
+        QCOMPARE(d->format(), ContainerFormat::Iso2048);
+    }
     void detectXbox() {
         QTemporaryDir dir;
         std::vector<std::uint8_t> x(0x10000 + 2048, 0);

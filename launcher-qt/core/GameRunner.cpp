@@ -115,6 +115,16 @@ LaunchPlan GameRunner::plan(const Project& project) const {
         const QString pack = data + QStringLiteral("/mods/") + QString::fromUtf8(set.pack);
         if (QFileInfo::exists(pack)) env.insert(QStringLiteral("PS2_RUNNER_TEXTURE_PACK"), pack);
     }
+    // DEC-101: mods of <data>/mods, switched on / off and ordered in
+    // <data>/mods.ini (core/ModManager, same files as the SDL launcher); the
+    // game skips the mods made for another version (PS2_RUNNER_GAME_ID)
+    // FR : mods du dossier commun, état et ordre dans mods.ini, version du jeu lancé
+    const QString modsDir = data + QStringLiteral("/mods");
+    if (QFileInfo(modsDir).isDir()) {
+        env.insert(QStringLiteral("PS2_RUNNER_MODS_DIR"), modsDir);
+        env.insert(QStringLiteral("PS2_RUNNER_MODS_STATE"), data + QStringLiteral("/mods.ini"));
+    }
+    if (!project.serial.isEmpty()) env.insert(QStringLiteral("PS2_RUNNER_GAME_ID"), project.serial);
     if (set.export_textures) {
         const QString tex = data + QStringLiteral("/textures");
         QDir().mkpath(tex);

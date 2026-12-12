@@ -6,6 +6,9 @@
 //                2048-byte logical view so the ISO 9660 reader can parse it;
 //   - Unknown  : anything else (GameCube / Xbox discs are recognised by the
 //                platform probes on the raw bytes).
+// A GameCube disc (GCM) stays ContainerFormat::Unknown (it has no ISO 9660
+// file system) but its header is read here: gameCube() is set when the
+// magic 0xC2339F3D is at 0x1C, whatever the file is called.
 #pragma once
 
 #include "core/source.hpp"
@@ -14,6 +17,8 @@
 #include <QString>
 
 #include <memory>
+#include <optional>
+#include <span>
 
 namespace ps2 {
 class ReadOnlyFile;
@@ -23,6 +28,22 @@ namespace dbzl {
 
 enum class ContainerFormat { Unknown, Iso2048, RawCd2352 };
 QString containerName(ContainerFormat f);
+
+// FR : en-tête d'un disque GameCube (boot.bin + région de bi2.bin), gros-boutiste.
+struct GameCubeHeader {
+    QString gameId;   // "GD7E70": game code (4) + maker (2), the catalogue serial
+    QString gameCode; // "GD7E"
+    QString maker;    // "70"
+    int discNumber = 0;
+    int version = 0;
+    int region = -1;  // bi2.bin +0x18: 0 Japon, 1 États-Unis, 2 Europe; -1 unknown
+    QString title;    // header title (ASCII, or Shift-JIS on Japanese discs; Latin-1 if not decodable)
+};
+// Parses the first 0x440 bytes (boot.bin) and optionally bi2.bin (0x440..).
+// nullopt if the magic is absent or the game id is not 6 characters A-Z / 0-9.
+std::optional<GameCubeHeader> parseGameCubeHeader(std::span<const std::uint8_t> boot, std::span<const std::uint8_t> bi2 = {});
+// "Japon", "États-Unis", "Europe" from the region byte (or the 4th letter of the code if unknown); empty if neither says.
+QString gameCubeRegionName(const GameCubeHeader& h);
 
 // 2048-byte user-data view of a raw 2352-byte CD image.
 class RawCdSource final : public ps2::Source {
@@ -57,6 +78,8 @@ public:
 
     // Bounded read of the raw bytes; false if out of the file.
     bool readRaw(std::uint64_t offset, std::span<std::uint8_t> out) const;
+    // GameCube disc header, if the bytes say so (read once at open()).
+    const std::optional<GameCubeHeader>& gameCube() const { return gameCube_; }
 
 private:
     DiscImage() = default;
@@ -66,6 +89,7 @@ private:
     mutable std::unique_ptr<ps2::IsoImage> iso_;
     mutable bool isoTried_ = false;
     mutable QString isoError_;
+    std::optional<GameCubeHeader> gameCube_;
 };
 
 } // namespace dbzl

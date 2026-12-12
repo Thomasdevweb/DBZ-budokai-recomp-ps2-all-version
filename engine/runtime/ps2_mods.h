@@ -95,16 +95,43 @@ int ps2_mod_path_ok(const char* s);
 uint8_t* ps2_mod_read(const Ps2Mod* m, const char* rel, size_t max, size_t* size);
 
 /* Patches of the enabled mods, written into ram (ram_size bytes, the EE
- * main memory): called at each VBLANK. Returns the values written. */
+ * main memory): called at each VBLANK. mods in priority order (highest
+ * first, ps2_mods_sort): they are written from the last to the first, so the
+ * mod with the higher priority wins when two write the same memory. Returns
+ * the values written. */
 uint32_t ps2_mods_patch(Ps2Mod* mods, uint32_t n, uint8_t* ram, uint32_t ram_size);
 /* Clears the "once" state of a mod's patches (when it is switched on again). */
 void ps2_mod_rearm(Ps2Mod* m);
 
+/* Opens one entry of the mods folder: root = its path, file_name = its name
+ * in the folder, zipped = 1 for a .zip. Reads and checks its mod.json; a
+ * .zip without one is an older texture pack (DEC-073), named
+ * "pack-<file name>" (lowercase, other characters as '-'). Returns 1 if it
+ * is a mod (m filled, m->enabled = its default); 0 otherwise, with the reason
+ * in err ("" when it is simply not a mod: a folder without mod.json). The
+ * launchers and the game use it, so they see the same mods. */
+int ps2_mod_open(Ps2Mod* m, const char* root, const char* file_name, int zipped, char* err, size_t err_size);
+
 /* State file (<data>/mods.ini): lines "id=1" / "id=0"; '#' comments.
- * The value for id, or def when absent. */
+ * The value for id, or def when absent.
+ *
+ * Priority (load order, DEC-136): the order of the "id=" lines, the first line the
+ * highest priority. Older files listed the mods by id, which was also the
+ * order the game used: their meaning is unchanged, and an older reader that
+ * only looks at the values reads a newer file the same way. When two
+ * enabled mods change the same thing, the one with the higher priority
+ * wins: the same texture (ps2_texpack: the first source added wins), the
+ * same AFS entry (applied last), the same memory (ps2_mods_patch writes it
+ * last). */
 int ps2_mods_state(const char* text, const char* id, int def);
-/* Writes the state of every mod into out (out_size bytes); the length, or
- * 0 if it does not fit. */
+/* Place of id among the state lines of text (0 = first, highest priority),
+ * or -1 if it has no line. */
+int ps2_mods_rank(const char* text, const char* id);
+/* Sorts mods by priority, highest first: the mods with a line in the state
+ * text in its order, then the others by id (state_text may be NULL: by id). */
+void ps2_mods_sort(Ps2Mod* mods, uint32_t n, const char* state_text);
+/* Writes the state of every mod into out (out_size bytes), in the order of
+ * mods (their priority); the length, or 0 if it does not fit. */
 size_t ps2_mods_state_write(const Ps2Mod* mods, uint32_t n, char* out, size_t out_size);
 
 /* ---- AFS files replaced on the disc

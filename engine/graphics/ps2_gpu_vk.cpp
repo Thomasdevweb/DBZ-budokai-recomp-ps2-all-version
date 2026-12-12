@@ -60,6 +60,7 @@ public:
     bool interlock() const override { return interlock_; }
     int kind() const override { return kind_; }
     uint64_t vram_mib() const override { return vram_mib_; }
+    void info(Ps2GpuInfo* out) const override; // DEC-135
     uint32_t max_dim() const override { return max_dim_; }
     uint32_t max_viewport() const override { return max_viewport_; }
     size_t max_storage() const override { return max_storage_; }
@@ -114,6 +115,9 @@ private:
     bool interlock_ = false;
     int kind_ = 0;          // DEC-122
     uint64_t vram_mib_ = 0; // DEC-122
+    uint32_t vendor_id_ = 0, device_id_ = 0; // DEC-135
+    std::string driver_;                      // DEC-135: VkPhysicalDeviceDriverProperties::driverName
+    bool mem_budget_ = false;                 // DEC-135: VK_EXT_memory_budget offered
     uint32_t max_dim_ = 4096, max_viewport_ = 4096;
     size_t max_storage_ = size_t{128} << 20;
 
@@ -282,6 +286,26 @@ uint32_t* VkDev::stage(Stage s, size_t words) {
         }
     }
     return static_cast<uint32_t*>(b.map);
+}
+
+// DEC-135: for the hardware scan; the free memory is read now (it changes)
+// FR : identifiants, pilote et memoire libre du GPU (analyse du materiel)
+void VkDev::info(Ps2GpuInfo* out) const {
+    *out = Ps2GpuInfo{};
+    out->vendor_id = vendor_id_;
+    out->device_id = device_id_;
+    std::snprintf(out->driver, sizeof out->driver, "%s", driver_.c_str());
+    if (!mem_budget_ || !phys_) return;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT b{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 m{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    m.pNext = &b;
+    vkGetPhysicalDeviceMemoryProperties2(phys_, &m);
+    uint64_t avail = 0;
+    for (uint32_t h = 0; h < m.memoryProperties.memoryHeapCount; ++h)
+        if (m.memoryProperties.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            avail += b.heapBudget[h] > b.heapUsage[h] ? b.heapBudget[h] - b.heapUsage[h] : 0;
+    out->vram_avail_mib = avail >> 20;
+    out->has_budget = 1;
 }
 
 bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
@@ -859,6 +883,20 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
         for (uint32_t h = 0; h < memprops_.memoryHeapCount; ++h)
             if (memprops_.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local += memprops_.memoryHeaps[h].size;
         vram_mib_ = local >> 20;
+        // DEC-135: ids, driver name and whether the free memory can be
+        // asked (VK_EXT_memory_budget: physical-device query, not enabled)
+        vendor_id_ = pr.vendorID;
+        device_id_ = pr.deviceID;
+        VkPhysicalDeviceDriverProperties dp{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &dp;
+        vkGetPhysicalDeviceProperties2(phys_, &p2);
+        driver_.assign(dp.driverName, strnlen(dp.driverName, sizeof dp.driverName));
+        uint32_t m = 0;
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, nullptr);
+        std::vector<VkExtensionProperties> all(m);
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, all.data());
+        for (auto& e : all) mem_budget_ |= std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
     }
     vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, nullptr);
     std::vector<VkQueueFamilyProperties> fam(n);
