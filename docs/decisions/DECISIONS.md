@@ -2065,10 +2065,10 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Contexte :** mission « gestionnaire ADX » et « vidéo SFD ». ffmpeg, LAME et libFLAC absents de la machine ; aucune bibliothèque ajoutée sans accord.
 - **Décision :**
   - `tools/dbz-studio/media/` : codec ADX (décodage, encodage avec boucles, en-tête gardé), FLAC (écriture et lecture), WAV, lecteur SDL3 (lecture, pause, reprise, arrêt, position, durée), page « Audio ADX » (archives de l'ISO, import et export par lots) ;
-  - MP3 : écriture seulement par un programme externe (`ffmpeg` ou `lame`) s'il est installé, jamais fourni ; lecture MP3 en attente de l'accord pour minimp3 (CC0) ;
+  - MP3 : écriture seulement par un programme externe (`ffmpeg` ou `lame`) s'il est installé, jamais fourni ; lecture MP3 en attente de l'accord pour minimp3 (CC0) — faite par DEC-142 ;
   - `sfd.c` : démultiplexage borné du flux MPEG système (vidéo 0xE0, ADX 0xC0..0xC3), index des images MPEG-1 (type, ordre d'affichage) ; `mux.c` : Matroska, MP4 (décalages de composition et liste d'édition) et AVI (ordre de décodage), vidéo recopiée telle quelle, son ADX en PCM 16 bits ;
   - page « Vidéo SFD » : informations, extraction brute (.sfd, .m1v, .adx, .wav), conversion par lots sur un fil de travail avec annulation, aperçu par le lecteur vidéo du système ; aucun fichier existant remplacé.
-- **Limites :** pas de décodeur MPEG-1 dans le projet (pl_mpeg, MIT, en attente d'accord) : pas de lecture ni d'agrandissement des vidéos dans le studio ; remplacer une cinématique dans le jeu est impossible (les mods ne remplacent que des entrées AFS ; Budokai 1 PS2 n'a pas de SFD).
+- **Limites :** pas de décodeur MPEG-1 dans le projet (pl_mpeg, MIT, en attente d'accord) : pas de lecture ni d'agrandissement des vidéos dans le studio — levé par DEC-142 ; remplacer une cinématique dans le jeu est impossible (les mods ne remplacent que des entrées AFS ; Budokai 1 PS2 n'a pas de SFD).
 
 ## DEC-138 — Lecteurs des disques GameCube de Budokai (GCM, textures GX, #ACT, #ACO, TPL, bannière)
 
@@ -2098,3 +2098,14 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
   - export OBJ + MTL + PNG, un sommet par sommet du jeu dans son ordre, liste de ce qui est perdu (os et poids, couleurs de sommets, registres GS, bandes, animations) ;
   - OBJ → AMO : seulement sur le modèle d'origine, même nombre et même ordre de sommets (positions, normales, coordonnées de texture) ; les listes de poids sont réécrites pour que les os placent le sommet au même endroit ; écrit dans un nouveau fichier `.amo`. Autre topologie refusée avec la raison (les lots du microcode ont des tailles fixes).
 - **Limites ⚠ :** quelques triangles parasites relient deux bandes ; textures « automatiques » introuvables pour 1 999 groupes sur 21 480 ; un modèle dans un paquet #AMB ne peut pas encore être remis dans le jeu (l'entrée entière serait à reconstruire) ; glTF et FBX non faits.
+
+## DEC-142 — DBZ Studio : décodeurs tiers pl_mpeg (vidéo MPEG-1) et minimp3 (MP3), lecture des SFD et images agrandies
+
+- **Date :** 2026-12-12. **Statut :** Testé (Budokai 2 Europe et Budokai 3 Japon : les 5 vidéos SFD décodées en entier, autant d'images que l'index, 0 image manquante ; les 345 premières images de l'intro de Budokai 3 comparées à GStreamer : 39 à 41 dB, l'écart restant vient de la conversion des couleurs ; saut en arrière vérifié image pour image ; MP3 fabriqué par GStreamer depuis un WAV connu relu à 30,5 dB ; studio hors écran : image affichée = horloge du son, 6 930 images PNG + WAV exportées sans échec). ⚠ Lecture jamais regardée par l'utilisateur ; Windows non essayé.
+- **Contexte :** DEC-137 laissait la lecture et l'agrandissement des vidéos et la lecture des MP3 bloqués faute de décodeur (ISSUE-135, ISSUE-136). L'utilisateur a accepté le téléchargement (2026-12-12).
+- **Décision :**
+  - `tools/dbz-studio/media/third_party/` : `pl_mpeg.h` (MIT) et `minimp3.h` / `minimp3_ex.h` (CC0), copiés sans modification depuis leurs dépôts officiels, empreintes SHA-256 et licences dans `third_party/README.md` ; compilés une seule fois dans `third_party_impl.c`, sans avertissements. Utilisés seulement par le studio, jamais par le jeu ni le moteur ;
+  - `mpeg_video.{c,h}` : images RGBA dans l'ordre d'affichage. Le flux est donné à pl_mpeg par morceaux de 64 Kio dans un tampon à lui, car pl_mpeg déplace les octets d'un tampon « en mémoire » (il modifierait les données de l'appelant et recopierait le reste du flux à chaque image) ; `dbz_plm_video_decode_all` (dans `third_party_impl.c`) rend les deux dernières images, que pl_mpeg perd quand le flux finit par des images B (toutes les SFD du jeu) ;
+  - `mp3_decode.{c,h}` : MP3 en PCM 16 bits, branché dans `decodeAudio` (page Audio ADX) ;
+  - page « Vidéo SFD » : onglet Lecture (décodage sur un fil à part, file de 6 images, l'image suit l'horloge du son ADX, ou un chronomètre sans son ; lire, pause, arrêt, barre de position) ; image affichée en PNG ; toutes les images en PNG + `son.wav` dans un nouveau dossier, à la taille d'origine ou agrandies ×2 à ×4 par l'agrandisseur des textures (`ps2_upscale`, styles lissé et art numérique). Un dossier existant n'est jamais réutilisé.
+- **Limites ⚠ :** pas de vidéo HD : le projet n'a pas d'encodeur vidéo (les PNG et le WAV sont ce qu'il faut à un outil externe) ; saut en arrière = décodage depuis le début, sans conversion des couleurs (environ 1 s pour 300 images) ; pas d'encodeur MP3.

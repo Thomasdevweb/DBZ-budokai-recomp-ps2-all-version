@@ -10,6 +10,8 @@ extern "C" {
 #include "adx_codec.h"
 #include "flac_codec.h"
 #include "media_pcm.h"
+#include "mp3_decode.h"
+#include "mpeg_video.h"
 #include "mux.h"
 #include "sfd.h"
 #include "wav_io.h"
@@ -23,6 +25,7 @@ extern "C" {
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
 #include <exception>
 #include <random>
 #include <string>
@@ -525,6 +528,48 @@ static void test_disc_sfd(ps2::IsoImage& iso, const std::string& path) {
                     snd ? double(h.total_samples) / h.rate : 0.0, st.packs, st.resyncs);
         CHECK(v.count > 0 && keys > 0);
         if (ri == SFD_OK) {
+            // DEC-142: every picture decoded by pl_mpeg, as many as indexed
+            MpegVideo* mv = mpeg_video_open(st.video.p, st.video.n);
+            CHECK(mv != nullptr);
+            if (mv) {
+                CHECK(mpeg_video_width(mv) == v.width && mpeg_video_height(mv) == v.height);
+                std::vector<uint8_t> rgba(static_cast<size_t>(v.width) * v.height * 4);
+                uint32_t pics = 0, idx = 0, flat = 0;
+                uint64_t midSum = 0; // FNV-1a of picture count / 2, compared after a seek
+                auto fnv = [](const std::vector<uint8_t>& px) {
+                    uint64_t hv = 1469598103934665603ull;
+                    for (uint8_t c : px) hv = (hv ^ c) * 1099511628211ull;
+                    return hv;
+                };
+                const auto t0 = std::chrono::steady_clock::now();
+                while (mpeg_video_next(mv, rgba.data(), &idx)) {
+                    CHECK(idx == pics);
+                    if (pics == v.count / 2) midSum = fnv(rgba);
+                    ++pics;
+                    if (pics % 97 == 1) { // a picture of one colour only would mean a broken decode (fades excepted)
+                        bool same = true;
+                        for (size_t k = 4; k < rgba.size() && same; k += 4) same = std::memcmp(&rgba[k], &rgba[0], 3) == 0;
+                        flat += same;
+                    }
+                    if (pics == 301 && std::getenv("DBZ_MEDIA_TEST_OUT")) {
+                        const std::string pp = std::string(std::getenv("DBZ_MEDIA_TEST_OUT")) + "/" + e.path.substr(e.path.rfind('/') + 1) + "-300.ppm";
+                        if (FILE* f = std::fopen(pp.c_str(), "wb")) {
+                            std::fprintf(f, "P6\n%u %u\n255\n", v.width, v.height);
+                            for (size_t k = 0; k < rgba.size(); k += 4) std::fwrite(&rgba[k], 1, 3, f);
+                            std::fclose(f);
+                        }
+                    }
+                }
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                std::printf("    pl_mpeg : %u images décodées sur %u indexées en %.0f ms (%.0f images/s), %u images unies sur l'échantillon\n", pics, v.count, ms,
+                            pics / (ms / 1000.0), flat);
+                CHECK(pics == v.count);
+                // seek back to a picture, then the next one decoded is that one
+                CHECK(mpeg_video_seek(mv, v.count / 2));
+                CHECK(mpeg_video_next(mv, rgba.data(), &idx) && idx == v.count / 2);
+                CHECK(fnv(rgba) == midSum);
+                mpeg_video_close(mv);
+            }
             std::string prefix;
             if (const char* out = std::getenv("DBZ_MEDIA_TEST_OUT")) {
                 prefix = std::string(out) + "/" + e.path.substr(e.path.rfind('/') + 1);
@@ -537,6 +582,50 @@ static void test_disc_sfd(ps2::IsoImage& iso, const std::string& path) {
         sfd_streams_free(&st);
     }
     std::printf("  %s : %d vidéos SFD\n", path.c_str(), movies);
+}
+
+
+// DEC-142: MP3 through minimp3: garbage refused; with DBZ_MEDIA_TEST_MP3
+// (a file made elsewhere, e.g. by GStreamer's lamemp3enc from a known WAV),
+// decoded and compared with DBZ_MEDIA_TEST_MP3_REF (the WAV) when given.
+static void test_mp3() {
+    MediaPcm p{};
+    char err[128];
+    std::vector<uint8_t> junk(4096);
+    std::mt19937 rng(9);
+    for (auto& b : junk) b = static_cast<uint8_t>(rng());
+    CHECK(mp3_decode(junk.data(), junk.size(), &p, err, sizeof err) != 0);
+    CHECK(mp3_decode(nullptr, 0, &p, err, sizeof err) != 0);
+    const char* f = std::getenv("DBZ_MEDIA_TEST_MP3");
+    if (!f) return;
+    FILE* in = std::fopen(f, "rb");
+    CHECK(in != nullptr);
+    if (!in) return;
+    std::vector<uint8_t> b;
+    for (int c; (c = std::fgetc(in)) != EOF;) b.push_back(static_cast<uint8_t>(c));
+    std::fclose(in);
+    CHECK(mp3_decode(b.data(), b.size(), &p, err, sizeof err) == 0);
+    std::printf("  MP3 %s : %u Hz, %u voies, %u échantillons\n", f, p.rate, p.channels, p.frames);
+    if (const char* ref = std::getenv("DBZ_MEDIA_TEST_MP3_REF")) {
+        FILE* r = std::fopen(ref, "rb");
+        std::vector<uint8_t> w;
+        for (int c; r && (c = std::fgetc(r)) != EOF;) w.push_back(static_cast<uint8_t>(c));
+        if (r) std::fclose(r);
+        MediaPcm q{};
+        CHECK(wav_read(w.data(), w.size(), &q, err, sizeof err) == 0);
+        // the encoder adds a delay: best SNR over shifts up to 3000 samples
+        double best = -100;
+        const uint32_t ch = q.channels;
+        for (uint32_t sh = 0; sh < 3000 && ch == p.channels; sh += 1) {
+            const uint32_t nn = std::min(q.frames, p.frames > sh ? p.frames - sh : 0) * ch;
+            if (nn < 1000) break;
+            best = std::max(best, snr(q.pcm, p.pcm + static_cast<size_t>(sh) * ch, nn));
+        }
+        std::printf("  MP3 comparé au WAV d'origine : SNR %.1f dB\n", best);
+        CHECK(best > 15.0);
+        media_pcm_free(&q);
+    }
+    media_pcm_free(&p);
 }
 
 // ---------- real discs ----------
@@ -648,6 +737,7 @@ int main() {
     test_wav();
     test_flac();
     test_sfd();
+    test_mp3();
     if (const char* isos = std::getenv("DBZ_MEDIA_TEST_ISOS")) {
         std::string s = isos;
         size_t pos = 0;

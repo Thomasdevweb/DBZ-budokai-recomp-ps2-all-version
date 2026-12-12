@@ -618,6 +618,9 @@ add_test(NAME launcher COMMAND ps2-launcher-tests)
 # DBZ Studio media formats (ADX, WAV, FLAC, SFD, muxers): pure C, tested without Qt.
 # FR : formats médias du studio (ADX, WAV, FLAC, SFD, conteneurs), testés sans Qt.
 file(GLOB DBZ_MEDIA_CORE CONFIGURE_DEPENDS tools/dbz-studio/media/*.c)
+# DEC-142: third-party decoders (pl_mpeg, minimp3; tools/dbz-studio/media/third_party/README.md),
+# their own code compiled without warnings. FR : code tiers, sans avertissements.
+set_source_files_properties(tools/dbz-studio/media/third_party_impl.c PROPERTIES COMPILE_OPTIONS "-w")
 if(DBZ_MEDIA_CORE AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/test_media.cpp)
   add_executable(dbz-media-tests tests/tools/test_media.cpp ${DBZ_MEDIA_CORE})
   target_include_directories(dbz-media-tests PRIVATE tools/dbz-studio/media engine)

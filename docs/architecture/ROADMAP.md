@@ -106,6 +106,7 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-06 : build GitHub réparé (DEC-127) : liaison pthread / rt pour glibc 2.31, paquets de la CI gardés 3 jours (quota de stockage atteint)
 - 2026-12-12 : analyse du matériel au lancement et plafonds mémoire des textures HD, 20 % de la RAM disponible et 10 % de la mémoire du GPU, réglables dans `engine/platform/ps2_hwconfig.h` (DEC-135) ; testé sous Linux, Windows et Android jamais exécutés ⚠
 - 2026-12-12 : launcher Qt : écran Mods (import, interrupteurs, priorité par l'ordre de `mods.ini`, conflits, restauration) (DEC-136) ; testé
-- 2026-12-12 : DBZ Studio : pages Audio ADX (ADX, WAV, FLAC, MP3 par programme externe) et Vidéo SFD (conversion sans perte en MKV / MP4 / AVI, extraction) (DEC-137) ; lecture et agrandissement des vidéos bloqués (pas de décodeur MPEG-1, ISSUE-135)
+- 2026-12-12 : DBZ Studio : pages Audio ADX (ADX, WAV, FLAC, MP3 par programme externe) et Vidéo SFD (conversion sans perte en MKV / MP4 / AVI, extraction) (DEC-137)
+- 2026-12-12 : DBZ Studio : décodeurs pl_mpeg et minimp3 (DEC-142) : lecture des SFD dans le studio, images PNG agrandies ×2 à ×4, lecture des MP3 ; vidéo HD ré-encodée non faite (pas d'encodeur, ISSUE-135)
 - 2026-12-12 : GameCube : lecteurs des disques de Budokai (DEC-138), disques reconnus par le launcher et affichés « non pris en charge », page GameCube du studio (DEC-139) ; testé sur les ISO USA et Japon de Budokai 1, Budokai 2 GameCube non vérifié ⚠
 - 2026-12-12 : DBZ Studio : kit de mod de textures HD x4 par version du jeu (DEC-140) ; visionneuse 3D, géométrie #AMG vérifiée sur tous les modèles de Budokai 1 Japon, export OBJ et réécriture d'un OBJ du même modèle (DEC-141) ; éditeur de menus non commencé (ISSUE-139)

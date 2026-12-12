@@ -245,12 +245,12 @@ Les codes `K_*` sont les codes USB HID listés ligne 10. Le joueur peut aussi to
 - DBZ Studio : préréglages d'agrandissement `kPresets` (`tools/dbz-studio/studio_window.cpp:70`), côté maximum `kMaxSide` (`:63`), création du mod HD `makeHdMod` (`:858`), remplacement d'une texture `replaceTextureInMod` (`:716`), d'une entrée d'archive `replaceEntryInMod` (`:497`). Lancer : `build/dbz-studio`. Captures sans écran : `DBZ_STUDIO_SCREENSHOTS=<dossier> QT_QPA_PLATFORM=offscreen build/dbz-studio`.
 - Nom de pack d'une texture du disque : `dbz_amt_pack_name` (`games/dbz_budokai/assets/dbz_amt.c:92`).
 
-### 3.6 ter DBZ Studio : audio, vidéo, 3D, GameCube, kit HD x4 (DEC-137 à DEC-141)
+### 3.6 ter DBZ Studio : audio, vidéo, 3D, GameCube, kit HD x4 (DEC-137 à DEC-142)
 
 Chaque page est un fichier qui s'enregistre avec `DBZ_STUDIO_PAGE(ordre, "Nom", fabrique)` (`tools/dbz-studio/pages/page_registry.h`) ; un nouveau fichier `.cpp` dans `media/`, `model3d/`, `gamecube/`, `modkit/` ou `menus/` est compilé sans toucher à `CMakeLists.txt`.
 
-- **Audio ADX** (`tools/dbz-studio/media/audio_page.cpp:658`) : codec ADX `adx_codec.c`, FLAC `flac_codec.c`, WAV `wav_io.c` ; MP3 écrit seulement par `ffmpeg` ou `lame` trouvés dans le PATH (`mp3EncoderPath`, `audio_convert.cpp:192`), lecture MP3 bloquée (ISSUE-136).
-- **Vidéo SFD** (`media/video_page.cpp:505`, travail par lots `run`, ligne 343) : démultiplexage `sfd_demux` (`media/sfd.c:56`), index des images `sfd_video_index` (`sfd.c:149`), conteneurs `build_mkv` / `build_avi` / `build_mp4` (`media/mux.c:154`, `:275`, `:384`). Sortie par défaut : `<données>/textures/video`. Aperçu : copie MKV dans `<données>/cache/video-preview`, ouverte par le lecteur du système.
+- **Audio ADX** (`tools/dbz-studio/media/audio_page.cpp:658`) : codec ADX `adx_codec.c`, FLAC `flac_codec.c`, WAV `wav_io.c` ; MP3 écrit seulement par `ffmpeg` ou `lame` trouvés dans le PATH (`mp3EncoderPath`, `audio_convert.cpp:199`), lu par minimp3 (`mp3_decode`, `media/mp3_decode.c:11`, DEC-142).
+- **Vidéo SFD** (`media/video_page.cpp:1027`, travail par lots `run`, ligne 850 ; lecture `openPlayer` ligne 552 et fil de décodage `PictureFeed` ligne 157 ; images PNG agrandies `exportPictures` ligne 750, DEC-142 ; images par `mpeg_video_open`, `media/mpeg_video.c:41`) : démultiplexage `sfd_demux` (`media/sfd.c:56`), index des images `sfd_video_index` (`sfd.c:149`), conteneurs `build_mkv` / `build_avi` / `build_mp4` (`media/mux.c:154`, `:275`, `:384`). Sortie par défaut : `<données>/textures/video`. Aperçu : copie MKV dans `<données>/cache/video-preview`, ouverte par le lecteur du système.
 - **Visionneuse 3D** (`model3d/model_page.cpp:443`) : décodage `dbz_amg_decode` (`games/dbz_budokai/assets/dbz_amg.c:158`), maillage `buildAmoMesh` (`model3d/amo_mesh.cpp:119`, règle des textures ligne 125), rendu `renderMesh` (`model3d/soft_raster.cpp:76`), export `objWrite` (`model3d/obj_io.cpp:22`), réécriture `objApplyToAmo` (`obj_io.cpp:140`) qui s'appuie sur `dbz_amg_set_vertex` (`dbz_amg.c:365`). Un OBJ ne se réécrit que sur le modèle dont il vient, sans ajouter ni retirer de sommet.
 - **GameCube** (`gamecube/gamecube_page.cpp:547`) : lecteurs `games/dbz_budokai/assets/gc/` (`gc_disc`, `gc_gx`, `gc_formats`). Captures sans écran avec un disque : `DBZ_STUDIO_GC_ISO=<iso>`.
 - **Kit mod HD x4** (`modkit/modkit_page.cpp:387`) : versions visées `hdTargets` (`modkit/hd_check.cpp:8`, à tenir à jour avec `launcher-qt/resources/games.json`), lecture du nom `hdParseName` (`:33`), vérifications `hdCheck` (`:74`). Captures sans écran avec des images : `DBZ_STUDIO_HDKIT_DIR=<dossier>`.
@@ -412,6 +412,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 139 | Disques GameCube reconnus par le launcher (non pris en charge) ; page GameCube du studio | Ne pas présenter un disque GameCube comme jouable, mais lire ses fichiers | `launcher-qt/core/GameCatalog.cpp`, `games.json`, `tools/dbz-studio/gamecube/` |
 | 140 | Kit de mod de textures HD x4 par version du jeu | Créer un mod HD vérifié pour une version précise | `tools/dbz-studio/modkit/` |
 | 141 | Visionneuse 3D, export OBJ, réécriture d'un OBJ du même modèle | Voir et retoucher les modèles du jeu | `games/dbz_budokai/assets/dbz_amg.c`, `tools/dbz-studio/model3d/` |
+| 142 | Lecture des SFD, images agrandies, lecture MP3 (pl_mpeg, minimp3) | Voir et agrandir les cinématiques, lire les MP3 | `tools/dbz-studio/media/mpeg_video.c`, `mp3_decode.c`, `third_party/` |
 
 ---
 

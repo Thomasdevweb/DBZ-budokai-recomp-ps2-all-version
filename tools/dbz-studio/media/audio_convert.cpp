@@ -3,6 +3,7 @@
 
 extern "C" {
 #include "flac_codec.h"
+#include "mp3_decode.h"
 #include "wav_io.h"
 }
 
@@ -156,9 +157,15 @@ bool decodeAudio(const QByteArray& bytes, DecodedAudio* out, QString* err) {
         fromPcm(p, out);
         return true;
     }
-    case AudioFormat::Mp3:
-        *err = QStringLiteral("Lecture MP3 non disponible : le décodeur minimp3 n'est pas encore intégré (demande media-1).");
-        return false;
+    case AudioFormat::Mp3: {
+        MediaPcm p{};
+        if (mp3_decode(d, n, &p, msg, sizeof msg)) {
+            *err = QString::fromUtf8(msg);
+            return false;
+        }
+        fromPcm(p, out);
+        return true;
+    }
     default: *err = QStringLiteral("format audio non reconnu (ni ADX, ni WAV, ni FLAC, ni MP3)"); return false;
     }
 }

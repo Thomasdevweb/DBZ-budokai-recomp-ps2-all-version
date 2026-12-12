@@ -114,6 +114,18 @@ Mesures de l'équipe (rapports `~/.cache/ps2-bench/team/report-01` à `05`, hors
 
 Profil du fil GS en combat avec le pack : ~93 % du surcoût est le nommage (`ps2_texpack_hash`, `ps2_gs_read_row`, `ps2_texpack_decode`, `ps2_texpack_hash_rect`). Budgets de préchargement réduits sans ordre d'usage : 1 / 2 / 4 Gio → 209 / 195 / 190 images montrées avec les textures d'origine sur 4 min (8 avec le budget complet).
 
+## 4 ter. DBZ Studio : décodage vidéo (DEC-142, 2026-12-12)
+
+Outil seulement (le jeu n'est pas concerné). Ryzen de la machine de développement, construction RelWithDebInfo, un fil :
+
+| Vidéo | Images | Temps | Images/s |
+|---|---|---|---|
+| Budokai 3 `OPENING.SFD` (512 × 448) | 2 823 | 13,7 s | 207 |
+| Budokai 3 `ENDING00.SFD` (224 × 224) | 6 930 | 6,2 s | 1 121 |
+| Budokai 2 `MOVIE_EU.SFD` (512 × 512) | 2 350 | 14,0 s | 167 |
+
+Soit 5 à 7 fois le temps réel (30 ou 25 images/s). Avant le passage au tampon tournant (pl_mpeg recopiait le reste du flux à chaque image) : 136 à 154 images/s en 512 × 448. Export PNG à la taille d'origine de `ENDING00` (6 930 images + WAV) : 29 s, plusieurs fils.
+
 ## 5. Non mesuré ⚠
 
 - Versions US et PAL (DEC-128) : vitesse jamais mesurée (seulement des parties hors écran sans cadence) ; la version PAL affiche 50 images par seconde.
