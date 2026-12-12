@@ -791,17 +791,17 @@ void MainWindow::launchDetached(const Project& p, const LaunchPlan& plan) {
         if (st == DetachedGame::State::Starting) return;
         timer->stop();
         timer->deleteLater();
-        const std::unique_ptr<DetachedGame> g = std::move(startingGame_);
+        const std::unique_ptr<DetachedGame> started = std::move(startingGame_);
         if (st == DetachedGame::State::Ready) {
             // the game does not depend on this process: quit and give the memory back
             Logger::instance().info(QStringLiteral("ui"), QStringLiteral("jeu démarré (pid %1, fenêtre ouverte en %2 ms) : fermeture du lanceur")
-                                                             .arg(g->pid())
+                                                             .arg(started->pid())
                                                              .arg(clock->elapsed()));
             close();
             QCoreApplication::quit();
             return;
         }
-        const int code = g->exitCode();
+        const int code = started->exitCode();
         Logger::instance().info(QStringLiteral("ui"), QStringLiteral("jeu arrêté pendant son démarrage (code %1)").arg(code));
         if (pad_) pad_->setPaused(false);
         setStatus({});
@@ -818,8 +818,8 @@ void MainWindow::launchDetached(const Project& p, const LaunchPlan& plan) {
                         code < 0 ? QStringLiteral("Le jeu s'est arrêté pendant son démarrage.")
                                  : QStringLiteral("Le jeu s'est arrêté pendant son démarrage (code %1).").arg(code),
                         QMessageBox::Retry | QMessageBox::Close, this);
-        box.setInformativeText(QStringLiteral("Journal : %1").arg(g->logFile()));
-        box.setDetailedText(g->logTail());
+        box.setInformativeText(QStringLiteral("Journal : %1").arg(started->logFile()));
+        box.setDetailedText(started->logTail());
         if (box.exec() == QMessageBox::Retry) launchGame(project);
     });
     timer->start(200);

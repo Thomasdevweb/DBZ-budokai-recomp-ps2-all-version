@@ -143,7 +143,7 @@
 | ISSUE-140 | Analyse du matériel : jamais exécutée sous Windows ni Android ; mémoire du GPU lue seulement avec Vulkan | Moyenne | compilé pour Windows x86-64 / ARM64 et Android ; OpenGL et Direct3D 11 : budget GPU standard (DEC-135) | Implémenté |
 | ISSUE-141 | `ps2-game` compilé avec MSYS2 GCC 15 (UCRT64) : violation d'accès (0xC0000005) à l'arrêt après `PS2_RUNNER_VBLANKS`, 4 fois sur 4 hors débogueur, jamais sous gdb | Faible | la build officielle (llvm-mingw) s'arrête proprement ; cause non trouvée (dépend du timing) | Ouvert |
 | ISSUE-142 | Portable de référence : 35 à 47 images/s dans les scènes 3D de l'intro, fil GS saturé (chemin sans interlock) ; trous du son pendant ces passages | Élevé | aucun : le rendu par tuiles (DEC-126) ne change rien sur ce portable ; voie proposée : dessin natif par fonction du jeu (`docs/architecture/NATIVE_ARCHITECTURE.md` §3) | Ouvert |
-| ISSUE-143 | Launcher Qt : fermeture après démarrage (DEC-143) et compilations réglées par la mémoire (DEC-144) jamais compilés ni exécutés (Qt 6 absent du portable) | Moyenne | partie C et moteur testés ; à compiler et essayer avec Qt 6 | Implémenté |
+| ISSUE-143 | Launcher Qt : fermeture après démarrage (DEC-143) et compilations réglées par la mémoire (DEC-144) | Moyenne | compilés et essayés sur le portable le 2026-12-12 ; pas encore dans un paquet | Résolu |
 | ISSUE-144 | Android : suspension et reprise du jeu non traitées (aucun événement de cycle de vie lu) | Moyenne | aucun | Non commencé |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 

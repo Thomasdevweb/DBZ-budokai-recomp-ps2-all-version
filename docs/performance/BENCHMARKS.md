@@ -28,7 +28,8 @@ Conclusions :
 | Compilations simultanées en automatique (2,2 Gio disponibles) | 7 (fils − 1) | 3 (mémoire disponible, `lc_jobs_for_memory`) |
 | Pic de mémoire physique des compilateurs | ≈ 1,9 à 3 Gio ⚠ extrapolé (7 × 270 à 440 Mio) | 799 Mio mesurés pour 3 en même temps |
 | Durée de 3 unités | — | 32 s à 3 en même temps, contre 29 s pour une seule |
-| Durée d'une recompilation complète (28 unités) | 220 s mesurées par le launcher le 2026-12-12 (7 tâches) | ⚠ non mesurée (launcher Qt non compilable ici) ; attendu ≈ 28 × 35 s / 3 ≈ 330 s |
+| Durée de la compilation des 28 unités | 220 s mesurées par le launcher le 2026-12-12 (7 tâches) | 387 s (1 à 3 tâches selon la mémoire, 6 attentes) |
+| Mémoire disponible minimale pendant la décompilation complète | ≈ 500 Mo observés par l'utilisateur | 665 Mio (pendant l'édition de liens ou l'extraction) ; ≥ 1 073 Mio pendant les compilations |
 
 Détail et mesures unitaires : `MEMORY_OPTIMIZATION.md`.
 
@@ -38,7 +39,8 @@ Détail et mesures unitaires : `MEMORY_OPTIMIZATION.md`.
 |---|---|
 | Jeu qui survit à la fin du processus qui l'a lancé | **oui** : parent terminé, jeu encore actif 25,6 s après, journal écrit par le jeu lui-même (`PS2_RUNNER_LOG`) |
 | Délai entre la fin du parent et la ligne `runner: presentation` | 1,3 s |
-| Mémoire libérée par la fermeture du launcher Qt | ⚠ non mesurée (Qt 6 absent du portable) |
+| Clic sur JOUER dans le vrai launcher Qt (UI Automation) → launcher fermé | 4,8 s (reconstruction sans changement 0,2 s, fenêtre du jeu ouverte en 4,1 s) ; 0 processus Qt restant ; jeu toujours actif |
+| Mémoire libérée par la fermeture du launcher Qt | 77 Mio de mémoire physique (70 Mio privés) : le launcher était déjà léger |
 
 ## 4. Build locale MSYS2 GCC (outil de mesure seulement)
 

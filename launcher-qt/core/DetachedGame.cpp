@@ -44,7 +44,14 @@ bool DetachedGame::start(const LaunchPlan& plan, const QString& workingDir, QStr
     const QString prev = QFileInfo(log_).absolutePath() + QLatin1Char('/') + QFileInfo(log_).completeBaseName() + QStringLiteral(".prev.log");
     QFile::remove(prev);
     if (QFileInfo::exists(log_) && !QFile::rename(log_, prev)) QFile::remove(log_);
-    { QFile f(log_); f.open(QIODevice::WriteOnly | QIODevice::Truncate); }
+    {
+        QFile f(log_);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            if (error) *error = QStringLiteral("journal du jeu impossible à créer : %1 (%2)").arg(log_, f.errorString());
+            state_ = State::Exited;
+            return false;
+        }
+    }
 
     QProcess p;
     p.setProgram(plan.program);

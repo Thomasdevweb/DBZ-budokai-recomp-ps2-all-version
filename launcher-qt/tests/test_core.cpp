@@ -103,8 +103,10 @@ private Q_SLOTS:
     static LaunchPlan shellPlan(const QString& script, const QString& log) {
         LaunchPlan plan;
 #ifdef _WIN32
-        plan.program = QStringLiteral("cmd.exe");
-        plan.arguments = {QStringLiteral("/c"), script};
+        // PowerShell reads its arguments by the usual rules (cmd does not
+        // understand the \" quoting Qt writes)
+        plan.program = QStringLiteral("powershell.exe");
+        plan.arguments = {QStringLiteral("-NoProfile"), QStringLiteral("-NonInteractive"), QStringLiteral("-Command"), script};
 #else
         plan.program = QStringLiteral("/bin/sh");
         plan.arguments = {QStringLiteral("-c"), script};
@@ -142,7 +144,7 @@ private Q_SLOTS:
         QTemporaryDir dir;
         const QString log = dir.path() + QStringLiteral("/game.log");
 #ifdef _WIN32
-        const QString script = QStringLiteral("echo runner: presentation vulkan>>\"%PS2_RUNNER_LOG%\"& ping -n 3 127.0.0.1 >nul");
+        const QString script = QStringLiteral("Add-Content -LiteralPath $env:PS2_RUNNER_LOG -Value 'runner: presentation vulkan'; Start-Sleep -Seconds 2");
 #else
         const QString script = QStringLiteral("echo 'runner: presentation vulkan' >> \"$PS2_RUNNER_LOG\"; sleep 2");
 #endif
@@ -151,6 +153,7 @@ private Q_SLOTS:
         QVERIFY2(g.start(shellPlan(script, log), dir.path(), &err), qPrintable(err));
         QCOMPARE(waitStart(g), DetachedGame::State::Ready);
         QVERIFY(g.pid() > 0);
+        QTest::qWait(3000); // the detached script ends (2 s) before its folder is removed
     }
     // ---- catalogue ------------------------------------------------------
     void catalogBuiltin() {

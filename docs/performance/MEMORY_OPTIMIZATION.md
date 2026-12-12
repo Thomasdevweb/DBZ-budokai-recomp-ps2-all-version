@@ -1,6 +1,6 @@
 # Mémoire de la recompilation — audit du 2026-12-12
 
-Statut : **Implémenté** (C testé ; partie Qt écrite mais non compilée sur la machine de référence, Qt 6 absent, voir §5).
+Statut : **Testé** sur la machine de référence (C et Qt compilés et exécutés, décompilation complète mesurée, §5).
 Machine : portable de référence (`REFERENCE_LAPTOP.md`), 8 Go en un seul module, secteur branché.
 
 ## 1. Symptôme signalé
@@ -50,8 +50,11 @@ Déjà en place et vérifié : compilation incrémentale (empreinte SHA-256 de c
 | Vérification | Résultat |
 |---|---|
 | `tests/launcher` (GCC 15 UCRT64, Windows) | 179 vérifications, 0 échec (dont 12 nouvelles : calcul, garde, lecture réelle de la mémoire) |
-| Launcher Qt compilé et lancé avec le correctif | **non fait** : Qt 6 n'est pas installé sur le portable ⚠ |
-| Recompilation complète avec le correctif, mesurée | **non fait** (dépend de la ligne précédente) ⚠ |
+| Launcher Qt compilé (Qt 6.12.1, MSYS2 UCRT64) et ses tests | 4 suites : 58 réussis, 0 échec |
+| Décompilation complète depuis l'ISO avec le correctif (CLI du launcher, dossier de données à part) | 459 s au total, dont compilation 387 s ; la garde a retenu la compilation suivante 6 fois (1 ou 2 en cours, mémoire disponible 1 073 à 1 200 Mio) ; pic des compilateurs 945 Mio (somme) ; mémoire disponible minimale du système 665 Mio |
+| Édition de liens finale seule | 59 s, 649 Mio ; une seule tâche, donc jamais retenue (cache Zig neuf : la bibliothèque C est compilée une fois) |
+
+Contrepartie mesurée : la compilation passe de 220 s (7 tâches, 2026-12-12) à 387 s, parce que sur ce portable il ne reste en général de la place que pour 2 compilations. C'est le choix demandé (garder de la RAM pour Windows) ; le réglage « Processus de compilation en parallèle » permet d'en imposer plus. Le creux à 665 Mio a eu lieu pendant l'édition de liens ou l'extraction (pas de série temporelle ⚠), pas pendant les compilations parallèles.
 
 ## 6. Pistes non retenues
 

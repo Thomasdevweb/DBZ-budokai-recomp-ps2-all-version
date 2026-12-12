@@ -2112,7 +2112,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-143 — Le jeu démarre indépendamment du launcher Qt, qui se ferme une fois la fenêtre du jeu ouverte
 
-- **Date :** 2026-12-12. **Statut :** Implémenté. Côté jeu testé sur le portable de référence (parent terminé, jeu actif 25,6 s après, journal écrit par le jeu, ligne de démarrage 1,3 s après, chemin avec accent) ; ⚠ launcher Qt jamais compilé ni lancé avec ce code (Qt 6 absent du portable), tests Qt écrits non exécutés ; Steam Deck non vérifié.
+- **Date :** 2026-12-12. **Statut :** Testé sur le portable de référence : JOUER dans le vrai launcher → fenêtre du jeu en 4,1 s, launcher fermé 4,8 s après le clic, aucun processus Qt restant, jeu actif ; tests Qt réussis (démarrage prêt, échec avec code de sortie, ligne coupée entre deux lectures). ⚠ Message d'échec jamais vu à l'écran ; Steam Deck non vérifié.
 - **Contexte :** le launcher Qt restait ouvert et parent du jeu pendant toute la partie (`QProcess`, sortie du jeu lue par le launcher), sans utilité et avec sa mémoire. Demande de l'utilisateur : vérifier, préparer, démarrer, confirmer le démarrage, puis se fermer complètement sans arrêter le jeu ; afficher l'erreur si le jeu ne démarre pas.
 - **Décision :**
   - `ps2_runner.c` : `PS2_RUNNER_LOG` sur toutes les plateformes (Android gardait seul `PS2_ANDROID_LOG`, toujours lu) : le jeu ouvre lui-même son journal (stderr et stdout ; chemin UTF-8 converti pour `_wfreopen` sous Windows). Sans la variable, rien ne change ;
@@ -2123,7 +2123,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-144 — Nombre de compilations simultanées réglé par la mémoire disponible
 
-- **Date :** 2026-12-12. **Statut :** Implémenté, testé par `tests/launcher` (179 vérifications, 0 échec) sur le portable de référence ; ⚠ recompilation complète avec le correctif non mesurée (launcher Qt non compilable sur le portable).
+- **Date :** 2026-12-12. **Statut :** Testé sur le portable de référence : `tests/launcher` (179 / 0 échec) ; décompilation complète 459 s, compilation suivante retenue 6 fois, mémoire disponible ≥ 1 073 Mio pendant les compilations (665 Mio au plus bas, pendant l'édition de liens ou l'extraction). Contrepartie : compilation 220 → 387 s.
 - **Contexte :** l'utilisateur voit la mémoire disponible tomber de 2,4 Go à 500 Mo pendant la recompilation. Mesures (`docs/performance/MEMORY_OPTIMIZATION.md`) : une compilation `zig cc -O2` d'une unité générée monte à ≈ 440 Mio de mémoire physique (≈ 660 Mio engagés) ; 3 en parallèle : 799 Mio ; la traduction `ps2-recomp` lit l'ISO par secteurs (136 Mio). Le réglage automatique lançait `fils − 1` = 7 compilations sur 4 cœurs.
 - **Décision :** `launcher_core.c` : `lc_ram_avail_mib`, `lc_jobs_for_memory` (⌊(disponible − 768 Mio) / 450 Mio⌋ entre 1 et la limite du processeur) et `lc_memory_allows_job` (une compilation de plus seulement s'il reste 768 + 450 Mio ; la première toujours). Appliqué au launcher Qt (réglage automatique ; un nombre choisi ou une limite mémoire explicite restent prioritaires ; garde dynamique dans `ProcessRunner`, attente notée dans `build.log`) et au launcher SDL. `performance/lowPriority` agit enfin sous Windows (`BELOW_NORMAL_PRIORITY_CLASS`).
 - **Rejeté :** `-O1` (jeu plus lent), plus de 16 parties (non mesuré).
