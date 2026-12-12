@@ -1,6 +1,6 @@
 # Dessin natif des modèles 3D (DEC-145) — analyse de départ
 
-Date : 2026-12-12. Statut : **En développement** (analyse ; aucun code de dessin natif écrit). Machine : portable de référence (`docs/performance/REFERENCE_LAPTOP.md`).
+Date : 2026-12-12. Statut : **En développement**. Étape 1 (spécification) faite ; étape 2 (calcul natif des sommets) **testée** sur l'intro complète ; étapes 3 et 4 non commencées. Machine : portable de référence (`docs/performance/REFERENCE_LAPTOP.md`).
 
 But : remplacer le chemin PS2 des modèles 3D (EE → DMA → VIF1 → microprogramme VU1 → paquets GIF → GS imité → couches ordonnées) par un dessin direct sur le GPU : maillages gardés dans des tampons de sommets, transformation et éclairage dans un shader, mélange par les états du GPU, quelques gros appels par image. Le chemin PS2 de ces objets sera supprimé une fois le dessin natif vérifié (branche de secours `backup/avant-natif-2026-12-12`).
 
@@ -40,9 +40,56 @@ Après la balise `ret` : des lots VIF `UNPACK V4-32` (flottants, adresse relativ
 
 Les sommets successifs sont voisins : bandes de triangles ⚠ (à confirmer par la sortie GIF du microprogramme).
 
-## 4. Le microprogramme
+## 4. Le microprogramme : spécification (étape 1)
 
-`vu1_002c8064` : environ 600 paires d'instructions (`ps2-vurecomp … --list`), 54 `lq`, 44 `sq`, 8 `clipw` (découpage contre le volume de vue), 7 `div`, 4 `xgkick`, sous-programmes (`bal` × 22). Il faut en tirer la formule exacte : transformation, éclairage (normale), coordonnées de texture, découpage, type de primitive et registres GIF écrits.
+Lu dans le code de `vu1_002c8064` (`ps2-vurecomp … --list`). Mémoire de données VU1 en quadwords ; une matrice = 4 colonnes, appliquée dans l'ordre du programme `((c0·x + c1·y) + c2·z) + c3·w`.
+
+| Quadwords | Contenu |
+|---|---|
+| 0..3 | A : objet → monde |
+| 4..7 | D : directions des lumières (une ligne par lumière) |
+| 8..11 | B : monde → écran ; à l'installation (`MSCAL 0`, 0x1128), C = B·A est rangée en 44..47 |
+| 12..15 | E : monde → espace de découpage (bande de garde) |
+| 16..19 | couleurs des lumières 0, 1, 2 (w mis à 0) et ambiante (w mis à 1) |
+| 20..23 | F : espace de découpage → écran (sommets créés par le découpage), copiée en 36..39 |
+| 48, 50 | modèle de balise GIF (PRIM) ; 50.y bit 3 : ombrage de Gouraud pour le découpage |
+| 51 → 73 | couleur du matériau |
+| 54 → 66 | limite de couleur |
+
+Lot (`MSCAL 8`, puis `MSCNT`) à l'adresse TOP : mot 0 bit 0 = bande (1) ou liste (0) ; mot 1 = nombre de sommets. Pour chaque sommet (position p, normale n, coordonnées u) :
+
+- c = C·p ; q = 1 / c.w ;
+- l = max(N·n, 0), avec N = D·A (3 colonnes) et la colonne w = (0, 0, 0, 1) ;
+- couleur = min(M73 × (L·l), M66), tronquée en entiers ;
+- sortie à TOP + 0xcd : balise GIF (NLOOP = nombre ; liste : EOP ; bande : EOP dans une 2ᵉ balise après les sommets), puis par sommet ST = u·q, RGBAQ = couleur, XYZ2 = tronc(c·q·16) ;
+- tous les 3 sommets (liste) ou à chaque sommet (bande), le triangle est testé contre la bande de garde (`clipw` avec E·A) : entièrement dehors d'un côté → ADC (non dessiné) ; à cheval → découpé contre 6 plans et envoyé en paquet séparé (0x618, 0xd90), l'original marqué ADC. Le GPU fait lui-même ce découpage.
+
+## 4 bis. Calcul natif comparé au microprogramme (étape 2)
+
+`games/dbz_budokai/dbz_draw3d.c` : `dbz_draw3d_object` (constantes), `dbz_draw3d_batch` (sommets), en flottants du PC. `PS2_DRAW3D_CHECK=1` compare, après chaque exécution du microprogramme, le résultat natif au paquet GIF qu'il a écrit.
+
+Intro complète (5 400 VBLANK), portable de référence, build locale :
+
+| Mesure | Résultat |
+|---|---|
+| Lots / sommets comparés | 940 000 / 15 546 638 |
+| Derrière l'œil (w ≤ 0) ou hors de la plage du GS : non comparés (le GPU les découpe) | 104 291 / 54 182 |
+| Position à l'écran | 1 % des sommets à 1/16 de pixel, 15 à 2/16, aucun au-delà |
+| Couleur | 149 sommets à 1 unité près, aucun au-delà |
+| Coordonnées de texture | écart relatif ≤ 4,75·10⁻⁵ |
+| Profondeur | 25 628 sommets à plus de 16 unités, au pire 992 ⚠ (ordre de grandeur des valeurs non relevé) |
+
+Les écarts viennent de l'arrondi : flottants IEEE du PC contre flottants PS2 imités pour le microprogramme. Ils sont sous le pixel et sous une unité de couleur.
+
+## 4 ter. Pourquoi l'étape 3 demande un nouveau chemin GPU
+
+Le moteur de rendu actuel (`engine/graphics/shaders/gs_draw.frag`) refait dans le shader ce que fait la puce graphique PS2 : lecture de la texture dans une copie de la mémoire du GS avec sa palette, test de profondeur et mélange en relisant l'image (`imageLoad` / `imageStore` sur des images r32ui). Sans « pixel interlock » sur ce GPU, deux triangles qui se recouvrent doivent aller dans des appels séparés : ce sont les centaines de couches par image. Envoyer les sommets natifs dans ce même chemin ne changerait rien au coût.
+
+Le dessin natif doit donc avoir :
+1. un tampon de profondeur matériel et le mélange matériel du GPU (ordre garanti par l'API, pas de couches) ;
+2. les textures du jeu décodées une fois (8 bits + palette → RGBA8) et gardées tant que leur mémoire ne change pas ;
+3. les maillages en tampons de sommets, la transformation et l'éclairage du §4 dans le shader de sommets ;
+4. le passage entre ce dessin et l'image du GS : la même image de couleur, et la profondeur convertie au début et à la fin d'une suite de dessins natifs.
 
 ## 5. Étapes suivantes
 

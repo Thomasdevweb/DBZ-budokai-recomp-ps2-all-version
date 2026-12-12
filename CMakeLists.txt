@@ -549,7 +549,8 @@ endif()
 # ps2-game.exe exports its symbols and ships the import library
 # ps2-game.dll.a that game.dll is linked against.
 if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
-  set(PS2_GAME_SOURCES engine/host/ps2_runner.c games/dbz_budokai/dbz_graft.c games/dbz_budokai/dbz_texplaces.c)
+  set(PS2_GAME_SOURCES engine/host/ps2_runner.c games/dbz_budokai/dbz_graft.c games/dbz_budokai/dbz_texplaces.c
+      games/dbz_budokai/dbz_draw3d.c)
   if(ANDROID)
     # DEC-109: libps2game.so, its main is SDL_main (GameActivity); game.so
     # needs it by name (DT_NEEDED) and takes the runtime from it

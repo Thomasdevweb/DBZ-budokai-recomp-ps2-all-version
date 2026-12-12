@@ -100,7 +100,8 @@
 #ifdef PS2_RUNNER_GRAFTS
 #include "dbz_budokai/dbz_graft.h" /* native grafts of SLPS-25174 (DEC-076) */
 #ifdef PS2_RUNNER_DISC
-#include "dbz_budokai/dbz_texplaces.h" /* pack PNGs named by their place on the disc (ISSUE-119) */
+#include "dbz_budokai/dbz_texplaces.h"
+#include "dbz_budokai/dbz_draw3d.h" /* native 3D drawing (DEC-145) */ /* pack PNGs named by their place on the disc (ISSUE-119) */
 #endif
 #endif
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
@@ -229,6 +230,16 @@ extern const uint32_t ps2_module_code_variants __attribute__((weak)); /* DEC-130
 #endif
 #define RUNNER_VU1 ps2_vu1_images
 #define RUNNER_VU1_COUNT ps2_vu1_image_count
+#endif
+
+#ifdef PS2_RUNNER_VU1
+/* DEC-145: the native computation of the game's model program, compared
+ * with the recompiled microprogram after each of its runs */
+static int32_t draw3d_image = -1;
+static void draw3d_after_run(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
+    (void)user;
+    if (image == draw3d_image) dbz_draw3d_check(v->mem, v->top, pc);
+}
 #endif
 
 static jmp_buf jb;
@@ -1283,6 +1294,13 @@ int main(int argc, char** argv) {
     static Ps2Vu vu;
     static Ps2Vif1 vif;
     ps2_vu1_init(&vu, &gs, RUNNER_VU1, RUNNER_VU1_COUNT);
+    if (getenv("PS2_DRAW3D_CHECK") && atoi(getenv("PS2_DRAW3D_CHECK")) > 0) /* DEC-145 diagnostics */
+        for (size_t i = 0; i < RUNNER_VU1_COUNT; ++i)
+            if (RUNNER_VU1[i].name && !strcmp(RUNNER_VU1[i].name, "vu1_002c8064")) {
+                draw3d_image = (int32_t)i;
+                vu.after_run = draw3d_after_run;
+                fprintf(stderr, "runner: draw3d check on (image %zu)\n", i);
+            }
     ps2_vif1_init(&vif, &vu, &gs);
     ps2_hw_attach_vif1(&c, &hw, &vif);
 #endif

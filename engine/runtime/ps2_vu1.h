@@ -101,6 +101,11 @@ typedef struct Ps2Vu {
     /* index in images of the microprogram running, -1 outside a run (tells
      * the GS thread which program a PATH1 packet comes from: diagnostics) */
     int32_t run_image;
+    /* optional: called after each run of a recompiled image (index in
+     * images, start address), on the thread running VU1 (native drawing of
+     * a game's programs, DEC-145) */
+    void (*after_run)(void* user, struct Ps2Vu* v, int32_t image, uint32_t pc);
+    void* after_user;
 } Ps2Vu;
 
 void ps2_vu1_init(Ps2Vu* v, struct Ps2Gs* gs, const Ps2VuImage* images, size_t count);

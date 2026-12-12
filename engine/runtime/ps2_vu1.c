@@ -40,6 +40,7 @@ int ps2_vu1_start(Ps2Vu* v, uint32_t pc) {
     v->run_image = (int32_t)(im - v->images);
     im->run(v, pc & 0x3ff8u);
     ps2_vu_drain(v);
+    if (v->after_run) v->after_run(v->after_user, v, v->run_image, pc & 0x3ff8u);
     v->run_image = -1;
     return 1;
 }
