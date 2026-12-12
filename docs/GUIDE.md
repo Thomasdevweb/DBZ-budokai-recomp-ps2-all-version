@@ -328,6 +328,7 @@ Les mises à jour récentes (la liste complète est dans `DECISIONS.md`).
 | 131 | Le journal du jeu indique la sortie son réellement utilisée (pilote, périphérique) ; pas de faux périphérique hors des tests | Diagnostiquer un problème de son depuis `game.log` | `engine/platform/ps2_audio.c` (`ps2_audio_describe`), `engine/host/ps2_runner.c` |
 | 132 | Textures : remplacements et mémoire PS2 dans la mémoire du GPU (Vulkan), au plus 32 Mio de nouvelles textures par image, préchargement dans l'ordre où le jeu les affiche | Moins d'à-coups avec un pack HD, beaucoup moins de RAM à partir de la 2ᵉ partie | `engine/graphics/ps2_gpu_vk.cpp`, `ps2_gpu.cpp`, `ps2_texcache.cpp`, `texture-usage.txt` |
 | 133 | Textures en combat nommées par la zone lue ; image redessinée à chaque image plus nommée | Pack HD : surcoût du combat divisé par ~5 | `engine/graphics/ps2_gpu.cpp` (clé de zone, images en flux), `PS2_RUNNER_TEXTURE_NAMING_LOG` |
+| 134 | Rendu sans interlock : couches calculées plus vite ; bilan de vitesse toutes les 10 s dans `game.log` | PC portable, téléphones : moins de travail du fil GS ; journaux exploitables | `engine/graphics/ps2_gpu.cpp`, `PS2_RUNNER_STATS_EVERY` |
 
 ---
 

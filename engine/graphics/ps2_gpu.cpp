@@ -22,6 +22,11 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#elif defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 
 #include "graphics/ps2_gpu_dev.hpp"
 #include "graphics/ps2_texcache.hpp"
@@ -157,7 +162,7 @@ bool shapes_disjoint(const Shape& a, const Shape& b) { return separated_by(a, b)
 // DEC-126: tiles of the compute pass, 16 x 16 GS pixels (one workgroup each)
 constexpr int kTileShift = 4;
 constexpr int kTileGrid = 2048 >> kTileShift;
-constexpr int kLayerShift = 4;                       // DEC-112: tiles of 64 x 64 GS pixels
+constexpr int kLayerShift = 4;                       // DEC-112, DEC-124: tiles of 16 x 16 GS pixels
 constexpr int kLayerTiles = 2048 >> kLayerShift;     // per axis (GS coordinates < 2048)
 
 } // namespace
@@ -199,12 +204,17 @@ struct Ps2Gpu {
     // with far fewer draws. Boxes kept in tiles of kLayerTile pixels.
     // FR : sans l'interlock, chaque primitive va dans la première couche
     // après toutes celles qu'elle recouvre ; un dessin par couche.
-    struct LayerBox { Rect box; uint32_t layer; uint32_t shape; }; // shape: index in layer_shapes, or ~0u (DEC-123)
+    // DEC-134: each tile's entries in two arrays, in layer order: the boxes
+    // packed (what the scan reads: 8 bytes an entry instead of 24) and their
+    // layer and outline
+    struct LayerBox { int16_t v[4]; }; // x0, y0, -x1, -y1 (GS pixels, < 2048)
+    struct LayerRef { uint32_t layer; uint32_t shape; }; // shape: index in layer_shapes, or ~0u (DEC-123)
+    struct LayerTile { std::vector<LayerBox> box; std::vector<LayerRef> ref; };
     std::vector<Shape> layer_shapes;                   // DEC-123: outlines of the pending primitives
     std::vector<uint32_t> shape_seen;                  // DEC-124: last query that found this outline apart
     std::vector<uint32_t> prim_layer;                  // layer of each pending primitive
     uint32_t layers = 0;
-    std::vector<LayerBox> tile_boxes[kLayerTiles * kLayerTiles];
+    LayerTile layer_tiles[kLayerTiles * kLayerTiles];
     std::vector<uint32_t> tiles_used;
     std::vector<Vertex> verts_layered;                 // scratch of the flush
     std::vector<uint32_t> layer_start;
@@ -423,6 +433,53 @@ void push_vertex(Ps2Gpu* gp, float px, float py, const Ps2GsVertex& v, uint32_t 
 // resolution), a pending primitive whose box overlaps but whose outline is
 // apart does not raise the layer: the triangles of a model share edges, not
 // pixels, and go into one draw.
+// DEC-134: a box packed as x0, y0, -x1, -y1: it shares a pixel with box b
+// iff no lane is above b's x1, y1, -x0, -y0 (one comparison for all four).
+// GS coordinates are below 2048 (scissor); clamped to int16 anyway.
+// FR : boite rangee en x0, y0, -x1, -y1 : recouvre b si aucune valeur ne
+// depasse x1, y1, -x0, -y0 de b (quatre comparaisons d'un coup)
+Ps2Gpu::LayerBox pack_box(int x0, int y0, int x1, int y1) {
+    auto c = [](int v) { return static_cast<int16_t>(std::clamp(v, -32767, 32767)); };
+    return Ps2Gpu::LayerBox{{c(x0), c(y0), c(-x1), c(-y1)}};
+}
+
+// DEC-134: bit j set when box e[j] overlaps b (q = pack_box of b's x1, y1,
+// x0, y0, i.e. its limits), for n <= 32 boxes
+uint32_t overlap_bits(const Ps2Gpu::LayerBox* e, size_t n, const Ps2Gpu::LayerBox& q) {
+    uint32_t bits = 0;
+    size_t j = 0;
+#if defined(__SSE2__) || defined(_M_X64)
+    __m128i qq;
+    std::memcpy(&qq, &q, 8);
+    qq = _mm_unpacklo_epi64(qq, qq);
+    for (; j + 4 <= n; j += 4) { // two boxes per 16 bytes: 8 bytes of 0 for one that overlaps
+        __m128i a, c;
+        std::memcpy(&a, e + j, 16);
+        std::memcpy(&c, e + j + 2, 16);
+        const uint32_t ma = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpgt_epi16(a, qq)));
+        const uint32_t mc = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpgt_epi16(c, qq)));
+        bits |= (static_cast<uint32_t>((ma & 0xffu) == 0) | static_cast<uint32_t>((ma >> 8) == 0) << 1 |
+                 static_cast<uint32_t>((mc & 0xffu) == 0) << 2 | static_cast<uint32_t>((mc >> 8) == 0) << 3)
+                << j;
+    }
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    const int16x4_t q4 = vld1_s16(q.v);
+    const int16x8_t qq = vcombine_s16(q4, q4);
+    for (; j + 4 <= n; j += 4) { // (the same with NEON: phones)
+        const uint64x2_t a = vreinterpretq_u64_u16(vcgtq_s16(vld1q_s16(e[j].v), qq));
+        const uint64x2_t c = vreinterpretq_u64_u16(vcgtq_s16(vld1q_s16(e[j + 2].v), qq));
+        bits |= (static_cast<uint32_t>(vgetq_lane_u64(a, 0) == 0) | static_cast<uint32_t>(vgetq_lane_u64(a, 1) == 0) << 1 |
+                 static_cast<uint32_t>(vgetq_lane_u64(c, 0) == 0) << 2 | static_cast<uint32_t>(vgetq_lane_u64(c, 1) == 0) << 3)
+                << j;
+    }
+#endif
+    for (; j < n; ++j) { // (no branch: & of the four)
+        const int16_t* v = e[j].v;
+        bits |= static_cast<uint32_t>((v[0] <= q.v[0]) & (v[1] <= q.v[1]) & (v[2] <= q.v[2]) & (v[3] <= q.v[3])) << j;
+    }
+    return bits;
+}
+
 uint32_t layer_for(Ps2Gpu* gp, const Rect& b, const Shape& sh) {
     uint32_t si = ~0u;
     if (sh.n) {
@@ -433,40 +490,63 @@ uint32_t layer_for(Ps2Gpu* gp, const Rect& b, const Shape& sh) {
     const int last = kLayerTiles - 1;
     const int tx0 = std::clamp(b.x0 >> kLayerShift, 0, last), tx1 = std::clamp(b.x1 >> kLayerShift, 0, last);
     const int ty0 = std::clamp(b.y0 >> kLayerShift, 0, last), ty1 = std::clamp(b.y1 >> kLayerShift, 0, last);
+    // the query: an entry overlaps when none of its x0, y0, -x1, -y1 is
+    // above b's x1, y1, -x0, -y0
+    const Ps2Gpu::LayerBox q = pack_box(b.x1, b.y1, b.x0, b.y0);
     uint32_t l = 0;
-    // each tile's entries are kept by layer, scanned from the highest: the
-    // first one whose outline overlaps gives the tile's answer, and the scan
-    // stops as soon as the entries left cannot raise l (DEC-124)
+    // each tile's entries are kept by layer, looked at from the highest:
+    // the first one whose outline overlaps gives the tile's answer; only
+    // the entries of layer >= l can raise it (DEC-124). DEC-134: looked at
+    // 32 at a time from the packed boxes (no branch per entry)
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
-            const auto& tb = gp->tile_boxes[ty * kLayerTiles + tx];
-            for (size_t q = tb.size(); q-- > 0;) {
-                const auto& e = tb[q];
-                if (e.layer < l) break; // this one and all before it are below
-                if (!e.box.overlaps(b)) continue;
-                if (si != ~0u && e.shape != ~0u) {
-                    // an outline spanning several tiles is met again in
-                    // each: tested once per query (found apart: it would
-                    // otherwise have raised l above its layer)
-                    if (gp->shape_seen[e.shape] == si) continue;
-                    if (shapes_disjoint(gp->layer_shapes[e.shape], gp->layer_shapes[si])) {
-                        gp->shape_seen[e.shape] = si;
-                        continue;
+            const auto& tb = gp->layer_tiles[ty * kLayerTiles + tx];
+            const auto& ref = tb.ref;
+            if (ref.empty() || ref.back().layer < l) continue;
+            const size_t lo = l == 0 ? 0 : static_cast<size_t>(std::lower_bound(ref.begin(), ref.end(), l, [](const Ps2Gpu::LayerRef& r, uint32_t v) {
+                                                                return r.layer < v;
+                                                            }) - ref.begin());
+            bool hit = false;
+            for (size_t end = ref.size(); end > lo && !hit;) {
+                const size_t n = std::min<size_t>(32, end - lo), base = end - n;
+                for (uint32_t bits = overlap_bits(tb.box.data() + base, n, q); bits;) {
+                    const uint32_t j = static_cast<uint32_t>(std::bit_width(bits)) - 1u; // highest first
+                    bits &= ~(1u << j);
+                    const auto& e = ref[base + j];
+                    if (si != ~0u && e.shape != ~0u) {
+                        // an outline spanning several tiles is met again in
+                        // each: tested once per query (found apart: it would
+                        // otherwise have raised l above its layer)
+                        if (gp->shape_seen[e.shape] == si) continue;
+                        if (shapes_disjoint(gp->layer_shapes[e.shape], gp->layer_shapes[si])) {
+                            gp->shape_seen[e.shape] = si;
+                            continue;
+                        }
                     }
+                    l = e.layer + 1u;
+                    hit = true;
+                    break;
                 }
-                l = e.layer + 1u;
-                break;
+                end = base;
             }
         }
+    const Ps2Gpu::LayerBox pb = pack_box(b.x0, b.y0, b.x1, b.y1);
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
             const int t = ty * kLayerTiles + tx;
-            auto& tb = gp->tile_boxes[t];
-            if (tb.empty()) gp->tiles_used.push_back(static_cast<uint32_t>(t));
+            auto& tb = gp->layer_tiles[t];
+            if (tb.ref.empty()) gp->tiles_used.push_back(static_cast<uint32_t>(t));
             // lowest layer first: a primitive of the highest layer (the usual
             // case) goes at the end, without moving the others
-            if (tb.empty() || tb.back().layer <= l) tb.push_back({b, l, si});
-            else tb.insert(std::upper_bound(tb.begin(), tb.end(), l, [](uint32_t v, const Ps2Gpu::LayerBox& e) { return v < e.layer; }), {b, l, si});
+            if (tb.ref.empty() || tb.ref.back().layer <= l) {
+                tb.box.push_back(pb);
+                tb.ref.push_back({l, si});
+            } else {
+                const auto at = std::upper_bound(tb.ref.begin(), tb.ref.end(), l, [](uint32_t v, const Ps2Gpu::LayerRef& e) { return v < e.layer; }) -
+                                tb.ref.begin();
+                tb.box.insert(tb.box.begin() + at, pb);
+                tb.ref.insert(tb.ref.begin() + at, {l, si});
+            }
         }
     return l;
 }
@@ -1904,7 +1984,10 @@ void reset_pending(Ps2Gpu* gp) {
     gp->verts.clear();
     gp->prims.clear();
     gp->groups.clear();
-    for (uint32_t t : gp->tiles_used) gp->tile_boxes[t].clear();
+    for (uint32_t t : gp->tiles_used) {
+        gp->layer_tiles[t].box.clear();
+        gp->layer_tiles[t].ref.clear();
+    }
     gp->tiles_used.clear();
     gp->prim_layer.clear();
     for (uint32_t t : gp->tiles_touched) gp->tile_tris[t].clear(); // DEC-126

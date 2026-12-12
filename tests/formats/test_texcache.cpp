@@ -295,9 +295,10 @@ static void usage_order() {
     ps2_texpack_close(pack);
     std::remove(kZip);
     {
-        // one worker busy with the preload of a large texture (first in the
-        // pack's order), the game asks for a small one: an extra worker
-        // decodes it, then leaves after 1 s without demand
+        // one worker busy with a large texture, the game asks for a small
+        // one: an extra worker decodes it, then leaves after 1 s without
+        // demand. DEC-134: decoding held until both are taken (the test
+        // timed nothing then: it failed now and then under ctest -j8)
         std::vector<std::string> names;
         std::vector<std::vector<uint8_t>> data;
         const uint32_t bw = 2048, bh = 2048;
@@ -318,19 +319,25 @@ static void usage_order() {
         Ps2TexPack* p2 = ps2_texpack_open(kZip, err, sizeof err);
         CHECK(p2 != nullptr);
         if (p2) {
-            TexCache c(p2, size_t{256} << 20, 1, true, nullptr, 2);
-            for (int i = 0; i < 2000 && c.stats().running == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            TexCache c(p2, size_t{256} << 20, 1, false, nullptr, 2);
+            c.hold_decoding(true);
             std::shared_ptr<const TexCache::Tex> t;
-            const bool busy = c.stats().running == 1 && c.stats().preloaded == 0; // the large one being decoded
-            CHECK(c.get(2, &t) == TexCache::PENDING);
-            for (int i = 0; i < 5000 && c.get(2, &t) != TexCache::READY; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            CHECK(t && t->w == kW && t->px[0] == 77);
+            CHECK(c.get(1, &t) == TexCache::PENDING); // the large one: taken by the worker
+            while (c.stats().running < 1) std::this_thread::yield();
+            CHECK(c.get(2, &t) == TexCache::PENDING); // the small one: an extra worker
             TexCache::Stats s = c.stats();
-            if (busy) CHECK(s.extra_started == 1 && s.extra_decoded == 1);
-            std::printf("texcache: large decode still running when asked: %d, extra started %llu, decoded %llu\n", busy ? 1 : 0,
-                        static_cast<unsigned long long>(s.extra_started), static_cast<unsigned long long>(s.extra_decoded));
+            CHECK(s.extra_started == 1);
+            while (c.stats().running < 2) std::this_thread::yield();
+            c.hold_decoding(false);
             c.wait();
-            std::this_thread::sleep_for(std::chrono::milliseconds(1600));
+            CHECK(c.get(2, &t) == TexCache::READY && t && t->w == kW && t->px[0] == 77);
+            CHECK(c.get(1, &t) == TexCache::READY && t && t->w == bw);
+            s = c.stats();
+            CHECK(s.extra_started == 1 && s.extra_decoded == 1);
+            std::printf("texcache: large decode running when asked: extra started %llu, decoded %llu\n",
+                        static_cast<unsigned long long>(s.extra_started), static_cast<unsigned long long>(s.extra_decoded));
+            // it leaves after 1 s without demand (bounded wait, generous under load)
+            for (int i = 0; i < 200 && c.stats().extra_live != 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
             CHECK(c.stats().extra_live == 0);
         }
         ps2_texpack_close(p2);
@@ -391,14 +398,18 @@ static void extra_burst() {
         CHECK(s.preload_full && s.preloaded == 2);
         std::shared_ptr<const TexCache::Tex> t;
         c.hold_decoding(true);
-        for (uint32_t i = 2; i < n; ++i) CHECK(c.get(name_of(i), &t) == TexCache::PENDING);
+        // (which 2 were kept depends on which preload decodes ended first:
+        // every name asked, the other 4 are queued)
+        uint32_t pending = 0;
+        for (uint32_t i = 0; i < n; ++i) pending += c.get(name_of(i), &t) == TexCache::PENDING;
+        CHECK(pending == n - 2);
         s = c.stats();
         CHECK(s.extra_started == 2); // 4 queued for 2 workers
         CHECK(s.demand_peak == 4);
         c.hold_decoding(false);
         std::printf("texcache: burst of 4 with the budget full: extra started %llu\n", static_cast<unsigned long long>(s.extra_started));
         c.wait();
-        for (uint32_t i = 2; i < n; ++i) {
+        for (uint32_t i = 0; i < n; ++i) { // (the budget holds 2: asking makes room)
             while (c.get(name_of(i), &t) == TexCache::PENDING) c.wait();
             CHECK(t && t->w == w);
         }

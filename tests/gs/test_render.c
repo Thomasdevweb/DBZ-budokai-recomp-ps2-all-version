@@ -501,6 +501,42 @@ static void ordering_and_flush(void) {
     CHECK_EQ(*pix(37, 5), 0x80222222u);
     CHECK_EQ(*pix(33, 1), 0x80333333u);
     if (kVulkan) CHECK_EQ(after.groups - before.groups, interlock() ? 1 : 3);
+    /* DEC-134: many small opaque sprites over a few 16 x 16 tiles (more than
+     * 32 entries a tile, entries inserted below the top layer): the last one
+     * drawn wins each pixel, and the layers are those of the plain rule (one
+     * above the highest earlier sprite sharing a pixel), counted as draws */
+    {
+        enum { kN = 400 };
+        static uint16_t sx0[kN], sy0[kN], sx1[kN], sy1[kN];
+        static uint32_t lay[kN];
+        static uint32_t ref[48 * 48];
+        clear();
+        env();
+        memset(ref, 0, sizeof ref);
+        uint32_t layers = 0;
+        before = stats();
+        for (uint32_t i = 0; i < kN; ++i) {
+            sx0[i] = (uint16_t)(rnd() % 44u);
+            sy0[i] = (uint16_t)(rnd() % 44u);
+            sx1[i] = (uint16_t)(sx0[i] + 1u + rnd() % 4u);
+            sy1[i] = (uint16_t)(sy0[i] + 1u + rnd() % 4u);
+            const uint32_t c = 0x80000000u | (i + 1u) * 0x010307u;
+            sprite(0, sx0[i], sy0[i], sx1[i], sy1[i], c, 0);
+            lay[i] = 0;
+            for (uint32_t j = 0; j < i; ++j)
+                if (sx0[j] < sx1[i] && sx0[i] < sx1[j] && sy0[j] < sy1[i] && sy0[i] < sy1[j] && lay[j] + 1u > lay[i]) lay[i] = lay[j] + 1u;
+            if (lay[i] + 1u > layers) layers = lay[i] + 1u;
+            for (uint32_t y = sy0[i]; y < sy1[i]; ++y)
+                for (uint32_t x = sx0[i]; x < sx1[i]; ++x) ref[y * 48u + x] = c;
+        }
+        flush();
+        after = stats();
+        int same = 1;
+        for (uint32_t y = 0; y < 48; ++y)
+            for (uint32_t x = 0; x < 48; ++x) same &= *pix(x, y) == ref[y * 48u + x];
+        CHECK(same);
+        if (kVulkan) CHECK_EQ(after.groups - before.groups, interlock() ? 1 : layers);
+    }
     /* order: 33 full overlapping opaque layers (sprite and triangles), the
      * last one drawn must win everywhere */
     clear();

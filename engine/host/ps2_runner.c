@@ -655,12 +655,12 @@ static _Atomic uint64_t disc_ns, disc_max_ns, disc_sectors;
 static uint64_t ee_wait_ns; /* DEC-115: game thread waiting for the GS thread */
 #ifdef PS2_RUNNER_WINDOW
 /* DEC-114: a report every stats_every VBLANKs (PS2_RUNNER_STATS_EVERY; 600 =
- * about 10 s by default on Android, where the game is killed without reaching
- * the final "runner: live" line). vblanks_per_s = game speed (59.94 NTSC is
+ * about 10 s by default, DEC-134: on every system, not only on Android where
+ * the game is killed without reaching the final "runner: live" line). vblanks_per_s = game speed (59.94 NTSC is
  * full speed), fps = pictures shown per second (DEC-120: after the fps
  * limit), refresh = the screen's refresh in Hz (0: unknown).
- * FR : bilan toutes les stats_every VBLANK (600, environ 10 s, par defaut sur
- * Android, ou le jeu est tue sans ecrire la ligne finale "runner: live").
+ * FR : bilan toutes les stats_every VBLANK (600, environ 10 s, par defaut
+ * partout ; Android tue le jeu sans la ligne finale "runner: live").
  * vblanks_per_s = vitesse du jeu (59,94 en NTSC = pleine vitesse), fps =
  * images montrees par seconde, refresh = frequence de l'ecran. */
 static uint64_t stats_every;
@@ -1342,10 +1342,12 @@ int main(int argc, char** argv) {
             frames.want = 1;
             ps2_live_set_pal60(frames.live, k.pal60); /* DEC-130 */
             fprintf(stderr, "runner: presentation %s\n", ps2_live_driver(frames.live));
-            const char* se = getenv("PS2_RUNNER_STATS_EVERY"); /* DEC-114 */
-#if defined(__ANDROID__)
+            /* DEC-114; DEC-134: on every system by default (the player's
+             * game.log then tells a GPU-bound from a CPU-bound machine; one
+             * line per 10 s); PS2_RUNNER_STATS_EVERY=n changes it, 0 = off
+             * FR : bilan par defaut partout (une ligne par 10 s) ; 0 = aucun */
+            const char* se = getenv("PS2_RUNNER_STATS_EVERY");
             stats_every = 600;
-#endif
             if (se && *se) stats_every = strtoull(se, NULL, 10);
         }
         /* PS2_RUNNER_DISPLAY=file: display settings (window size, fullscreen,

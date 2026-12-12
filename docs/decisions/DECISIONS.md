@@ -2027,3 +2027,13 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 - **Tests :** ctest 44/44, test `texcache` 30/30 sous charge parallèle ; nouveaux tests `texture_pack_zone_stream` (changement hors de la zone : remplacement gardé sans renommer ; changement dans la zone : renommé ; flux : 8 nommages puis sauts, puis nommé une fois quand stable). Sommes d'images sur 14 400 VBLANK : sans pack identiques à l'état de départ, avec le pack identiques à DEC-132 (combat compris).
 - **Résultats (pack HD, 4 min) :** nommages en combat 181 → 10,7 par seconde ; fil GS en combat 425-496 → 322-381 ms/s (surcoût du pack ~+35 ms/s au lieu de ~+190) ; images en retard à la 4ᵉ minute 61 → 27 ; images > 25 ms 22 → 14. Sans pack : pas de surcoût (profil du fil GS à 2 % près).
 - **Limites ⚠ :** heuristique des images en flux : une image d'un flux qui correspondrait au pack après 8 changements consécutifs ne serait pas remplacée ; arrêts restants : début du combat 65 ms, image 1847 (55 ms), 1438-1440 ; AMD, Intel, Steam Deck non mesurés.
+
+## DEC-134 — Sans interlock : couches calculées par boîtes compactes et SIMD ; bilan de vitesse toutes les 10 s dans le journal du joueur
+
+- **Date :** 2026-12-12. **Statut :** Testé (sommes d'images sans interlock sur 14 400 VBLANK identiques à DEC-133, 1 010 040 groupes ; rejeu hors jeu de 10 041 159 requêtes réelles d'un combat : 0 différence en SSE2 et en scalaire ; test `ordering_and_flush` étendu à 400 sprites ; ctest 44/44). ⚠ Gain en jeu cadencé non mesuré (mesure interrompue) ; bloc NEON (ARM64) seulement compilé.
+- **Contexte :** son coupé sur le PC portable Windows (Radeon intégrée sans interlock, ISSUE-134). Mesure sur la RTX forcée sans interlock : `layer_for` = 34,5 % du fil GS en combat.
+- **Décision :**
+  - `Ps2Gpu::LayerTile` (`engine/graphics/ps2_gpu.cpp`) : boîtes rangées en int16 `x0, y0, -x1, -y1` (8 octets au lieu de 24) et `{couche, forme}` à part ; 32 boîtes testées par pas (SSE2, NEON, ou scalaire sans branche), puis mêmes tests de contour qu'avant, de la couche la plus haute vers le bas. Même algorithme, même résultat ; rejeu : −24 % ;
+  - `engine/host/ps2_runner.c` : la ligne `runner: live period …` (attente du GPU, du fil GS, trous du son) est écrite toutes les 600 VBLANK (≈ 10 s) par défaut sur tous les systèmes ; `PS2_RUNNER_STATS_EVERY=n` la règle, 0 la coupe. Les journaux des joueurs disent ainsi si la machine manque de processeur ou de GPU ;
+  - test `texcache` rendu déterministe (décodages retenus pendant les rafales).
+- **Limites ⚠ :** effet sur le portable et les téléphones non mesuré ; réserve de son plus grande écartée (mesure : le silence total ne change pas).
