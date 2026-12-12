@@ -610,8 +610,15 @@ option(PS2_BUILD_STUDIO "Build DBZ Studio (needs Qt 6 Widgets and Concurrent)" O
 if(PS2_BUILD_STUDIO AND TARGET ps2modsscan)
   find_package(Qt6 QUIET COMPONENTS Widgets Concurrent)
   if(Qt6_FOUND)
+    # Modules of the studio, each in its own folder (pages registered with
+    # pages/page_registry.h): pages, media (audio / video), model3d, gamecube,
+    # modkit, menus. FR : modules du studio, un dossier chacun.
+    file(GLOB DBZ_STUDIO_MODULES CONFIGURE_DEPENDS
+         tools/dbz-studio/pages/*.cpp tools/dbz-studio/media/*.cpp tools/dbz-studio/media/*.c
+         tools/dbz-studio/model3d/*.cpp tools/dbz-studio/gamecube/*.cpp tools/dbz-studio/modkit/*.cpp
+         tools/dbz-studio/menus/*.cpp)
     add_executable(dbz-studio tools/dbz-studio/main.cpp tools/dbz-studio/studio_window.cpp tools/dbz-studio/game_data.cpp
-                   tools/dbz-studio/mod_store.cpp)
+                   tools/dbz-studio/mod_store.cpp ${DBZ_STUDIO_MODULES})
     set_target_properties(dbz-studio PROPERTIES AUTOMOC ON)
     set(DBZ_STUDIO_VERSION "0.1.0") # DEC-103: released on its own (tags studio-v*)
     target_compile_definitions(dbz-studio PRIVATE DBZ_STUDIO_VERSION="${DBZ_STUDIO_VERSION}")

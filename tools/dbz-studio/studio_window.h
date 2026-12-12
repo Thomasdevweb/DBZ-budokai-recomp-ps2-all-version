@@ -24,6 +24,8 @@ class QTableWidget;
 class QTreeWidget;
 class TextureModel;
 
+#include "pages/page_registry.h"
+
 class StudioWindow : public QMainWindow {
     Q_OBJECT
 public:
@@ -75,6 +77,7 @@ private:
     void status(const QString& text);
 
     std::unique_ptr<GameData> data_;
+    StudioContext ctx_; // given to the pages of pages/page_registry.h
     ModStore store_;
     ModDraft draft_;
     bool draftLoaded_ = false;

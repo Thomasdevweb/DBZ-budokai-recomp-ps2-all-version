@@ -1,5 +1,6 @@
 // FR : Fenêtre de DBZ Studio : explorateur AFS, galerie de textures (PNG), agrandissement HD en mod, modèles #AMO, éditeur de mods (DEC-102).
 #include "studio_window.h"
+#include "pages/page_registry.h"
 
 extern "C" {
 #include "graphics/ps2_upscale.h"
@@ -187,6 +188,14 @@ StudioWindow::StudioWindow(QWidget* parent) : QMainWindow(parent), data_(std::ma
     pages_->addWidget(buildUpscale());
     pages_->addWidget(buildModels());
     pages_->addWidget(buildMods());
+    // pages of the other modules (pages/page_registry.h)
+    ctx_.game = data_.get();
+    ctx_.status = [this](const QString& t) { status(t); };
+    ctx_.dataDir = [] { return studioDataDir(); };
+    for (const auto& def : studioPages()) {
+        nav_->addItem(def.name);
+        pages_->addWidget(def.make(ctx_));
+    }
     connect(nav_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     nav_->setCurrentRow(0);
     row->addWidget(nav_);
