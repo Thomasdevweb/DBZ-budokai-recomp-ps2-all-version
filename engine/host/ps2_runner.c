@@ -752,6 +752,40 @@ static void runner_hw_scan(void* g)
     }
 }
 #endif
+/* GS thread work by origin of the data, largest first (diagnostics: which
+ * drawing code of the game to make native first). Also printed with the
+ * live statistics when PS2_RUNNER_GS_SOURCES=1 (the counters are then read
+ * while the GS thread runs: approximate). */
+static int gs_sources_live;
+static void report_gs_sources(const Ps2Pipe* p) {
+    const Ps2PipeSource* src = ps2_pipe_sources(p);
+    uint64_t total = 0;
+    int order[PS2_PIPE_SOURCES], n = 0;
+    for (int i = 0; i < PS2_PIPE_SOURCES; ++i) {
+        total += src[i].ns;
+        if (src[i].records) order[n++] = i;
+    }
+    for (int i = 1; i < n; ++i) /* (a few dozen entries) */
+        for (int j = i; j > 0 && src[order[j]].ns > src[order[j - 1]].ns; --j) { int t = order[j]; order[j] = order[j - 1]; order[j - 1] = t; }
+    fprintf(stderr, "runner: gs sources total_ms=%.0f\n", (double)total / 1e6);
+    for (int i = 0; i < n; ++i) {
+        const int s = order[i];
+        char name[64];
+        if (s == 0) snprintf(name, sizeof name, "registers/marks");
+        else if (s == 1) snprintf(name, sizeof name, "path3 (EE)");
+        else if (s == 2) snprintf(name, sizeof name, "path2 (VIF DIRECT)");
+#ifdef PS2_RUNNER_VU1
+        else if ((size_t)(s - 3) < RUNNER_VU1_COUNT && s < PS2_PIPE_SOURCES - 1)
+            snprintf(name, sizeof name, "vu1 %s base=%x size=%u", RUNNER_VU1[s - 3].name ? RUNNER_VU1[s - 3].name : "?",
+                     RUNNER_VU1[s - 3].base, RUNNER_VU1[s - 3].size);
+#endif
+        else snprintf(name, sizeof name, "vu1 image %d+", s - 3);
+        fprintf(stderr, "runner: gs source %-44s ms=%8.0f share=%5.1f%% prims=%llu qwords=%llu records=%llu\n", name,
+                (double)src[s].ns / 1e6, total ? 100.0 * (double)src[s].ns / (double)total : 0.0,
+                (unsigned long long)src[s].prims, (unsigned long long)src[s].qwords, (unsigned long long)src[s].records);
+    }
+    }
+
 #ifdef PS2_RUNNER_AUDIO
 static Ps2Audio* report_audio; /* DEC-117: sound gaps per period */
 #endif
@@ -770,17 +804,18 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     if (report_gpu) gpu = ps2_gpu_submit_ns(report_gpu);
 #endif
     if (prev_ns && now > prev_ns) {
-        const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
-        fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f refresh=%.2f late=%llu stalls=%llu black=%llu scale=%d"
-                        " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu\n",
-                (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.shown - prev.shown) / sec, s.refresh_mhz / 1000.0,
-                (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
-                (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
-                f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0, f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0,
-                (double)(gpu - prev_gpu) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
-                (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under));
-        fflush(stderr);
+    const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
+    fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f refresh=%.2f late=%llu stalls=%llu black=%llu scale=%d"
+                    " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu\n",
+            (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.shown - prev.shown) / sec, s.refresh_mhz / 1000.0,
+            (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
+            (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
+            f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0, f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0,
+            (double)(gpu - prev_gpu) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
+            (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under));
+    fflush(stderr);
     }
+    if (f->hw->pipe && gs_sources_live) report_gs_sources(f->hw->pipe);
     export_log();
     prev = s;
     prev_ns = now;
@@ -1432,6 +1467,7 @@ int main(int argc, char** argv) {
              * game.log then tells a GPU-bound from a CPU-bound machine; one
              * line per 10 s); PS2_RUNNER_STATS_EVERY=n changes it, 0 = off
              * FR : bilan par defaut partout (une ligne par 10 s) ; 0 = aucun */
+            gs_sources_live = getenv("PS2_RUNNER_GS_SOURCES") && atoi(getenv("PS2_RUNNER_GS_SOURCES")) > 0;
             const char* se = getenv("PS2_RUNNER_STATS_EVERY");
             stats_every = 600;
             if (se && *se) stats_every = strtoull(se, NULL, 10);
@@ -1622,6 +1658,8 @@ int main(int argc, char** argv) {
     }
     if (hw.pipe) { /* everything queued is done before the statistics */
         Ps2PipeStats ps = ps2_pipe_stats(hw.pipe);
+        ps2_pipe_sync(hw.pipe);
+        report_gs_sources(hw.pipe);
         ps2_hw_pipe_stop(&hw);
         fprintf(stderr, "runner: pipe records=%llu mbytes=%llu syncs=%llu vif_syncs=%llu full=%llu\n",
                 (unsigned long long)ps.records, (unsigned long long)(ps.bytes >> 20), (unsigned long long)ps.syncs,

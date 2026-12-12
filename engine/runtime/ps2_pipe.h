@@ -86,6 +86,17 @@ typedef struct Ps2PipeStats {
     uint64_t records, syncs, sync_vif, waits_full, bytes;
 } Ps2PipeStats;
 Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p);
+/* Work of the GS thread by where the GS data came from (diagnostics, to
+ * choose the drawing code to make native): source 0 = records other than
+ * GIF data (registers, frame marks: presentation), 1 = PATH3 (EE, DMA
+ * channel 2), 2 = PATH2 (VIF1 DIRECT), 3 + k = PATH1 from VU1 image k
+ * (the last source also counts the images past it). Read once the pipe is
+ * synced. FR : travail du fil GS selon l'origine des données. */
+#define PS2_PIPE_SOURCES 128
+typedef struct Ps2PipeSource {
+    uint64_t records, qwords, prims, ns;
+} Ps2PipeSource;
+const Ps2PipeSource* ps2_pipe_sources(const Ps2Pipe* p);
 /* Time the VIF1/VU1 and GS worker threads spent waiting for work, in ns
  * (DEC-115; any thread). FR : temps d'attente des fils VIF1/VU1 et GS. */
 void ps2_pipe_idle_ns(Ps2Pipe* p, uint64_t* vif, uint64_t* gs);

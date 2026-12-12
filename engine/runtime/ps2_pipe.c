@@ -132,9 +132,9 @@ static uint8_t* ring_new(Ring* r, uint32_t op, uint64_t seq, uint64_t a, uint64_
 
 /* Producer: `bytes` (multiple of 16) of payload for an op that may extend
  * the open record. Returns where to write them. */
-static uint8_t* ring_data(Ring* r, uint32_t op, uint64_t seq, size_t bytes) {
+static uint8_t* ring_data(Ring* r, uint32_t op, uint64_t seq, uint64_t a, size_t bytes) {
     Rec* o = r->open;
-    if (o && o->op == op && o->seq == seq && o->size + bytes <= REC_MAX &&
+    if (o && o->op == op && o->seq == seq && o->a == a && o->size + bytes <= REC_MAX &&
         (size_t)((uint8_t*)(o + 1) - r->buf) + o->size + bytes <= r->cap &&
         r->wpos + bytes - atomic_load(&r->head) <= r->cap) {
         uint8_t* p = (uint8_t*)(o + 1) + o->size;
@@ -143,7 +143,7 @@ static uint8_t* ring_data(Ring* r, uint32_t op, uint64_t seq, size_t bytes) {
         r->bytes += bytes;
         return p;
     }
-    return ring_new(r, op, seq, 0, 0, bytes);
+    return ring_new(r, op, seq, a, 0, bytes);
 }
 
 /* Consumer: next record, or NULL once stopped and empty. Pads skipped. */
@@ -200,6 +200,7 @@ struct Ps2Pipe {
     void (*mark_fn)(void* user, Ps2Gs* gs, uint64_t arg);
     void* mark_user;
     uint64_t syncs, sync_vifs;
+    Ps2PipeSource src[PS2_PIPE_SOURCES]; /* GS worker */
 };
 
 static void log_change(Ps2Pipe* p, uint64_t seq, uint32_t bits);
@@ -209,7 +210,9 @@ static size_t gif_out(void* user, const uint8_t* q, size_t n, int* ended) {
     Ps2Pipe* p = (Ps2Pipe*)user;
     size_t used = ps2_gif_scan(&p->scan, q, n);
     *ended = ps2_gif_scan_ended(&p->scan);
-    memcpy(ring_data(&p->b, OP_GIF, p->cur_seq, 16u * used), q, 16u * used);
+    const int32_t im = p->vif1->vu->run_image; /* PATH1 inside a run, else DIRECT */
+    const uint64_t src = im < 0 ? 2u : im < PS2_PIPE_SOURCES - 3 ? 3u + (uint64_t)im : PS2_PIPE_SOURCES - 1u;
+    memcpy(ring_data(&p->b, OP_GIF, p->cur_seq, src, 16u * used), q, 16u * used);
     if (p->b.open && p->b.open->size >= HAND_OVER) ring_publish(&p->b); /* the GS may start */
     return used;
 }
@@ -219,7 +222,7 @@ static void relay(Ps2Pipe* p, const Rec* r) {
         const uint8_t* q = (const uint8_t*)(r + 1);
         size_t n = r->size / 16u;
         for (size_t i = 0; i < n;) i += ps2_gif_scan(&p->scan, q + 16u * i, n - i);
-        memcpy(ring_data(&p->b, OP_GIF, r->seq, r->size), q, r->size);
+        memcpy(ring_data(&p->b, OP_GIF, r->seq, 1u, r->size), q, r->size);
         return;
     }
     if ((r->op == OP_PRIV && r->a == PS2_GSP_CSR && (r->b & 0x200u)) || r->op == OP_GIF_RESET) p->scan.active = 0;
@@ -285,6 +288,8 @@ static void gs_worker(void* arg) {
     for (;;) {
         Rec* r = ring_next(&p->b);
         if (!r) break;
+        const uint64_t t0 = ps2_now_ns(), prims0 = gs->prims;
+        Ps2PipeSource* src = &p->src[r->op == OP_GIF && r->a < PS2_PIPE_SOURCES ? r->a : 0];
         switch (r->op) {
         case OP_GIF: {
             const uint8_t* q = (const uint8_t*)(r + 1);
@@ -302,6 +307,10 @@ static void gs_worker(void* arg) {
             break;
         default: break;
         }
+        ++src->records;
+        src->qwords += r->size / 16u;
+        src->prims += gs->prims - prims0;
+        src->ns += ps2_now_ns() - t0;
         ring_done(&p->b, r);
     }
 }
@@ -373,7 +382,7 @@ void ps2_pipe_on_mark(Ps2Pipe* p, void (*fn)(void* user, Ps2Gs* gs, uint64_t arg
 static uint8_t* data_a(Ps2Pipe* p, uint32_t op, size_t bytes) {
     Rec* o = p->a.open;
     if (!(o && o->op == op)) ++p->seq;
-    uint8_t* d = ring_data(&p->a, op, p->seq, bytes);
+    uint8_t* d = ring_data(&p->a, op, p->seq, 0, bytes);
     return d;
 }
 
@@ -442,6 +451,8 @@ void ps2_pipe_idle_ns(Ps2Pipe* p, uint64_t* vif, uint64_t* gs) {
     *vif = atomic_load_explicit(&p->a.idle_ns, memory_order_relaxed);
     *gs = atomic_load_explicit(&p->b.idle_ns, memory_order_relaxed);
 }
+
+const Ps2PipeSource* ps2_pipe_sources(const Ps2Pipe* p) { return p->src; }
 
 Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p) {
     Ps2PipeStats s;

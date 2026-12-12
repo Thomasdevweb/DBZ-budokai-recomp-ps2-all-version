@@ -36,6 +36,24 @@ Même voie qu'OpenGOAL (`OPEN_SOURCE_RESEARCH.md` §1), adaptée à notre recomp
 
 Ce travail se fait **fonction par fonction** et ne doit pas être présenté comme fait tant qu'une greffe n'est pas vérifiée. Il n'est pas commencé.
 
+## 3 bis. Mesure : où part le temps du fil graphique (2026-12-12)
+
+`PS2_RUNNER_GS_SOURCES=1` affiche, avec les statistiques périodiques, le temps du fil GS selon l'origine des données. Intro de 90 s sur le portable de référence, build locale GCC, jeu du joueur :
+
+| Origine | Temps | Part | Primitives |
+|---|---|---|---|
+| Registres et marques d'image (lecture de l'image affichée) | 68,7 s | 85,4 % | — |
+| VIF DIRECT | 4,8 s | 6,0 % | 13 021 |
+| Microprogramme VU1 `vu1_002c8064` | 3,0 s | 3,7 % | 9,7 M |
+| Microprogramme VU1 `vu1_002cee24` | 1,3 s | 1,7 % | 4,2 M |
+| 10 autres microprogrammes, chemin EE | < 0,5 s chacun | < 1 % chacun | — |
+
+Lecture : traiter les primitives coûte peu. Le temps part dans la marque de fin d'image : le fil GS envoie tout au GPU, **attend** qu'il ait fini (`gpu` ≈ 710 ms/s), relit l'image affichée vers la mémoire centrale, la convertit, puis la fenêtre la renvoie au GPU. C'est une pièce du « système PS2 » (l'image lue dans la mémoire du GS) qui sérialise le CPU et le GPU.
+
+Ordre retenu :
+1. Présenter directement l'image du GPU, sans relecture par image, et laisser le fil GS préparer l'image suivante pendant que le GPU dessine.
+2. Puis les greffes de dessin natives, en commençant par la fonction du jeu qui charge `vu1_002c8064` (la plus grosse source de primitives).
+
 ## 4. Séparation des responsabilités (état et cible)
 
 | Domaine | Où | Indépendant de la plateforme ? |

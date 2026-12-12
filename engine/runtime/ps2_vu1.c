@@ -9,6 +9,7 @@ void ps2_vu1_init(Ps2Vu* v, struct Ps2Gs* gs, const Ps2VuImage* images, size_t c
     v->gs = gs;
     v->images = images;
     v->image_count = count;
+    v->run_image = -1;
 }
 
 void ps2_vu1_mpg(Ps2Vu* v, uint32_t addr, const uint8_t* data, uint32_t n) {
@@ -36,8 +37,10 @@ int ps2_vu1_start(Ps2Vu* v, uint32_t pc) {
     if (!im) { ++v->unsupported[PS2_VUU_NO_IMAGE]; return 0; }
     ++v->runs;
     v->left = v->max_pairs ? v->max_pairs : (UINT64_C(1) << 26);
+    v->run_image = (int32_t)(im - v->images);
     im->run(v, pc & 0x3ff8u);
     ps2_vu_drain(v);
+    v->run_image = -1;
     return 1;
 }
 
