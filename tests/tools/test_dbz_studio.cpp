@@ -6,6 +6,7 @@
 // as a mod texture and found under its texture pack name.
 #include "game_data.h"
 #include "mod_store.h"
+#include "modkit/hd_check.h"
 
 extern "C" {
 #include "graphics/ps2_texpack.h"
@@ -135,12 +136,60 @@ static void disc(const QString& root) {
     ps2_texpack_close(p);
 }
 
+
+// DEC-140: HD mod kit checks (names, sizes, proportions, factor, alpha, targets).
+static void hdkit() {
+    quint64 n = 0;
+    CHECK(hdParseName(QStringLiteral("0123456789abcdef.png"), &n) && n == 0x0123456789abcdefull);
+    CHECK(hdParseName(QStringLiteral("dir/0123456789ABCDEF_goku face.PNG"), &n) && n == 0x0123456789abcdefull);
+    CHECK(hdParseName(QStringLiteral("0123456789abcdef-x4.png"), nullptr));
+    CHECK(!hdParseName(QStringLiteral("0123456789abcdeg.png"), nullptr));
+    CHECK(!hdParseName(QStringLiteral("0123456789abcdefx.png"), nullptr));
+    CHECK(!hdParseName(QStringLiteral("0123456789abcde.png"), nullptr));
+    CHECK(!hdParseName(QStringLiteral("0123456789abcdef.jpg"), nullptr));
+    CHECK(hdNameText(0xabcull) == QStringLiteral("0000000000000abc"));
+    QImage orig(32, 16, QImage::Format_RGBA8888);
+    orig.fill(QColor(10, 20, 30, 128));
+    QImage x4(128, 64, QImage::Format_RGBA8888);
+    x4.fill(Qt::red);
+    const QString name = QStringLiteral("0123456789abcdef.png");
+    HdCheck c = hdCheck(name, x4, orig);
+    CHECK(c.level == HdLevel::Ok && c.factor == 4.0 && c.original == QSize(32, 16));
+    c = hdCheck(name, x4.scaled(64, 32), orig);
+    CHECK(c.level == HdLevel::Warning && c.factor == 2.0);
+    c = hdCheck(name, x4.scaled(128, 128), orig);
+    CHECK(c.level == HdLevel::Error);
+    c = hdCheck(name, x4.convertToFormat(QImage::Format_RGB888), orig);
+    CHECK(c.level == HdLevel::Warning); // original has transparency
+    c = hdCheck(name, x4, QImage());
+    CHECK(c.level == HdLevel::Warning && c.original.isEmpty());
+    c = hdCheck(QStringLiteral("goku.png"), x4, orig);
+    CHECK(c.level == HdLevel::Error);
+    c = hdCheck(name, QImage(), orig);
+    CHECK(c.level == HdLevel::Error);
+    c = hdCheck(name, QImage(kHdMaxSide * 2, 4, QImage::Format_RGBA8888), QImage(kHdMaxSide / 2, 1, QImage::Format_RGBA8888));
+    CHECK(c.level == HdLevel::Error);
+    // targets: unique serials, ids valid for the game's loader
+    QStringList seen;
+    int playable = 0;
+    for (const HdTarget& t : hdTargets()) {
+        CHECK(!seen.contains(QString::fromLatin1(t.serial)));
+        seen << QString::fromLatin1(t.serial);
+        playable += t.playable && *t.serial;
+        const QString id = hdModId(t, QStringLiteral("Textures HD x4 !"));
+        CHECK(!id.isEmpty() && id.size() <= 64 && id == ModStore::makeId(id));
+    }
+    CHECK(playable == 3);
+    CHECK(hdModId(hdTargets()[0], QStringLiteral("Textures HD")) == QStringLiteral("budokai1-slps25174-textures-hd"));
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     QTemporaryDir tmp;
     CHECK(tmp.isValid());
     mods(tmp.path());
     disc(tmp.path());
+    hdkit();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }
