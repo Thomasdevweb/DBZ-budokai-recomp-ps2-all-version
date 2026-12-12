@@ -2061,7 +2061,7 @@ Format : Date, Statut (Proposée / Acceptée / Remplacée), Contexte, Options, D
 
 ## DEC-137 — DBZ Studio médias : ADX, WAV, FLAC écrits par le projet ; vidéos SFD converties sans perte en MKV, MP4, AVI
 
-- **Date :** 2026-12-12. **Statut :** Testé (test `dbz-media` : allers-retours ADX / WAV / FLAC, entrées abîmées ; flux SFD synthétique ; avec les disques réels : chaque ADX décodé, les 14 SFD des disques Budokai 2 et 3 (Japon, Europe) démultiplexés et convertis, sorties relues par GStreamer, MKV et MP4 décodés en images identiques). ⚠ Lecture des images MPEG-1 dans le studio : non disponible.
+- **Date :** 2026-12-12. **Statut :** Testé (test `dbz-media` : allers-retours ADX / WAV / FLAC, entrées abîmées ; flux SFD synthétique ; avec les 9 disques réels (Budokai 1, 2, 3 PS2 et Budokai 1 GameCube) : 20 288 ADX décodés, 0 écart avec leur en-tête ; les 14 SFD des disques Budokai 2 et 3 (Japon, Europe) démultiplexés et convertis, sorties relues par GStreamer, MKV et MP4 décodés en images identiques). ⚠ Lecture des images MPEG-1 dans le studio : non disponible.
 - **Contexte :** mission « gestionnaire ADX » et « vidéo SFD ». ffmpeg, LAME et libFLAC absents de la machine ; aucune bibliothèque ajoutée sans accord.
 - **Décision :**
   - `tools/dbz-studio/media/` : codec ADX (décodage, encodage avec boucles, en-tête gardé), FLAC (écriture et lecture), WAV, lecteur SDL3 (lecture, pause, reprise, arrêt, position, durée), page « Audio ADX » (archives de l'ISO, import et export par lots) ;
