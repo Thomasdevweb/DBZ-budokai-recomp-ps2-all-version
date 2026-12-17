@@ -294,6 +294,26 @@ int main(void) {
         CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
         CHECK_EQ(g_native_w, 1280);
         CHECK_EQ(g_native_h, 800);
+        /* DEC-149: the hardware profile's limit holds on each axis: 16:9 in
+         * a 1600 x 900 window is 1600 x 900; the low profile draws it at the
+         * console's 640 x 448 (not 796 x 448), the medium one at most 1280
+         * wide (1280 x 896, not 1592 x 896) */
+        o.width = 1600;
+        o.height = 900;
+        o.widescreen = PS2_ASPECT_16_9;
+        ps2_live_display(l, &o);
+        ps2_live_set_max_scale(l, 1);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_w, 640);
+        CHECK_EQ(g_native_h, 448);
+        ps2_live_set_max_scale(l, 2);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_w, 1280);
+        CHECK_EQ(g_native_h, 896);
+        ps2_live_set_max_scale(l, 0);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_w, 1600);
+        CHECK_EQ(g_native_h, 900);
         ps2_live_destroy(l);
     }
     free(vram);

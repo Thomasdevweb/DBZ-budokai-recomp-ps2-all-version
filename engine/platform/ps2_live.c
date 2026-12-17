@@ -229,6 +229,11 @@ static void auto_scale(Ps2Live* l, int pal) {
             pw = (int)((int64_t)pw * l->max_scale * lines / ph);
             ph = l->max_scale * lines;
         }
+        /* DEC-149: the limit holds on each axis. A 16:9 picture 448 lines
+         * high is 796 wide: wider than the console's 640, so every flush
+         * was drawn twice (the larger image) on a profile meant to draw at
+         * the console's resolution. The window stretches it to 16:9. */
+        if (l->max_scale >= 1 && pw > l->max_scale * 640) pw = l->max_scale * 640;
         if (pw > 0 && ph > 0 && (pw != l->native_w || ph != l->native_h)) {
             l->menu.set_native(l->menu.user, pw, ph);
             if (l->native_w) ++l->st.scale_changes;

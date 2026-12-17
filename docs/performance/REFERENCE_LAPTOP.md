@@ -45,6 +45,19 @@ Lecture : dans les scènes 3D, le **fil GS ne s'arrête jamais** (`gs_idle` ≈ 
 
 Le son ne coupe que lorsque le jeu passe sous 60 VBLANK/s (même constat que DEC-117) : c'est une conséquence du goulot GS, pas un défaut de la sortie audio.
 
+### 3 bis. Mise à jour du 2026-12-17 (DEC-146, DEC-149)
+
+Même intro, fenêtre 1 600 × 900, 16:9, journal de diagnostic éteint, build MSYS2 local :
+
+| VBLANK | Avant DEC-149 (796 × 448) images/s · `gs_idle` · `gpu` | Après DEC-149 (640 × 448) images/s · `gs_idle` · `gpu` |
+|---|---|---|
+| 1 800 | 59,9 · 450 · 412 | 59,9 · 785 · 136 |
+| 3 000 (scène 3D) | 57,9 · 287 · 409 | 60,0 · 695 · 116 |
+| 3 600 | 60,0 · 412 · 323 | 60,0 · 705 · 113 |
+| Total | 240 images en retard, CPU 66,4 s | 12 images en retard, CPU 53,4 s |
+
+Le dessin natif (DEC-146) avait déjà levé l'essentiel du goulot du tableau précédent ; le reste venait du 16:9 dessiné plus large que la console (image agrandie, DEC-149).
+
 ## 4. Mémoire du jeu
 
 | Mesure | Valeur |
