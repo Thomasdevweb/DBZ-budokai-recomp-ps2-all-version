@@ -99,6 +99,8 @@ Par sommet, en plus du §4 : g = (E·A)·p (registres vf13..16). Une fenêtre de
 
 `dbz_draw3d_run` refait tout cela ; `PS2_NATIVE_VU=check` compare ses paquets à ceux du programme (résultats dans DEC-153).
 
+⚠ Banc de combat (`performance/FIGHT_BENCH.md`) : `vu1_002c8064` ne tourne pas en combat ; les modèles du combat passent par `vu1_002b58dc` et `vu1_002c368c`.
+
 ## 5. Étapes suivantes
 
 1. Lire le microprogramme et écrire sa spécification : entrées (les 30 qw de constantes, le lot), calculs, sortie GIF.

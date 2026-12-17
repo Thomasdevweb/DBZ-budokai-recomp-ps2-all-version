@@ -2250,7 +2250,7 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 ## DEC-153 — Le programme VU1 des modèles 3D remplacé par du code natif
 
-- **Date :** 2026-12-17. **Statut :** Testé (intro complète contrôlée paquet par paquet, images comparées et mesurées sur le portable de référence). ⚠ Pas encore essayé en combat ; Linux non essayé.
+- **Date :** 2026-12-17. **Statut :** Testé (intro complète contrôlée paquet par paquet, images comparées et mesurées sur le portable de référence). Linux non essayé. **En combat, ce programme ne tourne pas** (banc de combat, `performance/FIGHT_BENCH.md`) : le gain ne concerne que les scènes de l'intro qui l'utilisent.
 - **Décision :** le microprogramme `vu1_002c8064` (étape 2 du plan de migration) ne tourne plus pour les lots de maillage : `dbz_draw3d_run` (`games/dbz_budokai/dbz_draw3d.c`) fait tout son travail en C, en flottants du PC, à partir des mêmes entrées (lot du maillage, registres laissés par l'installation `MSCAL 0`, qui elle tourne encore) :
   - sommets (position, lumières, couleur, coordonnées de texture) ;
   - rejet des triangles entièrement hors de la bande de garde, et découpage de ceux qui la traversent contre les six plans, envoyés en éventail comme le programme, avec ADC sur le triangle d'origine ;
