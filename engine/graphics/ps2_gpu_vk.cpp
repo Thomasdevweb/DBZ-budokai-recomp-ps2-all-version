@@ -18,6 +18,11 @@
 #include "gs_draw_frag_il.h"
 #include "gs_draw_tile.h"
 #include "gs_draw_vert.h"
+#include "gs_draw_frag_native.h"
+#include "gs_draw_vert_native.h"
+#include "gs_zconv_frag_depth.h"
+#include "gs_zconv_frag_zb.h"
+#include "gs_zconv_vert.h"
 
 namespace ps2gpu {
 
@@ -28,6 +33,10 @@ struct VImage final : Image {
     VkDeviceMemory mem = VK_NULL_HANDLE;
     VkImageView view = VK_NULL_HANDLE;
     bool init = false; // layout GENERAL set
+    // DEC-146: the depth buffer of a Z image (native drawing), made at its first use
+    VkImage depth = VK_NULL_HANDLE;
+    VkDeviceMemory depth_mem = VK_NULL_HANDLE;
+    VkImageView depth_view = VK_NULL_HANDLE;
 };
 VImage* V(Image* i) { return static_cast<VImage*>(i); }
 
@@ -79,6 +88,8 @@ public:
     void draw(const Pass& p, const Group* groups, size_t n) override;
     bool tiles() const override { return pipeline_c_ != VK_NULL_HANDLE; } // DEC-126
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
+    bool native() const override { return pipeline_n_ != VK_NULL_HANDLE; } // DEC-146
+    void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     bool submit() override;
     bool submit_async() override; // DEC-124
 
@@ -94,6 +105,11 @@ private:
     void free_buffer(Buffer& b);
     bool make_pipeline();
     bool make_tile_pipeline(); // DEC-126
+    bool make_native_pipelines(); // DEC-146
+    VkPipeline graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, const uint32_t* fs_code, size_t fs_bytes, VkPipelineLayout layout,
+                                 bool verts, bool color, int depth); // depth: 0 none, 1 written always, 2 GEQUAL test and write
+    VkDescriptorSet draw_set(const Pass& p); // the set of draw() / draw_native()
+    bool make_depth(Image* im);              // DEC-146
     void use(Image* im);  // first use: layout GENERAL
     void sync();          // the previous operation's writes before the next one
     void end_scaled();    // records the pending enlargements
@@ -143,6 +159,14 @@ private:
     size_t sets_c_used_ = 0;
     VkPipelineLayout layout_c_ = VK_NULL_HANDLE;
     VkPipeline pipeline_c_ = VK_NULL_HANDLE;
+    // DEC-146: native drawing and the Z <-> depth conversions, their layout and sets
+    VkPipeline pipeline_n_ = VK_NULL_HANDLE, pipeline_zd_ = VK_NULL_HANDLE, pipeline_zb_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl_z_ = VK_NULL_HANDLE;
+    VkDescriptorPool dpool_z_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sets_z_;
+    size_t sets_z_used_ = 0;
+    VkPipelineLayout layout_z_ = VK_NULL_HANDLE;
+    VkSampler sampler_ = VK_NULL_HANDLE;
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
@@ -240,7 +264,8 @@ Image* VkDev::make_image(uint32_t w, uint32_t h) {
     ii.arrayLayers = 1;
     ii.samples = VK_SAMPLE_COUNT_1_BIT;
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; // DEC-146: native drawing writes it as a colour attachment
     bool ok = VKCHECK(vkCreateImage(dev_, &ii, nullptr, &V(im)->img));
     if (ok) {
         VkMemoryRequirements mr;
@@ -269,6 +294,9 @@ void VkDev::free_image(Image* im) {
     vkDeviceWaitIdle(dev_);
     if (V(im)->view) vkDestroyImageView(dev_, V(im)->view, nullptr);
     if (V(im)->img) vkDestroyImage(dev_, V(im)->img, nullptr);
+    if (V(im)->depth_view) vkDestroyImageView(dev_, V(im)->depth_view, nullptr);
+    if (V(im)->depth) vkDestroyImage(dev_, V(im)->depth, nullptr);
+    if (V(im)->depth_mem) vkFreeMemory(dev_, V(im)->depth_mem, nullptr);
     if (V(im)->mem) vkFreeMemory(dev_, V(im)->mem, nullptr);
     delete im;
 }
@@ -430,6 +458,7 @@ void VkDev::begin() {
     dirty_ = false;
     sets_used_ = 0;
     sets_c_used_ = 0;
+    sets_z_used_ = 0;
     record_copies(); // DEC-132: the uploads made before this work
 }
 
@@ -532,8 +561,7 @@ void VkDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_
     vkCmdCopyImage(cmd_, V(src)->img, VK_IMAGE_LAYOUT_GENERAL, V(dst)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 }
 
-void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
-    sync();
+VkDescriptorSet VkDev::draw_set(const Pass& p) {
     Image* src = p.src ? p.src : p.zb;
     use(p.fb);
     use(p.zb);
@@ -544,7 +572,7 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         da.descriptorPool = dpool_;
         da.descriptorSetCount = 1;
         da.pSetLayouts = &dsl_;
-        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &set))) return;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &set))) return VK_NULL_HANDLE;
         sets_.push_back(set);
     }
     VkDescriptorSet set = sets_[sets_used_++];
@@ -568,7 +596,13 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         else w[i].pBufferInfo = &bi[i == 6 ? 3 : i - 2];
     }
     vkUpdateDescriptorSets(dev_, 7, w, 0, nullptr);
+    return set;
+}
 
+void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
+    sync();
+    VkDescriptorSet set = draw_set(p);
+    if (!set) return;
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
@@ -588,6 +622,143 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
         end_rendering_(cmd_);
     }
+}
+
+// DEC-146: depth buffer of a Z image, D32_SFLOAT (Z / 2^24 exact), layout GENERAL
+bool VkDev::make_depth(Image* im) {
+    if (V(im)->depth) return true;
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_D32_SFLOAT;
+    ii.extent = {im->w, im->h, 1};
+    ii.mipLevels = 1;
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    bool ok = VKCHECK(vkCreateImage(dev_, &ii, nullptr, &V(im)->depth));
+    if (ok) {
+        VkMemoryRequirements mr;
+        vkGetImageMemoryRequirements(dev_, V(im)->depth, &mr);
+        VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        ai.allocationSize = mr.size;
+        ai.memoryTypeIndex = memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = memory_type(mr.memoryTypeBits, 0);
+        ok = VKCHECK(vkAllocateMemory(dev_, &ai, nullptr, &V(im)->depth_mem)) && VKCHECK(vkBindImageMemory(dev_, V(im)->depth, V(im)->depth_mem, 0));
+    }
+    if (ok) {
+        VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        vi.image = V(im)->depth;
+        vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vi.format = VK_FORMAT_D32_SFLOAT;
+        vi.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+        ok = VKCHECK(vkCreateImageView(dev_, &vi, nullptr, &V(im)->depth_view));
+    }
+    if (!ok) return false;
+    VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = V(im)->depth;
+    ib.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
+    ib.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
+                         nullptr, 0, nullptr, 1, &ib);
+    return true;
+}
+
+// DEC-146: in one rendering, the Z image's values over the area go to the
+// depth buffer, then every vertex is drawn with the depth test (primitive
+// order: the device's own); then the depth buffer goes back to the Z image
+// (its bits 24..31 kept).
+void VkDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
+    constexpr VkPipelineStageFlags kAll = kWork | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                          VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    constexpr VkAccessFlags kAllAccess = kAccess | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    end_scaled();
+    if (!nverts || !aw || !ah) return;
+    VkDescriptorSet set = draw_set(p);
+    if (!set || !make_depth(p.zb)) return;
+    if (sets_z_used_ + 1u > sets_z_.size()) {
+        VkDescriptorSet z = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = dpool_z_;
+        da.descriptorSetCount = 1;
+        da.pSetLayouts = &dsl_z_;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &z))) return;
+        sets_z_.push_back(z);
+    }
+    VkDescriptorSet zset = sets_z_[sets_z_used_++];
+    VkDescriptorImageInfo zi[2] = {{sampler_, V(p.zb)->depth_view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, V(p.zb)->view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet zw[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        zw[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        zw[i].dstSet = zset;
+        zw[i].dstBinding = i;
+        zw[i].descriptorCount = 1;
+        zw[i].descriptorType = i == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        zw[i].pImageInfo = &zi[i];
+    }
+    vkUpdateDescriptorSets(dev_, 2, zw, 0, nullptr);
+
+    barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
+    // the area within both images: every pixel the pending primitives
+    // cover lies in it (ps2_gpu.cpp: the union of their boxes)
+    const int cx1 = std::min({ax + static_cast<int>(aw), static_cast<int>(p.fb->w), static_cast<int>(p.zb->w)});
+    const int cy1 = std::min({ay + static_cast<int>(ah), static_cast<int>(p.fb->h), static_cast<int>(p.zb->h)});
+    if (cx1 <= ax || cy1 <= ay) return;
+    const VkRect2D conv{{ax, ay}, {static_cast<uint32_t>(cx1 - ax), static_cast<uint32_t>(cy1 - ay)}};
+    const VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
+
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = V(p.fb)->view;
+    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    da.imageView = V(p.zb)->depth_view;
+    da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // written over the area before use
+    da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = conv;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    ri.pDepthAttachment = &da;
+    begin_rendering_(cmd_, &ri);
+    vkCmdSetViewport(cmd_, 0, 1, &vp);
+    vkCmdSetScissor(cmd_, 0, 1, &conv);
+    // Z image -> depth over the area
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_zd_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_z_, 0, 1, &zset, 0, nullptr);
+    vkCmdDraw(cmd_, 3, 1, 0, 0);
+    // the primitives, in order
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_n_);
+    VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
+    vkCmdDraw(cmd_, nverts, 1, 0, 0);
+    end_rendering_(cmd_);
+
+    // depth -> Z image over the area
+    barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
+    VkRenderingInfo rz{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    rz.renderArea = conv;
+    rz.layerCount = 1;
+    begin_rendering_(cmd_, &rz);
+    vkCmdSetViewport(cmd_, 0, 1, &vp);
+    vkCmdSetScissor(cmd_, 0, 1, &conv);
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_zb_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_z_, 0, 1, &zset, 0, nullptr);
+    vkCmdDraw(cmd_, 3, 1, 0, 0);
+    end_rendering_(cmd_);
+    barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
+    dirty_ = false; // the barrier above orders the next operation
 }
 
 // DEC-126: one dispatch, a workgroup of 16 x 16 invocations per tile
@@ -743,6 +914,13 @@ bool VkDev::make_pipeline() {
     pl.pPushConstantRanges = &pcr;
     if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_))) return false;
 
+    pipeline_ = interlock_ ? graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_il, sizeof gs_draw_frag_il, layout_, true, false, 0)
+                           : graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag, sizeof gs_draw_frag, layout_, true, false, 0);
+    return pipeline_ != VK_NULL_HANDLE;
+}
+
+VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, const uint32_t* fs_code, size_t fs_bytes, VkPipelineLayout layout,
+                                    bool verts, bool color, int depth) {
     auto shader = [&](const uint32_t* code, size_t bytes) {
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize = bytes;
@@ -751,9 +929,13 @@ bool VkDev::make_pipeline() {
         VKCHECK(vkCreateShaderModule(dev_, &si, nullptr, &m));
         return m;
     };
-    VkShaderModule vs = shader(gs_draw_vert, sizeof gs_draw_vert);
-    VkShaderModule fs = interlock_ ? shader(gs_draw_frag_il, sizeof gs_draw_frag_il) : shader(gs_draw_frag, sizeof gs_draw_frag);
-    if (!vs || !fs) return false;
+    VkShaderModule vs = shader(vs_code, vs_bytes);
+    VkShaderModule fs = shader(fs_code, fs_bytes);
+    if (!vs || !fs) {
+        if (vs) vkDestroyShaderModule(dev_, vs, nullptr);
+        if (fs) vkDestroyShaderModule(dev_, fs, nullptr);
+        return VK_NULL_HANDLE;
+    }
     VkPipelineShaderStageCreateInfo st[2]{};
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -769,10 +951,12 @@ bool VkDev::make_pipeline() {
                                                {3, 0, VK_FORMAT_R32_UINT, offsetof(Vertex, pid)},
                                                {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vertex, s)}};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vi.vertexBindingDescriptionCount = 1;
-    vi.pVertexBindingDescriptions = &vb;
-    vi.vertexAttributeDescriptionCount = 5;
-    vi.pVertexAttributeDescriptions = va;
+    if (verts) {
+        vi.vertexBindingDescriptionCount = 1;
+        vi.pVertexBindingDescriptions = &vb;
+        vi.vertexAttributeDescriptionCount = 5;
+        vi.pVertexAttributeDescriptions = va;
+    }
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -785,12 +969,30 @@ bool VkDev::make_pipeline() {
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    // DEC-146: the native draw's colour attachment (no blending: an integer
+    // format); the Z -> depth conversion shares its rendering and writes no colour
+    VkPipelineColorBlendAttachmentState cba{};
+    cba.colorWriteMask = depth == 2 ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) : 0u;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    if (color) {
+        cb.attachmentCount = 1;
+        cb.pAttachments = &cba;
+    }
+    VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    dss.depthTestEnable = depth ? VK_TRUE : VK_FALSE;
+    dss.depthWriteEnable = depth ? VK_TRUE : VK_FALSE;
+    dss.depthCompareOp = depth == 2 ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_ALWAYS;
     VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 2;
     ds.pDynamicStates = dyn;
-    VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO}; // no attachment
+    const VkFormat cfmt = VK_FORMAT_R32_UINT;
+    VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+    if (color) {
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachmentFormats = &cfmt;
+    }
+    if (depth) ri.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
     VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gp.pNext = &ri;
     gp.stageCount = 2;
@@ -800,13 +1002,59 @@ bool VkDev::make_pipeline() {
     gp.pViewportState = &vp;
     gp.pRasterizationState = &rs;
     gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = depth ? &dss : nullptr;
     gp.pColorBlendState = &cb;
     gp.pDynamicState = &ds;
-    gp.layout = layout_;
-    bool ok = VKCHECK(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &pipeline_));
+    gp.layout = layout;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (!VKCHECK(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &pipe))) pipe = VK_NULL_HANDLE;
     vkDestroyShaderModule(dev_, vs, nullptr);
     vkDestroyShaderModule(dev_, fs, nullptr);
-    return ok;
+    return pipe;
+}
+
+// DEC-146: offered when the device keeps D32_SFLOAT as a sampled depth
+// attachment; otherwise the layered draw() only (not an error)
+bool VkDev::make_native_pipelines() {
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(phys_, VK_FORMAT_D32_SFLOAT, &fp);
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if ((fp.optimalTilingFeatures & need) != need) return false;
+    VkDescriptorSetLayoutBinding b[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = i == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 2;
+    dl.pBindings = b;
+    if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_z_))) return false;
+    constexpr uint32_t kSets = 8;
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets}};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = kSets;
+    dp.poolSizeCount = 2;
+    dp.pPoolSizes = ps;
+    if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_z_))) return false;
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &dsl_z_;
+    if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_z_))) return false;
+    VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    sc.magFilter = sc.minFilter = VK_FILTER_NEAREST;
+    sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    if (!VKCHECK(vkCreateSampler(dev_, &sc, nullptr, &sampler_))) return false;
+    pipeline_zd_ = graphics_pipeline(gs_zconv_vert, sizeof gs_zconv_vert, gs_zconv_frag_depth, sizeof gs_zconv_frag_depth, layout_z_, false, true, 1);
+    pipeline_zb_ = graphics_pipeline(gs_zconv_vert, sizeof gs_zconv_vert, gs_zconv_frag_zb, sizeof gs_zconv_frag_zb, layout_z_, false, false, 0);
+    VkPipeline n = graphics_pipeline(gs_draw_vert_native, sizeof gs_draw_vert_native, gs_draw_frag_native, sizeof gs_draw_frag_native, layout_, true, true, 2);
+    if (!pipeline_zd_ || !pipeline_zb_ || !n) {
+        if (n) vkDestroyPipeline(dev_, n, nullptr);
+        return false;
+    }
+    pipeline_n_ = n; // last: native() true only with all three
+    return true;
 }
 
 bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
@@ -982,6 +1230,9 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     // DEC-126: only without the interlock; its absence is not an error (layers then)
     if (ok && !interlock_ && !make_tile_pipeline()) std::fprintf(stderr, "ps2_gpu (Vulkan): tile pass unavailable\n");
     ok = ok && (tmp_ = make_image(kTmpW, kTmpH)) != nullptr;
+    // DEC-146: PS2_NATIVE_DRAW=0 keeps the layered draw for everything
+    const char* nd = std::getenv("PS2_NATIVE_DRAW");
+    if (ok && !(nd && nd[0] == '0') && !make_native_pipelines()) std::fprintf(stderr, "ps2_gpu (Vulkan): native drawing unavailable\n");
     if (!ok) return set_err("Vulkan resource creation failed");
     return true;
 }
@@ -992,6 +1243,12 @@ VkDev::~VkDev() {
         free_image(tmp_);
         if (pipeline_) vkDestroyPipeline(dev_, pipeline_, nullptr);
         if (pipeline_c_) vkDestroyPipeline(dev_, pipeline_c_, nullptr);
+        for (VkPipeline q : {pipeline_n_, pipeline_zd_, pipeline_zb_})
+            if (q) vkDestroyPipeline(dev_, q, nullptr);
+        if (layout_z_) vkDestroyPipelineLayout(dev_, layout_z_, nullptr);
+        if (dpool_z_) vkDestroyDescriptorPool(dev_, dpool_z_, nullptr);
+        if (dsl_z_) vkDestroyDescriptorSetLayout(dev_, dsl_z_, nullptr);
+        if (sampler_) vkDestroySampler(dev_, sampler_, nullptr);
         if (layout_c_) vkDestroyPipelineLayout(dev_, layout_c_, nullptr);
         if (dpool_c_) vkDestroyDescriptorPool(dev_, dpool_c_, nullptr);
         if (dsl_c_) vkDestroyDescriptorSetLayout(dev_, dsl_c_, nullptr);

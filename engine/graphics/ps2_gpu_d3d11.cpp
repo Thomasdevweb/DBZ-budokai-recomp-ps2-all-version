@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -32,6 +33,11 @@
 #include "gs_draw_frag_hlsl.h"
 #include "gs_draw_frag_il_hlsl.h"
 #include "gs_draw_vert_hlsl.h"
+#include "gs_draw_frag_native_hlsl.h"
+#include "gs_draw_vert_native_hlsl.h"
+#include "gs_draw_zconv_frag_depth_hlsl.h"
+#include "gs_draw_zconv_frag_zb_hlsl.h"
+#include "gs_draw_zconv_vert_hlsl.h"
 
 namespace ps2gpu {
 namespace {
@@ -44,6 +50,11 @@ template <class T> void com_release(T*& p) {
 struct DImage final : Image {
     ID3D11Texture2D* tex = nullptr;
     ID3D11UnorderedAccessView* uav = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr; // DEC-146: native drawing writes it as a render target
+    // DEC-146: depth buffer of a Z image, made at its first use
+    ID3D11Texture2D* depth = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+    ID3D11ShaderResourceView* depth_srv = nullptr;
 };
 DImage* D(Image* i) { return static_cast<DImage*>(i); }
 
@@ -83,9 +94,13 @@ public:
     void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
+    bool native() const override { return ps_n_ != nullptr; } // DEC-146
+    void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     bool submit() override;
 
 private:
+    bool make_native(); // DEC-146
+    void set_draw(const Pass& p, ID3D11VertexShader* vs, ID3D11PixelShader* ps);
     bool failed(HRESULT hr, const char* what);
     void drain_messages();
     ID3DBlob* compile(const char* src, const char* target, std::string& log);
@@ -102,6 +117,14 @@ private:
     ID3D11InputLayout* layout_ = nullptr;
     ID3D11RasterizerState* rs_ = nullptr;
     ID3D11DepthStencilState* ds_ = nullptr;
+    // DEC-146: native drawing
+    ID3D11VertexShader* vs_n_ = nullptr;
+    ID3D11PixelShader* ps_n_ = nullptr;
+    ID3D11VertexShader* vs_z_ = nullptr;
+    ID3D11PixelShader* ps_zd_ = nullptr;
+    ID3D11PixelShader* ps_zb_ = nullptr;
+    ID3D11DepthStencilState* ds_always_ = nullptr; // depth written whatever it was (Z image -> depth)
+    ID3D11DepthStencilState* ds_gequal_ = nullptr;
     ID3D11Buffer* cb_ = nullptr;
     ID3D11Buffer* bufs_[B_COUNT] = {};
     ID3D11ShaderResourceView* srvs_[B_COUNT] = {};
@@ -149,9 +172,10 @@ Image* DxDev::make_image(uint32_t w, uint32_t h) {
     td.Format = DXGI_FORMAT_R32_UINT;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET;
     if (failed(dev_->CreateTexture2D(&td, nullptr, &im->tex), "CreateTexture2D") ||
-        failed(dev_->CreateUnorderedAccessView(im->tex, nullptr, &im->uav), "CreateUnorderedAccessView")) {
+        failed(dev_->CreateUnorderedAccessView(im->tex, nullptr, &im->uav), "CreateUnorderedAccessView") ||
+        failed(dev_->CreateRenderTargetView(im->tex, nullptr, &im->rtv), "CreateRenderTargetView")) {
         free_image(im);
         return nullptr;
     }
@@ -160,6 +184,10 @@ Image* DxDev::make_image(uint32_t w, uint32_t h) {
 
 void DxDev::free_image(Image* im) {
     if (!im) return;
+    com_release(D(im)->depth_srv);
+    com_release(D(im)->dsv);
+    com_release(D(im)->depth);
+    com_release(D(im)->rtv);
     com_release(D(im)->uav);
     com_release(D(im)->tex);
     delete im;
@@ -260,19 +288,24 @@ void DxDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_
     ctx_->CopySubresourceRegion(D(dst)->tex, 0, static_cast<UINT>(x), static_cast<UINT>(y), 0, D(src)->tex, 0, &box);
 }
 
-void DxDev::draw(const Pass& p, const Group* groups, size_t n) {
+void DxDev::set_draw(const Pass& p, ID3D11VertexShader* vs, ID3D11PixelShader* ps) {
     struct { PushConstants pc; } cb{p.pc}; // constant buffers: multiples of 16 bytes (32)
     ctx_->UpdateSubresource(cb_, 0, nullptr, &cb, 0, 0);
     const UINT stride = sizeof(Vertex), zero = 0;
     ctx_->IASetInputLayout(layout_);
     ctx_->IASetVertexBuffers(0, 1, &bufs_[B_VERT], &stride, &zero);
     ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx_->VSSetShader(vs_, nullptr, 0);
+    ctx_->VSSetShader(vs, nullptr, 0);
     ctx_->VSSetConstantBuffers(0, 1, &cb_);
-    ctx_->PSSetShader(ps_, nullptr, 0);
+    ctx_->PSSetShader(ps, nullptr, 0);
     ctx_->PSSetConstantBuffers(0, 1, &cb_);
     ID3D11ShaderResourceView* srv[7] = {nullptr, nullptr, srvs_[B_PRIM], srvs_[B_VRAM], srvs_[B_CLUT], nullptr, srvs_[B_REP]};
     ctx_->PSSetShaderResources(0, 7, srv);
+    ctx_->RSSetState(rs_);
+}
+
+void DxDev::draw(const Pass& p, const Group* groups, size_t n) {
+    set_draw(p, vs_, ps_);
     ID3D11UnorderedAccessView* uav[6] = {D(p.fb)->uav, D(p.zb)->uav, nullptr, nullptr, nullptr, D(p.src ? p.src : dummy_)->uav};
     ctx_->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 6, uav, nullptr);
     ctx_->RSSetState(rs_);
@@ -286,6 +319,114 @@ void DxDev::draw(const Pass& p, const Group* groups, size_t n) {
     ctx_->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 6, none, nullptr);
     ID3D11ShaderResourceView* no_srv[7] = {};
     ctx_->PSSetShaderResources(0, 7, no_srv);
+}
+
+// DEC-146: the Z image's values over the area to the depth buffer, the
+// primitives drawn in order with the depth test into the frame image as a
+// render target, then the depth back to the Z image (bits 24..31 kept).
+// Unordered access views start after the render target (slot 1); the
+// conversions take the Z image as u1 and the depth texture as t0.
+void DxDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
+    if (!nverts || !aw || !ah) return;
+    DImage* z = D(p.zb);
+    if (!z->depth) {
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = z->w;
+        td.Height = z->h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R32_TYPELESS;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+        D3D11_DEPTH_STENCIL_VIEW_DESC dv{};
+        dv.Format = DXGI_FORMAT_D32_FLOAT;
+        dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format = DXGI_FORMAT_R32_FLOAT;
+        sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        sv.Texture2D.MipLevels = 1;
+        if (failed(dev_->CreateTexture2D(&td, nullptr, &z->depth), "CreateTexture2D (depth)") ||
+            failed(dev_->CreateDepthStencilView(z->depth, &dv, &z->dsv), "CreateDepthStencilView") ||
+            failed(dev_->CreateShaderResourceView(z->depth, &sv, &z->depth_srv), "CreateShaderResourceView (depth)")) {
+            com_release(z->depth_srv);
+            com_release(z->dsv);
+            com_release(z->depth);
+            return;
+        }
+    }
+    const LONG x1 = std::min({static_cast<LONG>(ax) + static_cast<LONG>(aw), static_cast<LONG>(p.fb->w), static_cast<LONG>(z->w)});
+    const LONG y1 = std::min({static_cast<LONG>(ay) + static_cast<LONG>(ah), static_cast<LONG>(p.fb->h), static_cast<LONG>(z->h)});
+    if (x1 <= ax || y1 <= ay) return;
+    D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(p.vw), static_cast<float>(p.vh), 0.0f, 1.0f};
+    const D3D11_RECT sc{ax, ay, x1, y1};
+    // Z image -> depth
+    ID3D11UnorderedAccessView* zu = z->uav;
+    ctx_->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, z->dsv, 1, 1, &zu, nullptr); // u1
+    ctx_->IASetInputLayout(nullptr);
+    ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx_->VSSetShader(vs_z_, nullptr, 0);
+    ctx_->PSSetShader(ps_zd_, nullptr, 0);
+    ctx_->RSSetState(rs_);
+    ctx_->RSSetViewports(1, &vp);
+    ctx_->RSSetScissorRects(1, &sc);
+    ctx_->OMSetDepthStencilState(ds_always_, 0);
+    ctx_->Draw(3, 0);
+    // the primitives, in order
+    set_draw(p, vs_n_, ps_n_);
+    ID3D11UnorderedAccessView* uav[5] = {nullptr, nullptr, nullptr, nullptr, D(p.src ? p.src : dummy_)->uav}; // u1 .. u5
+    ID3D11RenderTargetView* rtv = D(p.fb)->rtv;
+    ctx_->OMSetRenderTargetsAndUnorderedAccessViews(1, &rtv, z->dsv, 1, 5, uav, nullptr);
+    ctx_->OMSetDepthStencilState(ds_gequal_, 0);
+    ctx_->Draw(nverts, 0);
+    // depth -> Z image
+    ctx_->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 1, 1, &zu, nullptr); // u1
+    ctx_->IASetInputLayout(nullptr);
+    ctx_->VSSetShader(vs_z_, nullptr, 0);
+    ctx_->PSSetShader(ps_zb_, nullptr, 0);
+    ctx_->OMSetDepthStencilState(ds_, 0);
+    ctx_->PSSetShaderResources(0, 1, &z->depth_srv); // t0
+    ctx_->Draw(3, 0);
+    ID3D11UnorderedAccessView* none[6] = {};
+    ctx_->OMSetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, 6, none, nullptr);
+    ID3D11ShaderResourceView* no_srv[7] = {};
+    ctx_->PSSetShaderResources(0, 7, no_srv);
+}
+
+// DEC-146: offered when its shaders and states are made; otherwise the layered draw only
+bool DxDev::make_native() {
+    std::string log;
+    auto vs = [&](const char* src, ID3D11VertexShader** out) {
+        ID3DBlob* b = compile(src, "vs_5_0", log);
+        if (!b) return false;
+        const bool ok = SUCCEEDED(dev_->CreateVertexShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, out));
+        b->Release();
+        return ok;
+    };
+    auto ps = [&](const char* src, ID3D11PixelShader** out) {
+        ID3DBlob* b = compile(src, "ps_5_0", log);
+        if (!b) return false;
+        const bool ok = SUCCEEDED(dev_->CreatePixelShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, out));
+        b->Release();
+        return ok;
+    };
+    D3D11_DEPTH_STENCIL_DESC dd{};
+    dd.DepthEnable = TRUE;
+    dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    D3D11_DEPTH_STENCIL_DESC dg = dd;
+    dg.DepthFunc = D3D11_COMPARISON_GREATER_EQUAL;
+    ID3D11PixelShader* n = nullptr;
+    const bool ok = vs(gs_draw_vert_native_hlsl, &vs_n_) && vs(gs_draw_zconv_vert_hlsl, &vs_z_) && ps(gs_draw_zconv_frag_depth_hlsl, &ps_zd_) &&
+                    ps(gs_draw_zconv_frag_zb_hlsl, &ps_zb_) && SUCCEEDED(dev_->CreateDepthStencilState(&dd, &ds_always_)) &&
+                    SUCCEEDED(dev_->CreateDepthStencilState(&dg, &ds_gequal_)) && ps(gs_draw_frag_native_hlsl, &n);
+    if (!ok) {
+        std::fprintf(stderr, "ps2_gpu (Direct3D 11): native drawing unavailable %s\n", log.c_str());
+        com_release(n);
+        return false;
+    }
+    ps_n_ = n; // last: native() true only with all of them
+    return true;
 }
 
 bool DxDev::submit() {
@@ -406,6 +547,9 @@ bool DxDev::init(const DevOptions& opt, char* err, size_t err_size) {
         return set_err("Direct3D 11 state creation failed");
     dummy_ = static_cast<DImage*>(make_image(1, 1));
     if (!dummy_) return set_err("Direct3D 11 image creation failed");
+    // DEC-146: PS2_NATIVE_DRAW=0 keeps the layered draw for everything
+    const char* nd = std::getenv("PS2_NATIVE_DRAW");
+    if (!(nd && nd[0] == '0')) make_native();
     drain_messages();
     return true;
 }
@@ -417,6 +561,13 @@ DxDev::~DxDev() {
     for (auto& v : srvs_) com_release(v);
     for (auto& b : bufs_) com_release(b);
     com_release(cb_);
+    com_release(ps_n_);
+    com_release(vs_n_);
+    com_release(ps_zd_);
+    com_release(ps_zb_);
+    com_release(vs_z_);
+    com_release(ds_always_);
+    com_release(ds_gequal_);
     com_release(ds_);
     com_release(rs_);
     com_release(layout_);

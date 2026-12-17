@@ -139,6 +139,16 @@ public:
     // (no interlock needed). Backends without it: tiles() false.
     virtual bool tiles() const { return false; }
     virtual void draw_tiles(const Pass& p, uint32_t ntiles) { (void)p; (void)ntiles; }
+    // DEC-146: native drawing. Every vertex in one draw, in order, with the
+    // device's depth test (GEQUAL on 24-bit Z) and colour writes in place of
+    // the shader's read-modify-write: only for opaque primitives without
+    // frame mask (ps2_gpu.cpp native_ok). The Z image's values over
+    // (ax, ay, aw, ah), pixels of the target images, go to a depth buffer
+    // first and come back after. false: not offered (the layered draw()).
+    virtual bool native() const { return false; }
+    virtual void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
+        (void)p; (void)nverts; (void)ax; (void)ay; (void)aw; (void)ah;
+    }
     virtual bool submit() = 0; // runs the recorded work and waits; false on failure
     // submit() timed (DEC-115): submit_ns = time spent running and waiting
     // for the GPU, read by the periodic report from another thread

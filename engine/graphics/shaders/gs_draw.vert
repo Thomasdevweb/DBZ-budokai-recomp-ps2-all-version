@@ -26,6 +26,16 @@ void main() {
     // + 0.5 image pixels. Scale 1: (in_pos - 0.5 + 0.5), exact, as before.
     // Native resolution: N = scale / den (not an integer).
     gl_Position = vec4((in_pos - 0.5 + 0.5 * vec2(pc.den) / vec2(pc.scale)) * pc.ndc - 1.0, 0.0, 1.0);
+#ifdef PS2_NATIVE
+    // DEC-146: 24-bit GS Z in the hardware depth buffer, as Z / 2^24 (exact
+    // in float for whole values); OpenGL's clip range is -1..1
+    float d = clamp(in_z, 0.0, 16777215.0) / 16777216.0;
+#ifdef VULKAN
+    gl_Position.z = d;
+#else
+    gl_Position.z = 2.0 * d - 1.0;
+#endif
+#endif
     v_col = in_col;
     v_z = in_z;
     v_pid = in_pid;

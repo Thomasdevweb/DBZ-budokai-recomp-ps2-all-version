@@ -25,6 +25,8 @@
 
 #include "gs_draw_frag_glsl.h"
 #include "gs_draw_vert_glsl.h"
+#include "gs_zconv_frag_glsl.h"
+#include "gs_zconv_vert_glsl.h"
 
 namespace ps2gpu {
 namespace {
@@ -55,7 +57,8 @@ namespace {
     X(PFNGLATTACHSHADERPROC, AttachShader) X(PFNGLLINKPROGRAMPROC, LinkProgram)                                 \
     X(PFNGLGETPROGRAMIVPROC, GetProgramiv) X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog)                     \
     X(PFNGLDELETEPROGRAMPROC, DeleteProgram) X(PFNGLUSEPROGRAMPROC, UseProgram)                                 \
-    X(PFNGLDEBUGMESSAGECALLBACKPROC, DebugMessageCallback)
+    X(decltype(&glDepthFunc), DepthFunc) X(decltype(&glDepthMask), DepthMask) X(decltype(&glColorMask), ColorMask) \
+    X(PFNGLACTIVETEXTUREPROC, ActiveTexture) X(PFNGLDEBUGMESSAGECALLBACKPROC, DebugMessageCallback)
 
 struct Gl {
 #define PS2_GL_FIELD(type, name) type name = nullptr;
@@ -65,6 +68,7 @@ struct Gl {
 
 struct GImage final : Image {
     GLuint tex = 0;
+    GLuint depth = 0; // DEC-146: depth buffer of a Z image (native drawing), made at its first use
 };
 GImage* G(Image* i) { return static_cast<GImage*>(i); }
 
@@ -107,9 +111,13 @@ public:
     void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
+    bool native() const override { return prog_n_ != 0; } // DEC-146
+    void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     bool submit() override;
 
 private:
+    void bind_draw(const Pass& p, GLuint prog); // the program's uniform block, images and buffers
+    GLuint program(const char* vs_src, const char* vs_defs, const char* fs_src, const char* fs_defs, std::string& log);
     bool check(const char* what);
     void sync();  // the shader's image stores before a transfer
     GLuint compile(GLenum type, const char* src, const char* defines, std::string& log);
@@ -124,6 +132,7 @@ private:
     uint32_t max_dim_ = 4096, max_viewport_ = 4096;
     size_t max_storage_ = size_t{16} << 20; // GL 4.3 minimum
     GLuint prog_ = 0, vao_ = 0, draw_fbo_ = 0, read_fbo_ = 0, ubo_ = 0;
+    GLuint prog_n_ = 0, prog_zd_ = 0, prog_zb_ = 0, native_fbo_ = 0, empty_vao_ = 0; // DEC-146
     GLuint bufs_[B_COUNT] = {};
     size_t buf_size_[B_COUNT] = {};
     std::vector<uint32_t> stages_[ST_COUNT];
@@ -171,6 +180,7 @@ Image* GlDev::make_image(uint32_t w, uint32_t h) {
 void GlDev::free_image(Image* im) {
     if (!im) return;
     gl_.DeleteTextures(1, &G(im)->tex);
+    if (G(im)->depth) gl_.DeleteTextures(1, &G(im)->depth);
     delete im;
 }
 
@@ -255,10 +265,8 @@ void GlDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_
                          static_cast<GLsizei>(h), 1);
 }
 
-void GlDev::draw(const Pass& p, const Group* groups, size_t n) {
-    // transfers into the images before the shader reads them
-    gl_.MemoryBarrier(GL_ALL_BARRIER_BITS);
-    gl_.UseProgram(prog_);
+void GlDev::bind_draw(const Pass& p, GLuint prog) {
+    gl_.UseProgram(prog);
     gl_.BindVertexArray(vao_);
     gl_.BindBufferBase(GL_UNIFORM_BUFFER, 0, ubo_);
     gl_.BindBuffer(GL_UNIFORM_BUFFER, ubo_);
@@ -271,6 +279,12 @@ void GlDev::draw(const Pass& p, const Group* groups, size_t n) {
     gl_.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, bufs_[B_VRAM]);
     gl_.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, bufs_[B_CLUT]);
     gl_.BindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, bufs_[B_REP]);
+}
+
+void GlDev::draw(const Pass& p, const Group* groups, size_t n) {
+    // transfers into the images before the shader reads them
+    gl_.MemoryBarrier(GL_ALL_BARRIER_BITS);
+    bind_draw(p, prog_);
     gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo_);
     gl_.FramebufferParameteri(GL_DRAW_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH, static_cast<GLint>(p.vw));
     gl_.FramebufferParameteri(GL_DRAW_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT, static_cast<GLint>(p.vh));
@@ -281,6 +295,68 @@ void GlDev::draw(const Pass& p, const Group* groups, size_t n) {
         if (g) gl_.MemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
         gl_.DrawArrays(GL_TRIANGLES, static_cast<GLint>(groups[g].first), static_cast<GLsizei>(groups[g].count));
     }
+    gl_.Disable(GL_SCISSOR_TEST);
+    gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    gl_.BindVertexArray(0);
+    gl_.UseProgram(0);
+    drawn_ = true;
+}
+
+// DEC-146: the Z image's values over the area to the depth texture, the
+// primitives drawn in order with the depth test into the frame image as a
+// colour attachment, then the depth back to the Z image (bits 24..31 kept).
+void GlDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
+    if (!nverts || !aw || !ah) return;
+    GImage* z = G(p.zb);
+    if (!z->depth) {
+        gl_.GenTextures(1, &z->depth);
+        gl_.BindTexture(GL_TEXTURE_2D, z->depth);
+        gl_.TexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, static_cast<GLsizei>(z->w), static_cast<GLsizei>(z->h));
+        gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gl_.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+        gl_.BindTexture(GL_TEXTURE_2D, 0);
+        if (!check("making a depth texture")) return;
+    }
+    const int x1 = std::min({ax + static_cast<int>(aw), static_cast<int>(p.fb->w), static_cast<int>(z->w)});
+    const int y1 = std::min({ay + static_cast<int>(ah), static_cast<int>(p.fb->h), static_cast<int>(z->h)});
+    if (x1 <= ax || y1 <= ay) return;
+    gl_.MemoryBarrier(GL_ALL_BARRIER_BITS);
+    gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, native_fbo_);
+    gl_.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, G(p.fb)->tex, 0);
+    gl_.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, z->depth, 0);
+    gl_.Viewport(0, 0, static_cast<GLsizei>(p.vw), static_cast<GLsizei>(p.vh));
+    gl_.Enable(GL_SCISSOR_TEST);
+    gl_.Scissor(ax, ay, x1 - ax, y1 - ay);
+    gl_.Enable(GL_DEPTH_TEST);
+    gl_.DepthMask(GL_TRUE);
+    // Z image -> depth
+    gl_.UseProgram(prog_zd_);
+    gl_.BindVertexArray(empty_vao_);
+    gl_.BindImageTexture(1, z->tex, 0, GL_FALSE, 0, GL_READ_ONLY, GL_R32UI);
+    gl_.DepthFunc(GL_ALWAYS);
+    gl_.ColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    gl_.DrawArrays(GL_TRIANGLES, 0, 3);
+    // the primitives, in order
+    bind_draw(p, prog_n_);
+    gl_.DepthFunc(GL_GEQUAL);
+    gl_.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gl_.DrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(nverts));
+    gl_.Disable(GL_DEPTH_TEST);
+    gl_.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+    gl_.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    // depth -> Z image (the depth texture is no longer attached: read as a texture)
+    gl_.MemoryBarrier(GL_ALL_BARRIER_BITS);
+    gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo_);
+    gl_.FramebufferParameteri(GL_DRAW_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_WIDTH, static_cast<GLint>(p.vw));
+    gl_.FramebufferParameteri(GL_DRAW_FRAMEBUFFER, GL_FRAMEBUFFER_DEFAULT_HEIGHT, static_cast<GLint>(p.vh));
+    gl_.UseProgram(prog_zb_);
+    gl_.BindVertexArray(empty_vao_);
+    gl_.BindImageTexture(1, z->tex, 0, GL_FALSE, 0, GL_READ_WRITE, GL_R32UI);
+    gl_.ActiveTexture(GL_TEXTURE0);
+    gl_.BindTexture(GL_TEXTURE_2D, z->depth);
+    gl_.DrawArrays(GL_TRIANGLES, 0, 3);
+    gl_.BindTexture(GL_TEXTURE_2D, 0);
     gl_.Disable(GL_SCISSOR_TEST);
     gl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     gl_.BindVertexArray(0);
@@ -316,6 +392,29 @@ GLuint GlDev::compile(GLenum type, const char* src, const char* defines, std::st
         return 0;
     }
     return sh;
+}
+
+GLuint GlDev::program(const char* vs_src, const char* vs_defs, const char* fs_src, const char* fs_defs, std::string& log) {
+    GLuint vs = compile(GL_VERTEX_SHADER, vs_src, vs_defs, log);
+    if (!vs) { log = "vertex shader: " + log; return 0; }
+    GLuint fs = compile(GL_FRAGMENT_SHADER, fs_src, fs_defs, log);
+    if (!fs) { gl_.DeleteShader(vs); log = "fragment shader: " + log; return 0; }
+    GLuint prog = gl_.CreateProgram();
+    gl_.AttachShader(prog, vs);
+    gl_.AttachShader(prog, fs);
+    gl_.LinkProgram(prog);
+    gl_.DeleteShader(vs);
+    gl_.DeleteShader(fs);
+    GLint linked = 0;
+    gl_.GetProgramiv(prog, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char buf[2048] = "";
+        gl_.GetProgramInfoLog(prog, sizeof buf, nullptr, buf);
+        log = std::string("shader link: ") + buf;
+        gl_.DeleteProgram(prog);
+        return 0;
+    }
+    return prog;
 }
 
 bool GlDev::init(const DevOptions& opt, char* err, size_t err_size) {
@@ -388,22 +487,19 @@ bool GlDev::init(const DevOptions& opt, char* err, size_t err_size) {
     if (max_dim_ < kDim || max_viewport_ < kDim) return set_err("OpenGL limits below 2048");
 
     std::string log;
-    GLuint vs = compile(GL_VERTEX_SHADER, gs_draw_vert_glsl, "", log);
-    if (!vs) return set_err("vertex shader: " + log);
-    GLuint fs = compile(GL_FRAGMENT_SHADER, gs_draw_frag_glsl, interlock_ ? "#define PS2_INTERLOCK 1\n" : "", log);
-    if (!fs) { gl_.DeleteShader(vs); return set_err("fragment shader: " + log); }
-    prog_ = gl_.CreateProgram();
-    gl_.AttachShader(prog_, vs);
-    gl_.AttachShader(prog_, fs);
-    gl_.LinkProgram(prog_);
-    gl_.DeleteShader(vs);
-    gl_.DeleteShader(fs);
-    GLint linked = 0;
-    gl_.GetProgramiv(prog_, GL_LINK_STATUS, &linked);
-    if (!linked) {
-        char buf[2048] = "";
-        gl_.GetProgramInfoLog(prog_, sizeof buf, nullptr, buf);
-        return set_err(std::string("shader link: ") + buf);
+    prog_ = program(gs_draw_vert_glsl, "", gs_draw_frag_glsl, interlock_ ? "#define PS2_INTERLOCK 1\n" : "", log);
+    if (!prog_) return set_err(log);
+    // DEC-146: native drawing; without it (or PS2_NATIVE_DRAW=0) the layered draw only
+    const char* nd = std::getenv("PS2_NATIVE_DRAW");
+    if (!(nd && nd[0] == '0')) {
+        prog_zd_ = program(gs_zconv_vert_glsl, "", gs_zconv_frag_glsl, "#define TO_DEPTH 1\n", log);
+        prog_zb_ = prog_zd_ ? program(gs_zconv_vert_glsl, "", gs_zconv_frag_glsl, "", log) : 0;
+        prog_n_ = prog_zb_ ? program(gs_draw_vert_glsl, "#define PS2_NATIVE 1\n", gs_draw_frag_glsl, "#define PS2_NATIVE 1\n", log) : 0;
+        if (!prog_n_) std::fprintf(stderr, "ps2_gpu (OpenGL): native drawing unavailable: %s\n", log.c_str());
+        else {
+            gl_.GenFramebuffers(1, &native_fbo_);
+            gl_.GenVertexArrays(1, &empty_vao_);
+        }
     }
 
     gl_.GenBuffers(B_COUNT, bufs_);
@@ -436,6 +532,10 @@ GlDev::~GlDev() {
         if (SDL_GL_GetCurrentContext() != ctx_) SDL_GL_MakeCurrent(win_, ctx_);
         if (gl_.DeleteProgram) {
             gl_.DeleteProgram(prog_);
+            for (GLuint q : {prog_n_, prog_zd_, prog_zb_})
+                if (q) gl_.DeleteProgram(q);
+            if (native_fbo_) gl_.DeleteFramebuffers(1, &native_fbo_);
+            if (empty_vao_) gl_.DeleteVertexArrays(1, &empty_vao_);
             gl_.DeleteBuffers(B_COUNT, bufs_);
             gl_.DeleteBuffers(1, &ubo_);
             gl_.DeleteFramebuffers(1, &draw_fbo_);

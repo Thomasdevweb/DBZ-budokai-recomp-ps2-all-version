@@ -33,8 +33,10 @@ layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; 
 #define BIND(n) binding = n
 layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc;
 #endif
+#ifndef PS2_NATIVE // DEC-146: the native pass writes the frame as a colour attachment (Direct3D: slot 0 is its render target)
 layout(BIND(0), r32ui) uniform coherent uimage2D fb;
 layout(BIND(1), r32ui) uniform coherent uimage2D zb;
+#endif
 
 // Decoded per-primitive state (packed by ps2_gpu.cpp; keep in sync).
 struct Prim {
@@ -438,6 +440,7 @@ uvec4 texture_function(Prim p, uvec4 cf, uvec4 ct) {
     return uvec4(rgb, a);
 }
 
+#ifndef PS2_NATIVE
 void draw() {
     Prim p = prims[v_pid];
     ivec2 xy = g_xy;
@@ -520,6 +523,7 @@ void draw() {
         imageStore(zb, xy, uvec4(nz));
     }
 }
+#endif
 
 #ifdef GS_TILE
 // ---- DEC-126: tiles in compute ----
@@ -585,6 +589,54 @@ void main() {
         g_tdy = sy.xy / sy.z - v_stq.xy / v_stq.z;
         draw();
     }
+}
+#elif defined(PS2_NATIVE)
+// ---- DEC-146: native drawing of opaque, Z-tested primitives ----
+// The device's depth test (GEQUAL, Z24 as Z / 2^24) and its colour write in
+// primitive order replace the read-modify-write above, so overlapping
+// primitives go in one draw. Only primitives without blending, frame mask,
+// destination alpha test or partial alpha-fail writes come here (ps2_gpu.cpp
+// native_ok); texture, texture function, fog and alpha test as in draw(),
+// and its Z (written as the fragment's depth).
+layout(location = 0) out uint o_col;
+void main() {
+    g_xy = ivec2(gl_FragCoord.xy);
+    vec2 tq = v_stq.xy / v_stq.z;
+    g_tdx = dFdx(tq);
+    g_tdy = dFdy(tq);
+    Prim p = prims[v_pid];
+    uint x = uint(g_xy.x) * pc.den.x / pc.scale.x, y = uint(g_xy.y) * pc.den.y / pc.scale.y;
+    if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) discard;
+    uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
+                                          : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
+    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, g_xy));
+    if ((p.flags & F_FOG) != 0u) {
+        uint f = (p.flags & F_FOG_INTERP) != 0u ? uint(clamp(floor(v_f + 0.5), 0.0, 255.0)) : p.fog >> 24;
+        uvec3 fc = uvec3(p.fog & 255u, (p.fog >> 8) & 255u, (p.fog >> 16) & 255u);
+        c.rgb = (f * c.rgb + (255u - f) * fc) >> 8;
+    }
+    uint t = p.test;
+    if ((t & 1u) != 0u) { // alpha test, AFAIL = KEEP
+        uint aref = (t >> 4) & 255u;
+        bool apass;
+        switch ((t >> 1) & 7u) {
+        case 0u: apass = false; break;
+        case 1u: apass = true; break;
+        case 2u: apass = c.a < aref; break;
+        case 3u: apass = c.a <= aref; break;
+        case 4u: apass = c.a == aref; break;
+        case 5u: apass = c.a >= aref; break;
+        case 6u: apass = c.a > aref; break;
+        default: apass = c.a != aref; break;
+        }
+        if (!apass) discard;
+    }
+    uint a = c.a | ((p.flags & F_FBA) != 0u ? 0x80u : 0u);
+    o_col = c.r | c.g << 8 | c.b << 16 | a << 24;
+    // the Z of draw(), whole, as the depth tested and written: the same
+    // result as the layered draw (Z / 2^24 is exact in float)
+    uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
+    gl_FragDepth = float(z & 0xffffffu) / 16777216.0;
 }
 #else
 void main() {

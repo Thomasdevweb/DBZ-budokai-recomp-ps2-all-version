@@ -1177,6 +1177,119 @@ static void run_all(int only_textures) {
 static uint8_t hd_img[128 * 64 * 4], hd_ref[64 * 32 * 4];
 static const uint8_t* hd_px(const uint8_t* img, uint32_t w, uint32_t x, uint32_t y) { return &img[4 * (y * w + x)]; }
 static int is_rgb(const uint8_t* p, uint8_t r, uint8_t g, uint8_t b) { return p[0] == r && p[1] == g && p[2] == b; }
+/* ---- DEC-146: native drawing ------------------------------------------------
+ * Opaque primitives tested GEQUAL on Z24 are drawn by the device's depth
+ * test in one draw. The same scene drawn by a renderer without it (the
+ * layered draw, PS2_NATIVE_DRAW=0) must give the same frame and Z buffer.
+ * The scene: overlapping triangles and sprites, flat or Gouraud, textured or
+ * not, alpha test with AFAIL KEEP, FBA, Z ties (GEQUAL: the later one
+ * wins), and between them primitives the native pass does not take
+ * (blending, ZMSK, Z32), so the Z values go to the device's depth and back.
+ * The native fragment shader writes the Z the layered one computes as the
+ * fragment's depth: identical, constant or interpolated Z. */
+static void native_scene(int interp, uint64_t seed) {
+    rng = seed;
+    clear();
+    tex_env();
+    for (uint32_t y = 0; y < 64; ++y)
+        for (uint32_t x = 0; x < 64; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 1, x, y, rnd());
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) {
+            *pix(x, y) = rnd();
+            *zpix(x, y) = 0xaa000000u | (rnd() & 0x3fffffu); /* bits 24..31 must be kept */
+        }
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 1, 0, 0, 0, 0)); /* TCC 1, MODULATE */
+    ps2_gs_write(&gs, PS2_GS_CLAMP_1, 1 | 1 << 2);
+    for (uint32_t n = 0; n < 600; ++n) {
+        const uint32_t kind = rnd() % 16;
+        uint64_t zbuf = ZBP | 1u << 24; /* PSMZ24 */
+        uint64_t test = 1u << 16 | 2u << 17; /* ZTE, GEQUAL */
+        uint32_t attr = 0;
+        if (kind == 0) attr |= 1u << 6; /* blending: layered */
+        if (kind == 1) zbuf |= (uint64_t)1 << 32; /* ZMSK: layered */
+        if (kind == 2) zbuf = ZBP; /* Z32: layered */
+        if (rnd() % 3 == 0) test |= 1 | 5u << 1 | 0x40u << 4; /* alpha test GEQUAL 0x40, AFAIL KEEP */
+        ps2_gs_write(&gs, PS2_GS_ZBUF_1, zbuf);
+        ps2_gs_write(&gs, PS2_GS_TEST_1, test);
+        ps2_gs_write(&gs, PS2_GS_FBA_1, rnd() % 5 == 0);
+        ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0u | 1u << 2 | 0u << 4 | 1u << 6); /* (Cs - Cd) * As + Cd */
+        const int tex = rnd() % 2;
+        const uint32_t zc = (rnd() % 24) << 18; /* few levels: ties */
+        if (kind == 3) { /* sprite */
+            const uint32_t x0 = rnd() % 240, y0 = rnd() % 240;
+            ps2_gs_write(&gs, PS2_GS_PRIM, 6 | attr | (uint32_t)tex << 4 | 1u << 8);
+            rgba(rnd());
+            uv(rnd() % 1024, rnd() % 1024);
+            xyz(x0 << 4, y0 << 4, zc, 1);
+            uv(rnd() % 1024, rnd() % 1024);
+            xyz((x0 + 1 + rnd() % 16) << 4, (y0 + 1 + rnd() % 16) << 4, zc, 1);
+            continue;
+        }
+        ps2_gs_write(&gs, PS2_GS_PRIM, 3 | attr | (rnd() % 2) << 3 | (uint32_t)tex << 4 | 1u << 8); /* flat or Gouraud, UV */
+        const uint32_t cx = rnd() % (230 * 16), cy = rnd() % (230 * 16);
+        for (int i = 0; i < 3; ++i) {
+            rgba(rnd());
+            uv(rnd() % 1024, rnd() % 1024);
+            xyz(cx + rnd() % (40 * 16), cy + rnd() % (40 * 16), interp ? rnd() & 0x5fffffu : zc, 1);
+        }
+    }
+    flush();
+}
+
+static uint32_t native_fb[256 * 256], native_z[256 * 256];
+static void native_draw_test(void) {
+    if (!ps2_gpu_native_draw(vk)) {
+        printf("  native drawing: not offered by this renderer (layered draw only)\n");
+        return;
+    }
+#ifdef _WIN32
+    _putenv("PS2_NATIVE_DRAW=0");
+#else
+    setenv("PS2_NATIVE_DRAW", "0", 1);
+#endif
+    char err[256];
+    Ps2GpuOptions opt = {!(getenv("PS2_VK_HARDWARE") && getenv("PS2_VK_HARDWARE")[0] == '1'), 1, 1, PS2_TEST_API, 1};
+    Ps2Gpu* lay = ps2_gpu_create(&opt, err, sizeof err);
+#ifdef _WIN32
+    _putenv("PS2_NATIVE_DRAW=");
+#else
+    unsetenv("PS2_NATIVE_DRAW");
+#endif
+    CHECK(lay != NULL);
+    if (!lay) return;
+    CHECK(!ps2_gpu_native_draw(lay));
+    for (int interp = 0; interp < 2; ++interp) {
+        uint32_t fb_diff = 0, z_diff = 0;
+        for (uint32_t seed = 1; seed <= 4; ++seed) {
+            const uint64_t before = stats().native_prims;
+            native_scene(interp, 0x9e3779b97f4a7c15ull * seed);
+            CHECK(stats().native_prims > before); /* the native pass did draw */
+            for (uint32_t y = 0; y < 256; ++y)
+                for (uint32_t x = 0; x < 256; ++x) {
+                    native_fb[y * 256 + x] = *pix(x, y);
+                    native_z[y * 256 + x] = *zpix(x, y);
+                }
+            ps2_gpu_attach(lay, &gs);
+            Ps2Gpu* keep = vk;
+            vk = lay; /* flush() and clear() act on the attached renderer */
+            native_scene(interp, 0x9e3779b97f4a7c15ull * seed);
+            vk = keep;
+            ps2_gpu_attach(vk, &gs);
+            for (uint32_t y = 0; y < 256; ++y)
+                for (uint32_t x = 0; x < 256; ++x) {
+                    fb_diff += native_fb[y * 256 + x] != *pix(x, y);
+                    z_diff += native_z[y * 256 + x] != *zpix(x, y);
+                }
+        }
+        printf("  native drawing, %s Z: %u / %u frame pixels and %u Z values differ from the layered draw\n", interp ? "interpolated" : "constant",
+               fb_diff, 4u * 65536u, z_diff);
+        CHECK_EQ(fb_diff, 0);
+        CHECK_EQ(z_diff, 0);
+    }
+    ps2_gpu_destroy(lay);
+    clear();
+}
+
 /* DEC-108: native resolution. A 64 x 32 picture shown at 100 x 50 (scale
  * 25/16 on both axes, not a whole number): the picture read back is 100 x
  * 50; GS pixel x covers image pixels ceil(x * 25 / 16) onward (edges exact
@@ -2038,6 +2151,7 @@ int main(int argc, char** argv) {
         hd_native();
         hd_scale_change();
         hd_sliver();
+        native_draw_test();
         texture_pack();
         texture_pack_zone();
         texture_pack_async_mips();

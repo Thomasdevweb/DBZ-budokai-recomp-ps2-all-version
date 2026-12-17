@@ -180,6 +180,10 @@ struct Ps2Gpu {
     // FR : sans interlock, triangles ranges par tuile, dessines en compute.
     bool tiles_mode = false;   // allowed (PS2_GPU_TILES=1 and the device has the pass)
     bool batch_tiled = false;  // the pending primitives are in tile lists
+    // DEC-146: the pending primitives are all drawn by the native pass
+    // (opaque, GEQUAL on Z24: native_ok) or all by the layered draw
+    bool native_ok = false;     // the device offers it
+    bool batch_native = false;
     std::vector<std::vector<uint32_t>> tile_tris; // kTileGrid^2 lists of triangle indices
     std::vector<uint32_t> tiles_touched;
     std::vector<uint32_t> tile_heads; // scratch of the flush: x0, y0, first, count per tile
@@ -1327,9 +1331,21 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     uint32_t zbp = field(p->zbuf, 0, 9), zpsm = field(p->zbuf, 24, 4);
     if (zte && zpsm > 1) { ++gp->stats.unsupported[PS2_RU_ZBUF]; return; }
 
+    // DEC-146: drawn by the native pass when its result is the same: no
+    // blending, frame mask nor destination alpha test, a 32-bit frame,
+    // Z24 tested GEQUAL with Z written and every Z below 2^24 (the device's
+    // depth holds Z / 2^24 exactly), alpha test failures kept (KEEP).
+    bool nat = false;
+    if (gp->native_ok && (p->type == 3 || p->type == 6) && !(attr & (1u << 6)) && fpsm == PS2_PSMCT32 && field(p->frame, 32, 32) == 0 &&
+        zte && zpsm == 1 && field(p->test, 17, 2) == 2 && !field(p->zbuf, 32, 1) && !field(p->test, 14, 1) &&
+        (!(p->test & 1) || field(p->test, 12, 2) == 0)) {
+        nat = true;
+        for (uint32_t i = 0; i < p->nverts; ++i) nat = nat && p->v[i].z <= 0xffffffu;
+    }
     // one target per flush: a new frame or Z buffer draws what is pending first
     if (!gp->prims.empty() &&
-        (fbp != gp->fbp || fbw != gp->fbw || fpsm != gp->fpsm || (zte && gp->uses_z && (zbp != gp->zbp || zpsm != gp->zpsm))))
+        (fbp != gp->fbp || fbw != gp->fbw || fpsm != gp->fpsm || (zte && gp->uses_z && (zbp != gp->zbp || zpsm != gp->zpsm)) ||
+         nat != gp->batch_native))
     {
         Ctx ctx(gp); // DEC-124: drawn, the buffers stay on the GPU
         draw_pending(gp);
@@ -1491,8 +1507,13 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         obox.x0 = std::max({static_cast<int>(std::floor(minx)), sc.x0, 0});
         obox.y0 = std::max({static_cast<int>(std::floor(miny)), sc.y0, 0});
     }
-    if (gp->prims.size() == 1u) gp->batch_tiled = gp->tiles_mode && !gp->interlock && !gp->hd_on(); // first of the batch
-    if (gp->interlock) {
+    if (gp->prims.size() == 1u) { // first of the batch
+        gp->batch_native = nat;
+        gp->batch_tiled = !nat && gp->tiles_mode && !gp->interlock && !gp->hd_on();
+    }
+    if (nat) {
+        ++gp->stats.native_prims; // DEC-146: the device orders them (no layer)
+    } else if (gp->interlock) {
         if (gp->groups.empty()) gp->groups.push_back({0, 0});
     } else if (gp->batch_tiled) {
         // DEC-126: its triangles (1, or 2 for a sprite) listed in the tiles of its box
@@ -1549,7 +1570,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
             push_vertex(gp, px[i], py[i], p->v[i], pid, c);
         }
     }
-    if (gp->interlock) gp->groups.back().count += static_cast<uint32_t>(gp->verts.size()) - before;
+    if (gp->interlock && !nat) gp->groups.back().count += static_cast<uint32_t>(gp->verts.size()) - before;
     (void)before;
     ++gp->stats.prims_drawn;
 }
@@ -1995,6 +2016,7 @@ void reset_pending(Ps2Gpu* gp) {
     for (uint32_t t : gp->tiles_touched) gp->tile_tris[t].clear(); // DEC-126
     gp->tiles_touched.clear();
     gp->batch_tiled = false;
+    gp->batch_native = false;
     gp->layer_shapes.clear(); // DEC-123
     gp->shape_seen.clear();
     gp->layers = 0;
@@ -2056,6 +2078,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->hd_textures = opt && opt->hd_textures;
     Ctx ctx(gp);
     gp->interlock = d->interlock();
+    gp->native_ok = d->native(); // DEC-146
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
     if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0) { // DEC-126 (test)
         // said in the journal: a measurement without it cannot tell whether the mode ran
@@ -2119,8 +2142,8 @@ namespace {
 // (DEC-086: local memory is not updated here, see resolve).
 void draw_pending(Ps2Gpu* gp) {
     if (gp->prims.empty() || !gp->gs) { reset_pending(gp); return; }
-    const bool tiled = gp->batch_tiled;
-    if (!gp->interlock && !tiled) order_layers(gp);
+    const bool tiled = gp->batch_tiled, native = gp->batch_native;
+    if (!gp->interlock && !tiled && !native) order_layers(gp);
     // DEC-126: the scale changed within a tiled batch (no larger pass for it):
     // the larger images are remade from local memory later
     if (tiled && gp->hd_on()) drop_hd(gp);
@@ -2291,12 +2314,17 @@ void draw_pending(Ps2Gpu* gp) {
             p.sc_w = sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0;
             p.sc_h = sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0;
         }
-        if (tiled && sx.one() && sy.one()) d->draw_tiles(p, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
+        if (native) { // DEC-146: the Z over the pending area goes to the device's depth and back
+            const uint32_t x0 = sx.up(static_cast<uint32_t>(r.x0)), y0 = sy.up(static_cast<uint32_t>(r.y0));
+            d->draw_native(p, static_cast<uint32_t>(gp->verts.size()), static_cast<int>(x0), static_cast<int>(y0),
+                           sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0, sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0);
+            ++gp->stats.native_draws;
+        } else if (tiled && sx.one() && sy.one()) d->draw_tiles(p, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
         else d->draw(p, gp->groups.data(), gp->groups.size());
     };
     draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
     if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
-    gp->stats.groups += tiled ? 1u : gp->groups.size();
+    gp->stats.groups += tiled || native ? 1u : gp->groups.size();
     if (!gp->page_gen.empty()) { // drawn pages: render targets (DEC-073)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);
         mark_pages(gp, fr.lo, fr.hi, 1);
@@ -2344,6 +2372,7 @@ uint64_t ps2_gpu_vram_mib(const Ps2Gpu* gp) { return gp->dev->vram_mib(); }
 Ps2GpuApi ps2_gpu_api(const Ps2Gpu* gp) { return gp->api; }
 int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
 int ps2_gpu_tiles(const Ps2Gpu* gp) { return gp->tiles_mode ? 1 : 0; }
+int ps2_gpu_native_draw(const Ps2Gpu* gp) { return gp->native_ok ? 1 : 0; }
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }
 
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* gp) {

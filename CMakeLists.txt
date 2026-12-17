@@ -290,6 +290,34 @@ if(PS2_GLSLANG)
     DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_draw.frag
     COMMENT "Compiling gs_draw.frag (tiles, compute) to SPIR-V")
   list(APPEND PS2_SHADER_HEADERS ${out})
+  # DEC-146: native drawing (hardware depth and ordered colour writes) and
+  # the GS Z <-> depth conversions
+  foreach(v draw_vert_native draw_frag_native zconv_vert zconv_frag_depth zconv_frag_zb)
+    if(v STREQUAL "draw_vert_native")
+      set(src gs_draw.vert)
+      set(flags -DPS2_NATIVE)
+    elseif(v STREQUAL "draw_frag_native")
+      set(src gs_draw.frag)
+      set(flags -DPS2_NATIVE)
+    elseif(v STREQUAL "zconv_vert")
+      set(src gs_zconv.vert)
+      set(flags)
+    elseif(v STREQUAL "zconv_frag_depth")
+      set(src gs_zconv.frag)
+      set(flags -DTO_DEPTH)
+    else()
+      set(src gs_zconv.frag)
+      set(flags)
+    endif()
+    set(out ${PS2_SHADER_DIR}/gs_${v}.h)
+    add_custom_command(
+      OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+      COMMAND ${PS2_GLSLANG} -V --quiet ${flags} --vn gs_${v} -o ${out} ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/${src}
+      DEPENDS ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/${src}
+      COMMENT "Compiling ${src} (${v}) to SPIR-V")
+    list(APPEND PS2_SHADER_HEADERS ${out})
+  endforeach()
 endif()
 if(Vulkan_FOUND AND PS2_GLSLANG)
   list(APPEND PS2_GPU_SOURCES engine/graphics/ps2_gpu_vk.cpp)
@@ -313,6 +341,16 @@ if(SDL3_FOUND)
       DEPENDS ${in} ${CMAKE_SOURCE_DIR}/scripts/embed_text.cmake
       COMMENT "Embedding gs_draw.${stage} (OpenGL)")
     list(APPEND PS2_SHADER_HEADERS ${out})
+    # DEC-146: the Z <-> depth conversions of native drawing
+    set(out ${PS2_SHADER_DIR}/gs_zconv_${stage}_glsl.h)
+    set(in ${CMAKE_SOURCE_DIR}/engine/graphics/shaders/gs_zconv.${stage})
+    add_custom_command(
+      OUTPUT ${out}
+      COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_SHADER_DIR}
+      COMMAND ${CMAKE_COMMAND} -DIN=${in} -DOUT=${out} -DNAME=gs_zconv_${stage}_glsl -P ${CMAKE_SOURCE_DIR}/scripts/embed_text.cmake
+      DEPENDS ${in} ${CMAKE_SOURCE_DIR}/scripts/embed_text.cmake
+      COMMENT "Embedding gs_zconv.${stage} (OpenGL)")
+    list(APPEND PS2_SHADER_HEADERS ${out})
   endforeach()
   list(APPEND PS2_GPU_SOURCES engine/graphics/ps2_gpu_gl.cpp)
   list(APPEND PS2_GPU_DEFS PS2_GPU_HAVE_OPENGL)
@@ -325,9 +363,30 @@ if(WIN32 AND PS2_GLSLANG)
   # SPIRV-Cross at build time, compiled by d3dcompiler_47.dll at run time
   find_program(PS2_SPIRV_CROSS spirv-cross)
   if(PS2_SPIRV_CROSS)
-    foreach(v vert frag frag_il)
+    # DEC-146: vert_native, frag_native and the Z <-> depth conversions
+    foreach(v vert frag frag_il vert_native frag_native zconv_vert zconv_frag_depth zconv_frag_zb)
       if(v STREQUAL "vert")
         set(src gs_draw.vert)
+        set(defs)
+        set(model 50)
+      elseif(v STREQUAL "vert_native")
+        set(src gs_draw.vert)
+        set(defs -DPS2_NATIVE)
+        set(model 50)
+      elseif(v STREQUAL "frag_native")
+        set(src gs_draw.frag)
+        set(defs -DPS2_NATIVE)
+        set(model 50)
+      elseif(v STREQUAL "zconv_vert")
+        set(src gs_zconv.vert)
+        set(defs)
+        set(model 50)
+      elseif(v STREQUAL "zconv_frag_depth")
+        set(src gs_zconv.frag)
+        set(defs -DTO_DEPTH)
+        set(model 50)
+      elseif(v STREQUAL "zconv_frag_zb")
+        set(src gs_zconv.frag)
         set(defs)
         set(model 50)
       elseif(v STREQUAL "frag")

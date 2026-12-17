@@ -831,10 +831,12 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     if (report_gpu && gs_sources_live) { /* GPU work of the period (read while the GS thread runs: approximate) */
         static Ps2RenderStats pr;
         const Ps2RenderStats r = ps2_gpu_stats(report_gpu);
-        fprintf(stderr, "runner: gpu period prims=%llu groups=%llu flushes=%llu resolves=%llu readback_kib=%llu direct_pictures=%llu\n",
+        fprintf(stderr, "runner: gpu period prims=%llu groups=%llu flushes=%llu resolves=%llu readback_kib=%llu direct_pictures=%llu"
+                " native_prims=%llu native_draws=%llu\n",
                 (unsigned long long)(r.prims_drawn - pr.prims_drawn), (unsigned long long)(r.groups - pr.groups),
                 (unsigned long long)(r.flushes - pr.flushes), (unsigned long long)(r.resolves - pr.resolves),
-                (unsigned long long)(r.readback_kib - pr.readback_kib), (unsigned long long)(r.direct_pictures - pr.direct_pictures));
+                (unsigned long long)(r.readback_kib - pr.readback_kib), (unsigned long long)(r.direct_pictures - pr.direct_pictures),
+                (unsigned long long)(r.native_prims - pr.native_prims), (unsigned long long)(r.native_draws - pr.native_draws));
         pr = r;
     }
 #endif

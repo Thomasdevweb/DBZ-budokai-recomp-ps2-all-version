@@ -88,6 +88,9 @@ int ps2_gpu_interlock(const Ps2Gpu* g);
 /* DEC-126: 1 if, without the interlock, pending triangles are drawn by the
  * compute pass over 16 x 16 tiles (PS2_GPU_TILES=1, test) instead of layers */
 int ps2_gpu_tiles(const Ps2Gpu* g);
+/* DEC-146: 1 if opaque primitives tested GEQUAL on Z24 are drawn by the
+ * device's depth test in one draw (native drawing; PS2_NATIVE_DRAW=0: off) */
+int ps2_gpu_native_draw(const Ps2Gpu* g);
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
 /* Total ns spent running work on the device and waiting for it (DEC-115);
  * safe to read from any thread. FR : temps total d'attente du GPU (DEC-115). */
