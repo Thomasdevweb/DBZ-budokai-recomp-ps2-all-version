@@ -29,7 +29,7 @@ struct Ps2Window {
     int touch_on;          /* DEC-110: on-screen touch controls (Android default, PS2_RUNNER_TOUCH) */
     Ps2Touch touch;
     uint64_t presented;    /* pictures presented (PS2_PRESENT_SHOT) */
-    int direct;            /* DEC-151: the renderer presents on surface (no SDL renderer) */
+    int direct;            /* DEC-151: the renderer presents (no SDL renderer): its kind, 1 Vulkan, 2 OpenGL, 3 HWND */
     VkSurfaceKHR surface;
     uint64_t skipped;      /* GPU pictures not shown (SDL's renderer in use) */
 };
@@ -531,28 +531,46 @@ uint32_t ps2_window_refresh_mhz(Ps2Window* w) {
 
 /* DEC-151: the renderer presents on the window's surface (no SDL renderer
  * then); 0: SDL's renderer is to be used */
+static int direct_kind(void) { return direct_set ? direct_api.kind(direct_api.user) : 0; }
+
+/* the window flag a kind needs */
+static SDL_WindowFlags kind_flag(int kind) { return kind == 1 ? SDL_WINDOW_VULKAN : kind == 2 ? SDL_WINDOW_OPENGL : 0; }
+
 static int direct_begin(Ps2Window* w) {
-    void* inst = direct_set && !w->touch_on && (SDL_GetWindowFlags(w->win) & SDL_WINDOW_VULKAN) ? direct_api.instance(direct_api.user) : NULL;
-    if (!inst) return 0;
+    const char* pd = getenv("PS2_PRESENT_DIRECT");
+    int kind = w->touch_on || (pd && pd[0] == '0') ? 0 : direct_kind();
+    if (kind == 2 && !(pd && pd[0] == '1')) kind = 0; /* see ps2_window_create */
+    if (!kind || (SDL_GetWindowFlags(w->win) & kind_flag(kind)) != kind_flag(kind)) return 0;
+    uint64_t handle = 0;
     VkSurfaceKHR s = 0;
-    if (!SDL_Vulkan_CreateSurface(w->win, (VkInstance)inst, NULL, &s)) {
-        fprintf(stderr, "window: no Vulkan surface for direct presentation: %s\n", SDL_GetError());
-        return 0;
+    void* inst = NULL;
+    if (kind == 1) {
+        inst = direct_api.instance(direct_api.user);
+        if (!inst || !SDL_Vulkan_CreateSurface(w->win, (VkInstance)inst, NULL, &s)) {
+            fprintf(stderr, "window: no Vulkan surface for direct presentation: %s\n", SDL_GetError());
+            return 0;
+        }
+        handle = (uint64_t)s;
+    } else if (kind == 2) {
+        handle = (uint64_t)(uintptr_t)w->win;
+    } else if (kind == 3) {
+        handle = (uint64_t)(uintptr_t)SDL_GetPointerProperty(SDL_GetWindowProperties(w->win), SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
     }
-    if (!direct_api.start(direct_api.user, (uint64_t)s)) {
-        SDL_Vulkan_DestroySurface((VkInstance)inst, s, NULL);
+    if (!handle) return 0;
+    if (!direct_api.start(direct_api.user, handle)) {
+        if (s) SDL_Vulkan_DestroySurface((VkInstance)inst, s, NULL);
         fprintf(stderr, "window: the renderer cannot present on this window: SDL's renderer\n");
         return 0;
     }
     w->surface = s;
-    w->direct = 1;
+    w->direct = kind;
     return 1;
 }
 
 static void direct_end(Ps2Window* w) {
     if (!w->direct) return;
     direct_api.stop(direct_api.user);
-    SDL_Vulkan_DestroySurface((VkInstance)direct_api.instance(direct_api.user), w->surface, NULL);
+    if (w->direct == 1) SDL_Vulkan_DestroySurface((VkInstance)direct_api.instance(direct_api.user), w->surface, NULL);
     w->surface = 0;
     w->direct = 0;
 }
@@ -569,9 +587,12 @@ Ps2Window* ps2_window_create(const char* title, int width, int height, char* err
 #endif
     const char* touch = SDL_getenv("PS2_RUNNER_TOUCH"); /* 1: on (tests, touch screens), 0: off */
     if (touch && *touch) w->touch_on = atoi(touch) != 0;
-    const char* pd = getenv("PS2_PRESENT_DIRECT"); /* 0: SDL's renderer (comparisons) */
-    const int want_direct = direct_set && !w->touch_on && !(pd && pd[0] == '0');
-    w->win = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE | (want_direct ? SDL_WINDOW_VULKAN : 0));
+    /* 0: SDL's renderer (comparisons); 1: OpenGL too (DEC-152: off by
+     * default there, ISSUE-148: one crash in AMD's OpenGL driver in 26 runs) */
+    const char* pd = getenv("PS2_PRESENT_DIRECT");
+    int want_direct = !w->touch_on && !(pd && pd[0] == '0') ? direct_kind() : 0;
+    if (want_direct == 2 && !(pd && pd[0] == '1')) want_direct = 0;
+    w->win = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE | kind_flag(want_direct));
     if (!w->win && want_direct) w->win = SDL_CreateWindow(title, width, height, SDL_WINDOW_RESIZABLE);
     if (w->win && !(want_direct && direct_begin(w))) w->ren = make_renderer(w->win, 0, 1);
     if (!w->ren && !w->direct) {
@@ -607,7 +628,7 @@ static void set_fullscreen(Ps2Window* w, int on) {
 }
 
 const char* ps2_window_driver(const Ps2Window* w) {
-    if (w && w->direct) return "vulkan/direct";
+    if (w && w->direct) return w->direct == 1 ? "vulkan/direct" : w->direct == 2 ? "opengl/direct" : "direct3d11/direct";
     const char* n = w && w->ren ? SDL_GetRendererName(w->ren) : NULL;
     if (!n) return "?";
     SDL_GPUDevice* g = !strcmp(n, "gpu") ? (SDL_GPUDevice*)SDL_GetPointerProperty(SDL_GetRendererProperties(w->ren), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, NULL) : NULL;

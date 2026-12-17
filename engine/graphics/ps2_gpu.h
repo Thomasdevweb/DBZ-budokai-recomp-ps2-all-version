@@ -114,9 +114,9 @@ int ps2_gpu_set_scale(Ps2Gpu* g, int scale);
  * FR : résolution native : l'image est dessinée à sa taille à l'écran. */
 void ps2_gpu_set_native(Ps2Gpu* g, uint32_t out_w, uint32_t out_h);
 
-/* DEC-151: the shown picture kept on the GPU and presented by this renderer
- * (Vulkan). ps2_gpu_present_start(surface): the window's VkSurfaceKHR, made
- * on ps2_gpu_present_instance()'s VkInstance (NULL: not offered). While it
+/* DEC-151 / DEC-152: the shown picture kept on the GPU and presented by this
+ * renderer (Vulkan, OpenGL, Direct3D 11). ps2_gpu_present_start(surface):
+ * what ps2_gpu_present_kind() says. While it
  * is on, a picture captured through the GS (ps2_gs_display_field) is copied
  * into a GPU picture slot and its buffer holds only a record: the first 4
  * bytes PS2_GPU_SLOT_MAGIC (its 4th byte 0: never a CPU picture, whose bytes
@@ -136,6 +136,10 @@ typedef struct Ps2GpuPresent {
     int vsync;              /* 0 off, 1 on, 2 adaptive */
     uint8_t* shot;          /* not NULL: ow x oh RGBA of what is presented (diagnostics) */
 } Ps2GpuPresent;
+/* what ps2_gpu_present_start takes: 0 none, 1 a VkSurfaceKHR made on
+ * ps2_gpu_present_instance() (Vulkan), 2 the SDL_Window* made with
+ * SDL_WINDOW_OPENGL (OpenGL), 3 the window's HWND (Direct3D 11, Windows) */
+int ps2_gpu_present_kind(Ps2Gpu* g);
 void* ps2_gpu_present_instance(Ps2Gpu* g);
 int ps2_gpu_present_start(Ps2Gpu* g, uint64_t surface);
 void ps2_gpu_present_stop(Ps2Gpu* g);

@@ -67,6 +67,8 @@ Puis DEC-151 (l'image reste sur la carte, présentée par notre rendu Vulkan), p
 | Mémoire GPU partagée maximale | 175–191 Mio | 98 Mio |
 | Images en retard | 13 / 13 / 24 | 10 / 10 / 13 |
 
+Puis DEC-152 (Direct3D 11 et OpenGL, échelle fixe, passages alternés) : Direct3D 11 temps processeur 76,5 / 77,6 → 59,0 / 57,7 s, images/s par période la plus basse 43,4 → 51,9 ; OpenGL 88,2 / 88,5 → 83,8 / 83,9 s, mémoire privée 405 → 377 Mio (OpenGL direct désactivé par défaut, ISSUE-148).
+
 Le dessin natif (DEC-146) avait déjà levé l'essentiel du goulot du tableau précédent ; le reste venait du 16:9 dessiné plus large que la console (image agrandie, DEC-149).
 
 ## 4. Mémoire du jeu

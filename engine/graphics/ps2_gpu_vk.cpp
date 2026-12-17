@@ -97,6 +97,7 @@ public:
     // DEC-151: picture slots and the presentation
     bool slots() const override { return timeline_ != VK_NULL_HANDLE; }
     bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) override;
+    int present_kind() const override { return can_present_ && timeline_ ? 1 : 0; }
     void* present_instance() override { return can_present_ ? static_cast<void*>(instance_) : nullptr; }
     bool present_start(uint64_t surface) override;
     void present_stop() override;

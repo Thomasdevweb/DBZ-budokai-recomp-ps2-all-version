@@ -20,8 +20,10 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_4.h> // ID3D11Multithread (DEC-152)
 #include <d3dcompiler.h>
 #include <dxgi.h>
+#include <dxgi1_2.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -97,9 +99,28 @@ public:
     bool native() const override { return ps_n_ != nullptr; } // DEC-146
     void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     bool submit() override;
+    // DEC-152: picture slots and the presentation
+    bool slots() const override { return cs_slot_ != nullptr; }
+    bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) override;
+    int present_kind() const override { return cs_slot_ ? 3 : 0; }
+    bool present_start(uint64_t surface) override;
+    void present_stop() override;
+    int present(const PresentView& v) override;
+    int present_vsync() const override { return vsync_now_; }
 
 private:
     bool make_native(); // DEC-146
+    // DEC-152
+    struct DSlot {
+        ID3D11Texture2D* tex = nullptr;
+        ID3D11UnorderedAccessView* uav = nullptr;
+        ID3D11ShaderResourceView* srv = nullptr;
+        uint32_t w = 0, h = 0;
+    };
+    bool make_slots();
+    void free_slot(DSlot& s);
+    bool make_swapchain(uint32_t w, uint32_t h);
+    bool make_rgba(uint32_t w, uint32_t h, UINT bind, ID3D11Texture2D*& tex, ID3D11ShaderResourceView*& srv, ID3D11RenderTargetView** rtv);
     void set_draw(const Pass& p, ID3D11VertexShader* vs, ID3D11PixelShader* ps);
     bool failed(HRESULT hr, const char* what);
     void drain_messages();
@@ -134,6 +155,32 @@ private:
     std::vector<uint32_t> scaled_;
     std::vector<Staging> staging_;
     std::vector<Readback> readbacks_;
+    // DEC-152: picture slots (GS thread) and the presentation (presenting thread)
+    DSlot slots_[kSlots];
+    ID3D11ComputeShader* cs_slot_ = nullptr;
+    ID3D11Buffer* cs_cb_ = nullptr;
+    ID3D11Buffer* rows_ = nullptr;
+    ID3D11ShaderResourceView* rows_srv_ = nullptr;
+    uint32_t rows_n_ = 0;
+    std::vector<uint32_t> rowmap_;
+    HWND hwnd_ = nullptr;
+    IDXGISwapChain1* swap_ = nullptr;
+    uint32_t swap_w_ = 0, swap_h_ = 0;
+    int vsync_now_ = 0;
+    ID3D11DeviceContext* dctx_ = nullptr; // deferred context of the presenting thread
+    ID3D11VertexShader* vs_p_ = nullptr;
+    ID3D11PixelShader* ps_p_ = nullptr;
+    ID3D11SamplerState* point_ = nullptr;
+    ID3D11SamplerState* linear_ = nullptr;
+    ID3D11Texture2D* cpu_tex_ = nullptr; // a CPU picture shown
+    ID3D11ShaderResourceView* cpu_srv_ = nullptr;
+    uint32_t cpu_w_ = 0, cpu_h_ = 0;
+    ID3D11Texture2D* mid_ = nullptr; // SHARP's enlargement
+    ID3D11ShaderResourceView* mid_srv_ = nullptr;
+    ID3D11RenderTargetView* mid_rtv_ = nullptr;
+    uint32_t mid_w_ = 0, mid_h_ = 0;
+    ID3D11Texture2D* shot_ = nullptr;
+    uint32_t shot_w_ = 0, shot_h_ = 0;
 };
 
 bool DxDev::failed(HRESULT hr, const char* what) {
@@ -550,11 +597,379 @@ bool DxDev::init(const DevOptions& opt, char* err, size_t err_size) {
     // DEC-146: PS2_NATIVE_DRAW=0 keeps the layered draw for everything
     const char* nd = std::getenv("PS2_NATIVE_DRAW");
     if (!(nd && nd[0] == '0')) make_native();
+    make_slots(); // DEC-152 (without: read back, as before)
     drain_messages();
     return true;
 }
 
+// ---- DEC-152: picture slots and the presentation (Direct3D 11) ------------
+// Direct3D 11 copies only between formats of the same family: a compute
+// shader turns the GS words (bytes R, G, B, A) into an RGBA8 slot, picture
+// line y reading image line rows[y], column x image column sx + min(x, cw - 1)
+// (the copies of picture_slot, as lines). The presenting thread records
+// into a deferred context of its own and runs the list on the immediate
+// context with its state restored (the GS thread's bindings untouched); the
+// device is made thread-safe (ID3D11Multithread) so that both threads may
+// call the immediate context. A swapchain (flip model) on the window.
+const char kSlotCs[] = R"(
+RWTexture2D<uint> src : register(u0);
+RWTexture2D<unorm float4> dst : register(u1);
+Buffer<uint> rows : register(t0);
+cbuffer P : register(b0) { uint4 p; }; // sx, cw, w, h
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= p.z || id.y >= p.w) return;
+    uint v = src[uint2(p.x + min(id.x, p.y - 1u), rows[id.y])];
+    dst[id.xy] = float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;
+}
+)";
+const char kPresentVs[] = R"(
+struct O { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
+O main(uint id : SV_VertexID) {
+    O o;
+    float2 t = float2((id << 1) & 2, id & 2);
+    o.uv = t;
+    o.pos = float4(t * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    return o;
+}
+)";
+const char kPresentPs[] = R"(
+Texture2D<float4> tex : register(t0);
+SamplerState smp : register(s0);
+float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return float4(tex.Sample(smp, uv).rgb, 1.0); }
+)";
+
+bool DxDev::make_slots() {
+    ID3D11Multithread* mt = nullptr;
+    if (FAILED(ctx_->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&mt)))) return false;
+    mt->SetMultithreadProtected(TRUE);
+    mt->Release();
+    std::string log;
+    ID3DBlob* b = compile(kSlotCs, "cs_5_0", log);
+    if (!b) {
+        std::fprintf(stderr, "ps2_gpu (Direct3D 11): picture slots unavailable: %s\n", log.c_str());
+        return false;
+    }
+    HRESULT hr = dev_->CreateComputeShader(b->GetBufferPointer(), b->GetBufferSize(), nullptr, &cs_slot_);
+    b->Release();
+    D3D11_BUFFER_DESC cbd{};
+    cbd.ByteWidth = 16;
+    cbd.Usage = D3D11_USAGE_DEFAULT;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (failed(hr, "CreateComputeShader") || failed(dev_->CreateBuffer(&cbd, nullptr, &cs_cb_), "CreateBuffer (slot constants)")) {
+        com_release(cs_slot_);
+        return false;
+    }
+    return true;
+}
+
+void DxDev::free_slot(DSlot& s) {
+    com_release(s.srv);
+    com_release(s.uav);
+    com_release(s.tex);
+    s.w = s.h = 0;
+}
+
+bool DxDev::picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) {
+    if (slot < 0 || slot >= kSlots || !cs_slot_ || !w || !h || !n) return false;
+    // the copies as lines: the copies at column 0 give each line's source
+    // line; the others repeat the last column copied (ps2_gpu.cpp slot_copies)
+    rowmap_.assign(h, 0u);
+    int sx = -1;
+    uint32_t cw = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (c[i].dx != 0) continue;
+        if (sx < 0) {
+            sx = c[i].sx;
+            cw = c[i].w;
+        } else if (c[i].sx != sx || c[i].w != cw) {
+            return false;
+        }
+        for (uint32_t k = 0; k < c[i].h && c[i].dy + static_cast<int>(k) < static_cast<int>(h); ++k)
+            rowmap_[static_cast<size_t>(c[i].dy) + k] = static_cast<uint32_t>(c[i].sy) + k;
+    }
+    if (sx < 0 || !cw) return false;
+    DSlot& s = slots_[slot];
+    if (!s.tex || s.w != w || s.h != h) {
+        free_slot(s);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = w;
+        td.Height = h;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        if (failed(dev_->CreateTexture2D(&td, nullptr, &s.tex), "CreateTexture2D (slot)") ||
+            failed(dev_->CreateUnorderedAccessView(s.tex, nullptr, &s.uav), "CreateUnorderedAccessView (slot)") ||
+            failed(dev_->CreateShaderResourceView(s.tex, nullptr, &s.srv), "CreateShaderResourceView (slot)")) {
+            free_slot(s);
+            return false;
+        }
+        s.w = w;
+        s.h = h;
+    }
+    if (rows_n_ < h) {
+        com_release(rows_srv_);
+        com_release(rows_);
+        rows_n_ = 0;
+        D3D11_BUFFER_DESC bd{};
+        bd.ByteWidth = std::max<uint32_t>(h, 1024u) * 4u;
+        bd.Usage = D3D11_USAGE_DEFAULT;
+        bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+        sd.Format = DXGI_FORMAT_R32_UINT;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+        sd.Buffer.FirstElement = 0;
+        sd.Buffer.NumElements = bd.ByteWidth / 4u;
+        if (failed(dev_->CreateBuffer(&bd, nullptr, &rows_), "CreateBuffer (slot lines)") ||
+            failed(dev_->CreateShaderResourceView(rows_, &sd, &rows_srv_), "CreateShaderResourceView (slot lines)"))
+            return false;
+        rows_n_ = bd.ByteWidth / 4u;
+    }
+    const D3D11_BOX box{0, 0, 0, h * 4u, 1, 1};
+    ctx_->UpdateSubresource(rows_, 0, &box, rowmap_.data(), 0, 0);
+    const uint32_t cb[4] = {static_cast<uint32_t>(sx), cw, w, h};
+    ctx_->UpdateSubresource(cs_cb_, 0, nullptr, cb, 0, 0);
+    ID3D11UnorderedAccessView* uav[2] = {D(src)->uav, s.uav};
+    ctx_->CSSetShader(cs_slot_, nullptr, 0);
+    ctx_->CSSetUnorderedAccessViews(0, 2, uav, nullptr);
+    ctx_->CSSetShaderResources(0, 1, &rows_srv_);
+    ctx_->CSSetConstantBuffers(0, 1, &cs_cb_);
+    ctx_->Dispatch((w + 7u) / 8u, (h + 7u) / 8u, 1);
+    ID3D11UnorderedAccessView* no_uav[2] = {};
+    ID3D11ShaderResourceView* no_srv = nullptr;
+    ctx_->CSSetUnorderedAccessViews(0, 2, no_uav, nullptr);
+    ctx_->CSSetShaderResources(0, 1, &no_srv);
+    ctx_->CSSetShader(nullptr, nullptr, 0);
+    return true;
+}
+
+bool DxDev::present_start(uint64_t surface) {
+    present_stop();
+    if (!cs_slot_ || !surface) return false;
+    hwnd_ = reinterpret_cast<HWND>(static_cast<uintptr_t>(surface));
+    std::string log;
+    ID3DBlob* vb = compile(kPresentVs, "vs_5_0", log);
+    ID3DBlob* pb = vb ? compile(kPresentPs, "ps_5_0", log) : nullptr;
+    bool ok = vb && pb && SUCCEEDED(dev_->CreateVertexShader(vb->GetBufferPointer(), vb->GetBufferSize(), nullptr, &vs_p_)) &&
+              SUCCEEDED(dev_->CreatePixelShader(pb->GetBufferPointer(), pb->GetBufferSize(), nullptr, &ps_p_));
+    if (vb) vb->Release();
+    if (pb) pb->Release();
+    D3D11_SAMPLER_DESC sd{};
+    sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+    sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    sd.MaxLOD = D3D11_FLOAT32_MAX;
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+    ok = ok && SUCCEEDED(dev_->CreateSamplerState(&sd, &point_));
+    sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    ok = ok && SUCCEEDED(dev_->CreateSamplerState(&sd, &linear_)) && SUCCEEDED(dev_->CreateDeferredContext(0, &dctx_));
+    if (!ok) {
+        std::fprintf(stderr, "ps2_gpu (Direct3D 11): no presentation: %s\n", log.c_str());
+        present_stop();
+        return false;
+    }
+    return true; // the swapchain is made at the first present, at the window's size
+}
+
+void DxDev::present_stop() {
+    com_release(swap_);
+    com_release(dctx_);
+    com_release(vs_p_);
+    com_release(ps_p_);
+    com_release(point_);
+    com_release(linear_);
+    com_release(cpu_srv_);
+    com_release(cpu_tex_);
+    cpu_w_ = cpu_h_ = 0;
+    com_release(mid_srv_);
+    com_release(mid_rtv_);
+    com_release(mid_);
+    mid_w_ = mid_h_ = 0;
+    com_release(shot_);
+    shot_w_ = shot_h_ = 0;
+    swap_w_ = swap_h_ = 0;
+    hwnd_ = nullptr;
+    vsync_now_ = 0;
+}
+
+bool DxDev::make_swapchain(uint32_t w, uint32_t h) {
+    if (swap_) {
+        if (failed(swap_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0), "ResizeBuffers")) return false;
+    } else {
+        IDXGIDevice* dx = nullptr;
+        IDXGIAdapter* ad = nullptr;
+        IDXGIFactory2* f = nullptr;
+        if (FAILED(dev_->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dx))) || FAILED(dx->GetAdapter(&ad)) ||
+            FAILED(ad->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&f)))) {
+            com_release(ad);
+            com_release(dx);
+            return false;
+        }
+        DXGI_SWAP_CHAIN_DESC1 d{};
+        d.Width = w;
+        d.Height = h;
+        d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        d.SampleDesc.Count = 1;
+        d.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        d.BufferCount = 2;
+        d.Scaling = DXGI_SCALING_STRETCH;
+        d.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; // Windows 10; else the sequential flip
+        HRESULT hr = f->CreateSwapChainForHwnd(dev_, hwnd_, &d, nullptr, nullptr, &swap_);
+        if (FAILED(hr)) {
+            d.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+            hr = f->CreateSwapChainForHwnd(dev_, hwnd_, &d, nullptr, nullptr, &swap_);
+        }
+        if (SUCCEEDED(hr)) f->MakeWindowAssociation(hwnd_, DXGI_MWA_NO_ALT_ENTER); // full screen: the window's (SDL)
+        com_release(f);
+        com_release(ad);
+        com_release(dx);
+        if (failed(hr, "CreateSwapChainForHwnd")) return false;
+    }
+    swap_w_ = w;
+    swap_h_ = h;
+    return true;
+}
+
+bool DxDev::make_rgba(uint32_t w, uint32_t h, UINT bind, ID3D11Texture2D*& tex, ID3D11ShaderResourceView*& srv, ID3D11RenderTargetView** rtv) {
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = bind;
+    return !failed(dev_->CreateTexture2D(&td, nullptr, &tex), "CreateTexture2D (presentation)") &&
+           !failed(dev_->CreateShaderResourceView(tex, nullptr, &srv), "CreateShaderResourceView (presentation)") &&
+           (!rtv || !failed(dev_->CreateRenderTargetView(tex, nullptr, rtv), "CreateRenderTargetView (presentation)"));
+}
+
+int DxDev::present(const PresentView& v) {
+    if (!dctx_) return -1;
+    if (!v.ow || !v.oh) return 0;
+    if ((!swap_ || swap_w_ != v.ow || swap_h_ != v.oh) && !make_swapchain(v.ow, v.oh)) return 0; // tried again at the next present
+    ID3D11ShaderResourceView* src = nullptr;
+    if (v.slot >= 0 && v.slot < kSlots && slots_[v.slot].srv && slots_[v.slot].w == v.pw && slots_[v.slot].h == v.ph) {
+        src = slots_[v.slot].srv;
+    } else if (v.pixels && v.pw && v.ph) {
+        if (cpu_w_ != v.pw || cpu_h_ != v.ph) {
+            com_release(cpu_srv_);
+            com_release(cpu_tex_);
+            cpu_w_ = cpu_h_ = 0;
+            if (!make_rgba(v.pw, v.ph, D3D11_BIND_SHADER_RESOURCE, cpu_tex_, cpu_srv_, nullptr)) return -1;
+            cpu_w_ = v.pw;
+            cpu_h_ = v.ph;
+        }
+        dctx_->UpdateSubresource(cpu_tex_, 0, nullptr, v.pixels, v.pw * 4u, 0);
+        src = cpu_srv_;
+    }
+    const bool sharp = src && v.mw && v.mh;
+    if (sharp && (mid_w_ != v.mw || mid_h_ != v.mh)) {
+        com_release(mid_srv_);
+        com_release(mid_rtv_);
+        com_release(mid_);
+        mid_w_ = mid_h_ = 0;
+        if (!make_rgba(v.mw, v.mh, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, mid_, mid_srv_, &mid_rtv_)) return -1;
+        mid_w_ = v.mw;
+        mid_h_ = v.mh;
+    }
+    ID3D11Texture2D* back = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    if (failed(swap_->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back)), "GetBuffer") ||
+        failed(dev_->CreateRenderTargetView(back, nullptr, &rtv), "CreateRenderTargetView (window)")) {
+        com_release(back);
+        return -1;
+    }
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    dctx_->ClearRenderTargetView(rtv, black);
+    if (src && v.dw && v.dh) {
+        dctx_->IASetInputLayout(nullptr);
+        dctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        dctx_->VSSetShader(vs_p_, nullptr, 0);
+        dctx_->PSSetShader(ps_p_, nullptr, 0);
+        ID3D11ShaderResourceView* from = src;
+        if (sharp) { // whole multiples first (nearest), then bilinear
+            const D3D11_VIEWPORT mv{0.0f, 0.0f, static_cast<float>(v.mw), static_cast<float>(v.mh), 0.0f, 1.0f};
+            dctx_->OMSetRenderTargets(1, &mid_rtv_, nullptr);
+            dctx_->RSSetViewports(1, &mv);
+            dctx_->PSSetSamplers(0, 1, &point_);
+            dctx_->PSSetShaderResources(0, 1, &src);
+            dctx_->Draw(3, 0);
+            ID3D11ShaderResourceView* none = nullptr;
+            dctx_->PSSetShaderResources(0, 1, &none);
+            from = mid_srv_;
+        }
+        const D3D11_VIEWPORT vp{static_cast<float>(v.dx), static_cast<float>(v.dy), static_cast<float>(v.dw), static_cast<float>(v.dh), 0.0f, 1.0f};
+        dctx_->OMSetRenderTargets(1, &rtv, nullptr);
+        dctx_->RSSetViewports(1, &vp);
+        dctx_->PSSetSamplers(0, 1, sharp || v.linear ? &linear_ : &point_);
+        dctx_->PSSetShaderResources(0, 1, &from);
+        dctx_->Draw(3, 0);
+    }
+    const bool shot = v.shot != nullptr;
+    if (shot && (shot_w_ != v.ow || shot_h_ != v.oh)) {
+        com_release(shot_);
+        D3D11_TEXTURE2D_DESC td{};
+        td.Width = v.ow;
+        td.Height = v.oh;
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_STAGING;
+        td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (!failed(dev_->CreateTexture2D(&td, nullptr, &shot_), "CreateTexture2D (shot)")) {
+            shot_w_ = v.ow;
+            shot_h_ = v.oh;
+        }
+    }
+    if (shot && shot_) dctx_->CopyResource(shot_, back);
+    ID3D11CommandList* list = nullptr;
+    const bool recorded = !failed(dctx_->FinishCommandList(FALSE, &list), "FinishCommandList");
+    com_release(rtv);
+    com_release(back);
+    if (!recorded) return -1;
+    ctx_->ExecuteCommandList(list, TRUE); // the GS thread's state kept
+    list->Release();
+    const UINT interval = v.vsync ? 1u : 0u; // DXGI has no adaptive VSync: on
+    vsync_now_ = v.vsync ? 1 : 0;
+    const HRESULT hr = swap_->Present(interval, 0);
+    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+        failed(hr, "Present");
+        return -1;
+    }
+    if (shot) {
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (shot_ && SUCCEEDED(ctx_->Map(shot_, 0, D3D11_MAP_READ, 0, &m))) {
+            for (uint32_t y = 0; y < v.oh; ++y) {
+                const uint8_t* s = static_cast<const uint8_t*>(m.pData) + size_t{y} * m.RowPitch;
+                uint8_t* o = v.shot + size_t{y} * v.ow * 4u;
+                for (uint32_t x = 0; x < v.ow; ++x) {
+                    o[4 * x] = s[4 * x];
+                    o[4 * x + 1] = s[4 * x + 1];
+                    o[4 * x + 2] = s[4 * x + 2];
+                    o[4 * x + 3] = 255;
+                }
+            }
+            ctx_->Unmap(shot_, 0);
+        } else {
+            std::memset(v.shot, 0, size_t{v.ow} * v.oh * 4u);
+        }
+    }
+    return 1;
+}
+
 DxDev::~DxDev() {
+    present_stop();
+    for (DSlot& sl : slots_) free_slot(sl);
+    com_release(rows_srv_);
+    com_release(rows_);
+    com_release(cs_cb_);
+    com_release(cs_slot_);
     if (ctx_) ctx_->ClearState();
     free_image(dummy_);
     for (auto& s : staging_) com_release(s.tex);

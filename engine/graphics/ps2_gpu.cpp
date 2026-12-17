@@ -2498,6 +2498,8 @@ void ps2_gpu_set_native(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h) {
     gp->native_out.store(out_w && out_h ? uint64_t{out_w} | uint64_t{out_h} << 32 : 0, std::memory_order_relaxed);
 }
 
+int ps2_gpu_present_kind(Ps2Gpu* gp) { return gp && gp->dev->slots() ? gp->dev->present_kind() : 0; }
+
 void* ps2_gpu_present_instance(Ps2Gpu* gp) { return gp && gp->dev->slots() ? gp->dev->present_instance() : nullptr; }
 
 int ps2_gpu_present_start(Ps2Gpu* gp, uint64_t surface) {

@@ -104,8 +104,8 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size);
  * ("vulkan", "opengl", "direct3d11"; NULL or other: SDL's choice). Call
  * before ps2_window_create; SDL's own choice if that API cannot present. */
 void ps2_window_set_driver(const char* api);
-/* DEC-151: direct presentation. The renderer presents on the window's
- * Vulkan surface itself (the picture stays on the GPU); SDL's renderer is
+/* DEC-151 / DEC-152: direct presentation. The renderer presents on the
+ * window itself (the picture stays on the GPU); SDL's renderer is
  * used instead with HDR, the touch controls, or when this fails. The view
  * handed to present: see Ps2GpuPresent (graphics/ps2_gpu.h), same fields.
  * Call before ps2_window_create; NULL: none. */
@@ -120,8 +120,9 @@ typedef struct Ps2WindowView {
 } Ps2WindowView;
 typedef struct Ps2WindowDirect {
     void* user;
-    void* (*instance)(void* user);              /* VkInstance, NULL: not offered */
-    int (*start)(void* user, uint64_t surface); /* 1: presents on it */
+    int (*kind)(void* user);                    /* ps2_gpu_present_kind: 0 none, 1 Vulkan, 2 OpenGL, 3 HWND */
+    void* (*instance)(void* user);              /* kind 1: the VkInstance */
+    int (*start)(void* user, uint64_t surface); /* 1: presents on it (VkSurfaceKHR, SDL_Window*, HWND) */
     void (*stop)(void* user);
     int (*present)(void* user, const Ps2WindowView* v); /* 1, 0 (nothing shown), -1 failure */
     int (*vsync)(void* user);                   /* VSync in effect */

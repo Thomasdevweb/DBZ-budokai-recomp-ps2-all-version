@@ -203,6 +203,10 @@ public:
         (void)slot; (void)src; (void)w; (void)h; (void)c; (void)n;
         return false;
     }
+    // what present_start() takes: 0 nothing (no presentation), 1 a
+    // VkSurfaceKHR made on present_instance() (Vulkan), 2 the SDL_Window*
+    // made with SDL_WINDOW_OPENGL (OpenGL), 3 the window's HWND (Direct3D 11, Windows)
+    virtual int present_kind() const { return 0; }
     virtual void* present_instance() { return nullptr; } // VkInstance for the window's surface
     virtual bool present_start(uint64_t surface) { (void)surface; return false; }
     virtual void present_stop() {}

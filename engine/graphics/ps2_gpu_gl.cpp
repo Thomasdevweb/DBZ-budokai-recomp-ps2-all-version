@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -58,7 +59,10 @@ namespace {
     X(PFNGLGETPROGRAMIVPROC, GetProgramiv) X(PFNGLGETPROGRAMINFOLOGPROC, GetProgramInfoLog)                     \
     X(PFNGLDELETEPROGRAMPROC, DeleteProgram) X(PFNGLUSEPROGRAMPROC, UseProgram)                                 \
     X(decltype(&glDepthFunc), DepthFunc) X(decltype(&glDepthMask), DepthMask) X(decltype(&glColorMask), ColorMask) \
-    X(PFNGLACTIVETEXTUREPROC, ActiveTexture) X(PFNGLDEBUGMESSAGECALLBACKPROC, DebugMessageCallback)
+    X(PFNGLACTIVETEXTUREPROC, ActiveTexture) X(PFNGLDEBUGMESSAGECALLBACKPROC, DebugMessageCallback)                 \
+    X(PFNGLFENCESYNCPROC, FenceSync) X(PFNGLWAITSYNCPROC, WaitSync) X(PFNGLDELETESYNCPROC, DeleteSync)           \
+    X(PFNGLBLITFRAMEBUFFERPROC, BlitFramebuffer) X(decltype(&glClear), Clear) X(decltype(&glClearColor), ClearColor) \
+    X(decltype(&glFlush), Flush)
 
 struct Gl {
 #define PS2_GL_FIELD(type, name) type name = nullptr;
@@ -114,6 +118,14 @@ public:
     bool native() const override { return prog_n_ != 0; } // DEC-146
     void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     bool submit() override;
+    // DEC-152: picture slots and the presentation
+    bool slots() const override { return true; }
+    bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) override;
+    int present_kind() const override { return 2; }
+    bool present_start(uint64_t surface) override;
+    void present_stop() override;
+    int present(const PresentView& v) override;
+    int present_vsync() const override { return vsync_now_; }
 
 private:
     void bind_draw(const Pass& p, GLuint prog); // the program's uniform block, images and buffers
@@ -138,6 +150,23 @@ private:
     std::vector<uint32_t> stages_[ST_COUNT];
     std::vector<uint32_t> scaled_;
     bool drawn_ = false; // image stores since the last barrier
+    // DEC-152: picture slots (renderer's context) and the presentation
+    // (presenting thread's context, sharing the objects)
+    struct GSlot {
+        GLuint tex = 0;
+        uint32_t w = 0, h = 0;
+        GLsync written = nullptr; // the copy into it (waited for by the presentation)
+        GLsync read = nullptr;    // the blit from it (waited for by the next copy)
+    };
+    GSlot slots_[kSlots];
+    std::mutex sync_m_;           // the fences, handed between the threads
+    std::recursive_mutex ctx_m_;  // the renderer's context: current on one thread at a time
+    SDL_Window* pwin_ = nullptr;
+    SDL_GLContext pctx_ = nullptr;
+    Gl pgl_;
+    GLuint pread_ = 0, pmid_fbo_ = 0, pcpu_ = 0, pmid_ = 0;
+    uint32_t pcpu_w_ = 0, pcpu_h_ = 0, pmid_w_ = 0, pmid_h_ = 0;
+    int pvsync_ = -1, vsync_now_ = 0;
     bool ok_ = true;     // no error in this submission
 };
 
@@ -153,6 +182,7 @@ bool GlDev::check(const char* what) {
 }
 
 void GlDev::acquire() {
+    ctx_m_.lock(); // DEC-152: the presenting thread takes it once (present_start)
     if (depth_++ == 0 && SDL_GL_GetCurrentContext() != ctx_) SDL_GL_MakeCurrent(win_, ctx_);
 }
 
@@ -161,6 +191,7 @@ void GlDev::acquire() {
 // thread that shows the pictures.
 void GlDev::release() {
     if (--depth_ == 0) SDL_GL_MakeCurrent(win_, nullptr);
+    ctx_m_.unlock();
 }
 
 Image* GlDev::make_image(uint32_t w, uint32_t h) {
@@ -447,6 +478,7 @@ bool GlDev::init(const DevOptions& opt, char* err, size_t err_size) {
     SDL_GL_ResetAttributes(); // the presentation's renderer sets its own
     if (!ctx_) return set_err(std::string("no OpenGL 4.3 core context: ") + SDL_GetError());
     SDL_GL_MakeCurrent(win_, ctx_);
+    ctx_m_.lock();
     ++depth_; // released at the end of ps2_gpu_create (core)
 #define PS2_GL_LOAD(type, name)                                                                     \
     gl_.name = reinterpret_cast<type>(SDL_GL_GetProcAddress("gl" #name));                           \
@@ -527,9 +559,228 @@ bool GlDev::init(const DevOptions& opt, char* err, size_t err_size) {
     return true;
 }
 
+// ---- DEC-152: picture slots and the presentation (OpenGL) ----------------
+// The slots are RGBA8 textures of the renderer's context, filled with
+// glCopyImageSubData from the GS images (R32UI and RGBA8: the same 32-bit
+// view class, the bits copied as they are: bytes R, G, B, A). The
+// presenting thread has its own context on the game window, sharing the
+// renderer's objects; it blits the slot onto the window (y flipped: the
+// default framebuffer's first row is the bottom one). Fences order the two
+// contexts: written (the copy before the blit), read (the blit before the
+// next copy into the slot).
+bool GlDev::picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) {
+    if (slot < 0 || slot >= kSlots || !w || !h || !n) return false;
+    sync();
+    GSlot& s = slots_[slot];
+    GLsync r = nullptr;
+    {
+        std::lock_guard<std::mutex> g(sync_m_);
+        std::swap(r, s.read);
+    }
+    if (r) {
+        gl_.WaitSync(r, 0, GL_TIMEOUT_IGNORED);
+        gl_.DeleteSync(r);
+    }
+    if (!s.tex || s.w != w || s.h != h) {
+        if (s.tex) gl_.DeleteTextures(1, &s.tex);
+        s.tex = 0;
+        s.w = s.h = 0;
+        gl_.GenTextures(1, &s.tex);
+        gl_.BindTexture(GL_TEXTURE_2D, s.tex);
+        gl_.TexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, static_cast<GLsizei>(w), static_cast<GLsizei>(h));
+        gl_.BindTexture(GL_TEXTURE_2D, 0);
+        if (!check("making a picture slot")) return false;
+        s.w = w;
+        s.h = h;
+    }
+    for (size_t i = 0; i < n; ++i)
+        gl_.CopyImageSubData(G(src)->tex, GL_TEXTURE_2D, 0, c[i].sx, c[i].sy, 0, s.tex, GL_TEXTURE_2D, 0, c[i].dx, c[i].dy, 0,
+                             static_cast<GLsizei>(c[i].w), static_cast<GLsizei>(c[i].h), 1);
+    GLsync done = gl_.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl_.Flush(); // the fence seen by the other context
+    {
+        std::lock_guard<std::mutex> g(sync_m_);
+        std::swap(done, s.written);
+    }
+    if (done) gl_.DeleteSync(done); // never waited for (the picture was not shown)
+    return check("copying a picture slot");
+}
+
+bool GlDev::present_start(uint64_t surface) {
+    present_stop();
+    if (!surface) return false;
+    auto* w = reinterpret_cast<SDL_Window*>(static_cast<uintptr_t>(surface));
+    acquire(); // the renderer's context current here: the new one shares its objects
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
+    SDL_GLContext p = SDL_GL_CreateContext(w);
+    SDL_GL_ResetAttributes();
+    release(); // (makes no context current on this thread)
+    if (!p) {
+        std::fprintf(stderr, "ps2_gpu (OpenGL): no presentation context: %s\n", SDL_GetError());
+        return false;
+    }
+    if (!SDL_GL_MakeCurrent(w, p)) {
+        SDL_GL_DestroyContext(p);
+        return false;
+    }
+    pctx_ = p;
+    pwin_ = w;
+#define PS2_GL_LOAD_P(type, name) pgl_.name = reinterpret_cast<type>(SDL_GL_GetProcAddress("gl" #name));
+    PS2_GL_FUNCS(PS2_GL_LOAD_P)
+#undef PS2_GL_LOAD_P
+    pgl_.GenFramebuffers(1, &pread_);
+    pgl_.GenFramebuffers(1, &pmid_fbo_);
+    pvsync_ = -1;
+    while (pgl_.GetError() != GL_NO_ERROR) {}
+    return true;
+}
+
+void GlDev::present_stop() {
+    if (!pctx_) return;
+    if (SDL_GL_GetCurrentContext() != pctx_) SDL_GL_MakeCurrent(pwin_, pctx_);
+    pgl_.Finish();
+    pgl_.DeleteFramebuffers(1, &pread_);
+    pgl_.DeleteFramebuffers(1, &pmid_fbo_);
+    if (pcpu_) pgl_.DeleteTextures(1, &pcpu_);
+    if (pmid_) pgl_.DeleteTextures(1, &pmid_);
+    pread_ = pmid_fbo_ = pcpu_ = pmid_ = 0;
+    pcpu_w_ = pcpu_h_ = pmid_w_ = pmid_h_ = 0;
+    {
+        std::lock_guard<std::mutex> g(sync_m_);
+        for (GSlot& s : slots_)
+            if (s.read) {
+                pgl_.DeleteSync(s.read);
+                s.read = nullptr;
+            }
+    }
+    SDL_GL_MakeCurrent(pwin_, nullptr);
+    SDL_GL_DestroyContext(pctx_);
+    pctx_ = nullptr;
+    pwin_ = nullptr;
+    vsync_now_ = 0;
+}
+
+int GlDev::present(const PresentView& v) {
+    if (!pctx_) return -1;
+    if (!v.ow || !v.oh) return 0;
+    if (SDL_GL_GetCurrentContext() != pctx_ && !SDL_GL_MakeCurrent(pwin_, pctx_)) return -1;
+    if (v.vsync != pvsync_) {
+        int iv = v.vsync == 2 ? -1 : v.vsync ? 1 : 0;
+        if (!SDL_GL_SetSwapInterval(iv) && iv < 0) iv = SDL_GL_SetSwapInterval(1) ? 1 : 0;
+        vsync_now_ = iv < 0 ? 2 : iv;
+        pvsync_ = v.vsync;
+    }
+    GLuint src = 0;
+    GSlot* slot = nullptr;
+    if (v.slot >= 0 && v.slot < kSlots && slots_[v.slot].tex && slots_[v.slot].w == v.pw && slots_[v.slot].h == v.ph) {
+        slot = &slots_[v.slot];
+        GLsync wr = nullptr;
+        {
+            std::lock_guard<std::mutex> g(sync_m_);
+            std::swap(wr, slot->written);
+        }
+        if (wr) {
+            pgl_.WaitSync(wr, 0, GL_TIMEOUT_IGNORED);
+            pgl_.DeleteSync(wr);
+        }
+        src = slot->tex;
+    } else if (v.pixels && v.pw && v.ph) {
+        if (!pcpu_ || pcpu_w_ != v.pw || pcpu_h_ != v.ph) {
+            if (pcpu_) pgl_.DeleteTextures(1, &pcpu_);
+            pgl_.GenTextures(1, &pcpu_);
+            pgl_.BindTexture(GL_TEXTURE_2D, pcpu_);
+            pgl_.TexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, static_cast<GLsizei>(v.pw), static_cast<GLsizei>(v.ph));
+            pcpu_w_ = v.pw;
+            pcpu_h_ = v.ph;
+        }
+        pgl_.BindTexture(GL_TEXTURE_2D, pcpu_);
+        pgl_.PixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        pgl_.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, static_cast<GLsizei>(v.pw), static_cast<GLsizei>(v.ph), GL_RGBA, GL_UNSIGNED_BYTE, v.pixels);
+        pgl_.BindTexture(GL_TEXTURE_2D, 0);
+        src = pcpu_;
+    }
+    const bool sharp = src && v.mw && v.mh;
+    if (sharp && (!pmid_ || pmid_w_ != v.mw || pmid_h_ != v.mh)) {
+        if (pmid_) pgl_.DeleteTextures(1, &pmid_);
+        pgl_.GenTextures(1, &pmid_);
+        pgl_.BindTexture(GL_TEXTURE_2D, pmid_);
+        pgl_.TexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, static_cast<GLsizei>(v.mw), static_cast<GLsizei>(v.mh));
+        pgl_.BindTexture(GL_TEXTURE_2D, 0);
+        pgl_.BindFramebuffer(GL_FRAMEBUFFER, pmid_fbo_);
+        pgl_.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, pmid_, 0);
+        pgl_.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        pmid_w_ = v.mw;
+        pmid_h_ = v.mh;
+    }
+    pgl_.Disable(GL_SCISSOR_TEST);
+    pgl_.ColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    pgl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    pgl_.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    pgl_.Clear(GL_COLOR_BUFFER_BIT);
+    if (src && v.dw && v.dh) {
+        pgl_.BindFramebuffer(GL_READ_FRAMEBUFFER, pread_);
+        pgl_.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
+        pgl_.ReadBuffer(GL_COLOR_ATTACHMENT0);
+        GLint sw = static_cast<GLint>(v.pw), sh = static_cast<GLint>(v.ph);
+        if (sharp) { // whole multiples first (nearest), then bilinear
+            pgl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, pmid_fbo_);
+            pgl_.BlitFramebuffer(0, 0, sw, sh, 0, 0, static_cast<GLint>(v.mw), static_cast<GLint>(v.mh), GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            pgl_.BindFramebuffer(GL_READ_FRAMEBUFFER, pmid_fbo_);
+            pgl_.ReadBuffer(GL_COLOR_ATTACHMENT0);
+            sw = static_cast<GLint>(v.mw);
+            sh = static_cast<GLint>(v.mh);
+            pgl_.BindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        }
+        const GLint oh = static_cast<GLint>(v.oh);
+        pgl_.BlitFramebuffer(0, 0, sw, sh, v.dx, oh - v.dy, v.dx + static_cast<GLint>(v.dw), oh - v.dy - static_cast<GLint>(v.dh), GL_COLOR_BUFFER_BIT,
+                             sharp || v.linear ? GL_LINEAR : GL_NEAREST);
+        pgl_.BindFramebuffer(GL_READ_FRAMEBUFFER, pread_);
+        pgl_.FramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        pgl_.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    }
+    if (slot) { // the next copy into the slot waits for this blit
+        GLsync rd = pgl_.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        pgl_.Flush();
+        {
+            std::lock_guard<std::mutex> g(sync_m_);
+            std::swap(rd, slot->read);
+        }
+        if (rd) pgl_.DeleteSync(rd);
+    }
+    if (v.shot) {
+        std::vector<uint8_t> rows(size_t{v.ow} * v.oh * 4u);
+        pgl_.BindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        pgl_.ReadBuffer(GL_BACK);
+        pgl_.PixelStorei(GL_PACK_ALIGNMENT, 4);
+        pgl_.PixelStorei(GL_PACK_ROW_LENGTH, 0);
+        pgl_.ReadPixels(0, 0, static_cast<GLsizei>(v.ow), static_cast<GLsizei>(v.oh), GL_RGBA, GL_UNSIGNED_BYTE, rows.data());
+        for (uint32_t y = 0; y < v.oh; ++y) { // bottom row first
+            std::memcpy(v.shot + size_t{y} * v.ow * 4u, rows.data() + size_t{v.oh - 1u - y} * v.ow * 4u, size_t{v.ow} * 4u);
+            for (uint32_t x = 0; x < v.ow; ++x) v.shot[(size_t{y} * v.ow + x) * 4u + 3u] = 255;
+        }
+    }
+    bool ok = true;
+    for (GLenum e; (e = pgl_.GetError()) != GL_NO_ERROR;) {
+        ++api_errors;
+        ok = false;
+        std::fprintf(stderr, "ps2_gpu (OpenGL): error 0x%x presenting\n", e);
+    }
+    if (!SDL_GL_SwapWindow(pwin_)) ok = false;
+    return ok ? 1 : -1;
+}
+
 GlDev::~GlDev() {
+    present_stop();
     if (ctx_) {
         if (SDL_GL_GetCurrentContext() != ctx_) SDL_GL_MakeCurrent(win_, ctx_);
+        for (GSlot& sl : slots_) {
+            if (sl.tex && gl_.DeleteTextures) gl_.DeleteTextures(1, &sl.tex);
+            if (sl.written && gl_.DeleteSync) gl_.DeleteSync(sl.written);
+            if (sl.read && gl_.DeleteSync) gl_.DeleteSync(sl.read);
+        }
         if (gl_.DeleteProgram) {
             gl_.DeleteProgram(prog_);
             for (GLuint q : {prog_n_, prog_zd_, prog_zb_})

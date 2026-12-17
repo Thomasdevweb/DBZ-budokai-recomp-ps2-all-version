@@ -375,6 +375,7 @@ static int runner_set_scale(void* user, int scale) { return ps2_gpu_set_scale((P
 static void runner_set_native(void* user, int w, int h) { ps2_gpu_set_native((Ps2Gpu*)user, (uint32_t)w, (uint32_t)h); }
 #ifdef PS2_RUNNER_WINDOW
 /* DEC-151: the renderer presents the window's pictures itself */
+static int direct_kind(void* u) { return ps2_gpu_present_kind((Ps2Gpu*)u); }
 static void* direct_instance(void* u) { return ps2_gpu_present_instance((Ps2Gpu*)u); }
 static int direct_start(void* u, uint64_t s) { return ps2_gpu_present_start((Ps2Gpu*)u, s); }
 static void direct_stop(void* u) { ps2_gpu_present_stop((Ps2Gpu*)u); }
@@ -1614,7 +1615,7 @@ static int runner_main(int argc, char** argv) {
 #ifdef PS2_RUNNER_VK
         /* DEC-151: not while diagnostics read the captured pixels */
         if (report_gpu && !getenv("PS2_RUNNER_FRAME_SUMS") && !getenv("PS2_RUNNER_SNAP_DIR")) {
-            const Ps2WindowDirect d = {report_gpu, direct_instance, direct_start, direct_stop, direct_present, direct_vsync, ps2_gpu_slot_of};
+            const Ps2WindowDirect d = {report_gpu, direct_kind, direct_instance, direct_start, direct_stop, direct_present, direct_vsync, ps2_gpu_slot_of};
             ps2_window_set_direct(&d);
         } else if (report_gpu) {
             ps2_gpu_set_slots(report_gpu, 0);
