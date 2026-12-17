@@ -89,3 +89,19 @@ Même combat, 1 600 × 900, `PS2_RUNNER_MAX_SCALE=0`, Radeon du portable (moyenn
 | Idem, avec les effets mélangés de l'image HD testés (et écrits) par la profondeur | 20,2 | il reste 51 338 conversions et 47 873 retours : ce sont surtout les dessins en couches qui écrivent le Z (24 870 retours) ou le lisent (19 996) |
 
 Conclusion : ni les textures ni les conversions du Z ne sont, seules, la cause. Le temps va dans le grand nombre de petits rendus séparés par des barrières (environ 74 000 lots, chacun avec une passe à la résolution console et une passe HD), et dans les 15 221 relectures de l'image vers la mémoire locale (8,3 Gio). Code des deux derniers essais retiré (non commité). Prochaine étape : mesurer avec un profileur GPU où la carte attend, avant de changer la méthode.
+
+### Où va le temps de la carte en HD (2026-12-17, nuit)
+
+Radeon GPU Profiler refuse la Radeon du portable (Vega, « GPU not supported » : RDNA seulement) ; Radeon GPU Analyzer n'a rien produit pour nos pipelines. Mesures faites avec nos horodatages (`PS2_VK_GPU_TIMES=1`), même combat, sans la limite du profil :
+
+| Essai | Images/s | Temps de la carte (tout le parcours) |
+|---|---|---|
+| 1 600 × 900 (référence, DEC-154) | 20,0 | 259 s |
+| 960 × 540 | 31,2 | 153 s |
+| 1 600 × 900, sonde : shaders réduits à une couleur fixe (image fausse) | 40,0 | 101 s |
+
+- Le temps de l'image agrandie suit le nombre de pixels : environ 111 s par million de pixels, plus 52 s fixes ; en 1 600 × 900, les trois quarts sont du travail par pixel.
+- Ce travail est surtout celui du shader : un shader unique qui fait tout le GS pour chaque pixel (lecture de la primitive dans un tampon, texture décodée dans la copie de la mémoire du GS, test alpha, lecture-écriture de l'image en mémoire de stockage). Le réduire à rien fait passer de 20 à 40 images/s ; le dessin en couches de l'image agrandie en est le plus gros morceau (94 → 18 s).
+- Même sans travail dans le shader, il reste 40 images/s : les passes, barrières, conversions du Z (18 s) et attentes de la carte restent à réduire ensuite.
+
+Conclusion : pour la HD à la taille de l'écran, il faut des shaders légers (textures décodées une fois dans de vraies textures lues par la carte, paramètres de la primitive passés avec les sommets, une variante par sorte de dessin) pour la plupart des primitives, puis moins de passes.
