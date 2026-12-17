@@ -8,3 +8,5 @@ games/*/recomp/
 .claude/
 save/
 config/display.ini
+__pycache__/
+*.pyc

@@ -145,6 +145,7 @@
 | ISSUE-142 | Portable de référence : 35 à 47 images/s dans les scènes 3D de l'intro, fil GS saturé (chemin sans interlock) ; trous du son pendant ces passages | Élevé | DEC-146 (dessin natif des primitives opaques, 2026-12-17) : 58–60 images/s sur les mêmes périodes, coupures du son 155 → 3 sur l'intro ; restent des images en retard ponctuelles (période 3000) | En développement |
 | ISSUE-143 | Launcher Qt : fermeture après démarrage (DEC-143) et compilations réglées par la mémoire (DEC-144) | Moyenne | compilés et essayés sur le portable le 2026-12-12 ; pas encore dans un paquet | Résolu |
 | ISSUE-144 | Android : suspension et reprise du jeu non traitées (aucun événement de cycle de vie lu) | Moyenne | aucun | Non commencé |
+| ISSUE-145 | Tests `host-input` et `mods-scan` en échec avec SDL 3.4.22 (MSYS2, portable) : base de manettes lue = 0 mapping, liste récursive d'un dossier de mod sans le fichier `tex/deep/*.png` ; le projet est figé sur SDL 3.2.26 (CI) | Moyenne | aucun ; changement de comportement de `SDL_AddGamepadMappingsFromFile` / `SDL_GlobDirectory` en 3.4 à confirmer ; touchera les distributions Linux qui passent à SDL 3.4 | Ouvert |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 
 ## Règles

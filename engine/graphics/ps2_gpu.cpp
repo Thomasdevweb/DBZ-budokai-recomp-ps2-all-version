@@ -2086,6 +2086,9 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
             gp->tiles_mode = true;
             gp->tile_tris.resize(size_t{kTileGrid} * kTileGrid);
             std::fprintf(stderr, "ps2_gpu: PS2_GPU_TILES=1: tiled compute rendering on (DEC-126)\n");
+            // the tile pass keeps its own copy of the Z buffer: the native
+            // draw (DEC-146) is not mixed with this test mode
+            gp->native_ok = false;
         } else {
             std::fprintf(stderr, "ps2_gpu: PS2_GPU_TILES=1 ignored: %s\n",
                          gp->interlock ? "pixel interlock present (not needed)" : "this API has no tile pass (Vulkan only)");

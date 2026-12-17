@@ -22,6 +22,7 @@ extern "C" {
 #include "platform/file.hpp"
 
 #include <cmath>
+#include <numbers>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,9 +49,9 @@ static std::vector<int16_t> music(uint32_t frames, uint32_t ch, uint32_t rate, u
     for (uint32_t i = 0; i < frames; ++i)
         for (uint32_t c = 0; c < ch; ++c) {
             double t = static_cast<double>(i) / rate;
-            double env = 0.5 + 0.5 * std::sin(2 * M_PI * 0.7 * t);
-            double s = 9000 * std::sin(2 * M_PI * (220.0 + 110.0 * c) * t) + 5000 * env * std::sin(2 * M_PI * 1375.0 * t) +
-                       2500 * std::sin(2 * M_PI * 4100.0 * t) + noise(rng);
+            double env = 0.5 + 0.5 * std::sin(2 * std::numbers::pi * 0.7 * t);
+            double s = 9000 * std::sin(2 * std::numbers::pi * (220.0 + 110.0 * c) * t) + 5000 * env * std::sin(2 * std::numbers::pi * 1375.0 * t) +
+                       2500 * std::sin(2 * std::numbers::pi * 4100.0 * t) + noise(rng);
             v[static_cast<size_t>(i) * ch + c] = static_cast<int16_t>(std::lround(std::max(-32768.0, std::min(32767.0, s))));
         }
     return v;
