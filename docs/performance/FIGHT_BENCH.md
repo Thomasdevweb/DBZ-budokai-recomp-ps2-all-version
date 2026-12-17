@@ -47,3 +47,27 @@ Profil par échantillons (`PS2_RUNNER_SAMPLE`) du passage jusqu'à 10 300 moins 
 
 
 Prochaines cibles pour le combat : ne plus attendre la carte graphique entre deux lots de dessin (plusieurs jeux de tampons) ; puis `vu1_002b58dc` et `vu1_002c368c` (même méthode que DEC-153).
+
+## Combat en HD à la taille de l'écran (mesuré le 2026-12-17)
+
+Sur le portable de référence, le profil matériel (DEC-122 : Radeon sans *pixel interlock*) limite le jeu à la résolution de la console : 640 × 448, agrandi à l'écran (image pixelisée). Mesure sans cette limite (`PS2_RUNNER_MAX_SCALE=0`, nouveau réglage de test), fenêtre 1 600 × 900, 16:9 : le jeu est dessiné en **1 600 × 900**.
+
+| | Résolution console (défaut du profil) | 1 600 × 900 |
+|---|---|---|
+| Images/s par période de combat | 59,9 | 17,3 à 18,8 (moyenne 18,0) |
+| Attente de la carte par le fil GS | 340 à 400 ms/s | 785 ms/s (carte saturée) |
+
+Temps de la carte par sorte de travail (`PS2_VK_GPU_TIMES=1`, horodatages Vulkan ; tranche de 12 459 lots, surtout du combat, 49,5 s de carte) :
+
+| Travail | Temps |
+|---|---|
+| Dessin en couches, image agrandie (`draw_hd`) | **33,1 s** |
+| Dessin natif (DEC-146), image agrandie, avec la conversion Z → profondeur | 6,4 s |
+| Retour de la profondeur vers l'image Z, agrandie | 1,6 s |
+| Dessin en couches à la résolution console | 5,7 s |
+| Dessin natif à la résolution console, retour Z | 1,4 s |
+| Envois, relectures, fin de lot | 1,3 s |
+
+Pourquoi le dessin en couches (sonde provisoire, retirée ; surface des primitives à la résolution console, pendant le combat) : 2,7 Gpx passent par le dessin natif ; **7,9 Gpx sont refusés parce qu'ils sont mélangés (transparence) avec le Z non écrit** (3,1 Gpx avec le test Z GEQUAL, 4,8 Gpx avec un autre test Z) ; 1,2 Gpx sans test Z GEQUAL. Ce sont les effets du combat (auras, éclats, ombres, interface).
+
+Conclusion : pour jouer en HD sur ce portable, il faut dessiner ces primitives mélangées sans le chemin en couches dans l'image agrandie (le mélange du GPU lui-même). Tant que ce n'est pas fait, la limite du profil reste.

@@ -197,6 +197,23 @@ private:
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
+    // PS2_VK_GPU_TIMES=1 (development): GPU time of each kind of operation,
+    // from a timestamp after each one (the operations are ordered by barriers)
+    enum TimeCat { T_START, T_UPLOAD, T_STAGE_IN, T_READBACK, T_SCALED, T_COPY, T_DRAW_LO, T_DRAW_HD, T_NAT_LO, T_NAT_HD,
+                   T_ZBACK_LO, T_ZBACK_HD, T_TILES, T_END, T_COUNT };
+    static constexpr uint32_t kTimes = 4096;
+    VkQueryPool tq_ = VK_NULL_HANDLE;
+    uint32_t tq_n_ = 0;
+    uint8_t tq_cat_[kTimes]{};
+    double tq_ns_[T_COUNT]{}, tq_period_ = 1.0;
+    uint64_t tq_cnt_[T_COUNT]{}, tq_subs_ = 0;
+    void tq_mark(int cat) {
+        if (!tq_ || !recording_ || tq_n_ >= kTimes) return;
+        vkCmdWriteTimestamp(cmd_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tq_, tq_n_);
+        tq_cat_[tq_n_++] = static_cast<uint8_t>(cat);
+    }
+    void tq_collect();
+    void tq_print();
     bool recording_ = false, dirty_ = false;
     bool in_flight_ = false; // DEC-124: submit_async() not waited for yet
 
@@ -511,6 +528,7 @@ void VkDev::record_copies() {
     pending_.clear();
     barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, kWork, kAccess);
     dirty_ = false;
+    tq_mark(T_UPLOAD);
 }
 
 void VkDev::begin() {
@@ -524,6 +542,11 @@ void VkDev::begin() {
     sets_used_ = 0;
     sets_c_used_ = 0;
     sets_z_used_ = 0;
+    if (tq_) {
+        vkCmdResetQueryPool(cmd_, tq_, 0, kTimes);
+        tq_n_ = 0;
+        tq_mark(T_START);
+    }
     record_copies(); // DEC-132: the uploads made before this work
 }
 
@@ -556,6 +579,7 @@ void VkDev::stage_to_image(Stage s, size_t off, uint32_t row_len, Image* im, int
     c.imageOffset = {x, y, 0};
     c.imageExtent = {w, h, 1};
     vkCmdCopyBufferToImage(cmd_, stages_[s].buf, V(im)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    tq_mark(T_STAGE_IN);
 }
 
 void VkDev::image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) {
@@ -568,6 +592,7 @@ void VkDev::image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stag
     c.imageOffset = {x, y, 0};
     c.imageExtent = {w, h, 1};
     vkCmdCopyImageToBuffer(cmd_, V(im)->img, VK_IMAGE_LAYOUT_GENERAL, stages_[s].buf, 1, &c);
+    tq_mark(T_READBACK);
 }
 
 // Pages to enlarge are collected and recorded at once (the next operation or
@@ -613,6 +638,7 @@ void VkDev::end_scaled() {
     scaled_copies_.clear();
     scaled_blits_.clear();
     dirty_ = true;
+    tq_mark(T_SCALED);
 }
 
 void VkDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) {
@@ -624,6 +650,7 @@ void VkDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_
     c.srcOffset = c.dstOffset = {x, y, 0};
     c.extent = {w, h, 1};
     vkCmdCopyImage(cmd_, V(src)->img, VK_IMAGE_LAYOUT_GENERAL, V(dst)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    tq_mark(T_COPY);
 }
 
 VkDescriptorSet VkDev::draw_set(const Pass& p) {
@@ -687,6 +714,7 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
         vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
         end_rendering_(cmd_);
     }
+    tq_mark(p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1] ? T_DRAW_LO : T_DRAW_HD);
 }
 
 // DEC-146: depth buffer of a Z image, D32_SFLOAT (Z / 2^24 exact), layout GENERAL
@@ -809,6 +837,8 @@ void VkDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
     vkCmdDraw(cmd_, nverts, 1, 0, 0);
     end_rendering_(cmd_);
+    const bool lo = p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1];
+    tq_mark(lo ? T_NAT_LO : T_NAT_HD);
 
     // depth -> Z image over the area
     barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
@@ -824,6 +854,7 @@ void VkDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t
     end_rendering_(cmd_);
     barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
     dirty_ = false; // the barrier above orders the next operation
+    tq_mark(lo ? T_ZBACK_LO : T_ZBACK_HD);
 }
 
 // DEC-126: one dispatch, a workgroup of 16 x 16 invocations per tile
@@ -869,6 +900,7 @@ void VkDev::draw_tiles(const Pass& p, uint32_t ntiles) {
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_c_, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(cmd_, layout_c_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p.pc, &p.pc);
     vkCmdDispatch(cmd_, ntiles, 1, 1);
+    tq_mark(T_TILES);
 }
 
 bool VkDev::make_tile_pipeline() {
@@ -921,6 +953,7 @@ void VkDev::wait_gpu() {
     const auto t0 = std::chrono::steady_clock::now();
     VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
     vkResetFences(dev_, 1, &fence_);
+    tq_collect();
     // counted as time waiting for the GPU (DEC-115)
     submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
                         std::memory_order_relaxed);
@@ -929,6 +962,7 @@ void VkDev::wait_gpu() {
 bool VkDev::submit_async() {
     end_scaled();
     barrier(cmd_, kWork, kAccess, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    tq_mark(T_END);
     vkEndCommandBuffer(cmd_);
     recording_ = false;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -941,6 +975,7 @@ bool VkDev::submit_async() {
 bool VkDev::submit() {
     end_scaled();
     barrier(cmd_, kWork, kAccess, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    tq_mark(T_END);
     vkEndCommandBuffer(cmd_);
     recording_ = false;
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -948,7 +983,32 @@ bool VkDev::submit() {
     si.pCommandBuffers = &cmd_;
     bool ok = queue_submit(si, fence_) && VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
     vkResetFences(dev_, 1, &fence_);
+    if (ok) tq_collect();
     return ok;
+}
+
+// PS2_VK_GPU_TIMES: the timestamps of the finished submission, by kind
+void VkDev::tq_collect() {
+    if (!tq_ || tq_n_ < 2) return;
+    uint64_t t[kTimes];
+    if (vkGetQueryPoolResults(dev_, tq_, 0, tq_n_, sizeof(uint64_t) * tq_n_, t, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) != VK_SUCCESS) return;
+    for (uint32_t i = 1; i < tq_n_; ++i) {
+        tq_ns_[tq_cat_[i]] += static_cast<double>(t[i] - t[i - 1]) * tq_period_;
+        ++tq_cnt_[tq_cat_[i]];
+    }
+    tq_n_ = 0;
+    if (++tq_subs_ % 20000 == 0) tq_print();
+}
+
+void VkDev::tq_print() {
+    static const char* const names[T_COUNT] = {"start", "upload", "stage_in", "readback", "scaled", "copy", "draw_lo", "draw_hd",
+                                               "native_lo", "native_hd", "zback_lo", "zback_hd", "tiles", "end"};
+    double total = 0;
+    for (double v : tq_ns_) total += v;
+    std::fprintf(stderr, "ps2_gpu (Vulkan): gpu times after %llu submissions, %.0f ms:", static_cast<unsigned long long>(tq_subs_), total / 1e6);
+    for (int c = 1; c < T_COUNT; ++c)
+        if (tq_cnt_[c]) std::fprintf(stderr, " %s=%.0fms/%llu", names[c], tq_ns_[c] / 1e6, static_cast<unsigned long long>(tq_cnt_[c]));
+    std::fprintf(stderr, "\n");
 }
 
 // ---- DEC-151: picture slots and the presentation ----------------------------
@@ -1746,6 +1806,16 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     ca.commandPool = cpool_;
     ok = ok && VKCHECK(vkAllocateCommandBuffers(dev_, &ca, &cmd_)) && VKCHECK(vkCreateFence(dev_, &fi, nullptr, &fence_));
     ok = ok && make_pipeline();
+    if (const char* gt = std::getenv("PS2_VK_GPU_TIMES"); ok && gt && gt[0] == '1') {
+        VkPhysicalDeviceProperties pr;
+        vkGetPhysicalDeviceProperties(phys_, &pr);
+        tq_period_ = pr.limits.timestampPeriod;
+        VkQueryPoolCreateInfo tqi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        tqi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        tqi.queryCount = kTimes;
+        if (!pr.limits.timestampComputeAndGraphics || !VKCHECK(vkCreateQueryPool(dev_, &tqi, nullptr, &tq_))) tq_ = VK_NULL_HANDLE;
+        std::fprintf(stderr, "ps2_gpu (Vulkan): gpu times %s\n", tq_ ? "on" : "unavailable");
+    }
     // DEC-126: only without the interlock; its absence is not an error (layers then)
     if (ok && !interlock_ && !make_tile_pipeline()) std::fprintf(stderr, "ps2_gpu (Vulkan): tile pass unavailable\n");
     ok = ok && (tmp_ = make_image(kTmpW, kTmpH)) != nullptr;
@@ -1760,6 +1830,10 @@ VkDev::~VkDev() {
     if (dev_) {
         present_stop();
         vkDeviceWaitIdle(dev_);
+        if (tq_) {
+            tq_print();
+            vkDestroyQueryPool(dev_, tq_, nullptr);
+        }
         for (Slot& s : slots_) free_rgba(s.img, s.mem);
         if (timeline_) vkDestroySemaphore(dev_, timeline_, nullptr);
         free_image(tmp_);

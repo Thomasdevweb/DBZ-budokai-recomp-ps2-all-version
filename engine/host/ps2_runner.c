@@ -56,6 +56,8 @@
  * written every minute and at exit. Never written when absent.
  * PS2_RUNNER_TEXTURE_NAMING_LOG=file: one line per texture named by hashing
  * (DEC-133, development: what the game makes the renderer name again).
+ * PS2_RUNNER_MAX_SCALE=N: replaces the hardware profile's limit of the
+ * native resolution (0: none; tests and measures, DEC-122).
  * PS2_RUNNER_SCALE_AT=V:N,...: internal scale N from VBLANK V (tests of
  * the adaptive scale changes, DEC-070; worker threads only).
  * PS2_RUNNER_TEXTURE_UPSCALE=N[,standard|digital]: HD textures, the game's
@@ -1705,6 +1707,10 @@ static int runner_main(int argc, char** argv) {
 #endif
             if (sw) hi.gpu_kind = PS2_GPU_KIND_SOFTWARE;
             ps2_hw_pick(&hi, &prof);
+            { /* tests: PS2_RUNNER_MAX_SCALE=N replaces the profile's limit (0: none) */
+                const char* ms = getenv("PS2_RUNNER_MAX_SCALE");
+                if (ms && *ms) prof.max_scale = atoi(ms);
+            }
             fprintf(stderr, "runner: hardware profile %s: %s; ram %llu MiB\n",
                     prof.tier == PS2_TIER_LOW ? "low" : prof.tier == PS2_TIER_MEDIUM ? "medium" : "high", prof.why,
                     (unsigned long long)hi.ram_mib);
