@@ -75,6 +75,7 @@
 #include "platform/ps2_thread.h"
 
 #include <stdatomic.h>
+#include <math.h>
 #include "runtime/ps2_iop.h"
 #include "runtime/ps2_iop_cri.h"
 #include "runtime/ps2_iop_am.h"
@@ -106,6 +107,7 @@
 #endif
 #include "platform/ps2_live.h" /* live presentation in an SDL3 window (DEC-028) */
 #include "platform/ps2_hwprofile.h" /* DEC-122: hardware detection and profile */
+#include "platform/ps2_debug.h"     /* DEC-147: diagnostic log (PS2_DEBUG) */
 #include "platform/ps2_hwconfig.h" /* DEC-135: hardware resource configuration (budgets) */
 #include "platform/ps2_window.h" /* display settings (DEC-062) */
 #endif
@@ -243,6 +245,16 @@ static void draw3d_after_run(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
 #endif
 
 static jmp_buf jb;
+/* ISSUE-141: MinGW-w64's setjmp records the frame, and its longjmp then has
+ * Windows unwind the stack (RtlUnwindEx). With GCC that unwind faulted inside
+ * ntdll at every stop (crash.log, DEC-147). Everything between setjmp and
+ * longjmp here is C with nothing to clean up: a NULL frame restores the
+ * registers without unwinding. llvm-mingw builds already stopped cleanly. */
+#if defined(__MINGW64__) && defined(__x86_64__) && !defined(__clang__)
+#define RUNNER_SETJMP(b) _setjmp((b), NULL)
+#else
+#define RUNNER_SETJMP(b) setjmp(b)
+#endif
 static int fault_kind;
 static uint32_t fault_pc, fault_addr;
 static void on_fault(Ps2Ctx* c, int kind, uint32_t pc, uint32_t addr) {
@@ -825,6 +837,29 @@ static void live_report(RunnerFrames* f, uint64_t n) {
             (double)(gpu - prev_gpu) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
             (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under));
     fflush(stderr);
+    if (ps2_debug_mode_) { /* DEC-147 */
+        const double fps = (double)(s.shown - prev.shown) / sec;
+        const uint64_t late = s.late - prev.late, stalls = s.late_big - prev.late_big, black = s.black - prev.black,
+                       gaps = under - prev_under;
+        ps2_debug_period(fps, late, stalls, black, gaps);
+        PS2_LOG(PS2_LOG_PERF, PS2_LOG_INFO,
+                "vblank=%llu fps=%.1f late=%llu stalls=%llu | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f",
+                (unsigned long long)n, fps, (unsigned long long)late, (unsigned long long)stalls,
+                (double)(ee_wait_ns - prev_ee) / ms, f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0,
+                f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0, (double)(gpu - prev_gpu) / ms,
+                (double)(disc_ns - prev_disc) / ms);
+        /* a period is 10 s: more than 1 % of the frames late, or any black
+         * picture / sound gap, is worth a warning */
+        if (stalls || late * 100 > (uint64_t)(n - prev_n))
+            PS2_LOG(PS2_LOG_GRAPHICS, PS2_LOG_WARNING, "vblank=%llu: %llu frames late (%llu by more than one frame), fps=%.1f",
+                    (unsigned long long)n, (unsigned long long)late, (unsigned long long)stalls, fps);
+        if (black) PS2_LOG(PS2_LOG_GRAPHICS, PS2_LOG_WARNING, "vblank=%llu: %llu black pictures shown", (unsigned long long)n, (unsigned long long)black);
+        if (gaps) PS2_LOG(PS2_LOG_AUDIO, PS2_LOG_WARNING, "vblank=%llu: %llu sound gaps (output buffer ran dry)", (unsigned long long)n, (unsigned long long)gaps);
+        double rss = 0, priv = 0;
+        ps2_debug_memory(&rss, &priv);
+        PS2_LOG(PS2_LOG_MEMORY, PS2_LOG_INFO, "vblank=%llu resident_mib=%.1f private_mib=%.1f disc_mib=%.1f", (unsigned long long)n,
+                rss, priv, (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0);
+    }
     }
     if (f->hw->pipe && gs_sources_live) report_gs_sources(f->hw->pipe);
 #ifdef PS2_RUNNER_VK
@@ -837,6 +872,10 @@ static void live_report(RunnerFrames* f, uint64_t n) {
                 (unsigned long long)(r.flushes - pr.flushes), (unsigned long long)(r.resolves - pr.resolves),
                 (unsigned long long)(r.readback_kib - pr.readback_kib), (unsigned long long)(r.direct_pictures - pr.direct_pictures),
                 (unsigned long long)(r.native_prims - pr.native_prims), (unsigned long long)(r.native_draws - pr.native_draws));
+        PS2_LOG(PS2_LOG_GRAPHICS, PS2_LOG_DEBUG, "gpu period prims=%llu draw_groups=%llu flushes=%llu native_prims=%llu native_draws=%llu",
+                (unsigned long long)(r.prims_drawn - pr.prims_drawn), (unsigned long long)(r.groups - pr.groups),
+                (unsigned long long)(r.flushes - pr.flushes), (unsigned long long)(r.native_prims - pr.native_prims),
+                (unsigned long long)(r.native_draws - pr.native_draws));
         pr = r;
     }
 #endif
@@ -1118,6 +1157,36 @@ int main(int argc, char** argv) {
      * nobody reads its stdout / stderr. DEC-109: same need on Android, where
      * an app's output goes nowhere (PS2_ANDROID_LOG, kept). */
     runner_open_log();
+    {   /* DEC-147: diagnostic log, off unless PS2_DEBUG=light|full (the
+         * launcher's setting); files in PS2_DEBUG_DIR (default ./logs) */
+        const int mode = ps2_debug_parse_mode(getenv("PS2_DEBUG"));
+        const char* dir = getenv("PS2_DEBUG_DIR");
+        if (mode > 0) {
+            if (ps2_debug_init(mode, dir && *dir ? dir : "logs") == 0) {
+                atexit(ps2_debug_shutdown);
+                PS2_LOG(PS2_LOG_GENERAL, PS2_LOG_INFO, "diagnostic log on (%s)", mode == PS2_DBG_FULL ? "full" : "light");
+                char v[32];
+                snprintf(v, sizeof v, "%d", ps2_hw_cpu_threads());
+                ps2_debug_set_info("cpu_threads", v);
+                snprintf(v, sizeof v, "%llu", (unsigned long long)ps2_hw_ram_mib());
+                ps2_debug_set_info("ram_mib", v);
+#if defined(__ANDROID__)
+                ps2_debug_set_info("system", "Android");
+#elif defined(_WIN32)
+                ps2_debug_set_info("system", "Windows");
+#elif defined(__linux__)
+                ps2_debug_set_info("system", "Linux");
+#endif
+#if defined(__aarch64__) || defined(_M_ARM64)
+                ps2_debug_set_info("cpu_arch", "arm64");
+#elif defined(__x86_64__) || defined(_M_X64)
+                ps2_debug_set_info("cpu_arch", "x86-64");
+#endif
+            } else {
+                fprintf(stderr, "runner: diagnostic log folder %s cannot be written, log off\n", dir && *dir ? dir : "logs");
+            }
+        }
+    }
 #ifdef PS2_RUNNER_GAMELIB
     /* --check-lib: loads PS2_RUNNER_GAMELIB (every symbol resolved now) and
      * stops: the launcher's check of a freshly built library and toolchain */
@@ -1350,6 +1419,7 @@ int main(int argc, char** argv) {
                 if (!vk) {
                     snprintf(vkerr, sizeof vkerr, "%s: %s", ps2_gpu_api_name(order[a]), e);
                     fprintf(stderr, "runner: renderer %s unavailable (%s)\n", ps2_gpu_api_name(order[a]), e);
+                    PS2_LOG(PS2_LOG_GRAPHICS, PS2_LOG_ERROR, "renderer %s unavailable: %s", ps2_gpu_api_name(order[a]), e);
                 }
             }
             if (!vk && chosen && first >= 0) {
@@ -1361,6 +1431,12 @@ int main(int argc, char** argv) {
                 rn = ps2_gpu_api_name(ps2_gpu_api(vk));
                 runner_api = rn;
                 fprintf(stderr, "runner: renderer %s %s%s\n", rn, ps2_gpu_device_name(vk), ps2_gpu_interlock(vk) ? "" : " (no pixel interlock)");
+                ps2_debug_set_info("renderer", rn); /* DEC-147 */
+                ps2_debug_set_info("gpu", ps2_gpu_device_name(vk));
+                ps2_debug_set_info("pixel_interlock", ps2_gpu_interlock(vk) ? "yes" : "no");
+                ps2_debug_set_info("native_draw", ps2_gpu_native_draw(vk) ? "on" : "off");
+                PS2_LOG(PS2_LOG_GRAPHICS, PS2_LOG_INFO, "renderer %s on %s, pixel interlock %s, native draw %s", rn,
+                        ps2_gpu_device_name(vk), ps2_gpu_interlock(vk) ? "yes" : "no", ps2_gpu_native_draw(vk) ? "on" : "off");
 #ifdef PS2_RUNNER_WINDOW
                 /* DEC-135: budgets of the HD textures before the pack is set */
                 runner_hw_scan(vk);
@@ -1499,9 +1575,11 @@ int main(int argc, char** argv) {
              * line per 10 s); PS2_RUNNER_STATS_EVERY=n changes it, 0 = off
              * FR : bilan par defaut partout (une ligne par 10 s) ; 0 = aucun */
             gs_sources_live = getenv("PS2_RUNNER_GS_SOURCES") && atoi(getenv("PS2_RUNNER_GS_SOURCES")) > 0;
+            if (ps2_debug_mode_ == PS2_DBG_FULL) gs_sources_live = 1; /* DEC-147: GPU work per period */
             const char* se = getenv("PS2_RUNNER_STATS_EVERY");
             stats_every = 600;
             if (se && *se) stats_every = strtoull(se, NULL, 10);
+            if (ps2_debug_mode_ && !stats_every) stats_every = 600; /* the log needs the periods */
         }
         /* PS2_RUNNER_DISPLAY=file: display settings (window size, fullscreen,
          * filter, integer scaling; ps2_display_parse) */
@@ -1650,7 +1728,7 @@ int main(int argc, char** argv) {
     }
     uint32_t entry = (uint32_t)strtoul(argv[2], NULL, 16);
     int status;
-    if (setjmp(jb) == 0) {
+    if (RUNNER_SETJMP(jb) == 0) {
         ps2_kernel_run(&c, &k, entry); /* threads, interrupts, VSync (DEC-018); ends with a fault (Exit included) */
     } else if (fault_kind == PS2_FAULT_EXIT) {
         status = (int)(fault_addr & 0xff);

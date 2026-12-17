@@ -162,6 +162,11 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
              {{QStringLiteral("Débogage"), QStringLiteral("debug")}, {QStringLiteral("Informations"), QStringLiteral("info")},
               {QStringLiteral("Avertissements"), QStringLiteral("warning")}, {QStringLiteral("Erreurs"), QStringLiteral("error")}},
              {});
+    addCombo(l, QStringLiteral("advanced/gameDiagnostics"), QStringLiteral("Diagnostic du jeu"),
+             {{QStringLiteral("Désactivé"), QStringLiteral("off")}, {QStringLiteral("Léger"), QStringLiteral("light")},
+              {QStringLiteral("Complet"), QStringLiteral("full")}},
+             QStringLiteral("Journaux du jeu (images, son, mémoire, plantage) dans le dossier logs/diagnostic du jeu. "
+                            "Léger : bilan toutes les 10 s, sans coût mesurable. Complet : ajoute le travail du GPU."));
     addCheck(l, QStringLiteral("advanced/developerMode"), QStringLiteral("Mode développeur"),
              QStringLiteral("Ajoute « Reconstruire seulement » au menu du jeu (recompile les sources C modifiées sans lancer le jeu)."));
     {

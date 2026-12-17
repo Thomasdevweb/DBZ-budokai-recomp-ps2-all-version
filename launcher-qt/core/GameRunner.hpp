@@ -34,6 +34,10 @@ public:
     // installed in it (copies only what changed) and gets its own save,
     // display settings and window title.
     LaunchPlan plan(const Project& project) const;
+    // DEC-147: the game's diagnostic log ("off", "light", "full"; anything
+    // else = off), written next to the game's log in logs/diagnostic. A
+    // PS2_DEBUG already in the environment (set by hand) is kept.
+    static void applyDiagnostics(LaunchPlan& plan, const QString& mode);
 
 private:
     DataLayout layout_;

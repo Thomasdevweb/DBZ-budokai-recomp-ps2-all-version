@@ -559,6 +559,13 @@ if(SDL3_FOUND)
   add_executable(ps2-hwprofile-tests tests/gs/test_hwprofile.c)
   target_link_libraries(ps2-hwprofile-tests PRIVATE ps2hwprofile)
   add_test(NAME hwprofile COMMAND ps2-hwprofile-tests)
+  # DEC-147: diagnostic log (off unless PS2_DEBUG=light|full)
+  add_library(ps2debug STATIC engine/platform/ps2_debug.c)
+  target_include_directories(ps2debug PUBLIC engine)
+  target_link_libraries(ps2debug PUBLIC Threads::Threads)
+  add_executable(ps2-debug-tests tests/gs/test_debug.c)
+  target_link_libraries(ps2-debug-tests PRIVATE ps2debug)
+  add_test(NAME debug-log COMMAND ps2-debug-tests ${CMAKE_CURRENT_BINARY_DIR}/debug-test-logs)
   # DEC-124: sampling profiler (development tool, PS2_RUNNER_SAMPLE)
   add_library(ps2sampler STATIC engine/platform/ps2_sampler.c)
   target_include_directories(ps2sampler PUBLIC engine)
@@ -621,7 +628,7 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
   target_include_directories(ps2-game PRIVATE games)
   target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
                              PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS PS2_RUNNER_MODS)
-  target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2gpu ps2live ps2hwprofile ps2sampler
+  target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2gpu ps2live ps2hwprofile ps2sampler ps2debug
                         ps2hostinput ps2audio ps2modsscan dbzassets ${CMAKE_DL_LIBS})
   if(UNIX)
     target_link_libraries(ps2-game PRIVATE m) # dbz_graft.c draws a few digits

@@ -40,6 +40,7 @@ QJsonObject SettingsManager::defaults() {
                                                    {"lastProject", QString()}}));
     d.insert(QStringLiteral("advanced"), section({{"logLevel", QStringLiteral("info")},
                                                   {"developerMode", false},
+                                                  {"gameDiagnostics", QStringLiteral("off")},
                                                   {"legacyLauncherShortcut", QStringLiteral("Ctrl+Shift+Alt+D+B")}}));
     return d;
 }

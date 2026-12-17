@@ -1,0 +1,12 @@
+# Avancement (point d'entrée pour reprendre le travail)
+
+Mis à jour : 2026-12-17.
+
+- Feuille de route détaillée : `architecture/ROADMAP.md`. Décisions : `decisions/DECISIONS.md` (dernière : DEC-147). Problèmes : `technical/KNOWN_ISSUES.md`.
+- Plan de migration : `MIGRATION_PLAN.md`. Audit : `DEBUG_AUDIT.md`. Diagnostic : `technical/DEBUG_SYSTEM.md`.
+- Points de restauration (locaux) : `backup/avant-natif-2026-12-12`, `backup/avant-migration-2026-12-17`.
+- Fait le 17/12 : diagnostic activable (DEC-147, moteur + launcher), ISSUE-141 corrigée grâce à lui.
+- Reste du diagnostic : validation GPU dans les journaux, son détaillé, fenêtre Android (`technical/DEBUG_SYSTEM.md`).
+- Ensuite : étape 2 du plan de migration (maillages des personnages sans le microprogramme VU1).
+- Pas fait : `config/native_migration.json` (seul l'affichage a deux chemins aujourd'hui, `PS2_NATIVE_DRAW=0`) ; compilation silencieuse du launcher : non vérifiée visuellement.
+- Travail non commité d'une autre session (2026-12-13) dans l'arbre : mode `PS2_NATIVE_DRAW3D` (pipe, runner, `dbz_draw3d`, tests) ; non validé, laissé tel quel.

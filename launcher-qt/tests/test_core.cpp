@@ -647,6 +647,21 @@ private Q_SLOTS:
         QCOMPARE(prepareVersionData(layout, jp, true), 0);
         QCOMPARE(readAll(jp.save + QStringLiteral("/card0.ps2")), QByteArray("played in JAP"));
     }
+    void gameDiagnostics() { // DEC-147
+        LaunchPlan plan;
+        plan.logFile = QStringLiteral("/games/p/logs/game.log");
+        GameRunner::applyDiagnostics(plan, QStringLiteral("off"));
+        QVERIFY(!plan.environment.contains(QStringLiteral("PS2_DEBUG")));
+        GameRunner::applyDiagnostics(plan, QStringLiteral("bogus"));
+        QVERIFY(!plan.environment.contains(QStringLiteral("PS2_DEBUG")));
+        GameRunner::applyDiagnostics(plan, QStringLiteral("full"));
+        QCOMPARE(plan.environment.value(QStringLiteral("PS2_DEBUG")), QStringLiteral("full"));
+        QCOMPARE(QDir::fromNativeSeparators(plan.environment.value(QStringLiteral("PS2_DEBUG_DIR"))).endsWith(QStringLiteral("/games/p/logs/diagnostic")), true);
+        GameRunner::applyDiagnostics(plan, QStringLiteral("light")); // a value already set is kept
+        QCOMPARE(plan.environment.value(QStringLiteral("PS2_DEBUG")), QStringLiteral("full"));
+        SettingsManager s(QStringLiteral("unused.json"));
+        QCOMPARE(s.stringValue(QStringLiteral("advanced/gameDiagnostics")), QStringLiteral("off"));
+    }
     void launchPlanPerVersion() {
         QTemporaryDir dir;
         const DataLayout layout(dir.path());

@@ -697,7 +697,8 @@ void MainWindow::play() {
 }
 
 void MainWindow::launchGame(const Project& p) {
-    const LaunchPlan plan = GameRunner(ctx_.layout, ctx_.tools).plan(p);
+    LaunchPlan plan = GameRunner(ctx_.layout, ctx_.tools).plan(p);
+    GameRunner::applyDiagnostics(plan, ctx_.settings.stringValue(QStringLiteral("advanced/gameDiagnostics"))); // DEC-147
     if (!plan.ok()) {
         info(this, QStringLiteral("Lancement impossible"), plan.error, QMessageBox::Warning);
         return;

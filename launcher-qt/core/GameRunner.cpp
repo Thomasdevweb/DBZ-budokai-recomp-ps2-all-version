@@ -137,4 +137,11 @@ LaunchPlan GameRunner::plan(const Project& project) const {
     return p;
 }
 
+void GameRunner::applyDiagnostics(LaunchPlan& plan, const QString& mode) {
+    if (mode != QStringLiteral("light") && mode != QStringLiteral("full")) return;
+    if (plan.environment.contains(QStringLiteral("PS2_DEBUG"))) return;
+    plan.environment.insert(QStringLiteral("PS2_DEBUG"), mode);
+    plan.environment.insert(QStringLiteral("PS2_DEBUG_DIR"), QFileInfo(plan.logFile).absolutePath() + QStringLiteral("/diagnostic"));
+}
+
 } // namespace dbzl
