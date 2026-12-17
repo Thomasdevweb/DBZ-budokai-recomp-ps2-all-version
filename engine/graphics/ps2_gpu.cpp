@@ -285,6 +285,30 @@ struct Ps2Gpu {
     std::FILE* naming_file = nullptr;
     uint64_t naming_lines = 0;
     std::string export_dir;
+    // DEC-155: textures decoded once into textures of the device, read by
+    // the light shader in the native pass of the larger image. An entry is
+    // kept for its TEX0 / TEXA / CLUT contents while none of the local
+    // memory pages it reads changes (lgen: always followed, unlike gen).
+    struct LightTex {
+        uint32_t t0 = 0, t1 = 0, texa = 0;
+        uint64_t clut = 0;      // hash of the CLUT read (0: none)
+        uint64_t stamp = 0;     // lgen when decoded or last found unchanged
+        uint64_t content = 0;   // hash of the pages read (the game sends the same texels again and again)
+        uint64_t used = 0;      // flush that last read it
+        uint32_t lo = 0, n = 0; // pages read: lo .. lo + n - 1 (modulo kPages)
+        uint32_t bytes = 0;
+        uint32_t redecodes = 0; // contents changed again and again (render target): left to the native shader
+        bool live = false;
+    };
+    bool light_on = false;
+    uint64_t lgen = 0, light_flush = 0;
+    std::vector<uint64_t> lpage_gen;
+    std::vector<uint64_t> lpage_hash, lpage_hashed; // hash of each page's words, valid while lpage_hashed == lpage_gen
+    std::vector<LightTex> light;                     // index = slot of the device
+    std::unordered_map<uint64_t, uint32_t> light_of; // key -> slot
+    uint64_t light_bytes = 0;
+    std::vector<uint64_t> light_clut_hash;           // per CLUT version of this flush (0: not yet)
+    std::vector<NatRun> nat_runs;
     uint64_t gen = 0;                  // change counter of local memory pages
     std::vector<uint64_t> page_gen;    // last change of each 8 KiB page
     std::vector<uint8_t> page_rt;      // page last written by drawing (render target): not named
@@ -668,6 +692,12 @@ int on_touches(void* user, uint32_t lo, uint32_t hi) {
 // effects, copies of the picture) change every frame and are never named.
 
 void mark_pages(Ps2Gpu* gp, uint32_t lo, uint32_t hi, int rt) {
+    if (!gp->lpage_gen.empty()) { // DEC-155
+        ++gp->lgen;
+        uint32_t a = lo, b = hi;
+        if (b - a >= kBlocks) { a = 0; b = kBlocks; }
+        for (uint32_t pg = a / 32u; pg <= (b - 1u) / 32u; ++pg) gp->lpage_gen[pg % kPages] = gp->lgen;
+    }
     if (gp->page_gen.empty()) return;
     ++gp->gen;
     if (hi - lo >= kBlocks) { lo = 0; hi = kBlocks; }
@@ -2254,6 +2284,12 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
                          gp->interlock ? "pixel interlock present (not needed)" : "this API has no tile pass (Vulkan only)");
         }
     }
+    gp->light_on = gp->native_ok && d->light(); // DEC-155 (after the tile mode, which turns the native draw off)
+    if (gp->light_on) {
+        gp->lpage_gen.assign(kPages, 0);
+        gp->lpage_hash.assign(kPages, 0);
+        gp->lpage_hashed.assign(kPages, UINT64_MAX);
+    }
     gp->max_dim = d->max_dim();
     gp->max_viewport = d->max_viewport();
     gp->rep_max_words = std::min(kRepMaxWords, d->max_storage() / 4u);
@@ -2359,6 +2395,153 @@ void draw_hd_blend(Ps2Gpu* gp, const Pass& p) {
 
 // Draws the pending primitives into the GPU images of their buffers
 // (DEC-086: local memory is not updated here, see resolve).
+// ---- DEC-155: decoded textures for the light shader -------------------------
+// Which primitives of a native batch read a decoded texture in the larger
+// image: textured, from local memory (not a pack replacement nor the larger
+// copy of a shown buffer), REPEAT or CLAMP, not a sprite in UV mode (its
+// exact per-pixel mapping stays in the native shader). Their texture is
+// decoded by the device once, then again only when a page it reads changes.
+// Fills gp->nat_runs (vertex runs in order, with their slot); false: none.
+constexpr uint32_t kLightSlots = 1024;
+constexpr uint64_t kLightBudget = 96ull << 20; // device memory of the decoded textures
+
+bool light_eligible(const PrimRec& p) {
+    if (!(p.flags & F_TEX) || (p.flags & F_SPRITE_UV) || (p.hd & 0x80000000u) || p.rep_wh) return false;
+    if ((p.c0 & 3u) > 1u || ((p.c0 >> 2) & 3u) > 1u) return false;
+    return ((p.t0 >> 26) & 15u) <= 10u && (p.t1 & 15u) <= 10u;
+}
+
+uint64_t light_key(uint32_t t0, uint32_t t1, uint32_t texa, uint64_t clut) {
+    return fnv(&clut, 8, fnv(&texa, 4, fnv(&t1, 4, fnv(&t0, 4))));
+}
+
+// Hash of the pages a texture reads, each page hashed once per change.
+uint64_t light_content(Ps2Gpu* gp, uint32_t lo, uint32_t n) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ n;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t q = (lo + i) % kPages;
+        if (gp->lpage_hashed[q] != gp->lpage_gen[q]) {
+            const uint64_t* w = reinterpret_cast<const uint64_t*>(reinterpret_cast<const uint8_t*>(gp->gs->vram) + size_t{q} * 8192u);
+            uint64_t a = 0x243f6a8885a308d3ull, b = 0x13198a2e03707344ull;
+            for (uint32_t k = 0; k < 1024; k += 2) {
+                a = (a ^ w[k]) * 0x9fb21c651e98df25ull;
+                b = (b ^ w[k + 1]) * 0xc2b2ae3d27d4eb4full;
+                a ^= a >> 29;
+                b ^= b >> 31;
+            }
+            gp->lpage_hash[q] = a ^ (b * 0x165667b19e3779f9ull);
+            gp->lpage_hashed[q] = gp->lpage_gen[q];
+        }
+        h = (h ^ gp->lpage_hash[q]) * 0x100000001b3ull;
+        h ^= h >> 32;
+    }
+    return h;
+}
+
+uint32_t light_slot(Ps2Gpu* gp, const PrimRec& p) {
+    Dev* d = gp->dev;
+    const uint32_t psm = (p.t0 >> 20) & 63u, tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
+    const bool pal = psm == PS2_PSMT8 || psm == PS2_PSMT4 || psm == PS2_PSMT8H || psm == PS2_PSMT4HL || psm == PS2_PSMT4HH;
+    const uint32_t t1 = p.t1 & 0xff9fu; // TH, TCC, CPSM, CSA (not TFX nor the filter)
+    uint64_t ch = 0;
+    if (pal) {
+        if (gp->light_clut_hash.size() <= p.clut) gp->light_clut_hash.resize(p.clut + 1u, 0);
+        uint64_t& h = gp->light_clut_hash[p.clut];
+        if (!h) h = fnv(gp->cluts.data() + size_t{p.clut} * 512u, 1024) | 1u;
+        ch = h;
+    }
+    const uint64_t key = light_key(p.t0, t1, p.texa, ch);
+    BlockRange br = texture_blocks(psm, p.t0 & 0x3fffu, (p.t0 >> 14) & 63u, (1u << tw) - 1u, (1u << th) - 1u);
+    uint32_t lo = br.lo / 32u, n = (br.hi - 1u) / 32u - lo + 1u;
+    if (n >= kPages) { lo = 0; n = kPages; }
+    auto it = gp->light_of.find(key);
+    uint32_t slot = UINT32_MAX;
+    if (it != gp->light_of.end()) {
+        Ps2Gpu::LightTex& e = gp->light[it->second];
+        if (e.t0 == p.t0 && e.t1 == t1 && e.texa == p.texa && e.clut == ch) slot = it->second;
+    }
+    if (slot != UINT32_MAX) {
+        Ps2Gpu::LightTex& e = gp->light[slot];
+        if (e.redecodes > 3) return UINT32_MAX;
+        bool stale = false;
+        for (uint32_t i = 0; i < e.n && !stale; ++i) stale = gp->lpage_gen[(e.lo + i) % kPages] > e.stamp;
+        // pages written again: decoded again only if their contents changed
+        if (stale && light_content(gp, e.lo, e.n) == e.content) {
+            e.stamp = gp->lgen;
+            stale = false;
+        }
+        if (!stale) { e.used = gp->light_flush; return slot; }
+        if (e.used == gp->light_flush) return UINT32_MAX; // already read this flush as it was
+        ++e.redecodes;
+    } else {
+        // a free slot, else the one read least recently (not this flush)
+        const uint32_t bytes = (4u << tw) << th;
+        auto take = [&]() -> uint32_t {
+            if (gp->light.size() < kLightSlots && gp->light_bytes + bytes <= kLightBudget) {
+                gp->light.emplace_back();
+                return static_cast<uint32_t>(gp->light.size() - 1u);
+            }
+            uint32_t best = UINT32_MAX;
+            for (uint32_t i = 0; i < gp->light.size(); ++i) {
+                const auto& e = gp->light[i];
+                if (e.used == gp->light_flush && e.live) continue;
+                if (!e.live) { best = i; break; }
+                if (best == UINT32_MAX || e.used < gp->light[best].used) best = i;
+            }
+            return best;
+        };
+        // (a slot taken back is remade at its new size: the budget bounds new slots)
+        slot = take();
+        if (slot == UINT32_MAX) return UINT32_MAX;
+        Ps2Gpu::LightTex& e = gp->light[slot];
+        if (e.live) {
+            gp->light_bytes -= e.bytes;
+            gp->light_of.erase(light_key(e.t0, e.t1, e.texa, e.clut));
+            e.live = false;
+        }
+        if (!d->tex_make(slot, 1u << tw, 1u << th)) return UINT32_MAX;
+        e = Ps2Gpu::LightTex{};
+        e.t0 = p.t0;
+        e.t1 = t1;
+        e.texa = p.texa;
+        e.clut = ch;
+        e.bytes = bytes;
+        e.live = true;
+        gp->light_bytes += bytes;
+        gp->light_of[key] = slot;
+    }
+    Ps2Gpu::LightTex& e = gp->light[slot];
+    e.lo = lo;
+    e.n = n;
+    e.stamp = gp->lgen;
+    e.content = light_content(gp, lo, n);
+    e.used = gp->light_flush;
+    d->tex_decode(slot, p.t0, p.t1, p.texa, p.clut);
+    ++gp->stats.light_decodes;
+    return slot;
+}
+
+bool light_prepare(Ps2Gpu* gp) {
+    gp->nat_runs.clear();
+    if (!gp->light_on) return false;
+    ++gp->light_flush;
+    gp->light_clut_hash.clear();
+    uint64_t n = 0;
+    for (PrimRec& p : gp->prims) {
+        p.ltex = light_eligible(p) ? light_slot(gp, p) : UINT32_MAX;
+        n += p.ltex != UINT32_MAX;
+    }
+    if (!n) return false;
+    gp->stats.light_prims += n;
+    const uint32_t nv = static_cast<uint32_t>(gp->verts.size());
+    for (uint32_t i = 0; i < nv; ++i) {
+        const uint32_t slot = gp->prims[gp->verts[i].pid].ltex;
+        if (!gp->nat_runs.empty() && gp->nat_runs.back().slot == slot) ++gp->nat_runs.back().count;
+        else gp->nat_runs.push_back(NatRun{i, 1, slot});
+    }
+    return true;
+}
+
 void draw_pending(Ps2Gpu* gp) {
     if (gp->prims.empty() || !gp->gs) { reset_pending(gp); return; }
     const bool tiled = gp->batch_tiled, native = gp->batch_native;
@@ -2535,6 +2718,11 @@ void draw_pending(Ps2Gpu* gp) {
         }
         if (native) { // DEC-146: the Z over the pending area goes to the device's depth and back
             const uint32_t x0 = sx.up(static_cast<uint32_t>(r.x0)), y0 = sy.up(static_cast<uint32_t>(r.y0));
+            // DEC-155: the larger image reads the decoded textures (light shader)
+            if (hf && fbi == hf->img && light_prepare(gp))
+                d->draw_native_runs(p, gp->nat_runs.data(), gp->nat_runs.size(), static_cast<uint32_t>(gp->verts.size()), static_cast<int>(x0),
+                                    static_cast<int>(y0), sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0, sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0);
+            else
             d->draw_native(p, static_cast<uint32_t>(gp->verts.size()), static_cast<int>(x0), static_cast<int>(y0),
                            sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0, sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0);
             ++gp->stats.native_draws;
@@ -2545,7 +2733,7 @@ void draw_pending(Ps2Gpu* gp) {
     draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
     if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
     gp->stats.groups += tiled || native ? 1u : gp->groups.size();
-    if (!gp->page_gen.empty()) { // drawn pages: render targets (DEC-073)
+    if (!gp->page_gen.empty() || !gp->lpage_gen.empty()) { // drawn pages: render targets (DEC-073, DEC-155)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);
         mark_pages(gp, fr.lo, fr.hi, 1);
         if (gp->uses_z) { BlockRange zr = target_blocks(zbp, gp->fbw, r); mark_pages(gp, zr.lo, zr.hi, 1); }
@@ -2576,6 +2764,10 @@ void ps2_gpu_forget(Ps2Gpu* gp) {
         resolve(gp, *t);
         t->valid = Rect{};
     }
+    if (!gp->lpage_gen.empty()) { // DEC-155: decoded textures read again
+        ++gp->lgen;
+        std::fill(gp->lpage_gen.begin(), gp->lpage_gen.end(), gp->lgen);
+    }
 }
 
 // the pending primitives drawn, and local memory up to date (DEC-086)
@@ -2594,6 +2786,7 @@ int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
 int ps2_gpu_tiles(const Ps2Gpu* gp) { return gp->tiles_mode ? 1 : 0; }
 int ps2_gpu_native_draw(const Ps2Gpu* gp) { return gp->native_ok ? 1 : 0; }
 int ps2_gpu_hd_blend(const Ps2Gpu* gp) { return gp->blend_ok ? 1 : 0; }
+int ps2_gpu_light(const Ps2Gpu* gp) { return gp->light_on ? 1 : 0; }
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }
 
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* gp) {

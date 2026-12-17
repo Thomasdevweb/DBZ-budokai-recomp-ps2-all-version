@@ -66,6 +66,7 @@ struct Prim {
     uint rep_zo;  // DEC-078: texel area of the original it covers: u0 | v0 << 16,
     uint rep_zs;  // width | height << 16
     uint fog;     // DEC-098: FOGCOL 0..23 | F of the last vertex 24..31
+    uint ltex;    // DEC-155: decoded texture slot of the light pass (ps2_gpu.cpp; not read by the shaders)
 };
 layout(std430, BIND(2)) readonly buffer Prims { Prim prims[]; };
 layout(std430, BIND(3)) readonly buffer Vram { uint vram[]; }; // copy of GS local memory at the flush
@@ -525,7 +526,22 @@ void draw() {
 }
 #endif
 
-#ifdef GS_TILE
+#if defined(TEX_DECODE)
+// ---- DEC-155: a texture of local memory decoded once (texture cache) ----
+// One invocation per texel: texel() as the draws read it, written RGBA8.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 10, rgba8) uniform writeonly image2D dtex;
+void main() {
+    ivec2 uv = ivec2(gl_GlobalInvocationID.xy);
+    if (uv.x >= int(1u << ((pc.scale.x >> 26) & 15u)) || uv.y >= int(1u << (pc.scale.y & 15u))) return;
+    Prim p;
+    p.t0 = pc.scale.x; // TBP0 | TBW | PSM | TW
+    p.t1 = pc.scale.y; // TH | TCC | TFX | CPSM | CSA
+    p.texa = pc.src.x;
+    p.clut = pc.src.y;
+    imageStore(dtex, uv, vec4(texel(p, uv.x, uv.y)) / 255.0);
+}
+#elif defined(GS_TILE)
 // ---- DEC-126: tiles in compute ----
 layout(local_size_x = 16, local_size_y = 16) in;
 struct Vert { float x, y, r, g, b, a, z; uint pid; float s, t, q, f; }; // ps2gpu::Vertex
@@ -589,6 +605,81 @@ void main() {
         g_tdy = sy.xy / sy.z - v_stq.xy / v_stq.z;
         draw();
     }
+}
+#elif defined(PS2_NATIVE) && defined(PS2_LIGHT)
+// ---- DEC-155: light native drawing of the larger image ----
+// The primitives of the native pass (DEC-146) whose texture was decoded once
+// into a texture of the device (ps2_gpu.cpp: texture cache): read by the
+// texels read one by one (texelFetch) with the GS's own filter, wrap and
+// integer weights: the same result as the native shader, without decoding
+// local memory per pixel. Used in the larger image only.
+layout(set = 1, binding = 0) uniform texture2D ltex;
+layout(set = 1, binding = 1) uniform sampler lnear; // read with texelFetch only
+uvec4 ltexel(int u, int v) { return uvec4(texelFetch(sampler2D(ltex, lnear), ivec2(u, v), 0) * 255.0 + 0.5); }
+layout(location = 0) out uint o_col;
+void main() {
+    Prim p = prims[v_pid];
+    uint x = uint(gl_FragCoord.x) * pc.den.x / pc.scale.x, y = uint(gl_FragCoord.y) * pc.den.y / pc.scale.y;
+    if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) discard;
+    uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
+                                          : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
+    if ((p.flags & F_TEX) != 0u) {
+        // the texels as sample_texture() reads them (same 1/16 position, wrap,
+        // filter and integer bilinear weights), from the decoded texture:
+        // the same result, without decoding local memory per pixel
+        uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
+        int u16, v16;
+        if ((p.flags & F_FST) != 0u) {
+            u16 = int(floor(v_stq.x * 16.0));
+            v16 = int(floor(v_stq.y * 16.0));
+        } else {
+            u16 = int(floor(v_stq.x / v_stq.z * float(1 << tw) * 16.0));
+            v16 = int(floor(v_stq.y / v_stq.z * float(1 << th) * 16.0));
+        }
+        float lod = float(p.k) / 16.0;
+        if (((p.t1 >> 20) & 1u) == 0u && (p.flags & F_FST) == 0u)
+            lod += log2(1.0 / abs(v_stq.z)) * float(1u << ((p.t1 >> 21) & 3u));
+        uint mmin = (p.t1 >> 17) & 7u;
+        bool linear = lod <= 0.0 ? ((p.t1 >> 16) & 1u) != 0u : (mmin == 1u || mmin == 4u || mmin == 5u);
+        uint wms = p.c0 & 3u, wmt = (p.c0 >> 2) & 3u; // REPEAT or CLAMP here (ps2_gpu.cpp)
+        uvec4 t;
+        if (!linear) t = ltexel(wrap(u16 >> 4, wms, tw, 0u, 0u), wrap(v16 >> 4, wmt, th, 0u, 0u));
+        else {
+            int ub = u16 - 8, vb = v16 - 8;
+            int fu = ub & 15, fv = vb & 15;
+            int ua = wrap(ub >> 4, wms, tw, 0u, 0u), uc = wrap((ub >> 4) + 1, wms, tw, 0u, 0u);
+            int va = wrap(vb >> 4, wmt, th, 0u, 0u), vc = wrap((vb >> 4) + 1, wmt, th, 0u, 0u);
+            ivec4 r = ivec4(ltexel(ua, va)) * ((16 - fu) * (16 - fv)) + ivec4(ltexel(uc, va)) * (fu * (16 - fv)) +
+                      ivec4(ltexel(ua, vc)) * ((16 - fu) * fv) + ivec4(ltexel(uc, vc)) * (fu * fv);
+            t = uvec4(r >> 8);
+        }
+        c = texture_function(p, c, t);
+    }
+    if ((p.flags & F_FOG) != 0u) {
+        uint f = (p.flags & F_FOG_INTERP) != 0u ? uint(clamp(floor(v_f + 0.5), 0.0, 255.0)) : p.fog >> 24;
+        uvec3 fc = uvec3(p.fog & 255u, (p.fog >> 8) & 255u, (p.fog >> 16) & 255u);
+        c.rgb = (f * c.rgb + (255u - f) * fc) >> 8;
+    }
+    uint t = p.test;
+    if ((t & 1u) != 0u) { // alpha test, AFAIL = KEEP
+        uint aref = (t >> 4) & 255u;
+        bool apass;
+        switch ((t >> 1) & 7u) {
+        case 0u: apass = false; break;
+        case 1u: apass = true; break;
+        case 2u: apass = c.a < aref; break;
+        case 3u: apass = c.a <= aref; break;
+        case 4u: apass = c.a == aref; break;
+        case 5u: apass = c.a >= aref; break;
+        case 6u: apass = c.a > aref; break;
+        default: apass = c.a != aref; break;
+        }
+        if (!apass) discard;
+    }
+    uint a = c.a | ((p.flags & F_FBA) != 0u ? 0x80u : 0u);
+    o_col = c.r | c.g << 8 | c.b << 16 | a << 24;
+    uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
+    gl_FragDepth = float(z & 0xffffffu) / 16777216.0;
 }
 #elif defined(PS2_NATIVE)
 // ---- DEC-146: native drawing of opaque, Z-tested primitives ----

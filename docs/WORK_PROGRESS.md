@@ -2,7 +2,7 @@
 
 Mis à jour : 2026-12-17.
 
-- Feuille de route détaillée : `architecture/ROADMAP.md`. Décisions : `decisions/DECISIONS.md` (dernière : DEC-153). Problèmes : `technical/KNOWN_ISSUES.md`.
+- Feuille de route détaillée : `architecture/ROADMAP.md`. Décisions : `decisions/DECISIONS.md` (dernière : DEC-155). Problèmes : `technical/KNOWN_ISSUES.md`.
 - Plan de migration : `MIGRATION_PLAN.md`. Audit : `DEBUG_AUDIT.md`. Diagnostic : `technical/DEBUG_SYSTEM.md`.
 - Points de restauration (locaux) : `backup/avant-natif-2026-12-12`, `backup/avant-migration-2026-12-17`.
 - Fait le 17/12 : diagnostic activable (DEC-147, moteur + launcher), ISSUE-141 corrigée grâce à lui.
@@ -11,6 +11,7 @@ Mis à jour : 2026-12-17.
 - Pas fait : `config/native_migration.json` (seul l'affichage a deux chemins aujourd'hui, `PS2_NATIVE_DRAW=0`) ; compilation silencieuse du launcher : non vérifiée visuellement.
 - Travail non commité d'une autre session (2026-12-13) dans l'arbre : mode `PS2_NATIVE_DRAW3D` (pipe, runner, `dbz_draw3d`, tests) ; non validé, laissé tel quel.
 
+- 2026-12-17 (shader léger, DEC-155) : en HD, les textures des modèles 3D (dessin natif) sont décodées une fois sur la carte et revérifiées par leur contenu (le jeu les renvoie à chaque image) : 101 décodages pour tout le combat, image identique au bit près, dessin natif agrandi −16 %. Images/s inchangées (20,0 en 1 600 × 900) : reste à faire de même pour le dessin en couches et le mélange.
 - 2026-12-17 (mélange par la carte, DEC-154) : en HD, les primitives mélangées que le mélange de la carte sait rendre (12 formules, facteur au plus 1) quittent le dessin en couches (Vulkan). Image du combat à 2 niveaux près ; combat en 1 600 × 900 de 18,0 à 20,0 images/s seulement (le coût est dans le travail par pixel). L'utilisateur garde la résolution de la console : HD mise de côté.
 - 2026-12-17 (HD en combat) : mesure du combat en 1 600 × 900 sans la limite du profil (`PS2_RUNNER_MAX_SCALE=0`) : 18 images/s ; temps de la carte par sorte de travail (`PS2_VK_GPU_TIMES=1`) : le dessin en couches de l'image agrandie en prend les deux tiers, à cause des primitives mélangées.
 - 2026-12-17 (banc de combat) : combat COM contre COM rejoué à l'identique depuis le démarrage (`scripts/bench_game.ps1 -Fight`, `tools/profile/live_periods.py`, `performance/FIGHT_BENCH.md`). Le combat tient 60 images/s ; le programme remplacé par DEC-153 n'y tourne pas (gain nul en combat) ; le fil GS y est le plus chargé (envois de textures).

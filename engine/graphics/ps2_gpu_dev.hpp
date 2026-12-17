@@ -46,8 +46,11 @@ struct PrimRec {
     uint32_t rep_zo, rep_zs;
     // DEC-098: fog (PRIM.FGE): FOGCOL (bits 0-23) | F of the last vertex << 24
     uint32_t fog;
+    // DEC-155: decoded texture slot of the light pass (UINT32_MAX: none);
+    // the draws take it from NatRun, the shaders do not read it
+    uint32_t ltex;
 };
-static_assert(sizeof(PrimRec) == 120, "std430 layout of struct Prim");
+static_assert(sizeof(PrimRec) == 124, "std430 layout of struct Prim");
 struct Vertex {
     float x, y, r, g, b, a, z;
     uint32_t pid;
@@ -79,6 +82,7 @@ enum Stage { ST_FB, ST_ZB, ST_REFRESH, ST_READ, ST_COUNT };
 enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_TILES, B_TLIST, B_COUNT };
 
 struct Group { uint32_t first, count; }; // vertices of one draw
+struct NatRun { uint32_t first, count, slot; }; // DEC-155: slot UINT32_MAX: the native shader
 struct BlendRun { uint32_t first, count, mode; }; // DEC-154: vertices of one blend mode
 
 struct Pass {
@@ -150,12 +154,26 @@ public:
     virtual void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
         (void)p; (void)nverts; (void)ax; (void)ay; (void)aw; (void)ah;
     }
+    // DEC-155: the same with light runs (light() devices); the others draw all
+    virtual void draw_native_runs(const Pass& p, const NatRun* runs, size_t n, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
+        (void)runs; (void)n;
+        draw_native(p, nverts, ax, ay, aw, ah);
+    }
     // DEC-154: blended primitives of the larger image by the device's own
     // blending (an RGBA8 view of p.fb as colour attachment), runs of B_VERT
     // in order in one rendering: run.mode = op * 4 + destination factor
     // (op 0 add, 1 subtract, 2 reverse subtract; factor 0 zero, 1 one,
     // 2 second source alpha, 3 one minus it), source factor one; alpha
     // replaced. The Z image (p.zb) is only read. false: not offered.
+    // DEC-155: textures of local memory decoded once into textures of the
+    // device (slots), read by a light shader in the native pass of the larger
+    // image. tex_make: (re)makes slot as a w x h texture; tex_decode: decodes
+    // into it the texture t0 / t1 / texa / clut version of this flush (B_VRAM,
+    // B_CLUT), after the uploads; runs: the native pass's vertices in order,
+    // light (slot) or not.
+    virtual bool light() const { return false; }
+    virtual bool tex_make(uint32_t slot, uint32_t w, uint32_t h) { (void)slot; (void)w; (void)h; return false; }
+    virtual void tex_decode(uint32_t slot, uint32_t t0, uint32_t t1, uint32_t texa, uint32_t clut) { (void)slot; (void)t0; (void)t1; (void)texa; (void)clut; }
     virtual bool blend() const { return false; }
     virtual void draw_blend(const Pass& p, const BlendRun* runs, size_t n) { (void)p; (void)runs; (void)n; }
     virtual bool submit() = 0; // runs the recorded work and waits; false on failure

@@ -1468,6 +1468,137 @@ static void hd_blend_test(void) {
     clear();
 }
 
+/* ---- DEC-155: textures decoded once, read by the light shader ------------
+ * The same native scene (opaque, Z24 GEQUAL written) shown at 200 x 100 by
+ * this renderer and by one without the light shader (PS2_LIGHT=0, the native
+ * shader decoding local memory per pixel): local memory identical (the
+ * GS-resolution pass never uses it); the larger picture identical (the light
+ * shader reads the decoded texels with the GS's own filter). Textures: 32-bit, 8-bit and 4-bit with a CLUT,
+ * nearest and bilinear, REPEAT and CLAMP, UV and STQ (perspective), MODULATE
+ * and DECAL, some alpha tests. Then the texture changes in local memory and
+ * the scene is drawn again: the decoded texture must follow (no old texels). */
+static void light_scene(uint64_t seed, uint32_t version) {
+    rng = seed;
+    clear();
+    env();
+    tex_env();
+    ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+    ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)127 << 32 | (uint64_t)63 << 44);
+    for (uint32_t y = 0; y < 64; ++y)
+        for (uint32_t x = 0; x < 128; ++x) {
+            *pix(x, y) = rnd() & 0x7fffffffu;
+            *zpix(x, y) = rnd() & 0xffffu; /* low: most primitives pass */
+        }
+    uint32_t w = 0, h = 0;
+    ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0); /* the PCRTC buffer becomes the larger image */
+    static const uint32_t psms[3] = {PS2_PSMCT32, PS2_PSMT8, PS2_PSMT4};
+    for (uint32_t n = 0; n < 300; ++n) {
+        const uint32_t k = rnd() % 3, psm = psms[k];
+        uint64_t sub = rng;
+        rng = 0x51ed27u * (k + 1) + version * 0x9e3779b9u; /* each texture: the same texels for a version */
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 32; ++x) ps2_gs_write_pixel(vram, psm, TBP + k * 64u, 1, x, y, rnd() | 0x80000000u);
+        for (uint32_t i = 0; i < 256; ++i) ps2_gs_write_pixel(vram, PS2_PSMCT32, CBP + k * 32u, 1, i & 15u, i >> 4, rnd() & 0x80ffffffu);
+        rng = sub;
+        const uint64_t t0 = tex0v(psm, psm == PS2_PSMCT32 ? 1 : 2, 5, 5, 1, rnd() % 2, 0, 0, 1) + (uint64_t)(k * 64u) + ((uint64_t)(k * 32u) << 37);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
+        ps2_gs_write(&gs, PS2_GS_TEX1_1, (uint64_t)(rnd() % 2) << 5 | (uint64_t)(rnd() % 2) << 6 | 1u); /* MMAG, MMIN 0 / 1, LCM 1 */
+        ps2_gs_write(&gs, PS2_GS_CLAMP_1, (rnd() % 2) | (rnd() % 2) << 2);
+        ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | 1u << 24);
+        uint64_t test = 1u << 16 | 2u << 17; /* GEQUAL */
+        if (rnd() % 4 == 0) test |= 1 | 5u << 1 | 0x30u << 4; /* alpha test GEQUAL 0x30, KEEP */
+        ps2_gs_write(&gs, PS2_GS_TEST_1, test);
+        const uint32_t fst = rnd() % 2, z = 0x10000u + (rnd() & 0xffffu);
+        ps2_gs_write(&gs, PS2_GS_PRIM, 3 | (rnd() % 2) << 3 | 1u << 4 | fst << 8);
+        const uint32_t cx = rnd() % (100 * 16), cy = rnd() % (44 * 16);
+        for (int i = 0; i < 3; ++i) {
+            rgba((rnd() & 0x00ffffffu) | 0x80u << 24);
+            if (fst) uv(rnd() % (96 * 16), rnd() % (96 * 16));
+            else {
+                const float q = 0.5f + (float)(rnd() % 100) / 50.0f, s = (float)(rnd() % 300) / 100.0f - 1.0f, t = (float)(rnd() % 300) / 100.0f - 1.0f;
+                float sq = s * q, tq = t * q;
+                uint32_t sb, tb, qb;
+                memcpy(&sb, &sq, 4);
+                memcpy(&tb, &tq, 4);
+                memcpy(&qb, &q, 4);
+                ps2_gs_write(&gs, PS2_GS_RGBAQ, ((rnd() & 0x00ffffffu) | 0x80u << 24) | (uint64_t)qb << 32);
+                ps2_gs_write(&gs, PS2_GS_ST, sb | (uint64_t)tb << 32);
+            }
+            xyz(cx + rnd() % (40 * 16), cy + rnd() % (24 * 16), z + rnd() % 256u, 1);
+        }
+    }
+    ps2_gpu_flush(vk);
+}
+
+static void light_test(void) {
+#ifdef _WIN32
+    _putenv("PS2_LIGHT=0");
+#else
+    setenv("PS2_LIGHT", "0", 1);
+#endif
+    char err[256];
+    Ps2GpuOptions opt = {!(getenv("PS2_VK_HARDWARE") && getenv("PS2_VK_HARDWARE")[0] == '1'), 1, 1, PS2_TEST_API, 1};
+    Ps2Gpu* ref = ps2_gpu_create(&opt, err, sizeof err);
+#ifdef _WIN32
+    _putenv("PS2_LIGHT=");
+#else
+    unsetenv("PS2_LIGHT");
+#endif
+    CHECK(ref != NULL);
+    if (!ref) return;
+    CHECK(!ps2_gpu_light(ref));
+    uint32_t fb_diff = 0, over2 = 0, maxd = 0, light_prims = 0, decodes = 0;
+    for (uint32_t step = 0; step < 6; ++step) { /* versions 0, 0, 1, 1, 2, 2: decoded again only when the texels change */
+        uint32_t w = 0, h = 0;
+        for (int r = 0; r < 2; ++r) {
+            Ps2Gpu* keep = vk;
+            if (r) {
+                ps2_gpu_attach(ref, &gs);
+                vk = ref;
+            }
+            ps2_gpu_set_native(vk, 200, 100);
+            const Ps2RenderStats before = stats();
+            light_scene(0x9e3779b97f4a7c15ull * (step + 1), step / 2);
+            if (!r) {
+                light_prims += (uint32_t)(stats().light_prims - before.light_prims);
+                decodes += (uint32_t)(stats().light_decodes - before.light_decodes);
+            }
+            CHECK_EQ(ps2_gs_display_field(&gs, blend_img[r], 200 * 100, &w, &h, 0), 1);
+            ps2_gpu_forget(vk);
+            for (uint32_t y = 0; y < 64; ++y)
+                for (uint32_t x = 0; x < 128; ++x) {
+                    if (!r) blend_fb[y * 128 + x] = *pix(x, y);
+                    else fb_diff += blend_fb[y * 128 + x] != *pix(x, y);
+                }
+            ps2_gpu_set_native(vk, 0, 0);
+            if (r) {
+                vk = keep;
+                ps2_gpu_attach(vk, &gs);
+            }
+        }
+        for (uint32_t i = 0; i < 200 * 100; ++i) {
+            int any = 0;
+            for (uint32_t c = 0; c < 3; ++c) {
+                const uint32_t d = (uint32_t)abs((int)blend_img[0][4 * i + c] - (int)blend_img[1][4 * i + c]);
+                if (d > maxd) maxd = d;
+                any |= d > 2;
+            }
+            over2 += any;
+        }
+    }
+    printf("  light shader (decoded textures): %u primitives, %u decodes; local memory: %u / %u pixels differ; picture: %u of %u pixels differ by more than 2, at most %u\n",
+           light_prims, decodes, fb_diff, 6u * 128u * 64u, over2, 6u * 200u * 100u, maxd);
+    if (ps2_gpu_light(vk)) {
+        CHECK(light_prims > 0);
+        CHECK(decodes > 0);
+    }
+    CHECK_EQ(fb_diff, 0);
+    CHECK_EQ(maxd, 0); /* the same texels, filter and integer weights as the native shader */
+    ps2_gpu_destroy(ref);
+    clear();
+}
+
 static void hd_scale(void) {
     clear();
     env();
@@ -2283,6 +2414,7 @@ int main(int argc, char** argv) {
         hd_sliver();
         native_draw_test();
         hd_blend_test();
+        light_test();
         texture_pack();
         texture_pack_zone();
         texture_pack_async_mips();

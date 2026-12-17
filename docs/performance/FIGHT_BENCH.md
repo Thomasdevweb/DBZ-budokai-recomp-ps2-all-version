@@ -105,3 +105,18 @@ Radeon GPU Profiler refuse la Radeon du portable (Vega, « GPU not supported » 
 - Même sans travail dans le shader, il reste 40 images/s : les passes, barrières, conversions du Z (18 s) et attentes de la carte restent à réduire ensuite.
 
 Conclusion : pour la HD à la taille de l'écran, il faut des shaders légers (textures décodées une fois dans de vraies textures lues par la carte, paramètres de la primitive passés avec les sommets, une variante par sorte de dessin) pour la plupart des primitives, puis moins de passes.
+
+### Après DEC-155 (textures décodées une fois, shader léger du dessin natif)
+
+Même combat, 1 600 × 900, `PS2_RUNNER_MAX_SCALE=0`, `PS2_VK_GPU_TIMES=1` :
+
+| Essai | Images/s | Primitives au shader léger | Décodages | Dessin natif agrandi |
+|---|---|---|---|---|
+| Référence DEC-154 | 20,0 | — | — | 41,8 s |
+| Cache sans vérification du contenu | 19,7 | 0,28 M | 430 | 41,8 s |
+| Cache vérifié par le contenu, filtrage de la carte | 20,2 | 48,8 M | 101 | 32,9 s |
+| Cache vérifié par le contenu, lecture exacte (gardé) | 20,0 | 48,8 M | 101 | 35,3 s |
+
+- Le jeu renvoie ses textures dans la mémoire du GS à chaque image : se fier aux pages « écrites » faisait tout décoder sans cesse. Vérifié par le contenu, tout le combat n'a besoin que de 101 décodages.
+- La lecture exacte coûte 2,4 s de plus que le filtrage de la carte, mais l'image est identique au bit près (le filtrage de la carte donnait quelques pixels faux au seuil du test alpha).
+- Les images/s ne bougent pas : il reste le dessin en couches agrandi (94 s) et le mélange par la carte (64 s), qui décodent encore les textures pour chaque pixel. Étape suivante : le même cache pour ces deux chemins.
