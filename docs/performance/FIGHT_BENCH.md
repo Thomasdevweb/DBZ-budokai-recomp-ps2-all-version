@@ -71,3 +71,10 @@ Temps de la carte par sorte de travail (`PS2_VK_GPU_TIMES=1`, horodatages Vulkan
 Pourquoi le dessin en couches (sonde provisoire, retirée ; surface des primitives à la résolution console, pendant le combat) : 2,7 Gpx passent par le dessin natif ; **7,9 Gpx sont refusés parce qu'ils sont mélangés (transparence) avec le Z non écrit** (3,1 Gpx avec le test Z GEQUAL, 4,8 Gpx avec un autre test Z) ; 1,2 Gpx sans test Z GEQUAL. Ce sont les effets du combat (auras, éclats, ombres, interface).
 
 Conclusion : pour jouer en HD sur ce portable, il faut dessiner ces primitives mélangées sans le chemin en couches dans l'image agrandie (le mélange du GPU lui-même). Tant que ce n'est pas fait, la limite du profil reste.
+
+### Après DEC-154 (mélange par la carte dans l'image agrandie)
+
+Même combat, 1 600 × 900, `PS2_RUNNER_MAX_SCALE=0` : **20,0 images/s** de moyenne (19,0 à 21,0 par période) au lieu de 18,0 ; 1,27 M de primitives prises par le mélange de la carte. Temps de la carte sur la fin du combat (19 496 lots) : mélange par la carte 27,6 s, dessin en couches agrandi 22,2 s, dessin natif agrandi 8,4 s, retour Z agrandi 2,4 s, dessin en couches console 9,1 s. Le mélange par la carte coûte presque autant que le dessin en couches qu'il remplace. Ce qui coûte, c'est le travail par pixel (lecture des textures dans la mémoire du GS reconstruite, à la taille de l'écran), pas l'ordre des primitives.
+
+Décision de l'utilisateur (2026-12-17) : le portable garde la résolution de la console par défaut ; la HD est mise de côté.
+

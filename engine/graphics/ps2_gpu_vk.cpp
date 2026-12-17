@@ -21,6 +21,7 @@
 #include "gs_draw_tile.h"
 #include "gs_draw_vert.h"
 #include "gs_draw_frag_native.h"
+#include "gs_draw_frag_blend.h"
 #include "gs_draw_vert_native.h"
 #include "gs_zconv_frag_depth.h"
 #include "gs_zconv_frag_zb.h"
@@ -39,6 +40,7 @@ struct VImage final : Image {
     VkImage depth = VK_NULL_HANDLE;
     VkDeviceMemory depth_mem = VK_NULL_HANDLE;
     VkImageView depth_view = VK_NULL_HANDLE;
+    VkImageView cview = VK_NULL_HANDLE; // DEC-154: RGBA8 view, the colour attachment of draw_blend()
 };
 VImage* V(Image* i) { return static_cast<VImage*>(i); }
 
@@ -91,6 +93,8 @@ public:
     bool tiles() const override { return pipeline_c_ != VK_NULL_HANDLE; } // DEC-126
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
     bool native() const override { return pipeline_n_ != VK_NULL_HANDLE; } // DEC-146
+    bool blend() const override { return pipeline_b_[0] != VK_NULL_HANDLE; } // DEC-154
+    void draw_blend(const Pass& p, const BlendRun* runs, size_t n) override;
     void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     bool submit() override;
     bool submit_async() override; // DEC-124
@@ -117,8 +121,10 @@ private:
     bool make_pipeline();
     bool make_tile_pipeline(); // DEC-126
     bool make_native_pipelines(); // DEC-146
+    bool make_blend_pipelines();  // DEC-154
     VkPipeline graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, const uint32_t* fs_code, size_t fs_bytes, VkPipelineLayout layout,
-                                 bool verts, bool color, int depth); // depth: 0 none, 1 written always, 2 GEQUAL test and write
+                                 bool verts, bool color, int depth, int blend = -1); // depth: 0 none, 1 written always, 2 GEQUAL test and write;
+                                                                      // blend >= 0 (DEC-154): RGBA8 attachment, BlendRun mode
     VkDescriptorSet draw_set(const Pass& p); // the set of draw() / draw_native()
     bool make_depth(Image* im);              // DEC-146
     void use(Image* im);  // first use: layout GENERAL
@@ -177,6 +183,10 @@ private:
     VkDescriptorPool dpool_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> sets_; // one per draw of a submission
     size_t sets_used_ = 0;
+    // DEC-154: the last set of this submission and its images (draw_hd_blend
+    // draws one buffer pair many times: the same set again)
+    VkDescriptorSet last_set_ = VK_NULL_HANDLE;
+    const Image* last_img_[3]{};
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     // DEC-126: the tile pass (compute), its own layout, pool and sets
@@ -188,6 +198,10 @@ private:
     VkPipeline pipeline_c_ = VK_NULL_HANDLE;
     // DEC-146: native drawing and the Z <-> depth conversions, their layout and sets
     VkPipeline pipeline_n_ = VK_NULL_HANDLE, pipeline_zd_ = VK_NULL_HANDLE, pipeline_zb_ = VK_NULL_HANDLE;
+    // DEC-154: one pipeline per blend mode (BlendRun), with dual-source blending
+    static constexpr int kBlendModes = 12;
+    VkPipeline pipeline_b_[kBlendModes]{};
+    bool dual_src_ = false;
     VkDescriptorSetLayout dsl_z_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_z_ = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> sets_z_;
@@ -200,7 +214,7 @@ private:
     // PS2_VK_GPU_TIMES=1 (development): GPU time of each kind of operation,
     // from a timestamp after each one (the operations are ordered by barriers)
     enum TimeCat { T_START, T_UPLOAD, T_STAGE_IN, T_READBACK, T_SCALED, T_COPY, T_DRAW_LO, T_DRAW_HD, T_NAT_LO, T_NAT_HD,
-                   T_ZBACK_LO, T_ZBACK_HD, T_TILES, T_END, T_COUNT };
+                   T_ZBACK_LO, T_ZBACK_HD, T_TILES, T_BLEND_HD, T_END, T_COUNT };
     static constexpr uint32_t kTimes = 4096;
     VkQueryPool tq_ = VK_NULL_HANDLE;
     uint32_t tq_n_ = 0;
@@ -348,6 +362,7 @@ Image* VkDev::make_image(uint32_t w, uint32_t h) {
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; // DEC-146: native drawing writes it as a colour attachment
+    if (dual_src_) ii.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; // DEC-154: also seen as RGBA8 (same 32-bit texel)
     bool ok = VKCHECK(vkCreateImage(dev_, &ii, nullptr, &V(im)->img));
     if (ok) {
         VkMemoryRequirements mr;
@@ -365,6 +380,13 @@ Image* VkDev::make_image(uint32_t w, uint32_t h) {
         vi.format = VK_FORMAT_R32_UINT;
         vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         ok = VKCHECK(vkCreateImageView(dev_, &vi, nullptr, &V(im)->view));
+        if (ok && dual_src_) { // DEC-154: bytes R, G, B, A of each word, as the shaders pack them
+            VkImageViewUsageCreateInfo vu{VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+            vu.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            vi.pNext = &vu;
+            vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+            ok = VKCHECK(vkCreateImageView(dev_, &vi, nullptr, &V(im)->cview));
+        }
     }
     if (!ok) { free_image(im); return nullptr; }
     return im;
@@ -374,7 +396,9 @@ void VkDev::free_image(Image* im) {
     if (!im) return;
     wait_gpu();
     device_idle();
+    last_set_ = VK_NULL_HANDLE; // DEC-154: its views may go
     if (V(im)->view) vkDestroyImageView(dev_, V(im)->view, nullptr);
+    if (V(im)->cview) vkDestroyImageView(dev_, V(im)->cview, nullptr);
     if (V(im)->img) vkDestroyImage(dev_, V(im)->img, nullptr);
     if (V(im)->depth_view) vkDestroyImageView(dev_, V(im)->depth_view, nullptr);
     if (V(im)->depth) vkDestroyImage(dev_, V(im)->depth, nullptr);
@@ -540,6 +564,7 @@ void VkDev::begin() {
     recording_ = true;
     dirty_ = false;
     sets_used_ = 0;
+    last_set_ = VK_NULL_HANDLE;
     sets_c_used_ = 0;
     sets_z_used_ = 0;
     if (tq_) {
@@ -658,6 +683,7 @@ VkDescriptorSet VkDev::draw_set(const Pass& p) {
     use(p.fb);
     use(p.zb);
     use(src);
+    if (last_set_ && last_img_[0] == p.fb && last_img_[1] == p.zb && last_img_[2] == src) return last_set_;
     if (sets_used_ == sets_.size()) {
         VkDescriptorSet set = VK_NULL_HANDLE;
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -688,6 +714,10 @@ VkDescriptorSet VkDev::draw_set(const Pass& p) {
         else w[i].pBufferInfo = &bi[i == 6 ? 3 : i - 2];
     }
     vkUpdateDescriptorSets(dev_, 7, w, 0, nullptr);
+    last_set_ = set;
+    last_img_[0] = p.fb;
+    last_img_[1] = p.zb;
+    last_img_[2] = src;
     return set;
 }
 
@@ -1002,7 +1032,7 @@ void VkDev::tq_collect() {
 
 void VkDev::tq_print() {
     static const char* const names[T_COUNT] = {"start", "upload", "stage_in", "readback", "scaled", "copy", "draw_lo", "draw_hd",
-                                               "native_lo", "native_hd", "zback_lo", "zback_hd", "tiles", "end"};
+                                               "native_lo", "native_hd", "zback_lo", "zback_hd", "tiles", "blend_hd", "end"};
     double total = 0;
     for (double v : tq_ns_) total += v;
     std::fprintf(stderr, "ps2_gpu (Vulkan): gpu times after %llu submissions, %.0f ms:", static_cast<unsigned long long>(tq_subs_), total / 1e6);
@@ -1460,7 +1490,7 @@ bool VkDev::make_pipeline() {
 }
 
 VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, const uint32_t* fs_code, size_t fs_bytes, VkPipelineLayout layout,
-                                    bool verts, bool color, int depth) {
+                                    bool verts, bool color, int depth, int blend) {
     auto shader = [&](const uint32_t* code, size_t bytes) {
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize = bytes;
@@ -1513,6 +1543,19 @@ VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, co
     // format); the Z -> depth conversion shares its rendering and writes no colour
     VkPipelineColorBlendAttachmentState cba{};
     cba.colorWriteMask = depth == 2 ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT) : 0u;
+    if (blend >= 0) { // DEC-154: colour = source + / - destination * factor, alpha replaced
+        static const VkBlendOp ops[3] = {VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT};
+        static const VkBlendFactor fd[4] = {VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC1_ALPHA,
+                                            VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA};
+        cba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        cba.blendEnable = VK_TRUE;
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstColorBlendFactor = fd[blend & 3];
+        cba.colorBlendOp = ops[blend >> 2];
+        cba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        cba.alphaBlendOp = VK_BLEND_OP_ADD;
+    }
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     if (color) {
         cb.attachmentCount = 1;
@@ -1526,7 +1569,7 @@ VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, co
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 2;
     ds.pDynamicStates = dyn;
-    const VkFormat cfmt = VK_FORMAT_R32_UINT;
+    const VkFormat cfmt = blend >= 0 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R32_UINT;
     VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     if (color) {
         ri.colorAttachmentCount = 1;
@@ -1595,6 +1638,61 @@ bool VkDev::make_native_pipelines() {
     }
     pipeline_n_ = n; // last: native() true only with all three
     return true;
+}
+
+// DEC-154: offered with dual-source blending (the factor C is the second
+// output's alpha) and RGBA8 colour attachments that blend
+bool VkDev::make_blend_pipelines() {
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(phys_, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+    if (!dual_src_ || !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)) return false;
+    VkPipeline b[kBlendModes]{};
+    bool ok = true;
+    for (int m = 0; m < kBlendModes && ok; ++m)
+        ok = (b[m] = graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_blend, sizeof gs_draw_frag_blend, layout_, true, true, 0, m)) != VK_NULL_HANDLE;
+    for (int m = kBlendModes - 1; m >= 0; --m) // pipeline_b_[0] last: blend() true only with all of them
+        if (ok) pipeline_b_[m] = b[m];
+        else if (b[m]) vkDestroyPipeline(dev_, b[m], nullptr);
+    return ok;
+}
+
+void VkDev::draw_blend(const Pass& p, const BlendRun* runs, size_t n) {
+    constexpr VkPipelineStageFlags kAll = kWork | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    constexpr VkAccessFlags kAllAccess = kAccess | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    end_scaled();
+    if (!n || !V(p.fb)->cview) return;
+    VkDescriptorSet set = draw_set(p);
+    if (!set) return;
+    barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
+    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    ca.imageView = V(p.fb)->cview;
+    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    const VkRect2D sc{{p.sc_x, p.sc_y}, {p.sc_w, p.sc_h}};
+    const VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = sc;
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &ca;
+    begin_rendering_(cmd_, &ri);
+    vkCmdSetViewport(cmd_, 0, 1, &vp);
+    vkCmdSetScissor(cmd_, 0, 1, &sc);
+    VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
+    uint32_t bound = UINT32_MAX;
+    for (size_t i = 0; i < n; ++i) {
+        if (runs[i].mode >= static_cast<uint32_t>(kBlendModes) || !runs[i].count) continue;
+        if (runs[i].mode != bound) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_b_[bound = runs[i].mode]);
+        vkCmdDraw(cmd_, runs[i].count, 1, runs[i].first, 0);
+    }
+    end_rendering_(cmd_);
+    barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
+    dirty_ = false; // the barrier above orders the next operation
+    tq_mark(T_BLEND_HD);
 }
 
 bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
@@ -1721,6 +1819,13 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f.pNext = &f13;
     f.features.fragmentStoresAndAtomics = VK_TRUE;
+    { // DEC-154: dual-source blending, where offered (PS2_HD_BLEND=0 leaves it off)
+        VkPhysicalDeviceFeatures have{};
+        vkGetPhysicalDeviceFeatures(phys_, &have);
+        const char* hb = std::getenv("PS2_HD_BLEND");
+        dual_src_ = have.dualSrcBlend == VK_TRUE && !(hb && hb[0] == '0');
+        f.features.dualSrcBlend = dual_src_ ? VK_TRUE : VK_FALSE;
+    }
     // ordered pixel interlock, if the device has it
     VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT il{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
     const char* il_ext = VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME;
@@ -1822,6 +1927,7 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     // DEC-146: PS2_NATIVE_DRAW=0 keeps the layered draw for everything
     const char* nd = std::getenv("PS2_NATIVE_DRAW");
     if (ok && !(nd && nd[0] == '0') && !make_native_pipelines()) std::fprintf(stderr, "ps2_gpu (Vulkan): native drawing unavailable\n");
+    if (ok && dual_src_ && !make_blend_pipelines()) std::fprintf(stderr, "ps2_gpu (Vulkan): blending of the larger image unavailable\n");
     if (!ok) return set_err("Vulkan resource creation failed");
     return true;
 }
@@ -1840,6 +1946,8 @@ VkDev::~VkDev() {
         if (pipeline_) vkDestroyPipeline(dev_, pipeline_, nullptr);
         if (pipeline_c_) vkDestroyPipeline(dev_, pipeline_c_, nullptr);
         for (VkPipeline q : {pipeline_n_, pipeline_zd_, pipeline_zb_})
+            if (q) vkDestroyPipeline(dev_, q, nullptr);
+        for (VkPipeline q : pipeline_b_)
             if (q) vkDestroyPipeline(dev_, q, nullptr);
         if (layout_z_) vkDestroyPipelineLayout(dev_, layout_z_, nullptr);
         if (dpool_z_) vkDestroyDescriptorPool(dev_, dpool_z_, nullptr);

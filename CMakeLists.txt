@@ -292,13 +292,16 @@ if(PS2_GLSLANG)
   list(APPEND PS2_SHADER_HEADERS ${out})
   # DEC-146: native drawing (hardware depth and ordered colour writes) and
   # the GS Z <-> depth conversions
-  foreach(v draw_vert_native draw_frag_native zconv_vert zconv_frag_depth zconv_frag_zb)
+  foreach(v draw_vert_native draw_frag_native draw_frag_blend zconv_vert zconv_frag_depth zconv_frag_zb)
     if(v STREQUAL "draw_vert_native")
       set(src gs_draw.vert)
       set(flags -DPS2_NATIVE)
     elseif(v STREQUAL "draw_frag_native")
       set(src gs_draw.frag)
       set(flags -DPS2_NATIVE)
+    elseif(v STREQUAL "draw_frag_blend") # DEC-154
+      set(src gs_draw.frag)
+      set(flags -DPS2_BLEND)
     elseif(v STREQUAL "zconv_vert")
       set(src gs_zconv.vert)
       set(flags)

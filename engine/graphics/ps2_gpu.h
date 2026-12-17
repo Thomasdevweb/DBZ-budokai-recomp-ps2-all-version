@@ -91,6 +91,8 @@ int ps2_gpu_tiles(const Ps2Gpu* g);
 /* DEC-146: 1 if opaque primitives tested GEQUAL on Z24 are drawn by the
  * device's depth test in one draw (native drawing; PS2_NATIVE_DRAW=0: off) */
 int ps2_gpu_native_draw(const Ps2Gpu* g);
+/* DEC-154: blended primitives of the larger image drawn by the device's blending */
+int ps2_gpu_hd_blend(const Ps2Gpu* g);
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
 /* Total ns spent running work on the device and waiting for it (DEC-115);
  * safe to read from any thread. FR : temps total d'attente du GPU (DEC-115). */

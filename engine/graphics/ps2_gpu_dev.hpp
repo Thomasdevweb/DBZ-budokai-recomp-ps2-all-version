@@ -79,6 +79,7 @@ enum Stage { ST_FB, ST_ZB, ST_REFRESH, ST_READ, ST_COUNT };
 enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_TILES, B_TLIST, B_COUNT };
 
 struct Group { uint32_t first, count; }; // vertices of one draw
+struct BlendRun { uint32_t first, count, mode; }; // DEC-154: vertices of one blend mode
 
 struct Pass {
     Image* fb;       // binding 0
@@ -149,6 +150,14 @@ public:
     virtual void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
         (void)p; (void)nverts; (void)ax; (void)ay; (void)aw; (void)ah;
     }
+    // DEC-154: blended primitives of the larger image by the device's own
+    // blending (an RGBA8 view of p.fb as colour attachment), runs of B_VERT
+    // in order in one rendering: run.mode = op * 4 + destination factor
+    // (op 0 add, 1 subtract, 2 reverse subtract; factor 0 zero, 1 one,
+    // 2 second source alpha, 3 one minus it), source factor one; alpha
+    // replaced. The Z image (p.zb) is only read. false: not offered.
+    virtual bool blend() const { return false; }
+    virtual void draw_blend(const Pass& p, const BlendRun* runs, size_t n) { (void)p; (void)runs; (void)n; }
     virtual bool submit() = 0; // runs the recorded work and waits; false on failure
     // submit() timed (DEC-115): submit_ns = time spent running and waiting
     // for the GPU, read by the periodic report from another thread

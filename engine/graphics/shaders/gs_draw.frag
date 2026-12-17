@@ -638,6 +638,92 @@ void main() {
     uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
     gl_FragDepth = float(z & 0xffffffu) / 16777216.0;
 }
+#elif defined(PS2_BLEND)
+// ---- DEC-154: blended primitives of the larger image, by the device's blending ----
+// The larger image is only shown (the GS-resolution pass stays exact and is
+// what local memory receives), so there the GS blend (A - B) * C >> 7 + D is
+// done by the device's own blending on an RGBA8 view of the image, in
+// primitive order within one draw: no layers. ps2_gpu.cpp (hd_blend_mode)
+// sends only primitives whose formula maps to Cs-term (op) Cd * factor, with
+// Z not written (tested here against the Z image), no destination alpha
+// test, no PABE, colours clamped, frame mask 0 and a 32-bit frame. The
+// factor C (As or FIX, / 128) goes as the second source's alpha; above 1
+// (As or FIX > 0x80) it is taken as 1 for the destination term. Rounding:
+// to nearest instead of the GS's floor (within one level of 255).
+layout(location = 0, index = 0) out vec4 o_col;
+layout(location = 0, index = 1) out vec4 o_fac;
+void main() {
+    g_xy = ivec2(gl_FragCoord.xy);
+    vec2 tq = v_stq.xy / v_stq.z;
+    g_tdx = dFdx(tq);
+    g_tdy = dFdy(tq);
+    Prim p = prims[v_pid];
+    uint x = uint(g_xy.x) * pc.den.x / pc.scale.x, y = uint(g_xy.y) * pc.den.y / pc.scale.y;
+    if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) discard;
+    uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
+                                          : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
+    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, g_xy));
+    if ((p.flags & F_FOG) != 0u) {
+        uint f = (p.flags & F_FOG_INTERP) != 0u ? uint(clamp(floor(v_f + 0.5), 0.0, 255.0)) : p.fog >> 24;
+        uvec3 fc = uvec3(p.fog & 255u, (p.fog >> 8) & 255u, (p.fog >> 16) & 255u);
+        c.rgb = (f * c.rgb + (255u - f) * fc) >> 8;
+    }
+    uint t = p.test;
+    // alpha test: a failure writes nothing (KEEP, or ZB_ONLY with Z not
+    // written); FB_ONLY writes the colour anyway (Z is not written here)
+    if ((t & 1u) != 0u && ((t >> 12) & 3u) != 1u) {
+        uint aref = (t >> 4) & 255u;
+        bool apass;
+        switch ((t >> 1) & 7u) {
+        case 0u: apass = false; break;
+        case 1u: apass = true; break;
+        case 2u: apass = c.a < aref; break;
+        case 3u: apass = c.a <= aref; break;
+        case 4u: apass = c.a == aref; break;
+        case 5u: apass = c.a >= aref; break;
+        case 6u: apass = c.a > aref; break;
+        default: apass = c.a != aref; break;
+        }
+        if (!apass) discard;
+    }
+    if ((t & (1u << 16)) != 0u) { // Z test against the Z image, as draw()
+        uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
+        if ((p.flags & F_Z24) != 0u) z &= 0xffffffu;
+        uint zd = imageLoad(zb, g_xy).r;
+        uint zcmp = (p.flags & F_Z24) != 0u ? (zd & 0xffffffu) : zd;
+        switch ((t >> 17) & 3u) {
+        case 0u: discard;
+        case 1u: break;
+        case 2u: if (z < zcmp) discard; break;
+        default: if (z <= zcmp) discard; break;
+        }
+    }
+    vec3 src = vec3(c.rgb); // the source term (its size), in levels
+    float fac = 0.0;
+    if ((p.flags & F_ABE) != 0u) {
+        uint s = p.alpha;
+        uint sa = s & 3u, sb = (s >> 2) & 3u, sc = (s >> 4) & 3u, sd = (s >> 6) & 3u;
+        int C = sc == 0u ? int(c.a) : int(p.fix);
+        fac = min(float(C) / 128.0, 1.0);
+        if (sa != 1u && sb != 1u) {
+            // no Cd in the product: the GS's own integer term, exact; the
+            // device only adds Cd (D = Cd) or nothing
+            ivec3 cs = ivec3(c.rgb);
+            ivec3 A = sa == 0u ? cs : ivec3(0), B = sb == 0u ? cs : ivec3(0), D = sd == 0u ? cs : ivec3(0);
+            src = vec3(abs((((A - B) * C) >> 7) + D));
+        } else {
+            // Cs * |C * ([A = Cs] - [B = Cs]) / 128 + [D = Cs]|; the device
+            // rounds to nearest where the GS floors: half a level less in
+            // the result (more of a subtracted source term)
+            float k = float(C) * (float(sa == 0u) - float(sb == 0u)) / 128.0 + float(sd == 0u);
+            src = vec3(c.rgb) * abs(k) + (sa == 1u && sb == 0u && sd != 0u ? 0.5 : -0.5);
+            src = max(src, vec3(0.0));
+        }
+    }
+    uint a = c.a | ((p.flags & F_FBA) != 0u ? 0x80u : 0u);
+    o_col = vec4(src / 255.0, float(a) / 255.0);
+    o_fac = vec4(fac);
+}
 #else
 void main() {
     g_xy = ivec2(gl_FragCoord.xy);

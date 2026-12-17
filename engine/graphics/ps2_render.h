@@ -37,6 +37,8 @@ typedef struct Ps2RenderStats {
     uint64_t direct_pictures; /* DEC-125: shown pictures read straight from the GPU (local memory not used) */
     uint64_t native_prims; /* DEC-146: primitives drawn by the native pass (device depth test, one draw) */
     uint64_t native_draws; /* DEC-146: its draws */
+    uint64_t hd_blend_prims; /* DEC-154: primitives of the larger image drawn by the device's blending */
+    uint64_t hd_blend_draws; /* DEC-154: its renderings */
     uint64_t api_errors;   /* graphics API calls that failed */
     uint64_t validation_messages; /* Vulkan validation layer messages */
     uint64_t unsupported[PS2_RU_COUNT];

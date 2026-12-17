@@ -184,6 +184,11 @@ struct Ps2Gpu {
     // (opaque, GEQUAL on Z24: native_ok) or all by the layered draw
     bool native_ok = false;     // the device offers it
     bool batch_native = false;
+    // DEC-154: the larger image's blended primitives by the device's own
+    // blending (Dev::draw_blend): mode of each pending primitive, -1 if not
+    bool blend_ok = false;      // the device offers it (and PS2_HD_BLEND is not 0)
+    std::vector<int8_t> prim_hdmode;
+    uint32_t hdmode_count = 0;  // pending primitives with a mode
     std::vector<std::vector<uint32_t>> tile_tris; // kTileGrid^2 lists of triangle indices
     std::vector<uint32_t> tiles_touched;
     std::vector<uint32_t> tile_heads; // scratch of the flush: x0, y0, first, count per tile
@@ -1314,6 +1319,62 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
     return e.rep;
 }
 
+// DEC-154: BlendRun mode (Dev::draw_blend) of a primitive of the larger
+// image, -1 when the device's blending cannot give its colour: the GS's
+// (A - B) * C >> 7 + D written as  Cs * s (op) Cd * k  with k one of 0, 1,
+// C, 1 - C (C = As or FIX, / 128), on a 32-bit frame without frame mask nor
+// destination alpha test, Z not written (only tested, by the shader), colours
+// clamped, no PABE, an alpha test whose failure writes nothing or FB_ONLY.
+// Largest source alpha As the primitive can give, 255 when not known: the
+// vertex alphas (interpolated between them), through the texture function
+// with the texture's largest alpha where TEXA gives it (24 and 16-bit
+// texels, 16-bit CLUTs; 32-bit ones are not read here).
+uint32_t max_source_alpha(const Ps2GsPrim* p, uint32_t attr) {
+    uint32_t af = 0;
+    for (uint32_t i = 0; i < p->nverts; ++i) af = std::max(af, p->v[i].rgbaq_lo >> 24);
+    if (!((attr >> 4) & 1u)) return af;
+    if (!field(p->tex0, 34, 1)) return af; // TCC 0: the vertex alpha
+    const uint32_t psm = field(p->tex0, 20, 6), cpsm = field(p->tex0, 51, 4), tfx = field(p->tex0, 35, 2);
+    const uint32_t ta0 = field(p->texa, 0, 8), ta1 = field(p->texa, 32, 8);
+    uint32_t at;
+    if (psm == PS2_PSMCT24) at = ta0;
+    else if (psm == PS2_PSMCT16 || psm == PS2_PSMCT16S) at = std::max(ta0, ta1);
+    else if ((psm == 0x13u || psm == 0x14u || psm == 0x1bu || psm == 0x24u || psm == 0x2cu) && cpsm != PS2_PSMCT32) at = std::max(ta0, ta1); // 16-bit CLUT
+    else return 255;
+    switch (tfx) {
+    case 0: return std::min(at * af >> 7, 255u); // MODULATE
+    case 2: return std::min(at + af, 255u);      // HIGHLIGHT
+    default: return at;                          // DECAL, HIGHLIGHT2
+    }
+}
+
+int hd_blend_mode(const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, bool zte) {
+    if (p->type != 3 && p->type != 6) return -1;
+    if (fpsm != PS2_PSMCT32 || field(p->frame, 32, 32) != 0) return -1;
+    if (field(p->test, 14, 1)) return -1;                          // DATE
+    if (zte && !field(p->zbuf, 32, 1)) return -1;                  // Z written
+    if ((p->test & 1) && field(p->test, 12, 2) == 3) return -1;    // RGB_ONLY
+    if (!(attr & (1u << 6))) return 0;                             // no blending: Cs, op add, factor zero
+    if ((p->pabe & 1) || !(p->colclamp & 1)) return -1;
+    const uint32_t a = field(p->alpha, 0, 2), b = field(p->alpha, 2, 2), c = field(p->alpha, 4, 2), d = field(p->alpha, 6, 2);
+    if (a == 3 || b == 3 || d == 3 || c == 1 || c == 3) return -1; // reserved selectors, C = Ad
+    // coefficients of Cs and Cd: C * ([A = x] - [B = x]) + [D = x]
+    const int ks = int(a == 0) - int(b == 0), ds = int(d == 0), kd = int(a == 1) - int(b == 1), dd = int(d == 1);
+    int fd;
+    bool dneg = false;
+    if (kd == 0) fd = dd;                           // zero or one
+    else if (kd == 1) { if (dd) return -1; fd = 2; } // C (1 + C: no)
+    else if (dd) fd = 3;                            // 1 - C
+    else { fd = 2; dneg = true; }                   // - C
+    const bool sneg = ks == -1 && ds == 0;
+    if (dneg && ks == 1 && ds == 1) return -1;      // (1 + C) Cs - C Cd: the source term above 1
+    // the device clamps the factor C to 1: where it multiplies Cd, C must
+    // stay at most 0x80 (1.0) whatever the pixel
+    if (fd >= 2 && (c == 2 ? field(p->alpha, 32, 8) : max_source_alpha(p, attr)) > 0x80u) return -1;
+    const int op = dneg ? 1 : sneg ? 2 : 0;
+    return op * 4 + fd;
+}
+
 void on_prim(void* user, const Ps2GsPrim* p) {
     auto* gp = static_cast<Ps2Gpu*>(user);
     uint32_t attr = p->attr;
@@ -1504,6 +1565,11 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     }
     uint32_t pid = static_cast<uint32_t>(gp->prims.size());
     gp->prims.push_back(r);
+    { // DEC-154
+        const int m = !nat && gp->blend_ok && gp->hd_on() ? hd_blend_mode(p, attr, fpsm, zte) : -1;
+        gp->prim_hdmode.push_back(static_cast<int8_t>(m));
+        if (m >= 0) ++gp->hdmode_count;
+    }
 
     // ordering: a primitive overlapping the current group starts a new one
     // (with the interlock the device orders overlapping fragments itself)
@@ -2104,6 +2170,8 @@ void reset_pending(Ps2Gpu* gp) {
     }
     gp->tiles_used.clear();
     gp->prim_layer.clear();
+    gp->prim_hdmode.clear();
+    gp->hdmode_count = 0;
     for (uint32_t t : gp->tiles_touched) gp->tile_tris[t].clear(); // DEC-126
     gp->tiles_touched.clear();
     gp->batch_tiled = false;
@@ -2170,6 +2238,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     Ctx ctx(gp);
     gp->interlock = d->interlock();
     gp->native_ok = d->native(); // DEC-146
+    gp->blend_ok = d->blend();   // DEC-154
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
     if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0) { // DEC-126 (test)
         // said in the journal: a measurement without it cannot tell whether the mode ran
@@ -2231,6 +2300,62 @@ void ps2_gpu_attach(Ps2Gpu* gp, Ps2Gs* gs) {
 } // extern "C"
 
 namespace {
+
+// DEC-154: the layers of the larger image. A layer whose primitives all have
+// a blend mode goes to the device's blending, with the next such layers, in
+// one rendering: the layer order is a valid primitive order (two primitives
+// that share a sample are in two layers, the earlier one lower) and the
+// device blends the primitives of one rendering in that order. The other
+// layers keep the layered draw. A layer with both kinds: its primitives do
+// not overlap, so each part is drawn apart.
+void draw_hd_blend(Ps2Gpu* gp, const Pass& p) {
+    Dev* d = gp->dev;
+    std::vector<BlendRun> runs;
+    std::vector<Group> layers;
+    auto put_runs = [&] {
+        if (runs.empty()) return;
+        d->draw_blend(p, runs.data(), runs.size());
+        ++gp->stats.hd_blend_draws;
+        runs.clear();
+    };
+    auto put_layers = [&] {
+        if (layers.empty()) return;
+        d->draw(p, layers.data(), layers.size());
+        layers.clear();
+    };
+    auto add_run = [&](uint32_t first, uint32_t count, uint32_t mode) {
+        if (!runs.empty() && runs.back().mode == mode && runs.back().first + runs.back().count == first) runs.back().count += count;
+        else runs.push_back({first, count, mode});
+    };
+    for (const Group& g : gp->groups) {
+        const uint32_t end = g.first + g.count;
+        uint32_t with = 0, without = 0;
+        for (uint32_t v = g.first; v < end; ++v) (gp->prim_hdmode[gp->verts[v].pid] >= 0 ? with : without) += 1;
+        if (!with) {
+            put_runs();
+            layers.push_back(g);
+            continue;
+        }
+        put_layers(); // the layers before this one first
+        for (uint32_t v = g.first; v < end; ++v) {
+            const int m = gp->prim_hdmode[gp->verts[v].pid];
+            if (m >= 0) add_run(v, 1, static_cast<uint32_t>(m));
+        }
+        if (!without) continue;
+        put_runs();
+        for (uint32_t v = g.first; v < end;) { // the other primitives of this layer, by runs of vertices
+            if (gp->prim_hdmode[gp->verts[v].pid] >= 0) { ++v; continue; }
+            uint32_t e = v;
+            while (e < end && gp->prim_hdmode[gp->verts[e].pid] < 0) ++e;
+            layers.push_back({v, e - v});
+            put_layers();
+            v = e;
+        }
+    }
+    put_runs();
+    put_layers();
+    gp->stats.hd_blend_prims += gp->hdmode_count;
+}
 
 // Draws the pending primitives into the GPU images of their buffers
 // (DEC-086: local memory is not updated here, see resolve).
@@ -2414,6 +2539,7 @@ void draw_pending(Ps2Gpu* gp) {
                            sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0, sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0);
             ++gp->stats.native_draws;
         } else if (tiled && sx.one() && sy.one()) d->draw_tiles(p, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
+        else if (gp->hdmode_count && !gp->interlock && !hsrc && !(sx.one() && sy.one())) draw_hd_blend(gp, p); // DEC-154 (layers: not with the interlock)
         else d->draw(p, gp->groups.data(), gp->groups.size());
     };
     draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
@@ -2467,6 +2593,7 @@ Ps2GpuApi ps2_gpu_api(const Ps2Gpu* gp) { return gp->api; }
 int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
 int ps2_gpu_tiles(const Ps2Gpu* gp) { return gp->tiles_mode ? 1 : 0; }
 int ps2_gpu_native_draw(const Ps2Gpu* gp) { return gp->native_ok ? 1 : 0; }
+int ps2_gpu_hd_blend(const Ps2Gpu* gp) { return gp->blend_ok ? 1 : 0; }
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }
 
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* gp) {
