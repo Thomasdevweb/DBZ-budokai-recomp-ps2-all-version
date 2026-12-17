@@ -99,6 +99,7 @@ EOF
 podman run --rm -e CMAKE_BUILD_PARALLEL_LEVEL="${PS2_ANDROID_JOBS:-4}" -v "$src:/src:ro" -v "$work/dl:/dl:ro" -v "$work:/w" -w /w \
     -e VERSION="$version" -e CODE="$count" -e SDL_VERSION="$SDL_VERSION" -e ZIG_VERSION="$ZIG_VERSION" \
     -e ZIG_PUBKEY="$ZIG_PUBKEY" "$image" bash -euc '
+trap "echo \"failed (line \$LINENO): \$BASH_COMMAND\" >&2" ERR
 NDKB=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
 TC=$ANDROID_NDK/build/cmake/android.toolchain.cmake
 BT=$ANDROID_HOME/build-tools/35.0.0
