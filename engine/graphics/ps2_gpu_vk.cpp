@@ -236,7 +236,7 @@ private:
     static constexpr uint32_t kLSlots = 1024; // gs_draw.frag: dtexs[1024]
     bool dtex_ = false; // descriptor indexing offered (device creation)
     std::vector<LTex> ltex_;
-    VkSampler lsmp_ = VK_NULL_HANDLE; // texelFetch only
+    VkSampler lsmp_[2]{}; // REPEAT, CLAMP_TO_EDGE (gathers of the packed texels)
     VkDescriptorSetLayout dsl_l_ = VK_NULL_HANDLE, dsl_d_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_l_ = VK_NULL_HANDLE;
     VkDescriptorSet lset_ = VK_NULL_HANDLE;
@@ -1018,34 +1018,33 @@ void image_barrier(VkCommandBuffer cmd, VkImage img, VkImageLayout from, VkImage
 }
 bool VkDev::make_dtex_layout() {
     VkFormatProperties fp{};
-    vkGetPhysicalDeviceFormatProperties(phys_, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+    vkGetPhysicalDeviceFormatProperties(phys_, VK_FORMAT_R32_UINT, &fp);
     const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
     if ((fp.optimalTilingFeatures & need) != need) return false;
-    { // texels read with texelFetch (the GS's filter in the shader): no filtering here
+    for (int i = 0; i < 2; ++i) { // DEC-157: gathers of 4 packed texels, wrapped as the GS (REPEAT, CLAMP)
         VkSamplerCreateInfo sc{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sc.magFilter = sc.minFilter = VK_FILTER_NEAREST;
         sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        if (!VKCHECK(vkCreateSampler(dev_, &sc, nullptr, &lsmp_))) return false;
+        sc.addressModeU = sc.addressModeV = i ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (!VKCHECK(vkCreateSampler(dev_, &sc, nullptr, &lsmp_[i]))) return false;
     }
-    // set 1 of the draw shaders: dtexs[kLSlots] (entries written as slots are made) and the sampler
-    VkDescriptorSetLayoutBinding lb[2]{};
-    lb[0].binding = 0;
-    lb[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    lb[0].descriptorCount = kLSlots;
-    lb[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    lb[1].binding = 1;
-    lb[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-    lb[1].descriptorCount = 1;
-    lb[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-    lb[1].pImmutableSamplers = &lsmp_;
-    const VkDescriptorBindingFlags bf[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0};
+    // set 1 of the draw shaders: dtexs[kLSlots] (entries written as slots are made) and the samplers
+    VkDescriptorSetLayoutBinding lb[3]{};
+    for (uint32_t i = 0; i < 3; ++i) {
+        lb[i].binding = i;
+        lb[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        lb[i].descriptorCount = i ? 1u : kLSlots;
+        lb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        if (i) lb[i].pImmutableSamplers = &lsmp_[i - 1];
+    }
+    const VkDescriptorBindingFlags bf[3] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0, 0};
     VkDescriptorSetLayoutBindingFlagsCreateInfo bfi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
-    bfi.bindingCount = 2;
+    bfi.bindingCount = 3;
     bfi.pBindingFlags = bf;
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dl.pNext = &bfi;
-    dl.bindingCount = 2;
+    dl.bindingCount = 3;
     dl.pBindings = lb;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_l_))) return false;
     // set of each slot's decoding: local memory, CLUTs (as the draws), its image
@@ -1061,7 +1060,7 @@ bool VkDev::make_dtex_layout() {
     dl.bindingCount = 3;
     dl.pBindings = db;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_d_))) return false;
-    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kLSlots}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
+    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kLSlots}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLSlots}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kLSlots}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = kLSlots + 1u;
@@ -1118,7 +1117,7 @@ bool VkDev::tex_make(uint32_t slot, uint32_t w, uint32_t h) {
     t.fresh = true;
     VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
     ii.imageType = VK_IMAGE_TYPE_2D;
-    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.format = VK_FORMAT_R32_UINT; // DEC-157: packed texels
     ii.extent = {w, h, 1};
     ii.mipLevels = 1;
     ii.arrayLayers = 1;
@@ -1136,7 +1135,7 @@ bool VkDev::tex_make(uint32_t slot, uint32_t w, uint32_t h) {
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     vi.image = t.img;
     vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.format = VK_FORMAT_R32_UINT;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (!VKCHECK(vkCreateImageView(dev_, &vi, nullptr, &t.view))) return false;
     if (!t.dset) {
@@ -2204,7 +2203,8 @@ VkDev::~VkDev() {
         if (dpool_l_) vkDestroyDescriptorPool(dev_, dpool_l_, nullptr);
         for (VkDescriptorSetLayout q : {dsl_l_, dsl_d_})
             if (q) vkDestroyDescriptorSetLayout(dev_, q, nullptr);
-        if (lsmp_) vkDestroySampler(dev_, lsmp_, nullptr);
+        for (VkSampler q : lsmp_)
+            if (q) vkDestroySampler(dev_, q, nullptr);
         for (VkPipeline q : {pipeline_n_, pipeline_zd_, pipeline_zb_})
             if (q) vkDestroyPipeline(dev_, q, nullptr);
         for (VkPipeline q : pipeline_b_)

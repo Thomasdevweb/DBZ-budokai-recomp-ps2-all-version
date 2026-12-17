@@ -2,7 +2,7 @@
 
 Mis à jour : 2026-12-17.
 
-- Feuille de route détaillée : `architecture/ROADMAP.md`. Décisions : `decisions/DECISIONS.md` (dernière : DEC-156). Problèmes : `technical/KNOWN_ISSUES.md`.
+- Feuille de route détaillée : `architecture/ROADMAP.md`. Décisions : `decisions/DECISIONS.md` (dernière : DEC-157). Problèmes : `technical/KNOWN_ISSUES.md`.
 - Plan de migration : `MIGRATION_PLAN.md`. Audit : `DEBUG_AUDIT.md`. Diagnostic : `technical/DEBUG_SYSTEM.md`.
 - Points de restauration (locaux) : `backup/avant-natif-2026-12-12`, `backup/avant-migration-2026-12-17`.
 - Fait le 17/12 : diagnostic activable (DEC-147, moteur + launcher), ISSUE-141 corrigée grâce à lui.
@@ -11,6 +11,7 @@ Mis à jour : 2026-12-17.
 - Pas fait : `config/native_migration.json` (seul l'affichage a deux chemins aujourd'hui, `PS2_NATIVE_DRAW=0`) ; compilation silencieuse du launcher : non vérifiée visuellement.
 - Travail non commité d'une autre session (2026-12-13) dans l'arbre : mode `PS2_NATIVE_DRAW3D` (pipe, runner, `dbz_draw3d`, tests) ; non validé, laissé tel quel.
 
+- 2026-12-17 (lecture groupée, DEC-157) : textures décodées empaquetées en 32 bits, filtre bilinéaire du GS en un seul `textureGather` ; combat en 1 600 × 900 à 22,9 images/s, image identique au bit près.
 - 2026-12-17 (palettes 32 bits, DEC-156) : les effets à palette 32 bits passent au mélange par la carte (alpha maximal lu dans la palette) : 3,15 M de primitives au lieu de 1,27 M, trois fois moins de rendus en couches ; combat en 1 600 × 900 à 22,1 images/s, image à 2 niveaux près.
 - 2026-12-17 (textures décodées, DEC-155) : les textures sont décodées une fois sur la carte et revérifiées par leur contenu (le jeu les renvoie à chaque image), puis lues par tous les dessins Vulkan (couches, natif, mélange), dans les deux passes : 945 décodages pour tout le combat, image identique au bit près, combat en 1 600 × 900 de 20,0 à 21,6 images/s. Reste : travail par pixel du dessin en couches et conversions du Z.
 - 2026-12-17 (mélange par la carte, DEC-154) : en HD, les primitives mélangées que le mélange de la carte sait rendre (12 formules, facteur au plus 1) quittent le dessin en couches (Vulkan). Image du combat à 2 niveaux près ; combat en 1 600 × 900 de 18,0 à 20,0 images/s seulement (le coût est dans le travail par pixel). L'utilisateur garde la résolution de la console : HD mise de côté.

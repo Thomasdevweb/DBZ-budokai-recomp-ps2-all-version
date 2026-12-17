@@ -2305,3 +2305,12 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Image :** test `gs-vulkan` (nouvelle scène : texture 8 bits, palette 32 bits, toutes les formules) : 1 395 primitives par la carte, mémoire locale identique, image agrandie à 2 niveaux près. Combat, 9 captures : 2 niveaux au plus (arrondi du mélange de la carte, comme DEC-154), aucune valeur au-delà.
 - **Mesure (portable, même combat) :** primitives mélangées par la carte 1,27 M → 3,15 M ; rendus du dessin en couches agrandi 176 209 → 55 796, rendus du mélange 110 371 → 32 283 ; **21,6 → 22,1 images/s** ; temps de la carte 234 → 228 s (couches 84 → 66 s, mélange 58 → 70 s). Le coût suit les pixels des effets, pas le nombre de rendus.
 - **Tests :** `gs-vulkan` (435 vérifications ; 870 avec la Radeon), suites `gs-`, `window`, `live`, `hwprofile`.
+
+## DEC-157 — Textures décodées : texels empaquetés, filtre bilinéaire en une lecture groupée
+
+- **Date :** 2026-12-17. **Statut :** Testé (Vulkan : lavapipe et Radeon du portable ; combat comparé image par image). Linux non essayé.
+- **Sondes (combat court en 1 600 × 900, 8 000 VBLANK, rien de gardé) :** référence 22,5 images/s. Sans le test de ciseaux du shader : 22,9 (peu). Index de texture uniforme au lieu de `nonuniformEXT` : 22,0 (rien). Texture constante : 29,3. Filtre « plus proche » forcé : 24,4. Le coût restant des textures est surtout les 4 lectures du filtre bilinéaire.
+- **Décision :** les textures décodées sont stockées en `R32_UINT`, un texel empaqueté comme `texel()` le rend (R | G << 8 | B << 16 | A << 24). Le filtre bilinéaire du GS lit ses 4 texels en un seul `textureGather` quand les deux axes sont en REPEAT ou en CLAMP (échantillonneur REPEAT ou CLAMP_TO_EDGE, qui enroule comme `wrap()` : l'empreinte de (i + 1) / taille couvre les texels i et i + 1). Les poids restent ceux du GS en entiers : résultat identique au bit près. Les modes REGION et le cas mixte gardent les 4 `texelFetch`.
+- **Image :** test « decoded textures » de `gs-vulkan` : 0 écart. Combat, 9 captures : identiques au bit près à celles de DEC-156.
+- **Mesure (portable, même combat) :** **22,1 → 22,9 images/s** (minimum 21,5 → 21,9) ; temps de la carte 228 → 221 s (mélange 70 → 66 s, couches 66 → 64 s ; le natif agrandi ne bouge pas, ses textures sont surtout en « plus proche »).
+- **Tests :** `gs-vulkan` (435 vérifications ; 870 avec la Radeon), suites `gs-`, `window`, `live`, `hwprofile`.

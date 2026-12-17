@@ -130,3 +130,7 @@ La sonde « texture constante » donnait 23 images/s : le décodage des textures
 ### Après DEC-156 (palettes 32 bits au mélange de la carte)
 
 Même combat, 1 600 × 900 : **22,1 images/s** (21,5 au plus bas). 3,15 M de primitives au mélange par la carte (1,27 M avant) ; rendus en couches agrandis 176 209 → 55 796. Temps de la carte 228 s : couches agrandies 66 s, mélange 70 s, natif agrandi 35 s, couches console 26 s, retour Z agrandi 12 s. Moins de rendus et de barrières n'a presque rien changé : le temps suit le nombre de pixels dessinés par les effets.
+
+### Après DEC-157 (filtre bilinéaire en une lecture groupée)
+
+Même combat, 1 600 × 900 : **22,9 images/s** (21,9 au plus bas). Temps de la carte 221 s : mélange agrandi 66 s, couches agrandies 64 s, natif agrandi 35 s, couches console 25 s, retour Z agrandi 12 s. Sondes : une texture constante donnerait 29 images/s, un filtre « plus proche » partout 24 ; le reste est le coût des pixels des effets et du dessin natif agrandi.

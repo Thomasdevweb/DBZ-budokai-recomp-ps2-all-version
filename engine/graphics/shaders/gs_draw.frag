@@ -219,13 +219,15 @@ uvec4 texel(Prim p, int u, int v) {
 // while local memory keeps its contents), else decoded from local memory.
 // The same value either way.
 #ifdef PS2_DTEX
-layout(set = 1, binding = 0) uniform texture2D dtexs[1024];
-layout(set = 1, binding = 1) uniform sampler dsmp;
+// texels packed as texel() gives them (R | G << 8 | B << 16 | A << 24)
+layout(set = 1, binding = 0) uniform utexture2D dtexs[1024];
+layout(set = 1, binding = 1) uniform sampler dsmp_rep; // REPEAT (gathers; texelFetch ignores it)
+layout(set = 1, binding = 2) uniform sampler dsmp_clamp; // CLAMP_TO_EDGE
+uvec4 unpack_texel(uint c) { return uvec4(c & 255u, (c >> 8) & 255u, (c >> 16) & 255u, c >> 24); }
 #endif
 uvec4 tex_read(Prim p, int u, int v) {
 #ifdef PS2_DTEX
-    if (p.ltex != 0xffffffffu)
-        return uvec4(texelFetch(sampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp), ivec2(u, v), 0) * 255.0 + 0.5);
+    if (p.ltex != 0xffffffffu) return unpack_texel(texelFetch(usampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp_rep), ivec2(u, v), 0).r);
 #endif
     return texel(p, u, v);
 }
@@ -434,6 +436,20 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
     // bilinear: texel centres at +0.5, weights with 4 fractional bits (to confirm)
     int ub = u16 - 8, vb = v16 - 8;
     int fu = ub & 15, fv = vb & 15;
+#ifdef PS2_DTEX
+    // DEC-157: the 4 texels in one gather of the packed decoded texture; the
+    // sampler wraps them as wrap() does for REPEAT and CLAMP (the footprint
+    // of (i + 1) / size is texels i and i + 1)
+    if (p.ltex != 0xffffffffu && wms == wmt && wms <= 1u) {
+        vec2 g = vec2(float((ub >> 4) + 1) / float(1 << tw), float((vb >> 4) + 1) / float(1 << th));
+        uvec4 q = wms == 0u ? textureGather(usampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp_rep), g, 0)
+                            : textureGather(usampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp_clamp), g, 0);
+        // gather order: x (i, j + 1), y (i + 1, j + 1), z (i + 1, j), w (i, j)
+        ivec4 r = ivec4(unpack_texel(q.w)) * ((16 - fu) * (16 - fv)) + ivec4(unpack_texel(q.z)) * (fu * (16 - fv)) +
+                  ivec4(unpack_texel(q.x)) * ((16 - fu) * fv) + ivec4(unpack_texel(q.y)) * (fu * fv);
+        return uvec4(r >> 8);
+    }
+#endif
     int ua = wrap(ub >> 4, wms, tw, minu, maxu), uc = wrap((ub >> 4) + 1, wms, tw, minu, maxu);
     int va = wrap(vb >> 4, wmt, th, minv, maxv), vc = wrap((vb >> 4) + 1, wmt, th, minv, maxv);
     ivec4 c00 = ivec4(tex_read(p, ua, va)), c10 = ivec4(tex_read(p, uc, va)), c01 = ivec4(tex_read(p, ua, vc)), c11 = ivec4(tex_read(p, uc, vc));
@@ -549,7 +565,7 @@ void draw() {
 // ---- DEC-155: a texture of local memory decoded once (texture cache) ----
 // One invocation per texel: texel() as the draws read it, written RGBA8.
 layout(local_size_x = 8, local_size_y = 8) in;
-layout(set = 0, binding = 10, rgba8) uniform writeonly image2D dtex;
+layout(set = 0, binding = 10, r32ui) uniform writeonly uimage2D dtex; // packed as tex_read() unpacks
 void main() {
     ivec2 uv = ivec2(gl_GlobalInvocationID.xy);
     if (uv.x >= int(1u << ((pc.scale.x >> 26) & 15u)) || uv.y >= int(1u << (pc.scale.y & 15u))) return;
@@ -558,7 +574,8 @@ void main() {
     p.t1 = pc.scale.y; // TH | TCC | TFX | CPSM | CSA
     p.texa = pc.src.x;
     p.clut = pc.src.y;
-    imageStore(dtex, uv, vec4(texel(p, uv.x, uv.y)) / 255.0);
+    uvec4 c = texel(p, uv.x, uv.y);
+    imageStore(dtex, uv, uvec4(c.r | c.g << 8 | c.b << 16 | c.a << 24));
 }
 #elif defined(GS_TILE)
 // ---- DEC-126: tiles in compute ----
