@@ -94,7 +94,9 @@ ENV ANDROID_HOME=/opt/sdk ANDROID_NDK=/opt/sdk/ndk/27d
 EOF
 
 # 2-4. in the container
-podman run --rm -v "$src:/src:ro" -v "$work/dl:/dl:ro" -v "$work:/w" -w /w \
+# parallel compile jobs: bounded so the build fits a small VM (8 GB laptop,
+# WSL gets half); PS2_ANDROID_JOBS overrides
+podman run --rm -e CMAKE_BUILD_PARALLEL_LEVEL="${PS2_ANDROID_JOBS:-4}" -v "$src:/src:ro" -v "$work/dl:/dl:ro" -v "$work:/w" -w /w \
     -e VERSION="$version" -e CODE="$count" -e SDL_VERSION="$SDL_VERSION" -e ZIG_VERSION="$ZIG_VERSION" \
     -e ZIG_PUBKEY="$ZIG_PUBKEY" "$image" bash -euc '
 NDKB=$ANDROID_NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
