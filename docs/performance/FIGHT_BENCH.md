@@ -78,3 +78,14 @@ Même combat, 1 600 × 900, `PS2_RUNNER_MAX_SCALE=0` : **20,0 images/s** de moye
 
 Décision de l'utilisateur (2026-12-17) : le portable garde la résolution de la console par défaut ; la HD est mise de côté.
 
+### Essais du 2026-12-17 (soir) : textures et profondeur — sans gain, non gardés
+
+Même combat, 1 600 × 900, `PS2_RUNNER_MAX_SCALE=0`, Radeon du portable (moyenne des images/s pendant le combat ; référence avec DEC-154 : 20,0) :
+
+| Essai | Images/s | Ce que ça montre |
+|---|---|---|
+| Sonde : texture remplacée par une constante (image fausse, mesure seule) | 23,0 | décoder les textures dans la mémoire du GS coûte environ 17 % du temps de la carte, pas plus |
+| Z gardé dans la profondeur de la carte, converti seulement à la demande | 19,3 | le jeu alterne sans cesse dessin natif et dessin en couches sur le même Z : 28 512 conversions vers la profondeur, 38 364 retours, presque autant qu'avant |
+| Idem, avec les effets mélangés de l'image HD testés (et écrits) par la profondeur | 20,2 | il reste 51 338 conversions et 47 873 retours : ce sont surtout les dessins en couches qui écrivent le Z (24 870 retours) ou le lisent (19 996) |
+
+Conclusion : ni les textures ni les conversions du Z ne sont, seules, la cause. Le temps va dans le grand nombre de petits rendus séparés par des barrières (environ 74 000 lots, chacun avec une passe à la résolution console et une passe HD), et dans les 15 221 relectures de l'image vers la mémoire locale (8,3 Gio). Code des deux derniers essais retiré (non commité). Prochaine étape : mesurer avec un profileur GPU où la carte attend, avant de changer la méthode.
