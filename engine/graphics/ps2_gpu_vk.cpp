@@ -22,7 +22,10 @@
 #include "gs_draw_vert.h"
 #include "gs_draw_frag_native.h"
 #include "gs_draw_frag_blend.h"
-#include "gs_draw_frag_light.h"
+#include "gs_draw_frag_dtex.h"
+#include "gs_draw_frag_il_dtex.h"
+#include "gs_draw_frag_native_dtex.h"
+#include "gs_draw_frag_blend_dtex.h"
 #include "gs_tex_decode.h"
 #include "gs_draw_vert_native.h"
 #include "gs_zconv_frag_depth.h"
@@ -97,15 +100,17 @@ public:
     bool native() const override { return pipeline_n_ != VK_NULL_HANDLE; } // DEC-146
     bool blend() const override { return pipeline_b_[0] != VK_NULL_HANDLE; } // DEC-154
     void draw_blend(const Pass& p, const BlendRun* runs, size_t n) override;
-    void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override {
-        draw_native_runs(p, nullptr, 0, nverts, ax, ay, aw, ah);
-    }
-    void draw_native_runs(const Pass& p, const NatRun* runs, size_t n, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
-    // DEC-155: decoded textures and the light pipeline
-    bool light() const override { return pipeline_l_ != VK_NULL_HANDLE; }
+    void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
+    // DEC-155: decoded textures, read by every draw shader (PS2_DTEX variants)
+    bool light() const override { return lset_ != VK_NULL_HANDLE && pipeline_d_ != VK_NULL_HANDLE; }
     bool tex_make(uint32_t slot, uint32_t w, uint32_t h) override;
     void tex_decode(uint32_t slot, uint32_t t0, uint32_t t1, uint32_t texa, uint32_t clut) override;
-    bool make_light_pipelines();
+    bool make_dtex_layout();   // before layout_ (its set 1)
+    bool make_dtex_decode();
+    void bind_draw_sets(VkDescriptorSet set) { // set 0, and set 1 (decoded textures) when there is one
+        const VkDescriptorSet sets[2] = {set, lset_};
+        vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, lset_ ? 2u : 1u, sets, 0, nullptr);
+    }
     bool submit() override;
     bool submit_async() override; // DEC-124
     // DEC-151: picture slots and the presentation
@@ -218,22 +223,25 @@ private:
     size_t sets_z_used_ = 0;
     VkPipelineLayout layout_z_ = VK_NULL_HANDLE;
     VkSampler sampler_ = VK_NULL_HANDLE;
-    // DEC-155: decoded textures (slots), their sets (light draw, decoding)
+    // DEC-155: decoded textures (slots): one array of the draw shaders (set
+    // 1, lset_, element = slot) and one set per slot for its decoding
     struct LTex {
         VkImage img = VK_NULL_HANDLE;
         VkDeviceMemory mem = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         uint32_t w = 0, h = 0;
         bool fresh = true; // layout UNDEFINED
-        VkDescriptorSet set = VK_NULL_HANDLE, dset = VK_NULL_HANDLE;
+        VkDescriptorSet dset = VK_NULL_HANDLE;
     };
-    static constexpr uint32_t kLSlots = 1024;
+    static constexpr uint32_t kLSlots = 1024; // gs_draw.frag: dtexs[1024]
+    bool dtex_ = false; // descriptor indexing offered (device creation)
     std::vector<LTex> ltex_;
     VkSampler lsmp_ = VK_NULL_HANDLE; // texelFetch only
     VkDescriptorSetLayout dsl_l_ = VK_NULL_HANDLE, dsl_d_ = VK_NULL_HANDLE;
     VkDescriptorPool dpool_l_ = VK_NULL_HANDLE;
-    VkPipelineLayout layout_l_ = VK_NULL_HANDLE, layout_d_ = VK_NULL_HANDLE;
-    VkPipeline pipeline_l_ = VK_NULL_HANDLE, pipeline_d_ = VK_NULL_HANDLE;
+    VkDescriptorSet lset_ = VK_NULL_HANDLE;
+    VkPipelineLayout layout_d_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_d_ = VK_NULL_HANDLE;
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
@@ -754,7 +762,7 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
     VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+    bind_draw_sets(set);
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
     VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
     VkRect2D sc{{p.sc_x, p.sc_y}, {p.sc_w, p.sc_h}};
@@ -821,7 +829,7 @@ bool VkDev::make_depth(Image* im) {
 // depth buffer, then every vertex is drawn with the depth test (primitive
 // order: the device's own); then the depth buffer goes back to the Z image
 // (its bits 24..31 kept).
-void VkDev::draw_native_runs(const Pass& p, const NatRun* runs, size_t nruns, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
+void VkDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) {
     constexpr VkPipelineStageFlags kAll = kWork | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     constexpr VkAccessFlags kAllAccess = kAccess | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
@@ -889,28 +897,9 @@ void VkDev::draw_native_runs(const Pass& p, const NatRun* runs, size_t nruns, ui
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_n_);
     VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+    bind_draw_sets(set);
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
-    if (!runs || !pipeline_l_) vkCmdDraw(cmd_, nverts, 1, 0, 0);
-    else { // DEC-155: in order, the light shader where the texture is decoded (one rendering: the depth test orders them)
-        bool light = false;
-        uint32_t bound = UINT32_MAX;
-        for (size_t i = 0; i < nruns; ++i) {
-            const NatRun& r = runs[i];
-            if (!r.count) continue;
-            const bool l = r.slot != UINT32_MAX && r.slot < ltex_.size() && ltex_[r.slot].set;
-            if (l != light) {
-                light = l;
-                vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l ? pipeline_l_ : pipeline_n_);
-                vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, l ? layout_l_ : layout_, 0, 1, &set, 0, nullptr);
-                vkCmdPushConstants(cmd_, l ? layout_l_ : layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
-                bound = UINT32_MAX;
-            }
-            if (l && r.slot != bound)
-                vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_l_, 1, 1, &ltex_[bound = r.slot].set, 0, nullptr);
-            vkCmdDraw(cmd_, r.count, 1, r.first, 0);
-        }
-    }
+    vkCmdDraw(cmd_, nverts, 1, 0, 0);
     end_rendering_(cmd_);
     const bool lo = p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1];
     tq_mark(lo ? T_NAT_LO : T_NAT_HD);
@@ -1027,7 +1016,7 @@ namespace {
 void image_barrier(VkCommandBuffer cmd, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags ss, VkAccessFlags sa,
                    VkPipelineStageFlags ds, VkAccessFlags da);
 }
-bool VkDev::make_light_pipelines() {
+bool VkDev::make_dtex_layout() {
     VkFormatProperties fp{};
     vkGetPhysicalDeviceFormatProperties(phys_, VK_FORMAT_R8G8B8A8_UNORM, &fp);
     const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
@@ -1039,18 +1028,27 @@ bool VkDev::make_light_pipelines() {
         sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         if (!VKCHECK(vkCreateSampler(dev_, &sc, nullptr, &lsmp_))) return false;
     }
+    // set 1 of the draw shaders: dtexs[kLSlots] (entries written as slots are made) and the sampler
     VkDescriptorSetLayoutBinding lb[2]{};
-    for (uint32_t i = 0; i < 2; ++i) {
-        lb[i].binding = i;
-        lb[i].descriptorType = i ? VK_DESCRIPTOR_TYPE_SAMPLER : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        lb[i].descriptorCount = 1;
-        lb[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        if (i) lb[i].pImmutableSamplers = &lsmp_;
-    }
+    lb[0].binding = 0;
+    lb[0].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    lb[0].descriptorCount = kLSlots;
+    lb[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lb[1].binding = 1;
+    lb[1].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    lb[1].descriptorCount = 1;
+    lb[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    lb[1].pImmutableSamplers = &lsmp_;
+    const VkDescriptorBindingFlags bf[2] = {VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT, 0};
+    VkDescriptorSetLayoutBindingFlagsCreateInfo bfi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+    bfi.bindingCount = 2;
+    bfi.pBindingFlags = bf;
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.pNext = &bfi;
     dl.bindingCount = 2;
     dl.pBindings = lb;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_l_))) return false;
+    // set of each slot's decoding: local memory, CLUTs (as the draws), its image
     VkDescriptorSetLayoutBinding db[3]{};
     const uint32_t dbind[3] = {3, 4, 10};
     for (uint32_t i = 0; i < 3; ++i) {
@@ -1059,27 +1057,30 @@ bool VkDev::make_light_pipelines() {
         db[i].descriptorCount = 1;
         db[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
+    dl.pNext = nullptr;
     dl.bindingCount = 3;
     dl.pBindings = db;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_d_))) return false;
-    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kLSlots}, {VK_DESCRIPTOR_TYPE_SAMPLER, kLSlots},
+    VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kLSlots}, {VK_DESCRIPTOR_TYPE_SAMPLER, 1},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLSlots}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kLSlots}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = 2 * kLSlots;
+    dp.maxSets = kLSlots + 1u;
     dp.poolSizeCount = 4;
     dp.pPoolSizes = ps;
     if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_l_))) return false;
-    VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
-    const VkDescriptorSetLayout sl[2] = {dsl_, dsl_l_};
-    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pl.setLayoutCount = 2;
-    pl.pSetLayouts = sl;
-    pl.pushConstantRangeCount = 1;
-    pl.pPushConstantRanges = &pcr;
-    if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_l_))) return false;
+    VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    da.descriptorPool = dpool_l_;
+    da.descriptorSetCount = 1;
+    da.pSetLayouts = &dsl_l_;
+    return VKCHECK(vkAllocateDescriptorSets(dev_, &da, &lset_));
+}
+
+bool VkDev::make_dtex_decode() {
     VkPushConstantRange pcd{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(PushConstants)};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pl.setLayoutCount = 1;
     pl.pSetLayouts = &dsl_d_;
+    pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &pcd;
     if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_d_))) return false;
     VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -1094,22 +1095,19 @@ bool VkDev::make_light_pipelines() {
     cp.stage.pName = "main";
     cp.layout = layout_d_;
     VkPipeline d = VK_NULL_HANDLE;
-    const bool dok = VKCHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cp, nullptr, &d));
+    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cp, nullptr, &d));
     vkDestroyShaderModule(dev_, m, nullptr);
-    if (!dok) return false;
-    pipeline_d_ = d;
-    VkPipeline l = graphics_pipeline(gs_draw_vert_native, sizeof gs_draw_vert_native, gs_draw_frag_light, sizeof gs_draw_frag_light, layout_l_, true, true, 2);
-    if (!l) return false;
-    pipeline_l_ = l; // last: light() true only with all of it
-    return true;
+    if (ok) pipeline_d_ = d; // last: light() true only with all of it
+    return ok;
 }
 
 bool VkDev::tex_make(uint32_t slot, uint32_t w, uint32_t h) {
-    if (!pipeline_l_ || slot >= kLSlots) return false;
+    if (!light() || slot >= kLSlots || recording_) return false; // before begin(): lset_ is not bound yet
     if (ltex_.size() <= slot) ltex_.resize(slot + 1u);
     LTex& t = ltex_[slot];
     if (t.img && t.w == w && t.h == h) return true;
-    // begin() waited for the GPU: the old image is no longer read
+    // the image and lset_ change: the work in flight (which reads them) first
+    wait_gpu();
     if (t.view) vkDestroyImageView(dev_, t.view, nullptr);
     if (t.img) vkDestroyImage(dev_, t.img, nullptr);
     if (t.mem) vkFreeMemory(dev_, t.mem, nullptr);
@@ -1141,21 +1139,18 @@ bool VkDev::tex_make(uint32_t slot, uint32_t w, uint32_t h) {
     vi.format = VK_FORMAT_R8G8B8A8_UNORM;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (!VKCHECK(vkCreateImageView(dev_, &vi, nullptr, &t.view))) return false;
-    if (!t.set) {
-        VkDescriptorSetLayout sl[2] = {dsl_l_, dsl_d_};
-        VkDescriptorSet sets[2]{};
+    if (!t.dset) {
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         da.descriptorPool = dpool_l_;
-        da.descriptorSetCount = 2;
-        da.pSetLayouts = sl;
-        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, sets))) return false;
-        t.set = sets[0];
-        t.dset = sets[1];
+        da.descriptorSetCount = 1;
+        da.pSetLayouts = &dsl_d_;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &t.dset))) return false;
     }
     VkDescriptorImageInfo ti{VK_NULL_HANDLE, t.view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    wr.dstSet = t.set;
+    wr.dstSet = lset_;
     wr.dstBinding = 0;
+    wr.dstArrayElement = slot;
     wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     wr.pImageInfo = &ti;
@@ -1704,14 +1699,23 @@ bool VkDev::make_pipeline() {
     if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_))) return false;
     VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pl.setLayoutCount = 1;
-    pl.pSetLayouts = &dsl_;
+    if (dtex_ && !make_dtex_layout()) { // DEC-155: without it, the shaders that decode local memory
+        std::fprintf(stderr, "ps2_gpu (Vulkan): decoded textures unavailable\n");
+        lset_ = VK_NULL_HANDLE;
+    }
+    const VkDescriptorSetLayout sl[2] = {dsl_, dsl_l_};
+    pl.setLayoutCount = lset_ ? 2u : 1u;
+    pl.pSetLayouts = sl;
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges = &pcr;
     if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_))) return false;
 
-    pipeline_ = interlock_ ? graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_il, sizeof gs_draw_frag_il, layout_, true, false, 0)
-                           : graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag, sizeof gs_draw_frag, layout_, true, false, 0);
+    if (lset_) // DEC-155: the variants that read the decoded textures (set 1)
+        pipeline_ = interlock_ ? graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_il_dtex, sizeof gs_draw_frag_il_dtex, layout_, true, false, 0)
+                               : graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_dtex, sizeof gs_draw_frag_dtex, layout_, true, false, 0);
+    else
+        pipeline_ = interlock_ ? graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_il, sizeof gs_draw_frag_il, layout_, true, false, 0)
+                               : graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag, sizeof gs_draw_frag, layout_, true, false, 0);
     return pipeline_ != VK_NULL_HANDLE;
 }
 
@@ -1857,7 +1861,8 @@ bool VkDev::make_native_pipelines() {
     if (!VKCHECK(vkCreateSampler(dev_, &sc, nullptr, &sampler_))) return false;
     pipeline_zd_ = graphics_pipeline(gs_zconv_vert, sizeof gs_zconv_vert, gs_zconv_frag_depth, sizeof gs_zconv_frag_depth, layout_z_, false, true, 1);
     pipeline_zb_ = graphics_pipeline(gs_zconv_vert, sizeof gs_zconv_vert, gs_zconv_frag_zb, sizeof gs_zconv_frag_zb, layout_z_, false, false, 0);
-    VkPipeline n = graphics_pipeline(gs_draw_vert_native, sizeof gs_draw_vert_native, gs_draw_frag_native, sizeof gs_draw_frag_native, layout_, true, true, 2);
+    VkPipeline n = lset_ ? graphics_pipeline(gs_draw_vert_native, sizeof gs_draw_vert_native, gs_draw_frag_native_dtex, sizeof gs_draw_frag_native_dtex, layout_, true, true, 2)
+                         : graphics_pipeline(gs_draw_vert_native, sizeof gs_draw_vert_native, gs_draw_frag_native, sizeof gs_draw_frag_native, layout_, true, true, 2);
     if (!pipeline_zd_ || !pipeline_zb_ || !n) {
         if (n) vkDestroyPipeline(dev_, n, nullptr);
         return false;
@@ -1875,7 +1880,8 @@ bool VkDev::make_blend_pipelines() {
     VkPipeline b[kBlendModes]{};
     bool ok = true;
     for (int m = 0; m < kBlendModes && ok; ++m)
-        ok = (b[m] = graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_blend, sizeof gs_draw_frag_blend, layout_, true, true, 0, m)) != VK_NULL_HANDLE;
+        ok = (b[m] = lset_ ? graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_blend_dtex, sizeof gs_draw_frag_blend_dtex, layout_, true, true, 0, m)
+                           : graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_blend, sizeof gs_draw_frag_blend, layout_, true, true, 0, m)) != VK_NULL_HANDLE;
     for (int m = kBlendModes - 1; m >= 0; --m) // pipeline_b_[0] last: blend() true only with all of them
         if (ok) pipeline_b_[m] = b[m];
         else if (b[m]) vkDestroyPipeline(dev_, b[m], nullptr);
@@ -1907,7 +1913,7 @@ void VkDev::draw_blend(const Pass& p, const BlendRun* runs, size_t n) {
     vkCmdSetScissor(cmd_, 0, 1, &sc);
     VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+    bind_draw_sets(set);
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
     uint32_t bound = UINT32_MAX;
     for (size_t i = 0; i < n; ++i) {
@@ -2045,6 +2051,20 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f.pNext = &f13;
     f.features.fragmentStoresAndAtomics = VK_TRUE;
+    // DEC-155: an array of decoded textures indexed per primitive (non-uniform
+    // index, entries not yet written); PS2_LIGHT=0 leaves it off
+    {
+        VkPhysicalDeviceVulkan12Features have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        q.pNext = &have;
+        vkGetPhysicalDeviceFeatures2(phys_, &q);
+        VkPhysicalDeviceProperties pr{};
+        vkGetPhysicalDeviceProperties(phys_, &pr);
+        const char* lv = std::getenv("PS2_LIGHT");
+        dtex_ = have.shaderSampledImageArrayNonUniformIndexing && have.descriptorBindingPartiallyBound &&
+                pr.limits.maxPerStageDescriptorSampledImages >= kLSlots + 16u && pr.limits.maxDescriptorSetSampledImages >= kLSlots + 16u &&
+                !(lv && lv[0] == '0');
+    }
     { // DEC-154: dual-source blending, where offered (PS2_HD_BLEND=0 leaves it off)
         VkPhysicalDeviceFeatures have{};
         vkGetPhysicalDeviceFeatures(phys_, &have);
@@ -2095,6 +2115,8 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     // DEC-151: timeline semaphores (core in Vulkan 1.2) and the swapchain
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     f12.timelineSemaphore = VK_TRUE;
+    f12.shaderSampledImageArrayNonUniformIndexing = dtex_ ? VK_TRUE : VK_FALSE; // DEC-155
+    f12.descriptorBindingPartiallyBound = dtex_ ? VK_TRUE : VK_FALSE;
     f12.pNext = f.pNext;
     f.pNext = &f12;
     std::vector<const char*> dexts;
@@ -2154,8 +2176,7 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     const char* nd = std::getenv("PS2_NATIVE_DRAW");
     if (ok && !(nd && nd[0] == '0') && !make_native_pipelines()) std::fprintf(stderr, "ps2_gpu (Vulkan): native drawing unavailable\n");
     if (ok && dual_src_ && !make_blend_pipelines()) std::fprintf(stderr, "ps2_gpu (Vulkan): blending of the larger image unavailable\n");
-    if (const char* lv = std::getenv("PS2_LIGHT"); ok && pipeline_n_ && !(lv && lv[0] == '0') && !make_light_pipelines())
-        std::fprintf(stderr, "ps2_gpu (Vulkan): light drawing unavailable\n"); // DEC-155
+    if (ok && lset_ && !make_dtex_decode()) std::fprintf(stderr, "ps2_gpu (Vulkan): decoded textures unavailable\n"); // DEC-155
     if (!ok) return set_err("Vulkan resource creation failed");
     return true;
 }
@@ -2178,10 +2199,8 @@ VkDev::~VkDev() {
             if (t.img) vkDestroyImage(dev_, t.img, nullptr);
             if (t.mem) vkFreeMemory(dev_, t.mem, nullptr);
         }
-        for (VkPipeline q : {pipeline_l_, pipeline_d_})
-            if (q) vkDestroyPipeline(dev_, q, nullptr);
-        for (VkPipelineLayout q : {layout_l_, layout_d_})
-            if (q) vkDestroyPipelineLayout(dev_, q, nullptr);
+        if (pipeline_d_) vkDestroyPipeline(dev_, pipeline_d_, nullptr);
+        if (layout_d_) vkDestroyPipelineLayout(dev_, layout_d_, nullptr);
         if (dpool_l_) vkDestroyDescriptorPool(dev_, dpool_l_, nullptr);
         for (VkDescriptorSetLayout q : {dsl_l_, dsl_d_})
             if (q) vkDestroyDescriptorSetLayout(dev_, q, nullptr);

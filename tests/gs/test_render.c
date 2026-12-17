@@ -1468,15 +1468,17 @@ static void hd_blend_test(void) {
     clear();
 }
 
-/* ---- DEC-155: textures decoded once, read by the light shader ------------
- * The same native scene (opaque, Z24 GEQUAL written) shown at 200 x 100 by
- * this renderer and by one without the light shader (PS2_LIGHT=0, the native
- * shader decoding local memory per pixel): local memory identical (the
- * GS-resolution pass never uses it); the larger picture identical (the light
- * shader reads the decoded texels with the GS's own filter). Textures: 32-bit, 8-bit and 4-bit with a CLUT,
- * nearest and bilinear, REPEAT and CLAMP, UV and STQ (perspective), MODULATE
- * and DECAL, some alpha tests. Then the texture changes in local memory and
- * the scene is drawn again: the decoded texture must follow (no old texels). */
+/* ---- DEC-155: textures decoded once, read by every draw shader ----------
+ * The same scene shown at 200 x 100 by this renderer and by one without the
+ * decoded textures (PS2_LIGHT=0: local memory decoded per pixel): local
+ * memory and the larger picture identical (the decoded texels are read with
+ * the GS's own wrap, filter and weights). Primitives of the native draw
+ * (opaque, Z written), blended ones (device blending or layered draw) and
+ * layered ones; triangles and UV sprites. Textures: 32-bit, 8-bit and 4-bit
+ * with a CLUT, nearest and bilinear, REPEAT, CLAMP and REGION modes, UV and
+ * STQ (perspective), MODULATE and DECAL, some alpha tests. Then the texture
+ * changes in local memory and the scene is drawn again: the decoded texture
+ * must follow (no old texels). */
 static void light_scene(uint64_t seed, uint32_t version) {
     rng = seed;
     clear();
@@ -1504,16 +1506,33 @@ static void light_scene(uint64_t seed, uint32_t version) {
         const uint64_t t0 = tex0v(psm, psm == PS2_PSMCT32 ? 1 : 2, 5, 5, 1, rnd() % 2, 0, 0, 1) + (uint64_t)(k * 64u) + ((uint64_t)(k * 32u) << 37);
         ps2_gs_write(&gs, PS2_GS_TEX0_1, t0);
         ps2_gs_write(&gs, PS2_GS_TEX1_1, (uint64_t)(rnd() % 2) << 5 | (uint64_t)(rnd() % 2) << 6 | 1u); /* MMAG, MMIN 0 / 1, LCM 1 */
-        ps2_gs_write(&gs, PS2_GS_CLAMP_1, (rnd() % 2) | (rnd() % 2) << 2);
-        ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | 1u << 24);
+        if (rnd() % 5 == 0) /* REGION_CLAMP / REGION_REPEAT inside the texture */
+            ps2_gs_write(&gs, PS2_GS_CLAMP_1, 2 | 3u << 2 | (uint64_t)4 << 4 | (uint64_t)27 << 14 | (uint64_t)15 << 24 | (uint64_t)16 << 34);
+        else
+            ps2_gs_write(&gs, PS2_GS_CLAMP_1, (rnd() % 2) | (rnd() % 2) << 2);
+        /* kind: 0 native (opaque, Z written), 1 blended (Z not written:
+         * the device's blending or the layered draw), 2 layered (Z not written) */
+        const uint32_t kind = rnd() % 3;
+        ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | 1u << 24 | (uint64_t)(kind != 0) << 32);
+        ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0 | 1u << 2 | 0u << 4 | 1u << 6); /* (Cs - Cd) * As + Cd */
         uint64_t test = 1u << 16 | 2u << 17; /* GEQUAL */
         if (rnd() % 4 == 0) test |= 1 | 5u << 1 | 0x30u << 4; /* alpha test GEQUAL 0x30, KEEP */
         ps2_gs_write(&gs, PS2_GS_TEST_1, test);
         const uint32_t fst = rnd() % 2, z = 0x10000u + (rnd() & 0xffffu);
-        ps2_gs_write(&gs, PS2_GS_PRIM, 3 | (rnd() % 2) << 3 | 1u << 4 | fst << 8);
+        if (kind != 0 && rnd() % 3 == 0) { /* a sprite in UV mode */
+            const uint32_t x0 = rnd() % 120, y0 = rnd() % 56;
+            ps2_gs_write(&gs, PS2_GS_PRIM, 6 | (kind == 1) << 6 | 1u << 4 | 1u << 8);
+            rgba((rnd() & 0x00ffffffu) | (rnd() % 0x81u) << 24);
+            uv(rnd() % 1024, rnd() % 1024);
+            xyz(x0 << 4, y0 << 4, z, 1);
+            uv(rnd() % 1024, rnd() % 1024);
+            xyz((x0 + 1 + rnd() % 40) << 4, (y0 + 1 + rnd() % 20) << 4, z, 1);
+            continue;
+        }
+        ps2_gs_write(&gs, PS2_GS_PRIM, 3 | (rnd() % 2) << 3 | 1u << 4 | (kind == 1) << 6 | fst << 8);
         const uint32_t cx = rnd() % (100 * 16), cy = rnd() % (44 * 16);
         for (int i = 0; i < 3; ++i) {
-            rgba((rnd() & 0x00ffffffu) | 0x80u << 24);
+            rgba((rnd() & 0x00ffffffu) | (kind == 1 ? rnd() % 0x81u : 0x80u) << 24);
             if (fst) uv(rnd() % (96 * 16), rnd() % (96 * 16));
             else {
                 const float q = 0.5f + (float)(rnd() % 100) / 50.0f, s = (float)(rnd() % 300) / 100.0f - 1.0f, t = (float)(rnd() % 300) / 100.0f - 1.0f;
@@ -1587,7 +1606,7 @@ static void light_test(void) {
             over2 += any;
         }
     }
-    printf("  light shader (decoded textures): %u primitives, %u decodes; local memory: %u / %u pixels differ; picture: %u of %u pixels differ by more than 2, at most %u\n",
+    printf("  decoded textures: %u primitives, %u decodes; local memory: %u / %u pixels differ; picture: %u of %u pixels differ by more than 2, at most %u\n",
            light_prims, decodes, fb_diff, 6u * 128u * 64u, over2, 6u * 200u * 100u, maxd);
     if (ps2_gpu_light(vk)) {
         CHECK(light_prims > 0);

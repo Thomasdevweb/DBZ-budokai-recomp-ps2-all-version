@@ -120,3 +120,9 @@ Même combat, 1 600 × 900, `PS2_RUNNER_MAX_SCALE=0`, `PS2_VK_GPU_TIMES=1` :
 - Le jeu renvoie ses textures dans la mémoire du GS à chaque image : se fier aux pages « écrites » faisait tout décoder sans cesse. Vérifié par le contenu, tout le combat n'a besoin que de 101 décodages.
 - La lecture exacte coûte 2,4 s de plus que le filtrage de la carte, mais l'image est identique au bit près (le filtrage de la carte donnait quelques pixels faux au seuil du test alpha).
 - Les images/s ne bougent pas : il reste le dessin en couches agrandi (94 s) et le mélange par la carte (64 s), qui décodent encore les textures pour chaque pixel. Étape suivante : le même cache pour ces deux chemins.
+
+### Après DEC-155 étape 2 (textures décodées dans tous les dessins)
+
+Même combat, 1 600 × 900 : **21,6 images/s** de moyenne (20,7 au plus bas) au lieu de 20,0. Temps de la carte : 253 → 234 s (dessin en couches agrandi 94 → 84 s, mélange par la carte 64 → 58 s, dessin natif agrandi 35 s, couches console 28 → 26 s, retour Z agrandi 12 s). 51,1 M de primitives sur 55,6 M lisent une texture décodée ; 945 décodages pour tout le parcours. Image identique au bit près.
+
+La sonde « texture constante » donnait 23 images/s : le décodage des textures est presque entièrement retiré. Pour aller plus loin en HD, il faut maintenant réduire le travail par pixel du dessin en couches (lecture-écriture de l'image en mémoire de stockage, barrières entre couches) et les conversions du Z.
