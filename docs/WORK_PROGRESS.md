@@ -10,3 +10,5 @@ Mis à jour : 2026-12-17.
 - Ensuite : étape 2 du plan de migration (maillages des personnages sans le microprogramme VU1).
 - Pas fait : `config/native_migration.json` (seul l'affichage a deux chemins aujourd'hui, `PS2_NATIVE_DRAW=0`) ; compilation silencieuse du launcher : non vérifiée visuellement.
 - Travail non commité d'une autre session (2026-12-13) dans l'arbre : mode `PS2_NATIVE_DRAW3D` (pipe, runner, `dbz_draw3d`, tests) ; non validé, laissé tel quel.
+
+- 2026-12-17 (suite) : nettoyage (expérience `PS2_NATIVE_DRAW3D` sauvée dans `backup/experience-draw3d-2026-12-13` puis retirée) ; SDK Android Windows + émulateur installés dans `C:\Users\Beatrice\Android` ; WSL installé (redémarrage requis) ; panneau Android DEC-148 en développement.

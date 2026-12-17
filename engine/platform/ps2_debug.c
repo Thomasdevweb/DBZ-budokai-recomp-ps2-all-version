@@ -9,6 +9,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#include <jni.h>
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
@@ -26,6 +30,7 @@ int ps2_debug_min_level_ = PS2_LOG_LEVELS;
 
 enum { SLOTS = 2048, TEXT = 368, HISTORY = 128, INFOS = 24, PATH = 1024 };
 
+enum { LIVE = 0xff }; /* slot channel of a live.csv line */
 typedef struct Slot {
     uint8_t channel, level;
     char text[TEXT];
@@ -43,7 +48,9 @@ static struct {
     uint32_t head, count; /* head: oldest queued slot */
     int quit, running;
     FILE* all;
+    FILE* live;
     FILE* channel[PS2_LOG_CHANNELS];
+    int mode; /* mode chosen at start (ps2_debug_set_mode returns to it) */
     char dir[PATH];
     uint64_t start_ns;
     Ps2DebugCounts counts;
@@ -192,6 +199,17 @@ static void writer_main(void* arg) {
         g.count -= n;
         ps2_mutex_unlock(&g.lock);
         for (uint32_t i = 0; i < n; ++i) {
+            if (batch[i].channel == LIVE) {
+                if (g.live) {
+                    fputs(batch[i].text, g.live);
+                    fputc('\n', g.live);
+                }
+                continue;
+            }
+#ifdef __ANDROID__
+            if (batch[i].level >= PS2_LOG_WARNING) /* also in Logcat (adb logcat -s ps2game) */
+                __android_log_write(batch[i].level >= PS2_LOG_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_WARN, "ps2game", batch[i].text);
+#endif
             fputs(batch[i].text, g.all);
             fputc('\n', g.all);
             FILE* c = g.channel[batch[i].channel];
@@ -201,6 +219,7 @@ static void writer_main(void* arg) {
             }
         }
         fflush(g.all);
+        if (g.live) fflush(g.live);
         for (int c = 0; c < PS2_LOG_CHANNELS; ++c)
             if (g.channel[c]) fflush(g.channel[c]);
         ps2_mutex_lock(&g.lock);
@@ -236,6 +255,9 @@ int ps2_debug_init(int mode, const char* dir) {
     }
     for (int c = 0; c < PS2_LOG_CHANNELS; ++c)
         if (channel_file[c]) g.channel[c] = open_in(channel_file[c], "w");
+    g.live = open_in("live.csv", "w");
+    if (g.live) fprintf(g.live, "%s\n", PS2_DEBUG_LIVE_HEADER);
+    g.mode = mode;
     snprintf(crash_path, sizeof crash_path, "%s/crash.log", g.dir);
     ps2_mutex_init(&g.lock);
     ps2_cond_init(&g.wake);
@@ -244,6 +266,7 @@ int ps2_debug_init(int mode, const char* dir) {
     if (!ps2_thread_start(&g.writer, writer_main, NULL)) {
         for (int c = 0; c < PS2_LOG_CHANNELS; ++c)
             if (g.channel[c]) fclose(g.channel[c]);
+        if (g.live) fclose(g.live);
         fclose(g.all);
         free(g.ring);
         memset(&g, 0, sizeof g);
@@ -369,6 +392,80 @@ Ps2DebugCounts ps2_debug_counts(void) {
     return c;
 }
 
+void ps2_debug_set_mode(int mode) {
+    if (!g.running) return;
+    if (mode == PS2_DBG_OFF) {
+        ps2_debug_mode_ = PS2_DBG_OFF;
+        return;
+    }
+    if (mode != PS2_DBG_LIGHT && mode != PS2_DBG_FULL) mode = g.mode;
+    ps2_debug_min_level_ = mode == PS2_DBG_FULL ? PS2_LOG_TRACE : PS2_LOG_INFO;
+    ps2_debug_mode_ = mode;
+}
+
+void ps2_debug_live(const char* line) {
+    if (!g.running || !ps2_debug_mode_ || !line) return;
+    ps2_mutex_lock(&g.lock);
+    if (g.running && g.count < SLOTS) {
+        Slot* s = &g.ring[(g.head + g.count) % SLOTS];
+        s->channel = LIVE;
+        s->level = PS2_LOG_INFO;
+        snprintf(s->text, sizeof s->text, "%s", line);
+        if (g.count++ == 0) ps2_cond_broadcast(&g.wake);
+    } else if (g.running) {
+        ++g.counts.dropped;
+    }
+    ps2_mutex_unlock(&g.lock);
+}
+
+void ps2_debug_process(double* cpu_pct, int* threads) {
+    static uint64_t prev_cpu_ns, prev_wall_ns;
+    double pct = -1;
+    int th = -1;
+    uint64_t cpu_ns = 0;
+    int have = 0;
+#ifdef _WIN32
+    FILETIME c, e, k, u;
+    if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
+        cpu_ns = (((uint64_t)k.dwHighDateTime << 32 | k.dwLowDateTime) + ((uint64_t)u.dwHighDateTime << 32 | u.dwLowDateTime)) * 100u;
+        have = 1;
+    }
+#elif defined(__linux__)
+    struct timespec ts;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0) {
+        cpu_ns = (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
+        have = 1;
+    }
+    FILE* f = fopen("/proc/self/status", "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "Threads:", 8)) {
+                th = atoi(line + 8);
+                break;
+            }
+        fclose(f);
+    }
+#endif
+    const uint64_t wall = ps2_now_ns();
+    if (have && prev_wall_ns && wall > prev_wall_ns) pct = 100.0 * (double)(cpu_ns - prev_cpu_ns) / (double)(wall - prev_wall_ns);
+    if (have) {
+        prev_cpu_ns = cpu_ns;
+        prev_wall_ns = wall;
+    }
+    if (cpu_pct) *cpu_pct = pct;
+    if (threads) *threads = th;
+}
+
+#ifdef __ANDROID__
+/* DEC-148: the in-game diagnostic panel (GameActivity) switches the log */
+JNIEXPORT void JNICALL Java_org_ps2native_dbzbudokai_GameActivity_nativeSetDiagnostics(JNIEnv* env, jclass cls, jint mode) {
+    (void)env;
+    (void)cls;
+    ps2_debug_set_mode((int)mode);
+}
+#endif
+
 static void json_string(FILE* f, const char* s) {
     fputc('"', f);
     for (; *s; ++s) {
@@ -433,6 +530,8 @@ void ps2_debug_shutdown(void) {
     }
     for (int c = 0; c < PS2_LOG_CHANNELS; ++c)
         if (g.channel[c]) fclose(g.channel[c]);
+    if (g.live) fclose(g.live);
+    g.live = NULL;
     fclose(g.all);
     ps2_mutex_lock(&g.lock);
     free(g.ring);

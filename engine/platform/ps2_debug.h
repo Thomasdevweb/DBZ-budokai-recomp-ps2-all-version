@@ -59,6 +59,18 @@ void ps2_debug_period(double fps, uint64_t late, uint64_t stalls, uint64_t black
  * resident / data on Linux); 0 when unknown. Peaks are kept for the report. */
 void ps2_debug_memory(double* resident_mib, double* private_mib);
 
+/* Changes the mode of a running log (Android panel, DEC-148): OFF stops
+ * collecting without closing the files, LIGHT / FULL resume. No-op when the
+ * log was never started. */
+void ps2_debug_set_mode(int mode);
+/* One line of live.csv (written as is; the caller formats it). The header is
+ * PS2_DEBUG_LIVE_HEADER. Not in debug.log. */
+#define PS2_DEBUG_LIVE_HEADER "t_s,fps,late,stalls,sound_gaps,resident_mib,private_mib,cpu_pct,threads"
+void ps2_debug_live(const char* line);
+/* CPU used by this process since the previous call, in % of one core (100 =
+ * one core busy), and its thread count; -1 when unknown. */
+void ps2_debug_process(double* cpu_pct, int* threads);
+
 typedef struct Ps2DebugCounts {
     uint64_t by_level[PS2_LOG_LEVELS], by_channel[PS2_LOG_CHANNELS], dropped, written;
 } Ps2DebugCounts;

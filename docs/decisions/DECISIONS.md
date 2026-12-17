@@ -2174,3 +2174,14 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Mesures (portable de référence, intro de 90 s) :** léger contre désactivé : CPU 59,7 s contre 59,6 s, mêmes images/s (58,4–60) : pas de coût mesurable.
 - **Premier usage :** le `crash.log` a donné la cause d'ISSUE-141 (voir `KNOWN_ISSUES.md`), corrigée.
 - **Pas encore fait :** journaux de validation Vulkan / OpenGL / D3D11 envoyés dans `graphics.log`, temps de chargement, détails du son (latence, fréquence), événements de jeu (scènes, personnages), et la fenêtre de diagnostic Android (`docs/technical/DEBUG_SYSTEM.md`).
+
+## DEC-148 — Panneau de diagnostic Android dans le jeu
+
+- **Date :** 2026-12-17. **Statut :** En développement : code natif testé sur PC, Java compilé (SDL 3.2.26, `android.jar` 35, Java 8 comme `package_android.sh`) ; jamais exécuté sur Android (pas d'appareil ; émulateur prévu, voir ci-dessous).
+- **Décision :**
+  - Le panneau (`android/java/.../DiagnosticsOverlay.java`) est une vue Android posée sur la surface SDL de `GameActivity` : le jeu continue dessous ; un bouton « DIAG » l'ouvre. Il ne fait que **lire** les fichiers du journal natif (DEC-147) une fois par seconde dans un fil à lui : aucun appel dans la boucle du jeu.
+  - Onglets Overview, Graphics, Audio, Memory, CPU, Logs, Errors, Performance ; courbes des 120 dernières secondes, recherche et filtre par niveau, pause, effacement, export vers `Download/DBZ-Budokai/diagnostic-<date>/`, interrupteur du journal (désactivé / léger / complet) par un appel JNI (`GameActivity.nativeSetDiagnostics` → `ps2_debug_set_mode`).
+  - Nouvelles données natives : `live.csv`, une ligne par seconde (images/s, retards, coupures du son, mémoire, CPU du processus, nombre de fils) ; avertissements et erreurs copiés dans Logcat (`adb logcat -s ps2game`).
+  - Ce qu'Android ne donne pas à une application (mémoire et température du GPU) est affiché « non disponible » ; la température montrée est celle de la batterie, et l'état thermique celui de `PowerManager`.
+  - Le lanceur Android passe toujours le journal léger au jeu (`<données>/diagnostic`) : coût non mesurable sur PC (DEC-147), à mesurer sur Android.
+- **Reste à faire :** APK (WSL + Podman, installés, redémarrage nécessaire), essai dans l'émulateur Android (SDK Windows dans `C:\Users\Beatrice\Android`, téléphone virtuel `dbz_test`, Android 14 x86_64 qui traduit l'arm64), puis sur un vrai téléphone.

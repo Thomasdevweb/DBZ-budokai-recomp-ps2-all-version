@@ -14,6 +14,7 @@
 | `performance.log` | images/s et temps d'attente des fils toutes les 10 s |
 | `diagnostic_report.json` | résumé écrit à la fin : machine, moteur de rendu, images/s min et moyenne, retards, coupures, pics de mémoire, messages par niveau, messages perdus |
 | `crash.log` | seulement après un plantage : faute, module + décalage, 128 derniers messages |
+| `live.csv` | une ligne par seconde : images/s, retards, coupures du son, mémoire, CPU du processus, fils (DEC-148) |
 
 Format d'une ligne : `2026-12-17 09:26:15.543 [WARNING] [graphics] ps2_runner.c:894 live_report: …`
 
@@ -32,5 +33,5 @@ Format d'une ligne : `2026-12-17 09:26:15.543 [WARNING] [graphics] ps2_runner.c:
 | Erreurs de validation Vulkan / OpenGL / D3D11 dans `graphics.log` | Non commencé (aujourd'hui dans `game.log`, compteur `validation=` en fin de partie) |
 | Temps de chargement, latence et fréquence du son, VRAM, température | Non commencé |
 | Événements de jeu (scène, personnages, caméra, collisions) | Non commencé : il faut d'abord identifier ces données dans le jeu |
-| Fenêtre de diagnostic Android (onglets, graphiques, filtre, export) | Non commencé : ni SDK Android ni appareil sur ce PC pour la tester |
+| Fenêtre de diagnostic Android (onglets, graphiques, filtre, export) | En développement (DEC-148) : Java compilé, jamais exécuté |
 | Scène en cours dans chaque ligne | Non commencé (même raison) |

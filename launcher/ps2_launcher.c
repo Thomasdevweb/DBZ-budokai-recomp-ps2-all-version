@@ -974,6 +974,14 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
         lc_join(dst, sizeof dst, dir, "game-log.txt");
         SDL_SetEnvironmentVariable(env, "PS2_ANDROID_LOG_EXPORT", dst, true);
     }
+    {
+        /* DEC-148: the in-game diagnostic panel reads the light log (no cost
+         * measured on the PC, DEC-147); the panel switches it off or to full */
+        static char diag[LC_PATH];
+        data_path(p, diag, sizeof diag, "diagnostic");
+        SDL_SetEnvironmentVariable(env, "PS2_DEBUG", "light", false);
+        SDL_SetEnvironmentVariable(env, "PS2_DEBUG_DIR", diag, true);
+    }
     const char* gargs[] = {img, entry, ppm, NULL};
     ok = android_start_game(gargs, env, err, err_size);
     SDL_DestroyEnvironment(env);

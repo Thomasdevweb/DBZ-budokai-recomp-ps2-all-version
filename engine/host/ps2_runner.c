@@ -893,6 +893,40 @@ static void live_report(RunnerFrames* f, uint64_t n) {
 }
 #endif
 
+#ifdef PS2_RUNNER_WINDOW
+/* DEC-148: one line of live.csv per second while the diagnostic log runs
+ * (the Android panel draws its curves from it) */
+static void live_sample(RunnerFrames* f, uint64_t n) {
+    static Ps2LiveStats prev;
+    static uint64_t prev_ns, prev_under, t0;
+    uint64_t under = 0;
+#ifdef PS2_RUNNER_AUDIO
+    if (report_audio) under = ps2_audio_stats(report_audio).underruns;
+#endif
+    const Ps2LiveStats s = ps2_live_stats(f->live);
+    const uint64_t now = ps2_live_now_ns();
+    if (!t0) t0 = now;
+    if (prev_ns && now > prev_ns) {
+        const double sec = (double)(now - prev_ns) / 1e9;
+        double rss = 0, priv = 0, cpu = -1;
+        int threads = -1;
+        ps2_debug_memory(&rss, &priv);
+        ps2_debug_process(&cpu, &threads);
+        char line[192];
+        snprintf(line, sizeof line, "%.1f,%.1f,%llu,%llu,%llu,%.1f,%.1f,%.0f,%d", (double)(now - t0) / 1e9,
+                 (double)(s.shown - prev.shown) / sec, (unsigned long long)(s.late - prev.late),
+                 (unsigned long long)(s.late_big - prev.late_big), (unsigned long long)(under - prev_under), rss, priv, cpu, threads);
+        ps2_debug_live(line);
+    } else {
+        ps2_debug_process(NULL, NULL); /* first CPU reading */
+    }
+    (void)n;
+    prev = s;
+    prev_ns = now;
+    prev_under = under;
+}
+#endif
+
 #ifdef PS2_RUNNER_VK
 static Ps2Gpu* usage_gpu; /* DEC-132: renderer whose usage list is saved (PS2_RUNNER_TEXTURE_USAGE) */
 #endif
@@ -915,6 +949,7 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
 #endif
 #ifdef PS2_RUNNER_WINDOW
     if (f->live && stats_every && n % stats_every == 0) live_report(f, n);
+    if (f->live && ps2_debug_mode_ && n % 60 == 0) live_sample(f, n); /* DEC-148 */
 #endif
     if (!f->want) return;
     if (f->hw->pipe) {

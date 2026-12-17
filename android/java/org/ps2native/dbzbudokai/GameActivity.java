@@ -4,6 +4,7 @@ package org.ps2native.dbzbudokai;
 import android.os.Bundle;
 import android.system.Os;
 import android.util.Log;
+import android.view.ViewGroup;
 
 import org.libsdl.app.SDLActivity;
 
@@ -15,6 +16,10 @@ import org.libsdl.app.SDLActivity;
  */
 public class GameActivity extends SDLActivity {
     private static final String TAG = "ps2game";
+    private DiagnosticsOverlay diagnostics; // DEC-148
+
+    /** DEC-148: mode of the native diagnostic log (0 off, 1 light, 2 full). */
+    static native void nativeSetDiagnostics(int mode);
 
     @Override
     protected String[] getLibraries() {
@@ -49,10 +54,21 @@ public class GameActivity extends SDLActivity {
             }
         }
         super.onCreate(state);
+        // DEC-148: the diagnostic panel over the game, fed by PS2_DEBUG_DIR
+        String diag = null;
+        if (env != null)
+            for (String kv : env)
+                if (kv.startsWith("PS2_DEBUG_DIR=")) diag = kv.substring("PS2_DEBUG_DIR=".length());
+        if (diag != null && mLayout != null) {
+            diagnostics = new DiagnosticsOverlay(this, diag);
+            mLayout.addView(diagnostics, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            diagnostics.start();
+        }
     }
 
     @Override
     protected void onDestroy() {
+        if (diagnostics != null) diagnostics.stop();
         super.onDestroy();
         System.exit(0); // a new game starts in a new process (static state of the runner)
     }

@@ -96,6 +96,39 @@ int main(int argc, char** argv) {
     free(audio);
     free(rep);
 
+    /* DEC-148: live.csv, switching while running, process CPU / threads */
+    CHECK(ps2_debug_init(PS2_DBG_LIGHT, dir) == 0);
+    ps2_debug_live("1.0,60.0,0,0,0,200.0,300.0,95,12");
+    ps2_debug_set_mode(PS2_DBG_OFF);
+    PS2_LOG(PS2_LOG_GENERAL, PS2_LOG_ERROR, "while off");
+    ps2_debug_live("2.0,0,0,0,0,0,0,0,0"); /* not written while off */
+    ps2_debug_set_mode(PS2_DBG_FULL);
+    PS2_LOG(PS2_LOG_GENERAL, PS2_LOG_TRACE, "full again");
+    ps2_debug_set_mode(PS2_DBG_LIGHT);
+    PS2_LOG(PS2_LOG_GENERAL, PS2_LOG_TRACE, "trace hidden again");
+    double cpu = 0;
+    int threads = 0;
+    ps2_debug_process(&cpu, &threads);
+    volatile double spin = 0;
+    for (int i = 0; i < 20000000; ++i) spin += i * 0.5;
+    ps2_debug_process(&cpu, &threads);
+    (void)spin;
+    CHECK(cpu > 1.0);
+#ifdef __linux__
+    CHECK(threads >= 1);
+#endif
+    ps2_debug_shutdown();
+    {
+        char* live = slurp(dir, "live.csv");
+        char* lg = slurp(dir, "debug.log");
+        CHECK(live && !strncmp(live, PS2_DEBUG_LIVE_HEADER, strlen(PS2_DEBUG_LIVE_HEADER)) && strstr(live, "1.0,60.0,0,0,0,200.0") &&
+              !strstr(live, "2.0,0"));
+        CHECK(lg && !strstr(lg, "while off") && strstr(lg, "full again") && !strstr(lg, "hidden again") && !strstr(lg, "1.0,60.0"));
+        printf("process cpu %.0f %% threads %d\n", cpu, threads);
+        free(live);
+        free(lg);
+    }
+
     /* full: TRACE kept; a second run in the same folder replaces the files */
     CHECK(ps2_debug_init(PS2_DBG_FULL, dir) == 0);
     PS2_LOG(PS2_LOG_PERF, PS2_LOG_TRACE, "trace kept");
