@@ -1989,7 +1989,7 @@ static void android_log_setup(void) {
 
 int main(int argc, char** argv) {
 #if defined(__ANDROID__)
-    argc = ps2_android_take_env(argc, argv); /* before anything reads the variables */
+    argv = ps2_android_take_env(&argc, argv); /* before anything reads the variables */
     android_log_setup();
     fprintf(stderr, "ps2-launcher: %s started\n", PS2_VERSION);
 #endif

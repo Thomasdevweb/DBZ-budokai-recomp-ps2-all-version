@@ -72,6 +72,10 @@ public class DiagnosticsOverlay extends FrameLayout {
     private final float[][] series = new float[9][HISTORY]; // columns of live.csv
     private int samples;
     private long liveOffset, logOffset;
+    private float lastT; // t_s of the previous reading: counts become rates per second
+    // files older than the panel are the last run's: the game recreates them
+    // after the panel starts (read before, their offset skipped new lines)
+    private final long startMs = System.currentTimeMillis();
     private final ArrayDeque<String> logLines = new ArrayDeque<>();
     private int warnings, errors;
     private String renderer = "?";
@@ -100,8 +104,8 @@ public class DiagnosticsOverlay extends FrameLayout {
 
         toggle = button("DIAG", new View.OnClickListener() { @Override public void onClick(View v) { setOpen(!open); } });
         toggle.setAlpha(0.55f);
-        LayoutParams tp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START);
-        tp.setMargins(dp(6), dp(6), 0, 0);
+        LayoutParams tp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        tp.setMargins(0, 0, 0, dp(6)); // bottom centre: the touch controls leave it free (L1 is top left)
         addView(toggle, tp);
 
         panel = new LinearLayout(ctx);
@@ -190,7 +194,7 @@ public class DiagnosticsOverlay extends FrameLayout {
 
     // ---- reading (worker thread) ------------------------------------------
     private String readNew(File f, long[] offset) {
-        if (f == null || !f.isFile()) return "";
+        if (f == null || !f.isFile() || f.lastModified() < startMs) return "";
         try (RandomAccessFile r = new RandomAccessFile(f, "r")) {
             long len = r.length();
             if (len < offset[0]) offset[0] = 0; // file restarted
@@ -228,6 +232,11 @@ public class DiagnosticsOverlay extends FrameLayout {
                         series[i][at] = Float.NaN;
                     }
                 }
+                // late, stalls, sound gaps are counts since the previous reading
+                // (60 game frames: 1 s at full speed, longer when the game is slow)
+                float t = series[0][at], dt = t - lastT;
+                for (int i = 2; i <= 4; ++i) series[i][at] = dt > 0 ? series[i][at] / dt : Float.NaN;
+                if (!Float.isNaN(t)) lastT = t;
                 ++samples;
             }
             for (String line : log.split("\n")) {
@@ -278,6 +287,10 @@ public class DiagnosticsOverlay extends FrameLayout {
             for (int i = 0; i < n; ++i) out[i] = series[col][(samples - n + i) % HISTORY];
             return out;
         }
+    }
+
+    private static String whole(float v, String unit) {
+        return Float.isNaN(v) || v < 0 ? "non disponible" : String.format(Locale.ROOT, "%.0f %s", v, unit).trim();
     }
 
     private static String num(float v, String unit) {
@@ -337,7 +350,7 @@ public class DiagnosticsOverlay extends FrameLayout {
                 break;
             case 4:
                 chart(box, "CPU du jeu (% d'un cœur)", column(7), 0xFFBA68C8, 0);
-                box.addView(text("Fils du jeu : " + num(last(8), "") + "    Cœurs : " + Runtime.getRuntime().availableProcessors(), 12, Color.WHITE));
+                box.addView(text("Fils du jeu : " + whole(last(8), "") + "    Cœurs : " + Runtime.getRuntime().availableProcessors(), 12, Color.WHITE));
                 break;
             case 5: logFilter(box); logs(box, null, minLevel); break;
             case 6: logs(box, null, 1); break;
@@ -372,13 +385,13 @@ public class DiagnosticsOverlay extends FrameLayout {
                 {"État du moteur", samples == 0 ? "en attente de données" : "en cours (" + num(last(0), "s") + ")"},
                 {"Images par seconde", num(fps, "")},
                 {"Temps par image", fps > 0 ? String.format(Locale.ROOT, "%.1f ms", 1000f / fps) : "non disponible"},
-                {"Images en retard (dernière seconde)", num(last(2), "")},
-                {"Coupures du son (dernière seconde)", num(last(4), "")},
+                {"Images en retard par seconde", num(last(2), "")},
+                {"Coupures du son par seconde", num(last(4), "")},
                 {"Mémoire du jeu", num(last(5), "Mio") + " résidente, " + num(last(6), "Mio") + " privée"},
                 {"Mémoire de l'appareil", String.format(Locale.ROOT, "%.0f / %.0f Mio libres", devAvail / 1048576.0, devTotal / 1048576.0)},
                 {"Mémoire GPU", "non disponible (Android ne la donne pas aux applications)"},
-                {"CPU du jeu", num(last(7), "% d'un cœur")},
-                {"Fils actifs", num(last(8), "")},
+                {"CPU du jeu", whole(last(7), "% d'un cœur")},
+                {"Fils actifs", whole(last(8), "")},
                 {"Température de la batterie", num(batteryC, "°C")},
                 {"État thermique", thermalName(thermal)},
                 {"Moteur de rendu", renderer},
@@ -591,7 +604,7 @@ public class DiagnosticsOverlay extends FrameLayout {
                 c.drawText("en attente de données", 6, h / 2, label);
                 return;
             }
-            float step = w / (HISTORY - 1), x0 = w - step * (v.length - 1);
+            float step = w / (v.length - 1), x0 = 0; // the readings kept, over the whole width
             for (int i = 1; i < v.length; ++i) {
                 if (Float.isNaN(v[i - 1]) || Float.isNaN(v[i]) || v[i - 1] < 0 || v[i] < 0) continue;
                 c.drawLine(x0 + step * (i - 1), h - h * v[i - 1] / max * 0.9f, x0 + step * i, h - h * v[i] / max * 0.9f, line);

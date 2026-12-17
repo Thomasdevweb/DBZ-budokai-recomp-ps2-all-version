@@ -56,7 +56,7 @@ void ps2_debug_set_info(const char* key, const char* value);
 /* One period of the frame report: kept as minimum / totals in the report. */
 void ps2_debug_period(double fps, uint64_t late, uint64_t stalls, uint64_t black, uint64_t sound_gaps);
 /* Memory of this process in MiB (working set / private bytes on Windows,
- * resident / data on Linux); 0 when unknown. Peaks are kept for the report. */
+ * VmRSS / RssAnon + VmSwap on Linux and Android); 0 when unknown. Peaks are kept for the report. */
 void ps2_debug_memory(double* resident_mib, double* private_mib);
 
 /* Changes the mode of a running log (Android panel, DEC-148): OFF stops

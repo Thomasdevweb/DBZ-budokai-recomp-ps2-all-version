@@ -361,14 +361,19 @@ void ps2_debug_memory(double* resident_mib, double* private_mib) {
         p = (double)m.PrivateUsage / 1048576.0;
     }
 #elif defined(__linux__)
-    FILE* f = fopen("/proc/self/statm", "r");
+    /* VmRSS: resident; RssAnon + VmSwap: private memory in use. Not statm's
+     * "data" field: it counts reserved address space (the game reserves many
+     * GiB it never touches: 17 GiB "private" read on Android, 2026-12-17) */
+    FILE* f = fopen("/proc/self/status", "r");
     if (f) {
-        unsigned long size = 0, res = 0, shared = 0, text = 0, lib = 0, data = 0;
-        if (fscanf(f, "%lu %lu %lu %lu %lu %lu", &size, &res, &shared, &text, &lib, &data) == 6) {
-            const double page = (double)sysconf(_SC_PAGESIZE) / 1048576.0;
-            r = (double)res * page;
-            p = (double)data * page;
+        char line[128];
+        unsigned long kb, anon = 0, swap = 0;
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "VmRSS: %lu", &kb) == 1) r = (double)kb / 1024.0;
+            else if (sscanf(line, "RssAnon: %lu", &kb) == 1) anon = kb;
+            else if (sscanf(line, "VmSwap: %lu", &kb) == 1) swap = kb;
         }
+        p = (double)(anon + swap) / 1024.0;
         fclose(f);
     }
 #endif
@@ -395,12 +400,16 @@ Ps2DebugCounts ps2_debug_counts(void) {
 void ps2_debug_set_mode(int mode) {
     if (!g.running) return;
     if (mode == PS2_DBG_OFF) {
+        PS2_LOG(PS2_LOG_GENERAL, PS2_LOG_INFO, "diagnostic mode off");
         ps2_debug_mode_ = PS2_DBG_OFF;
         return;
     }
     if (mode != PS2_DBG_LIGHT && mode != PS2_DBG_FULL) mode = g.mode;
+    const int was = ps2_debug_mode_;
     ps2_debug_min_level_ = mode == PS2_DBG_FULL ? PS2_LOG_TRACE : PS2_LOG_INFO;
     ps2_debug_mode_ = mode;
+    /* the switch is visible in debug.log (the panel's button, DEC-148) */
+    if (was != mode) PS2_LOG(PS2_LOG_GENERAL, PS2_LOG_INFO, "diagnostic mode %s", mode == PS2_DBG_FULL ? "full" : "light");
 }
 
 void ps2_debug_live(const char* line) {

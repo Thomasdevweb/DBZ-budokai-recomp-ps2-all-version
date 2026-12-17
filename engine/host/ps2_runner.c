@@ -1185,7 +1185,7 @@ static void runner_open_log(void) {
 
 int main(int argc, char** argv) {
 #if defined(__ANDROID__)
-    argc = ps2_android_take_env(argc, argv); /* DEC-118: variables as arguments */
+    argv = ps2_android_take_env(&argc, argv); /* DEC-118: variables as arguments */
 #endif
     /* The game writes its own journal (PS2_RUNNER_LOG, the launcher's
      * game.log): the Qt launcher starts it detached and quits (DEC-143), so
@@ -1288,6 +1288,7 @@ int main(int argc, char** argv) {
         char derr[256];
         if (!iso || !(disc = ps2_disc_open(iso, derr, sizeof derr))) {
             fprintf(stderr, "runner: disc: %s\n", iso ? derr : "PS2_RUNNER_ISO not set");
+            PS2_LOG(PS2_LOG_GENERAL, PS2_LOG_ERROR, "disc: %s", iso ? derr : "PS2_RUNNER_ISO not set");
             return 2;
         }
         iop.disc = (Ps2IopDisc){disc, disc_find, disc_read};
