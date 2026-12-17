@@ -10,13 +10,18 @@
 | `debug.log` | tous les messages |
 | `graphics.log` | moteur de rendu choisi ou en échec, images en retard / noires ; en mode complet, travail du GPU par 10 s |
 | `audio.log` | coupures du son (sortie vide) |
-| `memory.log` | mémoire du processus toutes les 10 s, données lues sur le disque |
+| `memory.log` | mémoire du processus toutes les 10 s, données lues sur le disque ; « privée » = octets privés (Windows), `RssAnon + VmSwap` (Linux, Android) |
 | `performance.log` | images/s et temps d'attente des fils toutes les 10 s |
 | `diagnostic_report.json` | résumé écrit à la fin : machine, moteur de rendu, images/s min et moyenne, retards, coupures, pics de mémoire, messages par niveau, messages perdus |
 | `crash.log` | seulement après un plantage : faute, module + décalage, 128 derniers messages |
-| `live.csv` | une ligne par seconde : images/s, retards, coupures du son, mémoire, CPU du processus, fils (DEC-148) |
+| `live.csv` | une ligne toutes les 60 images du jeu (1 s à pleine vitesse) : images/s, retards, coupures du son (nombres depuis la ligne précédente ; le panneau Android les ramène à la seconde), mémoire, CPU du processus, fils (DEC-148) |
 
 Format d'une ligne : `2026-12-17 09:26:15.543 [WARNING] [graphics] ps2_runner.c:894 live_report: …`
+
+## Android
+
+- Le lanceur Android passe toujours `PS2_DEBUG=light` et `PS2_DEBUG_DIR=<données>/diagnostic` ; le bouton **DIAG** (en bas au centre) ouvre le panneau (DEC-148). Logcat : `adb logcat -s ps2game ps2diag`.
+- Essai sans téléphone (2026-12-17) : émulateur Android x86_64 du SDK (`C:\Users\Beatrice\Android`, téléphone virtuel `dbz_test`). La recompilation sur l'appareil y est impossible (ISSUE-147) : compiler `game.so` sur le PC (Zig x86-64, `-target aarch64-linux-musl -mcpu=generic`, mêmes options que `lc_compile_args` / `lc_link_args`), le déposer avec `image.bin` et `recomp.json` dans `<données>/game` (adb root, propriétaire et contexte SELinux de l'application), puis lancer `GameActivity` avec `am start --esa args … --esa env …`. Utile pour le panneau et les plantages, **pas pour la vitesse** (≈ 4 images/s sous traduction).
 
 ## Dans le code
 
@@ -28,10 +33,10 @@ Format d'une ligne : `2026-12-17 09:26:15.543 [WARNING] [graphics] ps2_runner.c:
 |---|---|
 | Modes désactivé / léger / complet, réglage du launcher | Testé |
 | Niveaux, horodatage, fichier / ligne / fonction, file asynchrone, protection contre le débordement | Testé (`tests/gs/test_debug.c`, 4 fils simultanés) |
-| Derniers messages avant un plantage | Testé (Windows, faute réelle ISSUE-141) ; Linux / Android : non exécuté |
+| Derniers messages avant un plantage | Testé (Windows, faute réelle ISSUE-141) ; Linux / Android : non exécuté (sur Android, Logcat garde les avertissements et la pile d'appels du système) |
 | Images/s, retards, images noires, coupures du son, mémoire | Testé (jeu) |
 | Erreurs de validation Vulkan / OpenGL / D3D11 dans `graphics.log` | Non commencé (aujourd'hui dans `game.log`, compteur `validation=` en fin de partie) |
 | Temps de chargement, latence et fréquence du son, VRAM, température | Non commencé |
 | Événements de jeu (scène, personnages, caméra, collisions) | Non commencé : il faut d'abord identifier ces données dans le jeu |
-| Fenêtre de diagnostic Android (onglets, graphiques, filtre, export) | En développement (DEC-148) : Java compilé, jamais exécuté |
+| Fenêtre de diagnostic Android (onglets, graphiques, filtre, export) | Testé dans l'émulateur Android 14 x86_64 (DEC-148) ; vrai téléphone : non essayé |
 | Scène en cours dans chaque ligne | Non commencé (même raison) |

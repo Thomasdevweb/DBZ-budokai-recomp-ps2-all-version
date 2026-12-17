@@ -2177,11 +2177,17 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 ## DEC-148 — Panneau de diagnostic Android dans le jeu
 
-- **Date :** 2026-12-17. **Statut :** En développement : code natif testé sur PC, Java compilé (SDL 3.2.26, `android.jar` 35, Java 8 comme `package_android.sh`) ; jamais exécuté sur Android (pas d'appareil ; émulateur prévu, voir ci-dessous).
+- **Date :** 2026-12-17. **Statut :** Testé dans l'émulateur Android (Android 14 x86_64, `dbz_test`, APK 0.0.196+git51464d3) ; pas encore essayé sur un vrai téléphone.
 - **Décision :**
   - Le panneau (`android/java/.../DiagnosticsOverlay.java`) est une vue Android posée sur la surface SDL de `GameActivity` : le jeu continue dessous ; un bouton « DIAG » l'ouvre. Il ne fait que **lire** les fichiers du journal natif (DEC-147) une fois par seconde dans un fil à lui : aucun appel dans la boucle du jeu.
   - Onglets Overview, Graphics, Audio, Memory, CPU, Logs, Errors, Performance ; courbes des 120 dernières secondes, recherche et filtre par niveau, pause, effacement, export vers `Download/DBZ-Budokai/diagnostic-<date>/`, interrupteur du journal (désactivé / léger / complet) par un appel JNI (`GameActivity.nativeSetDiagnostics` → `ps2_debug_set_mode`).
   - Nouvelles données natives : `live.csv`, une ligne par seconde (images/s, retards, coupures du son, mémoire, CPU du processus, nombre de fils) ; avertissements et erreurs copiés dans Logcat (`adb logcat -s ps2game`).
   - Ce qu'Android ne donne pas à une application (mémoire et température du GPU) est affiché « non disponible » ; la température montrée est celle de la batterie, et l'état thermique celui de `PowerManager`.
   - Le lanceur Android passe toujours le journal léger au jeu (`<données>/diagnostic`) : coût non mesurable sur PC (DEC-147), à mesurer sur Android.
-- **Reste à faire :** APK (WSL + Podman, installés, redémarrage nécessaire), essai dans l'émulateur Android (SDK Windows dans `C:\Users\Beatrice\Android`, téléphone virtuel `dbz_test`, Android 14 x86_64 qui traduit l'arm64), puis sur un vrai téléphone.
+- **Essai du 2026-12-17 (émulateur) :**
+  - APK construit dans WSL + Podman (`scripts/package_android.sh`), installé par adb, ISO copiée dans `Download`.
+  - Le lanceur trouve l'ISO ; la recompilation sur l'appareil échoue dans l'émulateur (Zig arm64 sous traduction, ISSUE-147). `game.so` compilé sur le PC avec le même Zig et les mêmes options, déposé dans les données de l'application, `GameActivity` lancée avec les arguments du lanceur.
+  - Le jeu tourne (logos BANDAI puis Dimps) à ≈ 4,4 images/s : c'est le coût de la traduction arm64 → x86-64, pas une mesure de téléphone.
+  - Panneau : les 8 onglets s'affichent avec des valeurs réelles ; Exporter copie les 6 fichiers ; l'interrupteur passe léger → complet et le jeu l'écrit dans `debug.log` ; les avertissements et erreurs arrivent dans Logcat (`ps2game`).
+  - Défauts trouvés et corrigés (51464d3, d0c84eb) : double libération à chaque retour de `main` (ISSUE-146) ; mémoire « privée » à 17 Gio (espace réservé, maintenant `RssAnon + VmSwap`) ; ligne de la partie précédente affichée à la place de la première ligne nouvelle ; compteurs annoncés « par seconde » alors qu'ils couvraient 60 images ; nombres entiers avec décimale ; courbes tassées à droite ; bouton DIAG sur le bouton L1 ; erreur de disque absente du journal ; `diagnostic_report.json` jamais écrit sur Android (les `atexit` ne tournent pas avec `System.exit` sous traduction : le runner l'écrit maintenant au retour de `main`, vérifié sur PC, à revérifier sur Android).
+- **Reste à faire :** essai sur un vrai téléphone arm64 (coût du journal léger, températures, recompilation sur l'appareil) ; vérifier le rapport de fin sur Android ; le bouton retour ne ferme pas le jeu (comportement à décider).
