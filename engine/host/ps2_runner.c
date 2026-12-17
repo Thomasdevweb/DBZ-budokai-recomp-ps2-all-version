@@ -373,6 +373,17 @@ static const char* runner_renderer_setting(void) {
 static int runner_set_scale(void* user, int scale) { return ps2_gpu_set_scale((Ps2Gpu*)user, scale); }
 /* native resolution: the picture drawn at its size on the screen */
 static void runner_set_native(void* user, int w, int h) { ps2_gpu_set_native((Ps2Gpu*)user, (uint32_t)w, (uint32_t)h); }
+#ifdef PS2_RUNNER_WINDOW
+/* DEC-151: the renderer presents the window's pictures itself */
+static void* direct_instance(void* u) { return ps2_gpu_present_instance((Ps2Gpu*)u); }
+static int direct_start(void* u, uint64_t s) { return ps2_gpu_present_start((Ps2Gpu*)u, s); }
+static void direct_stop(void* u) { ps2_gpu_present_stop((Ps2Gpu*)u); }
+static int direct_vsync(void* u) { return ps2_gpu_present_vsync((Ps2Gpu*)u); }
+static int direct_present(void* u, const Ps2WindowView* v) {
+    Ps2GpuPresent p = {v->slot, v->pixels, v->pw, v->ph, v->ow, v->oh, v->dx, v->dy, v->dw, v->dh, v->mw, v->mh, v->linear, v->vsync, v->shot};
+    return ps2_gpu_present((Ps2Gpu*)u, &p);
+}
+#endif
 #endif
 
 /* field: CSR FIELD of the VBLANK shown (it toggles at each VBLANK start from 0) */
@@ -1600,6 +1611,15 @@ static int runner_main(int argc, char** argv) {
         char werr[256];
         const char* title = getenv("PS2_RUNNER_TITLE");  // window title, e.g. the game's name
         ps2_window_set_driver(runner_api);
+#ifdef PS2_RUNNER_VK
+        /* DEC-151: not while diagnostics read the captured pixels */
+        if (report_gpu && !getenv("PS2_RUNNER_FRAME_SUMS") && !getenv("PS2_RUNNER_SNAP_DIR")) {
+            const Ps2WindowDirect d = {report_gpu, direct_instance, direct_start, direct_stop, direct_present, direct_vsync, ps2_gpu_slot_of};
+            ps2_window_set_direct(&d);
+        } else if (report_gpu) {
+            ps2_gpu_set_slots(report_gpu, 0);
+        }
+#endif
         frames.live = ps2_live_create(title && *title ? title : "PS2 native", !env_off("PS2_RUNNER_PACE"), werr, sizeof werr);
         if (!frames.live) fprintf(stderr, "runner: window: %s\n", werr);
         else {

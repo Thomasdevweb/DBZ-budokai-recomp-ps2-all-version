@@ -58,6 +58,15 @@ Même intro, fenêtre 1 600 × 900, 16:9, journal de diagnostic éteint, build M
 
 Ensuite DEC-150 (présentation par le rendu SDL « gpu ») : temps processeur moyen 53,4 → 48,2 s sur la même intro, mémoire privée +75 Mio.
 
+Puis DEC-151 (l'image reste sur la carte, présentée par notre rendu Vulkan), passages alternés du même build :
+
+| | Rendu SDL « gpu » (DEC-150) | Présentation directe (DEC-151) |
+|---|---|---|
+| Temps processeur | 46,8 / 47,5 / 47,3 s | 45,3 / 45,1 / 45,2 s (−4,2 %) |
+| Mémoire privée maximale | 414 Mio | 307–308 Mio |
+| Mémoire GPU partagée maximale | 175–191 Mio | 98 Mio |
+| Images en retard | 13 / 13 / 24 | 10 / 10 / 13 |
+
 Le dessin natif (DEC-146) avait déjà levé l'essentiel du goulot du tableau précédent ; le reste venait du 16:9 dessiné plus large que la console (image agrandie, DEC-149).
 
 ## 4. Mémoire du jeu

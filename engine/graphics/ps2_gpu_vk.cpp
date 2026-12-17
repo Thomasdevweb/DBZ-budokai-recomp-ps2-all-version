@@ -97,7 +97,6 @@ public:
     // DEC-151: picture slots and the presentation
     bool slots() const override { return timeline_ != VK_NULL_HANDLE; }
     bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) override;
-    bool slot_upload(int slot, const uint8_t* rgba, uint32_t w, uint32_t h) override;
     void* present_instance() override { return can_present_ ? static_cast<void*>(instance_) : nullptr; }
     bool present_start(uint64_t surface) override;
     void present_stop() override;
@@ -216,7 +215,6 @@ private:
         std::atomic<uint64_t> read{0};  // timeline value of the last present reading it
     };
     Slot slots_[kSlots];
-    Buffer slot_up_;                    // slot_upload's staging (GS thread)
     std::mutex qm_;
     bool can_present_ = false;          // surface and swapchain extensions enabled
     VkSemaphore timeline_ = VK_NULL_HANDLE; // signalled by each present (value pvalue_)
@@ -1049,40 +1047,6 @@ bool VkDev::picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const Pic
     return true;
 }
 
-bool VkDev::slot_upload(int slot, const uint8_t* rgba, uint32_t w, uint32_t h) {
-    if (slot < 0 || slot >= kSlots || recording_ || !timeline_ || !w || !h || !rgba) return false;
-    wait_gpu();
-    const VkDeviceSize bytes = VkDeviceSize{w} * h * 4u;
-    if (slot_up_.size < bytes || !slot_up_.map) {
-        free_buffer(slot_up_);
-        if (!make_buffer(slot_up_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) || !slot_up_.map) {
-            free_buffer(slot_up_);
-            return false;
-        }
-    }
-    std::memcpy(slot_up_.map, rgba, static_cast<size_t>(bytes));
-    Slot& s = slots_[slot];
-    if (!s.img || s.w != w || s.h != h) {
-        wait_read(s.read.load(std::memory_order_acquire));
-        free_rgba(s.img, s.mem);
-        s.w = s.h = 0;
-        if (!make_rgba(w, h, kRgbaUse, s.img, s.mem)) return false;
-        s.w = w;
-        s.h = h;
-        s.fresh = true;
-    }
-    begin();
-    image_barrier(cmd_, s.img, s.fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kWork, kAccess,
-                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-    s.fresh = false;
-    VkBufferImageCopy bc{};
-    bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    bc.imageExtent = {w, h, 1};
-    vkCmdCopyBufferToImage(cmd_, slot_up_.buf, s.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
-    dirty_ = true;
-    return submit();
-}
-
 bool VkDev::present_start(uint64_t surface) {
     present_stop();
     if (!can_present_ || !timeline_ || !surface) return false;
@@ -1228,7 +1192,7 @@ int VkDev::present(const PresentView& v) {
     VkFence both[2] = {pfence_[0], pfence_[1]};
     if (!VKCHECK(vkWaitForFences(dev_, 1, &pfence_[f], VK_TRUE, UINT64_MAX))) return -1;
     if (!swap_ || swap_w_ != v.ow || swap_h_ != v.oh || swap_vsync_ != v.vsync)
-        if (!make_swapchain(v.ow, v.oh, v.vsync)) return swap_ ? -1 : 0;
+        if (!make_swapchain(v.ow, v.oh, v.vsync)) return 0; // minimised, or tried again at the next present
     // what this present reads, made before the image is acquired
     VkImage src = VK_NULL_HANDLE;
     bool upload = false;
@@ -1796,7 +1760,6 @@ VkDev::~VkDev() {
         present_stop();
         vkDeviceWaitIdle(dev_);
         for (Slot& s : slots_) free_rgba(s.img, s.mem);
-        free_buffer(slot_up_);
         if (timeline_) vkDestroySemaphore(dev_, timeline_, nullptr);
         free_image(tmp_);
         if (pipeline_) vkDestroyPipeline(dev_, pipeline_, nullptr);

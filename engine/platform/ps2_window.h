@@ -104,6 +104,30 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size);
  * ("vulkan", "opengl", "direct3d11"; NULL or other: SDL's choice). Call
  * before ps2_window_create; SDL's own choice if that API cannot present. */
 void ps2_window_set_driver(const char* api);
+/* DEC-151: direct presentation. The renderer presents on the window's
+ * Vulkan surface itself (the picture stays on the GPU); SDL's renderer is
+ * used instead with HDR, the touch controls, or when this fails. The view
+ * handed to present: see Ps2GpuPresent (graphics/ps2_gpu.h), same fields.
+ * Call before ps2_window_create; NULL: none. */
+typedef struct Ps2WindowView {
+    int slot;
+    const uint8_t* pixels;
+    uint32_t pw, ph, ow, oh;
+    int dx, dy;
+    uint32_t dw, dh, mw, mh;
+    int linear, vsync;
+    uint8_t* shot;
+} Ps2WindowView;
+typedef struct Ps2WindowDirect {
+    void* user;
+    void* (*instance)(void* user);              /* VkInstance, NULL: not offered */
+    int (*start)(void* user, uint64_t surface); /* 1: presents on it */
+    void (*stop)(void* user);
+    int (*present)(void* user, const Ps2WindowView* v); /* 1, 0 (nothing shown), -1 failure */
+    int (*vsync)(void* user);                   /* VSync in effect */
+    int (*slot_of)(const uint8_t* rgba, uint32_t w, uint32_t h); /* a picture kept on the GPU, else -1 */
+} Ps2WindowDirect;
+void ps2_window_set_direct(const Ps2WindowDirect* d);
 /* SDL's name of the presentation driver in use */
 const char* ps2_window_driver(const Ps2Window* w);
 /* Returns NULL (message in err) if no video device is available. */

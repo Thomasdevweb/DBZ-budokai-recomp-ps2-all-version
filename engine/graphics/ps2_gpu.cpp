@@ -246,6 +246,15 @@ struct Ps2Gpu {
     // native resolution: size of the picture on the screen, w | h << 32 (0:
     // integer scales); the scale follows each displayed picture's size
     std::atomic<uint64_t> native_out{0};
+    // DEC-151: pictures kept on the GPU (a slot per capture buffer)
+    std::atomic<int> slots_on{0};  // the renderer presents (ps2_gpu_present_start)
+    std::atomic<int> slots_allowed{1};
+    struct SlotOf {
+        const uint8_t* buf = nullptr;
+        uint64_t used = 0;
+    } slot_of[Dev::kSlots];
+    uint64_t slot_tick = 0;
+    std::vector<Dev::PicCopy> slot_copies;
     int scale = 1;
     bool hd_on() const { return !scx.one() || !scy.one(); }
     std::vector<std::unique_ptr<HdTarget>> hd;
@@ -1881,6 +1890,51 @@ HdTarget* pick_hd_source(Ps2Gpu* gp, const HdTarget& hf, Rect& read, uint32_t& s
 // written (scatter) nor read (ps2_gs_display_field) for it; the buffer stays
 // on the GPU until something else reads it (DEC-086). 0: not held (the
 // caller reads local memory). FR : image lue directement sur la carte.
+// ---- DEC-151: the picture copied into a GPU slot, not read back ----
+bool use_slots(Ps2Gpu* gp, const uint8_t* rgba) {
+    return rgba && gp->slots_on.load(std::memory_order_acquire) && gp->slots_allowed.load(std::memory_order_relaxed) && gp->dev->slots();
+}
+
+// the slot of a capture buffer (the runner turns a few buffers round): the
+// least recently used slot goes to a new buffer
+int slot_for(Ps2Gpu* gp, const uint8_t* buf) {
+    ++gp->slot_tick;
+    int pick = 0;
+    for (int i = 0; i < Dev::kSlots; ++i) {
+        if (gp->slot_of[i].buf == buf) {
+            gp->slot_of[i].used = gp->slot_tick;
+            return i;
+        }
+        if (gp->slot_of[i].used < gp->slot_of[pick].used) pick = i;
+    }
+    gp->slot_of[pick].buf = buf;
+    gp->slot_of[pick].used = gp->slot_tick;
+    return pick;
+}
+
+void mark_slot(uint8_t* rgba, int slot) {
+    const uint32_t m = PS2_GPU_SLOT_MAGIC, s = static_cast<uint32_t>(slot);
+    std::memcpy(rgba, &m, 4);
+    std::memcpy(rgba + 4, &s, 4);
+}
+
+// copies giving picture line y (of oh) the image line line_of(y) from
+// (sx, sy): consecutive lines in one copy; columns [0, cw) copied, the
+// columns up to ow repeat column cw - 1 (the CPU loops' placement)
+template <class F>
+void slot_copies(std::vector<Dev::PicCopy>& out, int sx, int sy, uint32_t ow, uint32_t oh, uint32_t cw, F line_of) {
+    out.clear();
+    for (uint32_t y = 0; y < oh;) {
+        const uint32_t l0 = line_of(y);
+        uint32_t n = 1;
+        while (y + n < oh && line_of(y + n) == l0 + n) ++n;
+        out.push_back({sx, sy + static_cast<int>(l0), 0, static_cast<int>(y), cw, n});
+        for (uint32_t x = cw; x < ow; ++x)
+            out.push_back({sx + static_cast<int>(cw) - 1, sy + static_cast<int>(l0), static_cast<int>(x), static_cast<int>(y), 1u, n});
+        y += n;
+    }
+}
+
 int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
     draw_pending(gp);
     if (gp->rep_compact) compact_reps(gp); // DEC-096 (nothing pending now)
@@ -1896,6 +1950,19 @@ int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* 
     if (!rgba) return 1;
     if (size_t{pic->w} * pic->h > max_pixels) return 0;
     Dev* d = gp->dev;
+    if (use_slots(gp, rgba)) { // DEC-151
+        const int slot = slot_for(gp, rgba);
+        slot_copies(gp->slot_copies, r.x0, r.y0, pic->w, pic->h, pic->w,
+                    [pic](uint32_t y) { return pic->halve ? (y < pic->low ? 0u : (y - pic->low) / 2u) : y; });
+        d->begin();
+        if (d->picture_slot(slot, t->img, pic->w, pic->h, gp->slot_copies.data(), gp->slot_copies.size())) {
+            if (!d->run_async()) return 0;
+            ++gp->stats.direct_pictures;
+            mark_slot(rgba, slot);
+            return 1;
+        }
+        if (!d->run()) return 0; // (nothing recorded) read back as before
+    }
     if (!d->stage(ST_READ, size_t{pic->w} * rows)) return 0;
     d->begin();
     d->image_to_stage(t->img, r.x0, r.y0, pic->w, rows, ST_READ, 0, pic->w);
@@ -1956,13 +2023,37 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     if (size_t{ow} * oh > max_pixels) return 0;
     const uint32_t ix = sx.up(pic->dbx), iy = sy.up(pic->dby);
     const uint32_t iw = sx.up(pic->dbx + pic->w) - ix, ih = sy.up(pic->dby + rows) - iy; // region of the larger image read
-    if (!gp->dev->stage(ST_READ, size_t{iw} * ih)) return 0;
+    const bool slots = use_slots(gp, rgba);
+    if (!slots && !gp->dev->stage(ST_READ, size_t{iw} * ih)) return 0;
     gp->dev->begin();
     uint32_t staged = 0;
     Rect r{static_cast<int>(pic->dbx), static_cast<int>(pic->dby), static_cast<int>(pic->dbx + pic->w - 1u), static_cast<int>(pic->dby + rows - 1u)};
     uint64_t before = gp->hd_stats.pages_refreshed;
     record_refresh(gp, *t, r, staged);
     gp->hd_stats.pages_at_picture += gp->hd_stats.pages_refreshed - before;
+    if (slots) { // DEC-151: same placement as the loop below, on the GPU
+        const int slot = slot_for(gp, rgba);
+        const uint32_t shift = pic->halve ? gp->scy.up(pic->low) : 0u;
+        slot_copies(gp->slot_copies, static_cast<int>(ix), static_cast<int>(iy), ow, oh, std::min(ow, iw), [shift, ih](uint32_t y) {
+            const uint32_t line = y < shift ? 0u : y - shift;
+            return line < ih ? line : ih - 1u;
+        });
+        if (gp->dev->picture_slot(slot, t->img, ow, oh, gp->slot_copies.data(), gp->slot_copies.size())) {
+            if (!gp->dev->run_async()) {
+                std::fill(t->valid.begin(), t->valid.end(), 0);
+                return 0;
+            }
+            ++gp->hd_stats.pictures;
+            mark_slot(rgba, slot);
+            return 1;
+        }
+        if (!gp->dev->run()) { // the refresh recorded; read back as before
+            std::fill(t->valid.begin(), t->valid.end(), 0);
+            return 0;
+        }
+        if (!gp->dev->stage(ST_READ, size_t{iw} * ih)) return 0;
+        gp->dev->begin();
+    }
     gp->dev->image_to_stage(t->img, static_cast<int>(ix), static_cast<int>(iy), iw, ih, ST_READ, 0, iw);
     if (!gp->dev->run()) {
         std::fill(t->valid.begin(), t->valid.end(), 0);
@@ -2405,6 +2496,52 @@ int ps2_gpu_set_scale(Ps2Gpu* gp, int scale) {
 
 void ps2_gpu_set_native(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h) {
     gp->native_out.store(out_w && out_h ? uint64_t{out_w} | uint64_t{out_h} << 32 : 0, std::memory_order_relaxed);
+}
+
+void* ps2_gpu_present_instance(Ps2Gpu* gp) { return gp && gp->dev->slots() ? gp->dev->present_instance() : nullptr; }
+
+int ps2_gpu_present_start(Ps2Gpu* gp, uint64_t surface) {
+    if (!gp || !gp->dev->present_start(surface)) return 0;
+    gp->slots_on.store(1, std::memory_order_release);
+    return 1;
+}
+
+void ps2_gpu_present_stop(Ps2Gpu* gp) {
+    if (!gp) return;
+    gp->slots_on.store(0, std::memory_order_release);
+    gp->dev->present_stop();
+}
+
+int ps2_gpu_present(Ps2Gpu* gp, const Ps2GpuPresent* v) {
+    Dev::PresentView d;
+    d.slot = v->slot;
+    d.pixels = v->pixels;
+    d.pw = v->pw;
+    d.ph = v->ph;
+    d.ow = v->ow;
+    d.oh = v->oh;
+    d.dx = v->dx;
+    d.dy = v->dy;
+    d.dw = v->dw;
+    d.dh = v->dh;
+    d.mw = v->mw;
+    d.mh = v->mh;
+    d.linear = v->linear != 0;
+    d.vsync = v->vsync;
+    d.shot = v->shot;
+    return gp->dev->present(d);
+}
+
+int ps2_gpu_present_vsync(Ps2Gpu* gp) { return gp->dev->present_vsync(); }
+
+void ps2_gpu_set_slots(Ps2Gpu* gp, int allowed) { gp->slots_allowed.store(allowed ? 1 : 0, std::memory_order_relaxed); }
+
+int ps2_gpu_slot_of(const uint8_t* rgba, uint32_t w, uint32_t h) {
+    if (!rgba || size_t{w} * h < 2u) return -1;
+    uint32_t m, s;
+    std::memcpy(&m, rgba, 4);
+    std::memcpy(&s, rgba + 4, 4);
+    return m == PS2_GPU_SLOT_MAGIC && s < static_cast<uint32_t>(Dev::kSlots) ? static_cast<int>(s) : -1;
 }
 
 } // extern "C"

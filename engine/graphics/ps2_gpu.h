@@ -113,6 +113,38 @@ int ps2_gpu_set_scale(Ps2Gpu* g, int scale);
  * ps2_gpu_set_scale: back to the integer scales.
  * FR : résolution native : l'image est dessinée à sa taille à l'écran. */
 void ps2_gpu_set_native(Ps2Gpu* g, uint32_t out_w, uint32_t out_h);
+
+/* DEC-151: the shown picture kept on the GPU and presented by this renderer
+ * (Vulkan). ps2_gpu_present_start(surface): the window's VkSurfaceKHR, made
+ * on ps2_gpu_present_instance()'s VkInstance (NULL: not offered). While it
+ * is on, a picture captured through the GS (ps2_gs_display_field) is copied
+ * into a GPU picture slot and its buffer holds only a record: the first 4
+ * bytes PS2_GPU_SLOT_MAGIC (its 4th byte 0: never a CPU picture, whose bytes
+ * 3 are 255), the next 4 the slot (native order). Such a buffer is shown
+ * with ps2_gpu_present only. ps2_gpu_set_slots(0): never (diagnostics that
+ * read the pixels). FR : l'image reste sur la carte et ce rendu l'affiche. */
+#define PS2_GPU_SLOT_MAGIC 0x00445032u
+typedef struct Ps2GpuPresent {
+    int slot;               /* the picture slot shown, else -1 */
+    const uint8_t* pixels;  /* else this CPU picture (RGBA bytes), pw x ph; NULL: black */
+    uint32_t pw, ph;        /* the picture's size */
+    uint32_t ow, oh;        /* the window's size in pixels */
+    int dx, dy;             /* the picture's rectangle in the window */
+    uint32_t dw, dh;
+    uint32_t mw, mh;        /* SHARP: enlarged first to mw x mh (nearest), then linear; 0: one step */
+    int linear;             /* one step: bilinear, else nearest */
+    int vsync;              /* 0 off, 1 on, 2 adaptive */
+    uint8_t* shot;          /* not NULL: ow x oh RGBA of what is presented (diagnostics) */
+} Ps2GpuPresent;
+void* ps2_gpu_present_instance(Ps2Gpu* g);
+int ps2_gpu_present_start(Ps2Gpu* g, uint64_t surface);
+void ps2_gpu_present_stop(Ps2Gpu* g);
+/* 1 presented, 0 nothing (window minimised, swapchain made again), -1 failure */
+int ps2_gpu_present(Ps2Gpu* g, const Ps2GpuPresent* v);
+int ps2_gpu_present_vsync(Ps2Gpu* g);
+void ps2_gpu_set_slots(Ps2Gpu* g, int allowed);
+/* the slot a captured buffer refers to, else -1 */
+int ps2_gpu_slot_of(const uint8_t* rgba, uint32_t w, uint32_t h);
 typedef struct Ps2GpuHdStats {
     int scale;                 /* scale in use */
     uint32_t targets;          /* larger images held */

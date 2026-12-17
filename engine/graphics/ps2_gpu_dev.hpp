@@ -180,10 +180,10 @@ public:
     // A picture slot is an RGBA8 image holding one shown picture (bytes R, G,
     // B in the order of a CPU picture; the 4th byte is the GS alpha, not
     // shown). The GS thread fills slots (picture_slot between begin() and
-    // submit(), or slot_upload()); the thread that presents shows them
-    // (present_*), with its own command buffers: both may run at once. A slot
-    // is filled only while no present still reads it (the caller hands slots
-    // over between threads, ps2_runner.c).
+    // submit()); the thread that presents shows them (present_*), with its
+    // own command buffers: both may run at once. A slot is filled only while
+    // no present still reads it: one slot per capture buffer, and the
+    // runner hands the buffers over between threads (ps2_runner.c).
     struct PicCopy { int sx, sy, dx, dy; uint32_t w, h; }; // rectangle of src -> slot
     struct PresentView {
         int slot = -1;             // picture slot; -1: `pixels` (or black when null)
@@ -201,10 +201,6 @@ public:
     virtual bool slots() const { return false; }
     virtual bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) {
         (void)slot; (void)src; (void)w; (void)h; (void)c; (void)n;
-        return false;
-    }
-    virtual bool slot_upload(int slot, const uint8_t* rgba, uint32_t w, uint32_t h) {
-        (void)slot; (void)rgba; (void)w; (void)h;
         return false;
     }
     virtual void* present_instance() { return nullptr; } // VkInstance for the window's surface
