@@ -17,6 +17,8 @@
 #include <direct.h>
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
+#include <dbghelp.h> /* types only: MiniDumpWriteDump is looked up */
 #else
 #include <errno.h>
 #include <fcntl.h>
@@ -113,6 +115,12 @@ static const char* base_name(const char* f) {
 }
 
 /* ---- crash handler --------------------------------------------------------- */
+#ifdef _WIN32
+/* ISSUE-148: the call stacks of the threads at the fault, written into
+ * crash.log after the last messages (static: no allocation in the handler) */
+static char stacks[48 * 1024];
+static size_t stacks_n;
+#endif
 static void write_crash(const char* what) {
     if (!crash_path[0]) return;
 #ifdef _WIN32
@@ -124,6 +132,7 @@ static void write_crash(const char* what) {
         const char* l = history[(next + i) % HISTORY];
         if (l[0]) fprintf(f, "%s\n", l);
     }
+    if (stacks_n) fprintf(f, "threads (module+offset, innermost first):\n%s", stacks);
     fclose(f);
 #else
     /* signal context: open/write only */
@@ -148,6 +157,109 @@ static void write_crash(const char* what) {
 
 #ifdef _WIN32
 static volatile LONG faults; /* first-chance faults seen (some may be handled) */
+static char dump_path[PATH + 16];
+typedef BOOL(WINAPI* MiniDumpFn)(HANDLE, DWORD, HANDLE, MINIDUMP_TYPE, PMINIDUMP_EXCEPTION_INFORMATION, PMINIDUMP_USER_STREAM_INFORMATION,
+                                 PMINIDUMP_CALLBACK_INFORMATION);
+static MiniDumpFn mini_dump; /* dbghelp.dll, loaded at start (not in the handler) */
+typedef HRESULT(WINAPI* GetDescFn)(HANDLE, PWSTR*);
+static GetDescFn get_desc;
+
+static void stacks_add(const char* fmt, ...) {
+    if (stacks_n >= sizeof stacks - 1) return;
+    va_list a;
+    va_start(a, fmt);
+    int n = vsnprintf(stacks + stacks_n, sizeof stacks - stacks_n, fmt, a);
+    va_end(a);
+    if (n > 0) stacks_n = stacks_n + (size_t)n < sizeof stacks ? stacks_n + (size_t)n : sizeof stacks - 1;
+}
+
+/* one stack, unwound with the modules' unwind tables (x86-64) */
+static void walk(CONTEXT c) {
+#if defined(_M_X64) || defined(__x86_64__)
+    for (int i = 0; i < 40 && c.Rip; ++i) {
+        const DWORD64 pc = c.Rip;
+        HMODULE h = NULL;
+        char mod[MAX_PATH] = "?";
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)pc, &h))
+            GetModuleFileNameA(h, mod, sizeof mod);
+        stacks_add("  #%-2d %s+0x%llx\n", i, base_name(mod), (unsigned long long)(pc - (DWORD64)(uintptr_t)h));
+        if (!h) break; /* outside any module (generated or lost): no unwind data */
+        DWORD64 base = 0;
+        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc, &base, NULL);
+        if (!fn) { /* leaf function: the return address on top of the stack */
+            if (!c.Rsp) break;
+            c.Rip = *(DWORD64*)(uintptr_t)c.Rsp;
+            c.Rsp += 8;
+        } else {
+            PVOID data = NULL;
+            DWORD64 frame = 0;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, pc, fn, &c, &data, &frame, NULL);
+        }
+    }
+#else
+    (void)c;
+    stacks_add("  (unwinding written for x86-64 only)\n");
+#endif
+}
+
+/* the faulting thread's stack, then every other named thread's, suspended
+ * while it is read (the game's threads are named: ps2_thread_name) */
+static void capture_stacks(const CONTEXT* fault) {
+    stacks_n = 0;
+    stacks[0] = 0;
+    const DWORD self = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    for (int pass = 0; pass < 2; ++pass) {
+        THREADENTRY32 te;
+        te.dwSize = sizeof te;
+        for (BOOL ok = snap != INVALID_HANDLE_VALUE && Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+            if (te.th32OwnerProcessID != pid || (pass == 0) != (te.th32ThreadID == self)) continue;
+            HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+            if (!t) continue;
+            char name[64] = "";
+            PWSTR w = NULL;
+            if (get_desc && SUCCEEDED(get_desc(t, &w)) && w) {
+                WideCharToMultiByte(CP_UTF8, 0, w, -1, name, sizeof name, NULL, NULL);
+                LocalFree(w);
+            }
+            if (pass == 0) {
+                stacks_add("thread %lu \"%s\" (faulting)\n", (unsigned long)te.th32ThreadID, name);
+                walk(*fault);
+            } else if (name[0]) {
+                CONTEXT c;
+                memset(&c, 0, sizeof c);
+                c.ContextFlags = CONTEXT_FULL;
+                if (SuspendThread(t) != (DWORD)-1) {
+                    if (GetThreadContext(t, &c)) {
+                        stacks_add("thread %lu \"%s\"\n", (unsigned long)te.th32ThreadID, name);
+                        walk(c);
+                    }
+                    ResumeThread(t);
+                }
+            }
+            CloseHandle(t);
+        }
+    }
+    if (snap != INVALID_HANDLE_VALUE) CloseHandle(snap);
+}
+
+/* crash.dmp next to crash.log (threads, their stacks and registers) */
+static void write_dump(EXCEPTION_POINTERS* e) {
+    if (!mini_dump || !dump_path[0]) return;
+    HANDLE f = CreateFileA(dump_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    MINIDUMP_EXCEPTION_INFORMATION info; /* (4-byte packing in dbghelp.h) */
+    info.ThreadId = GetCurrentThreadId();
+    info.ExceptionPointers = e;
+    info.ClientPointers = FALSE;
+    const MINIDUMP_TYPE kind = (MINIDUMP_TYPE)(MiniDumpWithThreadInfo | MiniDumpWithIndirectlyReferencedMemory);
+    if (!mini_dump(GetCurrentProcess(), GetCurrentProcessId(), f, kind, &info, NULL, NULL)) {
+        CloseHandle(f);
+        DeleteFileA(dump_path);
+        return;
+    }
+    CloseHandle(f);
+}
 /* Vectored: runs before any frame handler, so also for a fault the last-resort
  * filter never sees (ISSUE-141: the exit crash is one). The file is removed at
  * a normal end (ps2_debug_shutdown), where the fault was handled after all. */
@@ -170,7 +282,9 @@ static LONG WINAPI on_fault(EXCEPTION_POINTERS* e) {
         size_t n = strlen(what);
         snprintf(what + n, sizeof what - n, "%p", (void*)e->ExceptionRecord->ExceptionInformation[1]);
     }
+    if (faults == 1) capture_stacks(e->ContextRecord); /* the first fault only: the later ones follow from it */
     write_crash(what);
+    if (faults == 1) write_dump(e);
     return EXCEPTION_CONTINUE_SEARCH;
 }
 #else
@@ -184,6 +298,7 @@ static void on_signal(int sig) {
 /* ---- writer thread --------------------------------------------------------- */
 static void writer_main(void* arg) {
     (void)arg;
+    ps2_thread_name("ps2 log writer");
     Slot* batch = (Slot*)malloc(64 * sizeof(Slot));
     if (!batch) return;
     for (;;) {
@@ -259,11 +374,20 @@ int ps2_debug_init(int mode, const char* dir) {
     if (g.live) fprintf(g.live, "%s\n", PS2_DEBUG_LIVE_HEADER);
     g.mode = mode;
     snprintf(crash_path, sizeof crash_path, "%s/crash.log", g.dir);
+#ifdef _WIN32
+    snprintf(dump_path, sizeof dump_path, "%s/crash.dmp", g.dir);
+    if (!mini_dump) {
+        HMODULE dh = LoadLibraryA("dbghelp.dll");
+        if (dh) { FARPROC a = GetProcAddress(dh, "MiniDumpWriteDump"); if (a) memcpy(&mini_dump, &a, sizeof mini_dump); }
+    }
+    HMODULE k32 = GetModuleHandleA("kernel32.dll");
+    if (k32) { FARPROC a = GetProcAddress(k32, "GetThreadDescription"); if (a) memcpy(&get_desc, &a, sizeof get_desc); }
+#endif
     ps2_mutex_init(&g.lock);
     ps2_cond_init(&g.wake);
     g.fps_min = 1e9;
     g.start_ns = ps2_now_ns();
-    if (!ps2_thread_start(&g.writer, writer_main, NULL)) {
+    if (!ps2_thread_start(&g.writer, writer_main, NULL)) { /* (named "ps2 log writer" by itself) */
         for (int c = 0; c < PS2_LOG_CHANNELS; ++c)
             if (g.channel[c]) fclose(g.channel[c]);
         if (g.live) fclose(g.live);
@@ -500,6 +624,7 @@ void ps2_debug_shutdown(void) {
 #ifdef _WIN32
     if (faults) { /* the program got here: the faults were handled */
         remove(crash_path);
+        remove(dump_path);
         char n[24];
         snprintf(n, sizeof n, "%ld", (long)faults);
         snprintf(g.info_key[g.infos < INFOS ? g.infos : INFOS - 1], sizeof g.info_key[0], "handled_faults");

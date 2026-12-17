@@ -232,6 +232,7 @@ static void relay(Ps2Pipe* p, const Rec* r) {
 
 static void vif_worker(void* arg) {
     Ps2Pipe* p = (Ps2Pipe*)arg;
+    ps2_thread_name("ps2 vif-vu1");
     for (;;) {
         Rec* r = ring_next(&p->a);
         if (!r) break;
@@ -284,6 +285,7 @@ static void log_change(Ps2Pipe* p, uint64_t seq, uint32_t bits) {
 
 static void gs_worker(void* arg) {
     Ps2Pipe* p = (Ps2Pipe*)arg;
+    ps2_thread_name("ps2 gs");
     Ps2Gs* gs = p->gs;
     for (;;) {
         Rec* r = ring_next(&p->b);

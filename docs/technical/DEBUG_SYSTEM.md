@@ -13,8 +13,17 @@
 | `memory.log` | mémoire du processus toutes les 10 s, données lues sur le disque ; « privée » = octets privés (Windows), `RssAnon + VmSwap` (Linux, Android) |
 | `performance.log` | images/s et temps d'attente des fils toutes les 10 s |
 | `diagnostic_report.json` | résumé écrit à la fin : machine, moteur de rendu, images/s min et moyenne, retards, coupures, pics de mémoire, messages par niveau, messages perdus |
-| `crash.log` | seulement après un plantage : faute, module + décalage, 128 derniers messages |
+| `crash.log` | seulement après un plantage : faute, module + décalage, 128 derniers messages, puis la pile d'appels de chaque fil nommé (`ps2 ee-main`, `ps2 vif-vu1`, `ps2 gs`, `ps2 log writer`, fils de SDL ; Windows x86-64) |
+| `crash.dmp` | seulement après un plantage (Windows) : vidage « minidump » (fils, registres, piles, mémoire pointée), pour WinDbg ou Visual Studio |
 | `live.csv` | une ligne toutes les 60 images du jeu (1 s à pleine vitesse) : images/s, retards, coupures du son (nombres depuis la ligne précédente ; le panneau Android les ramène à la seconde), mémoire, CPU du processus, fils (DEC-148) |
+
+Noms des fonctions des piles de `crash.log` (nos modules ; les DLL du système et des pilotes restent en « module + décalage ») :
+
+```
+python tools/crash_symbols.py logs/crash.log build/laptop/ps2-game.exe <dossier du jeu>/game.dll
+```
+
+`PS2_RUNNER_CRASH_TEST=<n>` provoque volontairement une faute dans le fil `ps2 gs` à l'image n, pour vérifier ces rapports.
 
 Format d'une ligne : `2026-12-17 09:26:15.543 [WARNING] [graphics] ps2_runner.c:894 live_report: …`
 
@@ -34,6 +43,7 @@ Format d'une ligne : `2026-12-17 09:26:15.543 [WARNING] [graphics] ps2_runner.c:
 | Modes désactivé / léger / complet, réglage du launcher | Testé |
 | Niveaux, horodatage, fichier / ligne / fonction, file asynchrone, protection contre le débordement | Testé (`tests/gs/test_debug.c`, 4 fils simultanés) |
 | Derniers messages avant un plantage | Testé (Windows, faute réelle ISSUE-141) ; Linux / Android : non exécuté (sur Android, Logcat garde les avertissements et la pile d'appels du système) |
+| Piles de tous les fils, `crash.dmp` (ISSUE-148) | Testé (Windows, faute provoquée `PS2_RUNNER_CRASH_TEST`) ; noms des fils aussi sous Linux / Android (non exécuté) |
 | Images/s, retards, images noires, coupures du son, mémoire | Testé (jeu) |
 | Erreurs de validation Vulkan / OpenGL / D3D11 dans `graphics.log` | Non commencé (aujourd'hui dans `game.log`, compteur `validation=` en fin de partie) |
 | Temps de chargement, latence et fréquence du son, VRAM, température | Non commencé |

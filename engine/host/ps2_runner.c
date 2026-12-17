@@ -531,6 +531,16 @@ static void frame_sum(RunnerFrames* f, uint64_t n) {
 /* GS worker, at the mark of VBLANK n */
 static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
     RunnerFrames* f = (RunnerFrames*)user;
+    {   /* PS2_RUNNER_CRASH_TEST=n: a fault on this thread (GS) at VBLANK n,
+         * to check the crash report (crash.log, crash.dmp; ISSUE-148) */
+        static long long crash_at = -2;
+        if (crash_at == -2) {
+            const char* v = getenv("PS2_RUNNER_CRASH_TEST");
+            crash_at = v && *v ? atoll(v) : -1;
+        }
+        static volatile int* volatile nowhere = NULL;
+        if (crash_at >= 0 && n == (uint64_t)crash_at) *nowhere = 1;
+    }
 #ifdef PS2_RUNNER_VK
     for (int i = 0; i < f->scale_n; ++i)
         if (f->scale_at[i] == n) ps2_gpu_set_scale((Ps2Gpu*)f->scale_gpu, f->scale_to[i]);
@@ -1204,6 +1214,7 @@ static int runner_main(int argc, char** argv) {
      * nobody reads its stdout / stderr. DEC-109: same need on Android, where
      * an app's output goes nowhere (PS2_ANDROID_LOG, kept). */
     runner_open_log();
+    ps2_thread_name("ps2 ee-main"); /* EE code, presentation, events */
     {   /* DEC-147: diagnostic log, off unless PS2_DEBUG=light|full (the
          * launcher's setting); files in PS2_DEBUG_DIR (default ./logs) */
         const int mode = ps2_debug_parse_mode(getenv("PS2_DEBUG"));

@@ -16,6 +16,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <string.h>
 
 typedef HANDLE Ps2Thread;
 typedef CRITICAL_SECTION Ps2Mutex;
@@ -38,6 +39,18 @@ static inline int ps2_thread_start(Ps2Thread* t, void (*fn)(void*), void* arg) {
     return 1;
 }
 static inline void ps2_thread_join(Ps2Thread t) { WaitForSingleObject(t, INFINITE); CloseHandle(t); }
+/* the calling thread's name, for crash reports and profilers (Windows 10
+ * 1607 and later: SetThreadDescription, looked up; else nothing) */
+static inline void ps2_thread_name(const char* name) {
+    typedef HRESULT(WINAPI * SetDesc)(HANDLE, PCWSTR);
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    FARPROC a = k ? GetProcAddress(k, "SetThreadDescription") : NULL;
+    SetDesc set = NULL;
+    if (a) memcpy(&set, &a, sizeof set); /* (a cast warns: other function type) */
+    WCHAR w[32];
+    if (!set || !MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 32)) return;
+    set(GetCurrentThread(), w);
+}
 static inline void ps2_mutex_init(Ps2Mutex* m) { InitializeCriticalSection(m); }
 static inline void ps2_mutex_destroy(Ps2Mutex* m) { DeleteCriticalSection(m); }
 static inline void ps2_mutex_lock(Ps2Mutex* m) { EnterCriticalSection(m); }
@@ -56,6 +69,9 @@ static inline uint64_t ps2_now_ns(void) {
 
 #else
 #include <pthread.h>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/prctl.h>
+#endif
 #include <time.h>
 #include <stdlib.h>
 
@@ -79,6 +95,20 @@ static inline int ps2_thread_start(Ps2Thread* t, void (*fn)(void*), void* arg) {
     return 1;
 }
 static inline void ps2_thread_join(Ps2Thread t) { pthread_join(t, NULL); }
+/* the calling thread's name (at most 15 bytes kept on Linux) */
+static inline void ps2_thread_name(const char* name) {
+#if defined(__APPLE__)
+    pthread_setname_np(name);
+#elif defined(__linux__) || defined(__ANDROID__)
+    char n[16];
+    size_t i = 0;
+    for (; name[i] && i < 15; ++i) n[i] = name[i];
+    n[i] = 0;
+    prctl(PR_SET_NAME, n, 0, 0, 0); /* no _GNU_SOURCE needed (pthread_setname_np) */
+#else
+    (void)name;
+#endif
+}
 static inline void ps2_mutex_init(Ps2Mutex* m) { pthread_mutex_init(m, NULL); }
 static inline void ps2_mutex_destroy(Ps2Mutex* m) { pthread_mutex_destroy(m); }
 static inline void ps2_mutex_lock(Ps2Mutex* m) { pthread_mutex_lock(m); }
