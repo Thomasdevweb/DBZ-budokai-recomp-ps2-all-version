@@ -1183,7 +1183,7 @@ static void runner_open_log(void) {
 #endif
 }
 
-int main(int argc, char** argv) {
+static int runner_main(int argc, char** argv) {
 #if defined(__ANDROID__)
     argv = ps2_android_take_env(&argc, argv); /* DEC-118: variables as arguments */
 #endif
@@ -2268,4 +2268,14 @@ int main(int argc, char** argv) {
     export_log(); /* DEC-116 */
 #endif
     return status;
+}
+
+/* DEC-147: the report is written when the game returns, not only at exit:
+ * on Android GameActivity ends the process with System.exit, whose atexit
+ * handlers did not run for the arm64 code under the emulator's translation
+ * (2026-12-17); a second call does nothing */
+int main(int argc, char** argv) {
+    const int r = runner_main(argc, argv);
+    ps2_debug_shutdown();
+    return r;
 }
