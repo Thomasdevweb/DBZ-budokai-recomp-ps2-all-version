@@ -1,6 +1,6 @@
 # Dessin natif des modèles 3D (DEC-145) — analyse de départ
 
-Date : 2026-12-12. Statut : **En développement**. Étape 1 (spécification) faite ; étape 2 (calcul natif des sommets) **testée** sur l'intro complète ; étapes 3 et 4 non commencées. Machine : portable de référence (`docs/performance/REFERENCE_LAPTOP.md`).
+Date : 2026-12-12, mis à jour le 2026-12-17. Statut : **En développement**. Étapes 1 et 2 faites ; le programme entier (sommets, rejet, découpage, paquets) tourne en natif par défaut (DEC-153, §4 quinquies) ; le dessin GPU des maillages (étape 3) n'est pas commencé. Machine : portable de référence (`docs/performance/REFERENCE_LAPTOP.md`).
 
 But : remplacer le chemin PS2 des modèles 3D (EE → DMA → VIF1 → microprogramme VU1 → paquets GIF → GS imité → couches ordonnées) par un dessin direct sur le GPU : maillages gardés dans des tampons de sommets, transformation et éclairage dans un shader, mélange par les états du GPU, quelques gros appels par image. Le chemin PS2 de ces objets sera supprimé une fois le dessin natif vérifié (branche de secours `backup/avant-natif-2026-12-12`).
 
@@ -91,11 +91,19 @@ Le dessin natif doit donc avoir :
 3. les maillages en tampons de sommets, la transformation et l'éclairage du §4 dans le shader de sommets ;
 4. le passage entre ce dessin et l'image du GS : la même image de couleur, et la profondeur convertie au début et à la fin d'une suite de dessins natifs.
 
+## 4 quinquies. Le programme entier en natif (DEC-153)
+
+Lu dans le code (`ps2-vurecomp … --list`) : entrée des lots 0x40 (`MSCAL 8`) ; le bit 0 de l'en-tête choisit le chemin liste (balise 48, fin à 0x288) ou bande (balise 49, fin à 0x500) ; une exécution s'arrête une paire après le bit E, donc `MSCNT` reprend à 0x298 (liste) ou 0x510 (bande) **sans relire la topologie**. Balises relevées dans le jeu : 48 triangle, 49 bande, 50 éventail (IIP, TME, PACKED, ST / RGBAQ / XYZ2) ; 50.y bit 3 = couleurs interpolées dans les morceaux découpés.
+
+Par sommet, en plus du §4 : g = (E·A)·p (registres vf13..16). Une fenêtre des trois derniers sommets compte ceux hors de la bande de garde (|g.xyz| > |g.w|) ; un triangle (tous les 3 sommets d'une liste, avec le compteur vi13 qui continue d'un lot à l'autre ; chaque sommet d'une bande dès le 3ᵉ) est testé si l'un d'eux est dehors : les trois du même côté d'un plan → ADC sur son dernier sommet ; sinon découpage Sutherland-Hodgman contre z−, z+, x−, x+, y−, y+ (t = |da / (db − da)|, couleur et coordonnées interpolées linéairement), puis : balise 74 seule (remet PRIM), éventail (balise 155, sommets passés par F = 36..39), balise 72 (EOP, trois NOP) ; ADC sur le triangle d'origine. Le paquet du lot part à la fin.
+
+`dbz_draw3d_run` refait tout cela ; `PS2_NATIVE_VU=check` compare ses paquets à ceux du programme (résultats dans DEC-153).
+
 ## 5. Étapes suivantes
 
 1. Lire le microprogramme et écrire sa spécification : entrées (les 30 qw de constantes, le lot), calculs, sortie GIF.
 2. Écrire un décodeur natif du maillage et un vérificateur : pour un lot réel, comparer les sommets que produirait le shader aux paquets GIF que le microprogramme produit aujourd'hui (même entrée, même sortie, nombre par nombre).
-3. Dessin natif : maillages en tampons de sommets (gardés tant que leur mémoire ne change pas), texture et palette décodées une fois, shader de sommets équivalent, mélange fixe du GPU.
+3. (Après DEC-153.) Dessin natif : maillages en tampons de sommets (gardés tant que leur mémoire ne change pas), texture et palette décodées une fois, shader de sommets équivalent, mélange fixe du GPU.
 4. Brancher à la place des balises du programme 0x2c8050 ; comparer les images avec le chemin actuel ; mesurer.
 5. Supprimer le chemin PS2 de ces dessins une fois vérifié ; passer aux autres programmes de la table.
 

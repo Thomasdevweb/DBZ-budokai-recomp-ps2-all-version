@@ -106,6 +106,15 @@ typedef struct Ps2Vu {
      * a game's programs, DEC-145) */
     void (*after_run)(void* user, struct Ps2Vu* v, int32_t image, uint32_t pc);
     void* after_user;
+    /* optional: does a run natively instead of the recompiled image (DEC-153);
+     * returns 1 if it did, 0 to let the image run. Called on the VU1 thread
+     * with run_image set; its packets go out with ps2_vu_send. */
+    int (*native_run)(void* user, struct Ps2Vu* v, int32_t image, uint32_t pc);
+    void* native_user;
+    uint64_t native_runs;
+    /* optional: sees every PATH1 packet piece sent (diagnostics) */
+    void (*path1_tap)(void* user, const uint8_t* qw, size_t n);
+    void* path1_tap_user;
 } Ps2Vu;
 
 void ps2_vu1_init(Ps2Vu* v, struct Ps2Gs* gs, const Ps2VuImage* images, size_t count);
@@ -121,6 +130,8 @@ const Ps2VuImage* ps2_vu1_find(Ps2Vu* v);
 uint32_t ps2f_ftoi(uint32_t a, unsigned shift); /* float * 2^shift -> int32, truncated, saturated */
 uint32_t ps2f_itof(uint32_t a, unsigned shift); /* int32 -> float / 2^shift, truncated */
 void ps2_vu_xgkick(Ps2Vu* v, uint32_t qaddr);
+/* PATH1 from host memory: n quadwords of whole GIF packets (native runs) */
+void ps2_vu_send(Ps2Vu* v, const uint8_t* qw, size_t n);
 void ps2_vu_stop(Ps2Vu* v, int kind, uint32_t pc);
 
 #define PS2_VU_ONE 0x3f800000u

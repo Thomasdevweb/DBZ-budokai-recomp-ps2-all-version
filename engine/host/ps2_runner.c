@@ -242,6 +242,83 @@ static void draw3d_after_run(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
     (void)user;
     if (image == draw3d_image) dbz_draw3d_check(v->mem, v->top, pc);
 }
+
+/* DEC-153: the model program done natively (default; PS2_NATIVE_VU=0 runs
+ * the recompiled program), or both ways and compared (=check) */
+enum { NATIVE_QW = 1 + 3 * DBZ3D_BATCH_MAX + 4 };
+static uint8_t native_out[16 * NATIVE_QW];
+static void native_emit(void* user, const uint8_t* q, size_t n) { ps2_vu_send((Ps2Vu*)user, q, n); }
+static int native_vu_run(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
+    (void)user;
+    if (image != draw3d_image) return 0;
+    Dbz3dRunState st = {v->tpc, v->vi[13]};
+    if (!dbz_draw3d_run(v->mem, v->top, pc, (const uint32_t(*)[4])v->vf, &st, native_emit, v, native_out, NATIVE_QW)) return 0;
+    v->tpc = st.tpc;
+    v->vi[13] = st.vi13;
+    if (pc == 0x40u) memset(v->vf[31], 0, 16); /* the entry clears vf31 (0xd8) */
+    return 1;
+}
+static struct {
+    uint8_t mem[PS2_VU1_MEM];
+    uint32_t vf[32][4];
+    Dbz3dRunState st;
+    uint32_t top, pc;
+    int on;
+    uint8_t* prog;
+    uint8_t* nat;
+    size_t np, nn, cap;
+} vucheck;
+static void vucheck_add(uint8_t* buf, size_t* n, const uint8_t* q, size_t k) {
+    if (*n + k > vucheck.cap) k = *n < vucheck.cap ? vucheck.cap - *n : 0;
+    memcpy(buf + 16u * *n, q, 16u * k);
+    *n += k;
+}
+static void vucheck_tap(void* user, const uint8_t* q, size_t n) {
+    (void)user;
+    if (vucheck.on) vucheck_add(vucheck.prog, &vucheck.np, q, n);
+}
+static void vucheck_emit(void* user, const uint8_t* q, size_t n) {
+    (void)user;
+    vucheck_add(vucheck.nat, &vucheck.nn, q, n);
+}
+static int vucheck_before(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
+    (void)user;
+    if (image != draw3d_image) return 0;
+    memcpy(vucheck.mem, v->mem, sizeof vucheck.mem);
+    memcpy(vucheck.vf, v->vf, sizeof vucheck.vf);
+    vucheck.st.tpc = v->tpc;
+    vucheck.st.vi13 = v->vi[13];
+    vucheck.top = v->top;
+    vucheck.pc = pc;
+    vucheck.np = vucheck.nn = 0;
+    vucheck.on = 1;
+    return 0; /* the program runs */
+}
+static void vucheck_after(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
+    (void)user;
+    (void)pc;
+    if (image != draw3d_image || !vucheck.on) return;
+    vucheck.on = 0;
+    if (!dbz_draw3d_run(vucheck.mem, vucheck.top, vucheck.pc, (const uint32_t(*)[4])vucheck.vf, &vucheck.st, vucheck_emit,
+                        NULL, native_out, NATIVE_QW))
+        return; /* not a batch the native run takes (setup, ...) */
+    dbz_draw3d_compare(vucheck.prog, vucheck.np, vucheck.nat, vucheck.nn);
+    if (vucheck.st.tpc != v->tpc)
+        fprintf(stderr, "native vu check: tpc %x, program %x\n", vucheck.st.tpc, v->tpc);
+    if (memcmp(vucheck.mem + 16u * 72u, v->mem + 16u * 72u, 48) || memcmp(vucheck.mem + 16u * 155u, v->mem + 16u * 155u, 16) ||
+        memcmp(vucheck.mem + 16u * 66u, v->mem + 16u * 66u, 16))
+    {
+        static int shown;
+        for (uint32_t q = 66u; q <= 155u && shown < 6; ++q)
+            if ((q == 66u || (q >= 72u && q <= 74u) || q == 155u) && memcmp(vucheck.mem + 16u * q, v->mem + 16u * q, 16)) {
+                const uint32_t* x = (const uint32_t*)(vucheck.mem + 16u * q);
+                const uint32_t* y = (const uint32_t*)(v->mem + 16u * q);
+                fprintf(stderr, "native vu check: qw %u pc %x native %08x %08x %08x %08x program %08x %08x %08x %08x\n", q, vucheck.pc,
+                        x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3]);
+                ++shown;
+            }
+    }
+}
 #endif
 
 static jmp_buf jb;
@@ -1431,6 +1508,27 @@ static int runner_main(int argc, char** argv) {
                 vu.after_run = draw3d_after_run;
                 fprintf(stderr, "runner: draw3d check on (image %zu)\n", i);
             }
+    {   /* DEC-153: the model program natively */
+        const char* nv = getenv("PS2_NATIVE_VU");
+        const int mode = !nv || !*nv ? 1 : !strcmp(nv, "check") ? 2 : nv[0] == '0' ? 0 : 1; /* on by default; 0: the program */
+        for (size_t i = 0; mode && i < RUNNER_VU1_COUNT; ++i)
+            if (RUNNER_VU1[i].name && !strcmp(RUNNER_VU1[i].name, "vu1_002c8064")) draw3d_image = (int32_t)i;
+        if (mode == 1 && draw3d_image >= 0) {
+            vu.native_run = native_vu_run;
+            fprintf(stderr, "runner: model program native (DEC-153)\n");
+        } else if (mode == 2 && draw3d_image >= 0) {
+            vucheck.cap = 1u << 16;
+            vucheck.prog = (uint8_t*)malloc(16u * vucheck.cap);
+            vucheck.nat = (uint8_t*)malloc(16u * vucheck.cap);
+            if (vucheck.prog && vucheck.nat) {
+                vu.native_run = vucheck_before;
+                vu.after_run = vucheck_after;
+                vu.path1_tap = vucheck_tap;
+                atexit(dbz_draw3d_compare_report);
+                fprintf(stderr, "runner: model program native check (DEC-153)\n");
+            }
+        }
+    }
     ps2_vif1_init(&vif, &vu, &gs);
     ps2_hw_attach_vif1(&c, &hw, &vif);
 #endif
@@ -2169,9 +2267,9 @@ static int runner_main(int argc, char** argv) {
         uint64_t vuu = 0, vifu = 0;
         for (int i = 0; i < PS2_VUU_COUNT; ++i) vuu += vu.unsupported[i];
         for (int i = 0; i < PS2_VIFU_COUNT; ++i) vifu += vif.unsupported[i];
-        fprintf(stderr, "runner: vu1 images=%zu runs=%llu kicks=%llu kick_qwords=%llu q_early=%llu clip_early=%llu "
+        fprintf(stderr, "runner: vu1 images=%zu runs=%llu native=%llu kicks=%llu kick_qwords=%llu q_early=%llu clip_early=%llu "
                         "vif_cmds=%llu unpacked=%llu mpg=%llu direct=%llu vu_unsupported=%llu vif_unsupported=%llu\n",
-                RUNNER_VU1_COUNT, (unsigned long long)vu.runs, (unsigned long long)vu.kicks, (unsigned long long)vu.kick_qwords,
+                RUNNER_VU1_COUNT, (unsigned long long)vu.runs, (unsigned long long)vu.native_runs, (unsigned long long)vu.kicks, (unsigned long long)vu.kick_qwords,
                 (unsigned long long)vu.q_early, (unsigned long long)vu.clip_early, (unsigned long long)vif.commands,
                 (unsigned long long)vif.unpacked, (unsigned long long)vif.mpg_insns, (unsigned long long)vif.direct_qwords,
                 (unsigned long long)vuu, (unsigned long long)vifu);

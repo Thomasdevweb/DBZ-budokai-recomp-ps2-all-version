@@ -5,7 +5,7 @@ Règles : DEC-145 (appels natifs au niveau du jeu, pas de système PS2 recréé 
 | Ordre | Composant PS2 | Remplacement | État |
 |---|---|---|---|
 | 1 | GS : dessin en couches | test de profondeur du GPU (DEC-146) | **Testé** ; ancien chemin gardé pour les primitives transparentes |
-| 2 | VU1 `vu1_002c8064` + VIF + GIF des modèles | sommets calculés en C (vérifiés), puis maillages / textures sur le GPU | calcul vérifié ; raccordement expérimental d'une autre session non validé (`technical/NATIVE_DRAW_3D.md`) |
+| 2 | VU1 `vu1_002c8064` + VIF + GIF des modèles | sommets calculés en C (vérifiés), puis maillages / textures sur le GPU | **Testé** : programme remplacé par du code natif (DEC-153), actif par défaut ; reste le dessin GPU des maillages (`technical/NATIVE_DRAW_3D.md`) |
 | 3 | Carte mémoire (image de 8 Mo + MCSERV) | dossier de sauvegardes, appels de la bibliothèque du jeu remplacés | Non commencé |
 | 4 | Manette (PADMAN / SIO2) | lecture directe des entrées natives | Non commencé |
 | 5 | Son (IOP SDR / AMSOUND / SPU2) | moteur audio natif déjà en partie (HSYN) ; supprimer le passage RPC | Non commencé |

@@ -38,7 +38,8 @@ int ps2_vu1_start(Ps2Vu* v, uint32_t pc) {
     ++v->runs;
     v->left = v->max_pairs ? v->max_pairs : (UINT64_C(1) << 26);
     v->run_image = (int32_t)(im - v->images);
-    im->run(v, pc & 0x3ff8u);
+    if (v->native_run && v->native_run(v->native_user, v, v->run_image, pc & 0x3ff8u)) ++v->native_runs;
+    else im->run(v, pc & 0x3ff8u);
     ps2_vu_drain(v);
     if (v->after_run) v->after_run(v->after_user, v, v->run_image, pc & 0x3ff8u);
     v->run_image = -1;
@@ -95,10 +96,27 @@ void ps2_vu_xgkick(Ps2Vu* v, uint32_t qaddr) {
             used = ps2_gs_gif(v->gs, v->mem + 16u * a, n);
             ended = !v->gs->tag_active && v->gs->tag_eop;
         }
+        if (v->path1_tap) v->path1_tap(v->path1_tap_user, v->mem + 16u * a, used);
         sent += (uint32_t)used;
         v->kick_qwords += used;
         if (ended) return;
         a = (a + (uint32_t)used) & 0x3ffu;
     }
     ++v->unsupported[PS2_VUU_KICK];
+}
+
+void ps2_vu_send(Ps2Vu* v, const uint8_t* qw, size_t n) {
+    ++v->kicks;
+    if (!v->gs) return;
+    while (n) {
+        size_t used;
+        int ended;
+        if (v->gif_out) used = v->gif_out(v->gif_user, qw, n, &ended);
+        else used = ps2_gs_gif(v->gs, qw, n);
+        if (!used) break;
+        if (v->path1_tap) v->path1_tap(v->path1_tap_user, qw, used);
+        v->kick_qwords += used;
+        qw += 16u * used;
+        n -= used;
+    }
 }

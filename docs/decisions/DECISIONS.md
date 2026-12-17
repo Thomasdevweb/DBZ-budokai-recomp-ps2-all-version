@@ -2247,3 +2247,21 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
   - Direct3D 11 : temps processeur 76,5 / 77,6 s → 59,0 / 57,7 s (−24 %) ; durée 113 → 104 s ; images/s par période les plus basses 43,4 → 51,9 (le GPU reste la limite de Direct3D 11 sur ce portable, sans « pixel interlock ») ; mémoire privée 365 → 361 Mio.
   - OpenGL (activé à la main) : temps processeur 88,2 / 88,5 s → 83,8 / 83,9 s (−5 %) ; 60 images/s dans les deux cas ; mémoire privée 405 → 377 Mio.
 - **Tests :** suites `window`, `live`, `hwprofile`, `debug-log`, `gs-vulkan` (et variantes), `gs-d3d11` passent ; `gs-opengl` se saute sous ctest (pilote SDL « offscreen » sans OpenGL sous Windows, déjà le cas avant) : lancé à la main avec le pilote normal, 670 vérifications, 0 échec. Replis tactile et sommes de contrôle vérifiés en Vulkan (DEC-151).
+
+## DEC-153 — Le programme VU1 des modèles 3D remplacé par du code natif
+
+- **Date :** 2026-12-17. **Statut :** Testé (intro complète contrôlée paquet par paquet, images comparées et mesurées sur le portable de référence). ⚠ Pas encore essayé en combat ; Linux non essayé.
+- **Décision :** le microprogramme `vu1_002c8064` (étape 2 du plan de migration) ne tourne plus pour les lots de maillage : `dbz_draw3d_run` (`games/dbz_budokai/dbz_draw3d.c`) fait tout son travail en C, en flottants du PC, à partir des mêmes entrées (lot du maillage, registres laissés par l'installation `MSCAL 0`, qui elle tourne encore) :
+  - sommets (position, lumières, couleur, coordonnées de texture) ;
+  - rejet des triangles entièrement hors de la bande de garde, et découpage de ceux qui la traversent contre les six plans, envoyés en éventail comme le programme, avec ADC sur le triangle d'origine ;
+  - les mêmes paquets GIF, dans le même ordre (éventails puis lot), et les mêmes écritures en mémoire VU1 et adresse de reprise (`MSCNT`).
+  - Accroche générique `Ps2Vu.native_run` (`ps2_vu1.c`), sortie `ps2_vu_send`. Tout ce que le code natif ne reproduit pas (autre point d'entrée, lot vide ou trop long, autres balises GIF) laisse tourner le programme d'origine.
+  - Actif par défaut ; `PS2_NATIVE_VU=0` fait tourner le programme recompilé, `PS2_NATIVE_VU=check` fait les deux et compare.
+- **Ce qui n'est pas fait :** le dessin GPU des maillages (tampons de sommets gardés sur la carte, calcul dans un shader) : les paquets passent toujours par le GS reconstruit puis le dessin natif de DEC-146. Le programme recompilé reste dans le jeu (installation, repli) : rien n'est supprimé à cette étape.
+- **Contrôle (intro de 5 400 VBLANK, `PS2_NATIVE_VU=check`) :** 942 736 exécutions, **structure des paquets identique dans 100 %** des cas (mêmes balises, mêmes triangles rejetés, mêmes 8 923 exécutions avec découpage, mêmes ADC) ; valeurs :
+  - sommets des lots dans la bande de garde : position à 2/16 de pixel au plus (180 405 sur 15,6 M à 1 ou 2/16), couleur à 1 unité au plus (143), coordonnées de texture à 10⁻⁴ près ; 6 759 profondeurs à plus de 10⁻⁵ en relatif ;
+  - écarts plus grands seulement sur des sommets hors de la bande de garde (jamais dessinés) ;
+  - morceaux découpés : 6 positions à plus de 2/16 de pixel (au pire 6/16), profondeur à 4,7·10⁻⁴ en relatif au plus.
+- **Image à l'écran** (2 950ᵉ présentation, 1 600 × 900, échelle fixe) : 283 pixels sur 1 440 000 diffèrent, de 3 niveaux au plus. Même nombre de paquets et de quadwords envoyés au GS (109 503 100) dans les deux modes.
+- **Mesures (portable, build MSYS2, intro 5 400 VBLANK, 16:9, échelle fixe, Vulkan, passages alternés) :** temps processeur 44,3 / 44,8 s → 41,3 / 41,9 s (−6,7 %) ; images/s identiques (60 dans les scènes 3D, l'intro y était déjà) ; mémoire identique.
+- **Tests :** `tests/formats/test_dbz_draw3d.c` (53 vérifications : lot visible, rejeté, découpé, bande, reprise, refus) ; suites `vu`, `pipe`, `gs-vulkan` et variantes, `gs-d3d11`, `window`, `live`, `debug-log`.

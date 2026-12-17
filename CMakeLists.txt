@@ -520,6 +520,13 @@ add_executable(dbz-assets-tests tests/formats/test_dbz_assets.c)
 target_link_libraries(dbz-assets-tests PRIVATE dbzassets ps2texpack ps2engine)
 set_target_properties(dbz-assets-tests PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME dbz-assets COMMAND dbz-assets-tests)
+# DEC-153: the game's model program done natively (synthetic batches)
+add_executable(dbz-draw3d-tests tests/formats/test_dbz_draw3d.c games/dbz_budokai/dbz_draw3d.c)
+target_include_directories(dbz-draw3d-tests PRIVATE games games/dbz_budokai)
+if(NOT MSVC)
+  target_link_libraries(dbz-draw3d-tests PRIVATE m)
+endif()
+add_test(NAME dbz-draw3d COMMAND dbz-draw3d-tests)
 # GameCube readers (GCM, GX textures, #ACT, .tpl, .bnr, #ACO, #ACB): synthetic
 # data and mutations always; the user's discs with GC_TEST_ISO_GD7E70 /
 # GC_TEST_ISO_GZBJB2 (skipped otherwise). FR : lecteurs GameCube (DEC-139).
