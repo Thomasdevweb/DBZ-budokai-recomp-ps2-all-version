@@ -235,6 +235,8 @@ struct Ps2Gpu {
     // between primitives adds a version instead of drawing what is pending
     std::vector<uint16_t> cluts;  // 512 halfwords per version
     uint64_t clut_seen = 0;       // Ps2Gs::clut_loads of the last version
+    // DEC-156: largest alpha of 32-bit CLUT entries [first, first + n), for clut_loads
+    struct { uint64_t loads = UINT64_MAX; uint32_t first = 0, n = 0, at = 0; } clut_amax;
     // local memory pages (8 KiB) pending textured primitives may read: only
     // those are copied to the GPU at the flush (DEC-042)
     uint8_t tex_page[PS2_GS_VRAM_BYTES / 8192u] = {};
@@ -1359,8 +1361,9 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
 // Largest source alpha As the primitive can give, 255 when not known: the
 // vertex alphas (interpolated between them), through the texture function
 // with the texture's largest alpha where TEXA gives it (24 and 16-bit
-// texels, 16-bit CLUTs; 32-bit ones are not read here).
-uint32_t max_source_alpha(const Ps2GsPrim* p, uint32_t attr) {
+// texels, 16-bit CLUTs) or the CLUT holds it (32-bit CLUTs: the largest alpha
+// of the entries the texture can index, DEC-156); 32-bit texels: unknown.
+uint32_t max_source_alpha(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr) {
     uint32_t af = 0;
     for (uint32_t i = 0; i < p->nverts; ++i) af = std::max(af, p->v[i].rgbaq_lo >> 24);
     if (!((attr >> 4) & 1u)) return af;
@@ -1371,7 +1374,22 @@ uint32_t max_source_alpha(const Ps2GsPrim* p, uint32_t attr) {
     if (psm == PS2_PSMCT24) at = ta0;
     else if (psm == PS2_PSMCT16 || psm == PS2_PSMCT16S) at = std::max(ta0, ta1);
     else if ((psm == 0x13u || psm == 0x14u || psm == 0x1bu || psm == 0x24u || psm == 0x2cu) && cpsm != PS2_PSMCT32) at = std::max(ta0, ta1); // 16-bit CLUT
-    else return 255;
+    else if (psm == 0x13u || psm == 0x14u || psm == 0x1bu || psm == 0x24u || psm == 0x2cu) {
+        // DEC-156: 32-bit CLUT as the primitive reads it (gs->clut, loaded
+        // before it): entry (CSA * 16 + index) & 255, alpha in the high byte of
+        // its high half; 8-bit indexes reach all 256 entries, 4-bit ones 16
+        const bool four = psm == 0x14u || psm == 0x24u || psm == 0x2cu;
+        const uint32_t first = four ? (field(p->tex0, 56, 5) * 16u) & 255u : 0u, n = four ? 16u : 256u;
+        auto& m = gp->clut_amax;
+        if (m.loads != gp->gs->clut_loads || m.first != first || m.n != n) {
+            m.at = 0;
+            for (uint32_t i = 0; i < n; ++i) m.at = std::max<uint32_t>(m.at, gp->gs->clut[256u + ((first + i) & 255u)] >> 8);
+            m.loads = gp->gs->clut_loads;
+            m.first = first;
+            m.n = n;
+        }
+        at = m.at;
+    } else return 255;
     switch (tfx) {
     case 0: return std::min(at * af >> 7, 255u); // MODULATE
     case 2: return std::min(at + af, 255u);      // HIGHLIGHT
@@ -1379,7 +1397,7 @@ uint32_t max_source_alpha(const Ps2GsPrim* p, uint32_t attr) {
     }
 }
 
-int hd_blend_mode(const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, bool zte) {
+int hd_blend_mode(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, bool zte) {
     if (p->type != 3 && p->type != 6) return -1;
     if (fpsm != PS2_PSMCT32 || field(p->frame, 32, 32) != 0) return -1;
     if (field(p->test, 14, 1)) return -1;                          // DATE
@@ -1401,7 +1419,7 @@ int hd_blend_mode(const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, bool zte) {
     if (dneg && ks == 1 && ds == 1) return -1;      // (1 + C) Cs - C Cd: the source term above 1
     // the device clamps the factor C to 1: where it multiplies Cd, C must
     // stay at most 0x80 (1.0) whatever the pixel
-    if (fd >= 2 && (c == 2 ? field(p->alpha, 32, 8) : max_source_alpha(p, attr)) > 0x80u) return -1;
+    if (fd >= 2 && (c == 2 ? field(p->alpha, 32, 8) : max_source_alpha(gp, p, attr)) > 0x80u) return -1;
     const int op = dneg ? 1 : sneg ? 2 : 0;
     return op * 4 + fd;
 }
@@ -1598,7 +1616,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     uint32_t pid = static_cast<uint32_t>(gp->prims.size());
     gp->prims.push_back(r);
     { // DEC-154
-        const int m = !nat && gp->blend_ok && gp->hd_on() ? hd_blend_mode(p, attr, fpsm, zte) : -1;
+        const int m = !nat && gp->blend_ok && gp->hd_on() ? hd_blend_mode(gp, p, attr, fpsm, zte) : -1;
         gp->prim_hdmode.push_back(static_cast<int8_t>(m));
         if (m >= 0) ++gp->hdmode_count;
     }

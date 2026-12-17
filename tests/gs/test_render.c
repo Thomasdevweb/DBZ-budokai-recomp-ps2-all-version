@@ -1349,7 +1349,7 @@ static void hd_native(void) {
  * and some it does not (C = Ad, PABE, Z written), Z tested and not written,
  * alpha tests. alpha_max: largest As / FIX (above 0x80, a destination
  * factor C leaves the primitive to the layered draw). */
-static void hd_blend_scene(uint64_t seed, uint32_t alpha_max) {
+static void hd_blend_scene(uint64_t seed, uint32_t alpha_max, int pal) {
     rng = seed;
     clear();
     env();
@@ -1366,7 +1366,14 @@ static void hd_blend_scene(uint64_t seed, uint32_t alpha_max) {
         }
     uint32_t w = 0, h = 0;
     ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0); /* the PCRTC buffer becomes the larger image */
-    ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 1, 0, 0, 0, 0)); /* TCC 1, MODULATE */
+    if (pal) { /* DEC-156: 8-bit texels, 32-bit CLUT whose alphas stay within alpha_max */
+        for (uint32_t y = 0; y < 64; ++y)
+            for (uint32_t x = 0; x < 64; ++x) ps2_gs_write_pixel(vram, PS2_PSMT8, TBP, 2, x, y, rnd() & 255u);
+        for (uint32_t i = 0; i < 256; ++i)
+            ps2_gs_write_pixel(vram, PS2_PSMCT32, CBP, 1, i & 15u, i >> 4, (rnd() & 0x00ffffffu) | (rnd() % (alpha_max + 1)) << 24);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMT8, 2, 6, 6, 1, 0, 0, 0, 1)); /* TCC 1, MODULATE, CLUT loaded */
+    } else
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 1, 0, 0, 0, 0)); /* TCC 1, MODULATE */
     ps2_gs_write(&gs, PS2_GS_CLAMP_1, 1 | 1 << 2);
     static const uint8_t formulas[][4] = {{0, 1, 0, 1}, {0, 2, 0, 1}, {0, 1, 2, 1}, {0, 2, 2, 1}, {1, 0, 0, 0}, {0, 1, 0, 2},
                                           {2, 0, 0, 1}, {1, 0, 2, 2}, {0, 2, 2, 2}, {0, 0, 0, 0}, {1, 2, 0, 0}, /* device */
@@ -1422,7 +1429,7 @@ static void hd_blend_test(void) {
 #endif
     CHECK(lay != NULL);
     if (!lay) return;
-    for (int big = 0; big < 2; ++big) {
+    for (int big = 0; big < 3; ++big) { /* 2: 32-bit CLUT texture (DEC-156) */
         uint32_t fb_diff = 0, over1 = 0, maxd = 0, device_prims = 0;
         for (uint32_t seed = 1; seed <= 4; ++seed) {
             uint32_t w = 0, h = 0;
@@ -1434,7 +1441,7 @@ static void hd_blend_test(void) {
                 }
                 ps2_gpu_set_native(vk, 200, 100);
                 const uint64_t before = stats().hd_blend_prims;
-                hd_blend_scene(0x9e3779b97f4a7c15ull * seed, big ? 0xffu : 0x80u);
+                hd_blend_scene(0x9e3779b97f4a7c15ull * seed, big == 1 ? 0xffu : 0x80u, big == 2);
                 if (!r) device_prims += (uint32_t)(stats().hd_blend_prims - before);
                 CHECK_EQ(ps2_gs_display_field(&gs, blend_img[r], 200 * 100, &w, &h, 0), 1);
                 CHECK_EQ(w, 200);
@@ -1459,7 +1466,7 @@ static void hd_blend_test(void) {
                 }
         }
         printf("  larger image by the device's blending%s: %u primitives; local memory: %u / %u pixels differ; picture: %u of %u values differ by more than 1, at most %u\n",
-               big ? " (As and FIX up to 0xff)" : "", device_prims, fb_diff, 4u * 128u * 64u, over1, 4u * 3u * 200u * 100u, maxd);
+               big == 1 ? " (As and FIX up to 0xff)" : big == 2 ? " (32-bit CLUT)" : "", device_prims, fb_diff, 4u * 128u * 64u, over1, 4u * 3u * 200u * 100u, maxd);
         CHECK(device_prims > 0 || !ps2_gpu_hd_blend(vk));
         CHECK_EQ(fb_diff, 0);
         CHECK(maxd <= 4 && over1 * 1000u <= 4u * 3u * 200u * 100u); /* rounding only: within 4 levels, 0.1 % above 1 */

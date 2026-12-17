@@ -126,3 +126,7 @@ Même combat, 1 600 × 900, `PS2_RUNNER_MAX_SCALE=0`, `PS2_VK_GPU_TIMES=1` :
 Même combat, 1 600 × 900 : **21,6 images/s** de moyenne (20,7 au plus bas) au lieu de 20,0. Temps de la carte : 253 → 234 s (dessin en couches agrandi 94 → 84 s, mélange par la carte 64 → 58 s, dessin natif agrandi 35 s, couches console 28 → 26 s, retour Z agrandi 12 s). 51,1 M de primitives sur 55,6 M lisent une texture décodée ; 945 décodages pour tout le parcours. Image identique au bit près.
 
 La sonde « texture constante » donnait 23 images/s : le décodage des textures est presque entièrement retiré. Pour aller plus loin en HD, il faut maintenant réduire le travail par pixel du dessin en couches (lecture-écriture de l'image en mémoire de stockage, barrières entre couches) et les conversions du Z.
+
+### Après DEC-156 (palettes 32 bits au mélange de la carte)
+
+Même combat, 1 600 × 900 : **22,1 images/s** (21,5 au plus bas). 3,15 M de primitives au mélange par la carte (1,27 M avant) ; rendus en couches agrandis 176 209 → 55 796. Temps de la carte 228 s : couches agrandies 66 s, mélange 70 s, natif agrandi 35 s, couches console 26 s, retour Z agrandi 12 s. Moins de rendus et de barrières n'a presque rien changé : le temps suit le nombre de pixels dessinés par les effets.
