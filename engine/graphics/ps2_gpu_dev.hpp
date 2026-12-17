@@ -176,6 +176,44 @@ public:
         return ok;
     }
 
+    // ---- DEC-151: pictures kept on the GPU and shown by the renderer ----
+    // A picture slot is an RGBA8 image holding one shown picture (bytes R, G,
+    // B in the order of a CPU picture; the 4th byte is the GS alpha, not
+    // shown). The GS thread fills slots (picture_slot between begin() and
+    // submit(), or slot_upload()); the thread that presents shows them
+    // (present_*), with its own command buffers: both may run at once. A slot
+    // is filled only while no present still reads it (the caller hands slots
+    // over between threads, ps2_runner.c).
+    struct PicCopy { int sx, sy, dx, dy; uint32_t w, h; }; // rectangle of src -> slot
+    struct PresentView {
+        int slot = -1;             // picture slot; -1: `pixels` (or black when null)
+        const uint8_t* pixels = nullptr; // CPU picture, R G B A bytes, pw x ph
+        uint32_t pw = 0, ph = 0;   // picture size
+        uint32_t ow = 0, oh = 0;   // window size in pixels
+        int dx = 0, dy = 0;        // picture rectangle in the window
+        uint32_t dw = 0, dh = 0;
+        uint32_t mw = 0, mh = 0;   // SHARP: picture enlarged first to mw x mh by whole multiples (nearest); 0: no
+        bool linear = false;       // filter of the step onto the window
+        int vsync = 1;             // 0 off, 1 on, 2 adaptive
+        uint8_t* shot = nullptr;   // not null: the window's picture read back, ow * oh R G B A bytes
+    };
+    static constexpr int kSlots = 16;
+    virtual bool slots() const { return false; }
+    virtual bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) {
+        (void)slot; (void)src; (void)w; (void)h; (void)c; (void)n;
+        return false;
+    }
+    virtual bool slot_upload(int slot, const uint8_t* rgba, uint32_t w, uint32_t h) {
+        (void)slot; (void)rgba; (void)w; (void)h;
+        return false;
+    }
+    virtual void* present_instance() { return nullptr; } // VkInstance for the window's surface
+    virtual bool present_start(uint64_t surface) { (void)surface; return false; }
+    virtual void present_stop() {}
+    // 1 shown, 0 nothing shown (window minimised), -1 failure (the caller goes back to its own presentation)
+    virtual int present(const PresentView& v) { (void)v; return -1; }
+    virtual int present_vsync() const { return 0; } // vsync in effect (0, 1, 2)
+
     std::atomic<uint64_t> submit_ns{0};
     uint64_t api_errors = 0;
     uint64_t validation_messages = 0;

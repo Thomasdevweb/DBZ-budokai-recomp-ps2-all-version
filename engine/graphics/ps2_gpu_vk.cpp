@@ -8,9 +8,11 @@
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -92,6 +94,15 @@ public:
     void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     bool submit() override;
     bool submit_async() override; // DEC-124
+    // DEC-151: picture slots and the presentation
+    bool slots() const override { return timeline_ != VK_NULL_HANDLE; }
+    bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) override;
+    bool slot_upload(int slot, const uint8_t* rgba, uint32_t w, uint32_t h) override;
+    void* present_instance() override { return can_present_ ? static_cast<void*>(instance_) : nullptr; }
+    bool present_start(uint64_t surface) override;
+    void present_stop() override;
+    int present(const PresentView& v) override;
+    int present_vsync() const override { return vsync_now_; }
 
     void fail(const char* what, VkResult r) {
         ++api_errors;
@@ -114,6 +125,22 @@ private:
     void sync();          // the previous operation's writes before the next one
     void end_scaled();    // records the pending enlargements
     void wait_gpu();      // DEC-124: the work of submit_async() finished
+    // DEC-151
+    bool make_rgba(uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImage& img, VkDeviceMemory& mem);
+    void free_rgba(VkImage& img, VkDeviceMemory& mem);
+    void wait_read(uint64_t value); // presents up to timeline value `value` finished
+    bool make_swapchain(uint32_t w, uint32_t h, int vsync);
+    void free_swapchain();
+    bool queue_submit(const VkSubmitInfo& si, VkFence f) {
+        std::lock_guard<std::mutex> g(qm_);
+        const VkResult r = vkQueueSubmit(queue_, 1, &si, f);
+        if (r != VK_SUCCESS) fail("vkQueueSubmit", r);
+        return r == VK_SUCCESS;
+    }
+    void device_idle() {
+        std::lock_guard<std::mutex> g(qm_);
+        vkDeviceWaitIdle(dev_);
+    }
 
     VkInstance instance_ = VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT messenger_ = VK_NULL_HANDLE;
@@ -178,6 +205,45 @@ private:
     Stage scaled_stage_ = ST_REFRESH;
     std::vector<VkBufferImageCopy> scaled_copies_;
     std::vector<std::pair<Image*, VkImageBlit>> scaled_blits_;
+
+    // DEC-151: picture slots (filled by the GS thread) and the presentation
+    // (presenting thread). One queue for both: qm_ guards its use.
+    struct Slot {
+        VkImage img = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        uint32_t w = 0, h = 0;
+        bool fresh = false;             // made: layout UNDEFINED
+        std::atomic<uint64_t> read{0};  // timeline value of the last present reading it
+    };
+    Slot slots_[kSlots];
+    Buffer slot_up_;                    // slot_upload's staging (GS thread)
+    std::mutex qm_;
+    bool can_present_ = false;          // surface and swapchain extensions enabled
+    VkSemaphore timeline_ = VK_NULL_HANDLE; // signalled by each present (value pvalue_)
+    uint64_t pvalue_ = 0;
+    VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+    VkSwapchainKHR swap_ = VK_NULL_HANDLE;
+    VkFormat swap_fmt_ = VK_FORMAT_UNDEFINED;
+    uint32_t swap_w_ = 0, swap_h_ = 0;
+    int swap_vsync_ = -1, vsync_now_ = 0;
+    bool swap_src_ = false;             // swapchain images readable (shots)
+    std::vector<VkImage> swap_imgs_;
+    std::vector<VkSemaphore> done_;     // per swapchain image: drawn, may be presented
+    VkCommandPool ppool_ = VK_NULL_HANDLE;
+    VkCommandBuffer pcmd_[2]{};
+    VkFence pfence_[2]{};
+    VkSemaphore acq_[2]{};
+    uint32_t pframe_ = 0;
+    Buffer pup_[2];                     // CPU pictures shown
+    Buffer pshot_;                      // shots
+    VkImage cpu_img_ = VK_NULL_HANDLE;  // the CPU picture's image
+    VkDeviceMemory cpu_mem_ = VK_NULL_HANDLE;
+    uint32_t cpu_w_ = 0, cpu_h_ = 0;
+    VkImage mid_ = VK_NULL_HANDLE;      // SHARP's enlargement
+    VkDeviceMemory mid_mem_ = VK_NULL_HANDLE;
+    uint32_t mid_w_ = 0, mid_h_ = 0;
+    bool cpu_fresh_ = false, mid_fresh_ = false; // made: layout UNDEFINED
+    uint32_t ext_w_ = 0, ext_h_ = 0;    // the swapchain images' size
 };
 
 VKAPI_ATTR VkBool32 VKAPI_CALL on_debug(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT,
@@ -291,7 +357,7 @@ Image* VkDev::make_image(uint32_t w, uint32_t h) {
 void VkDev::free_image(Image* im) {
     if (!im) return;
     wait_gpu();
-    vkDeviceWaitIdle(dev_);
+    device_idle();
     if (V(im)->view) vkDestroyImageView(dev_, V(im)->view, nullptr);
     if (V(im)->img) vkDestroyImage(dev_, V(im)->img, nullptr);
     if (V(im)->depth_view) vkDestroyImageView(dev_, V(im)->depth_view, nullptr);
@@ -869,7 +935,7 @@ bool VkDev::submit_async() {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
-    in_flight_ = VKCHECK(vkQueueSubmit(queue_, 1, &si, fence_));
+    in_flight_ = queue_submit(si, fence_);
     return in_flight_;
 }
 
@@ -881,9 +947,458 @@ bool VkDev::submit() {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
-    bool ok = VKCHECK(vkQueueSubmit(queue_, 1, &si, fence_)) && VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
+    bool ok = queue_submit(si, fence_) && VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
     vkResetFences(dev_, 1, &fence_);
     return ok;
+}
+
+// ---- DEC-151: picture slots and the presentation ----------------------------
+// The shown picture stays on the GPU: the GS thread copies it into an RGBA8
+// slot (no read back, no CPU conversion) and the presenting thread blits the
+// slot onto the window's swapchain (nearest / linear, SHARP in two steps as
+// the SDL window did). The GS words are bytes R, G, B, A: copied as they are
+// into R8G8B8A8 (formats of the same size), the 4th byte is not shown.
+
+bool VkDev::make_rgba(uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImage& img, VkDeviceMemory& mem) {
+    VkImageCreateInfo ii{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ii.imageType = VK_IMAGE_TYPE_2D;
+    ii.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ii.extent = {w, h, 1};
+    ii.mipLevels = 1;
+    ii.arrayLayers = 1;
+    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ii.usage = usage;
+    if (!VKCHECK(vkCreateImage(dev_, &ii, nullptr, &img))) {
+        img = VK_NULL_HANDLE;
+        return false;
+    }
+    VkMemoryRequirements mr;
+    vkGetImageMemoryRequirements(dev_, img, &mr);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = memory_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = memory_type(mr.memoryTypeBits, 0);
+    if (!VKCHECK(vkAllocateMemory(dev_, &ai, nullptr, &mem)) || !VKCHECK(vkBindImageMemory(dev_, img, mem, 0))) {
+        free_rgba(img, mem);
+        return false;
+    }
+    return true;
+}
+
+void VkDev::free_rgba(VkImage& img, VkDeviceMemory& mem) {
+    if (img) vkDestroyImage(dev_, img, nullptr);
+    if (mem) vkFreeMemory(dev_, mem, nullptr);
+    img = VK_NULL_HANDLE;
+    mem = VK_NULL_HANDLE;
+}
+
+void VkDev::wait_read(uint64_t value) {
+    if (!value || !timeline_) return;
+    VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    wi.semaphoreCount = 1;
+    wi.pSemaphores = &timeline_;
+    wi.pValues = &value;
+    vkWaitSemaphores(dev_, &wi, UINT64_C(2000000000)); // a lost present must not block the game for ever
+}
+
+namespace {
+void image_barrier(VkCommandBuffer cmd, VkImage img, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags ss, VkAccessFlags sa,
+                   VkPipelineStageFlags ds, VkAccessFlags da) {
+    VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    ib.oldLayout = from;
+    ib.newLayout = to;
+    ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = img;
+    ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    ib.srcAccessMask = sa;
+    ib.dstAccessMask = da;
+    vkCmdPipelineBarrier(cmd, ss, ds, 0, 0, nullptr, 0, nullptr, 1, &ib);
+}
+constexpr VkImageUsageFlags kRgbaUse = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+} // namespace
+
+bool VkDev::picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) {
+    if (slot < 0 || slot >= kSlots || !recording_ || !timeline_ || !w || !h || !n) return false;
+    Slot& s = slots_[slot];
+    if (!s.img || s.w != w || s.h != h) {
+        wait_read(s.read.load(std::memory_order_acquire)); // a present may still read the old image
+        free_rgba(s.img, s.mem);
+        s.w = s.h = 0;
+        if (!make_rgba(w, h, kRgbaUse, s.img, s.mem)) return false;
+        s.w = w;
+        s.h = h;
+        s.fresh = true;
+    }
+    sync();
+    use(src);
+    // after the GS work recorded so far and the presents that read the slot
+    // (earlier submissions on the queue): the first scope covers them
+    image_barrier(cmd_, s.img, s.fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kWork,
+                  kAccess, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    s.fresh = false;
+    std::vector<VkImageCopy> r(n);
+    for (size_t i = 0; i < n; ++i) {
+        r[i] = VkImageCopy{};
+        r[i].srcSubresource = r[i].dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        r[i].srcOffset = {c[i].sx, c[i].sy, 0};
+        r[i].dstOffset = {c[i].dx, c[i].dy, 0};
+        r[i].extent = {c[i].w, c[i].h, 1};
+    }
+    vkCmdCopyImage(cmd_, V(src)->img, VK_IMAGE_LAYOUT_GENERAL, s.img, VK_IMAGE_LAYOUT_GENERAL, static_cast<uint32_t>(n), r.data());
+    return true;
+}
+
+bool VkDev::slot_upload(int slot, const uint8_t* rgba, uint32_t w, uint32_t h) {
+    if (slot < 0 || slot >= kSlots || recording_ || !timeline_ || !w || !h || !rgba) return false;
+    wait_gpu();
+    const VkDeviceSize bytes = VkDeviceSize{w} * h * 4u;
+    if (slot_up_.size < bytes || !slot_up_.map) {
+        free_buffer(slot_up_);
+        if (!make_buffer(slot_up_, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) || !slot_up_.map) {
+            free_buffer(slot_up_);
+            return false;
+        }
+    }
+    std::memcpy(slot_up_.map, rgba, static_cast<size_t>(bytes));
+    Slot& s = slots_[slot];
+    if (!s.img || s.w != w || s.h != h) {
+        wait_read(s.read.load(std::memory_order_acquire));
+        free_rgba(s.img, s.mem);
+        s.w = s.h = 0;
+        if (!make_rgba(w, h, kRgbaUse, s.img, s.mem)) return false;
+        s.w = w;
+        s.h = h;
+        s.fresh = true;
+    }
+    begin();
+    image_barrier(cmd_, s.img, s.fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, kWork, kAccess,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    s.fresh = false;
+    VkBufferImageCopy bc{};
+    bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    bc.imageExtent = {w, h, 1};
+    vkCmdCopyBufferToImage(cmd_, slot_up_.buf, s.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
+    dirty_ = true;
+    return submit();
+}
+
+bool VkDev::present_start(uint64_t surface) {
+    present_stop();
+    if (!can_present_ || !timeline_ || !surface) return false;
+    VkSurfaceKHR sf;
+    static_assert(sizeof sf <= sizeof surface, "surface handle");
+    std::memcpy(&sf, &surface, sizeof sf);
+    VkBool32 ok = VK_FALSE;
+    if (vkGetPhysicalDeviceSurfaceSupportKHR(phys_, family_, sf, &ok) != VK_SUCCESS || !ok) return false;
+    surface_ = sf;
+    VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cp.queueFamilyIndex = family_;
+    bool good = VKCHECK(vkCreateCommandPool(dev_, &cp, nullptr, &ppool_));
+    VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ca.commandPool = ppool_;
+    ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ca.commandBufferCount = 2;
+    good = good && VKCHECK(vkAllocateCommandBuffers(dev_, &ca, pcmd_));
+    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    for (int i = 0; i < 2 && good; ++i)
+        good = VKCHECK(vkCreateFence(dev_, &fi, nullptr, &pfence_[i])) && VKCHECK(vkCreateSemaphore(dev_, &si, nullptr, &acq_[i]));
+    if (!good) {
+        present_stop();
+        return false;
+    }
+    pframe_ = 0;
+    return true; // the swapchain is made at the first present, at the window's size
+}
+
+void VkDev::free_swapchain() {
+    for (VkSemaphore s : done_) vkDestroySemaphore(dev_, s, nullptr);
+    done_.clear();
+    swap_imgs_.clear();
+    if (swap_) vkDestroySwapchainKHR(dev_, swap_, nullptr);
+    swap_ = VK_NULL_HANDLE;
+    swap_w_ = swap_h_ = 0;
+    swap_vsync_ = -1;
+}
+
+void VkDev::present_stop() {
+    if (!surface_ && !ppool_) return;
+    device_idle();
+    free_swapchain();
+    for (int i = 0; i < 2; ++i) {
+        if (pfence_[i]) vkDestroyFence(dev_, pfence_[i], nullptr);
+        if (acq_[i]) vkDestroySemaphore(dev_, acq_[i], nullptr);
+        pfence_[i] = VK_NULL_HANDLE;
+        acq_[i] = VK_NULL_HANDLE;
+        free_buffer(pup_[i]);
+    }
+    free_buffer(pshot_);
+    free_rgba(cpu_img_, cpu_mem_);
+    cpu_w_ = cpu_h_ = 0;
+    free_rgba(mid_, mid_mem_);
+    mid_w_ = mid_h_ = 0;
+    if (ppool_) vkDestroyCommandPool(dev_, ppool_, nullptr); // frees pcmd_
+    ppool_ = VK_NULL_HANDLE;
+    pcmd_[0] = pcmd_[1] = VK_NULL_HANDLE;
+    surface_ = VK_NULL_HANDLE; // the window destroys it
+    vsync_now_ = 0;
+}
+
+bool VkDev::make_swapchain(uint32_t w, uint32_t h, int vsync) {
+    device_idle(); // the old images may still be drawn or shown
+    VkSurfaceCapabilitiesKHR caps;
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys_, surface_, &caps) != VK_SUCCESS) return false;
+    if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
+    VkExtent2D ext = caps.currentExtent;
+    if (ext.width == UINT32_MAX) {
+        ext.width = std::clamp(w, caps.minImageExtent.width, caps.maxImageExtent.width);
+        ext.height = std::clamp(h, caps.minImageExtent.height, caps.maxImageExtent.height);
+    }
+    if (!ext.width || !ext.height) return false; // minimised
+    uint32_t n = 0;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &n, nullptr);
+    std::vector<VkSurfaceFormatKHR> fmts(n);
+    vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &n, fmts.data());
+    VkSurfaceFormatKHR pick{VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    for (VkFormat want : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM}) {
+        if (pick.format != VK_FORMAT_UNDEFINED) break;
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(phys_, want, &fp);
+        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT)) continue;
+        for (auto& f : fmts)
+            if (f.format == want && f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { pick = f; break; }
+    }
+    if (pick.format == VK_FORMAT_UNDEFINED) return false;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(phys_, surface_, &n, nullptr);
+    std::vector<VkPresentModeKHR> modes(n);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(phys_, surface_, &n, modes.data());
+    auto has = [&](VkPresentModeKHR m) { return std::find(modes.begin(), modes.end(), m) != modes.end(); };
+    VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR; // always offered
+    if (vsync == 2 && has(VK_PRESENT_MODE_FIFO_RELAXED_KHR)) mode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+    else if (vsync == 0 && has(VK_PRESENT_MODE_IMMEDIATE_KHR)) mode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    else if (vsync == 0 && has(VK_PRESENT_MODE_MAILBOX_KHR)) mode = VK_PRESENT_MODE_MAILBOX_KHR;
+    uint32_t count = caps.minImageCount + 1u;
+    if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
+    VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    ci.surface = surface_;
+    ci.minImageCount = count;
+    ci.imageFormat = pick.format;
+    ci.imageColorSpace = pick.colorSpace;
+    ci.imageExtent = ext;
+    ci.imageArrayLayers = 1;
+    swap_src_ = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | static_cast<VkImageUsageFlags>(swap_src_ ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+    ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    ci.preTransform = caps.currentTransform;
+    ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if (!(caps.supportedCompositeAlpha & ci.compositeAlpha))
+        for (uint32_t b = 1; b <= VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR; b <<= 1)
+            if (caps.supportedCompositeAlpha & b) { ci.compositeAlpha = static_cast<VkCompositeAlphaFlagBitsKHR>(b); break; }
+    ci.presentMode = mode;
+    ci.clipped = VK_TRUE;
+    ci.oldSwapchain = swap_;
+    VkSwapchainKHR ns = VK_NULL_HANDLE;
+    if (!VKCHECK(vkCreateSwapchainKHR(dev_, &ci, nullptr, &ns))) return false;
+    free_swapchain();
+    swap_ = ns;
+    vkGetSwapchainImagesKHR(dev_, swap_, &n, nullptr);
+    swap_imgs_.resize(n);
+    vkGetSwapchainImagesKHR(dev_, swap_, &n, swap_imgs_.data());
+    VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    done_.assign(n, VK_NULL_HANDLE);
+    for (auto& s : done_)
+        if (!VKCHECK(vkCreateSemaphore(dev_, &si, nullptr, &s))) return false;
+    swap_fmt_ = pick.format;
+    swap_w_ = w; // asked size (a fixed surface extent may differ: ext)
+    swap_h_ = h;
+    swap_vsync_ = vsync;
+    vsync_now_ = mode == VK_PRESENT_MODE_FIFO_KHR ? 1 : mode == VK_PRESENT_MODE_FIFO_RELAXED_KHR ? 2 : 0;
+    ext_w_ = ext.width;
+    ext_h_ = ext.height;
+    return true;
+}
+
+int VkDev::present(const PresentView& v) {
+    if (!surface_ || !ppool_) return -1;
+    if (!v.ow || !v.oh) return 0;
+    const uint32_t f = pframe_;
+    VkFence both[2] = {pfence_[0], pfence_[1]};
+    if (!VKCHECK(vkWaitForFences(dev_, 1, &pfence_[f], VK_TRUE, UINT64_MAX))) return -1;
+    if (!swap_ || swap_w_ != v.ow || swap_h_ != v.oh || swap_vsync_ != v.vsync)
+        if (!make_swapchain(v.ow, v.oh, v.vsync)) return swap_ ? -1 : 0;
+    // what this present reads, made before the image is acquired
+    VkImage src = VK_NULL_HANDLE;
+    bool upload = false;
+    if (v.slot >= 0 && v.slot < kSlots && slots_[v.slot].img && slots_[v.slot].w == v.pw && slots_[v.slot].h == v.ph) {
+        src = slots_[v.slot].img;
+    } else if (v.pixels && v.pw && v.ph) {
+        const VkDeviceSize bytes = VkDeviceSize{v.pw} * v.ph * 4u;
+        Buffer& b = pup_[f];
+        if (b.size < bytes || !b.map) {
+            free_buffer(b);
+            if (!make_buffer(b, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false) || !b.map) { free_buffer(b); return -1; }
+        }
+        std::memcpy(b.map, v.pixels, static_cast<size_t>(bytes));
+        if (cpu_w_ != v.pw || cpu_h_ != v.ph) {
+            vkWaitForFences(dev_, 2, both, VK_TRUE, UINT64_MAX); // the other frame may read it
+            free_rgba(cpu_img_, cpu_mem_);
+            cpu_w_ = cpu_h_ = 0;
+            if (!make_rgba(v.pw, v.ph, kRgbaUse, cpu_img_, cpu_mem_)) return -1;
+            cpu_w_ = v.pw;
+            cpu_h_ = v.ph;
+            cpu_fresh_ = true;
+        }
+        src = cpu_img_;
+        upload = true;
+    }
+    const bool sharp = src && v.mw && v.mh;
+    if (sharp && (mid_w_ != v.mw || mid_h_ != v.mh)) {
+        vkWaitForFences(dev_, 2, both, VK_TRUE, UINT64_MAX);
+        free_rgba(mid_, mid_mem_);
+        mid_w_ = mid_h_ = 0;
+        if (!make_rgba(v.mw, v.mh, kRgbaUse, mid_, mid_mem_)) return -1;
+        mid_w_ = v.mw;
+        mid_h_ = v.mh;
+        mid_fresh_ = true;
+    }
+    const VkDeviceSize shot_bytes = VkDeviceSize{ext_w_} * ext_h_ * 4u;
+    const bool shot = v.shot && swap_src_;
+    if (shot && pshot_.size < shot_bytes) {
+        free_buffer(pshot_);
+        if (!make_buffer(pshot_, shot_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true)) { free_buffer(pshot_); return -1; }
+    }
+    uint32_t idx = 0;
+    VkResult r = vkAcquireNextImageKHR(dev_, swap_, UINT64_MAX, acq_[f], VK_NULL_HANDLE, &idx);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+        swap_vsync_ = -1; // made again at the next present
+        return 0;
+    }
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        fail("vkAcquireNextImageKHR", r);
+        return -1;
+    }
+    vkResetFences(dev_, 1, &pfence_[f]);
+    VkCommandBuffer cmd = pcmd_[f];
+    vkResetCommandBuffer(cmd, 0);
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(cmd, &bi);
+    // the GS thread's copies into the slot (earlier submissions, waited for)
+    barrier(cmd, kWork, kAccess, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+    if (upload) {
+        image_barrier(cmd, cpu_img_, cpu_fresh_ ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        cpu_fresh_ = false;
+        VkBufferImageCopy bc{};
+        bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        bc.imageExtent = {v.pw, v.ph, 1};
+        vkCmdCopyBufferToImage(cmd, pup_[f].buf, cpu_img_, VK_IMAGE_LAYOUT_GENERAL, 1, &bc);
+        barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    }
+    const VkImage dst = swap_imgs_[idx];
+    image_barrier(cmd, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+    const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
+    // the picture's rectangle, within the swapchain's images
+    const int x0 = std::clamp(v.dx, 0, static_cast<int>(ext_w_)), y0 = std::clamp(v.dy, 0, static_cast<int>(ext_h_));
+    const int x1 = std::clamp(v.dx + static_cast<int>(v.dw), 0, static_cast<int>(ext_w_));
+    const int y1 = std::clamp(v.dy + static_cast<int>(v.dh), 0, static_cast<int>(ext_h_));
+    if (src && x1 > x0 && y1 > y0) {
+        barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        VkImageBlit b{};
+        b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        b.srcOffsets[1] = {static_cast<int>(v.pw), static_cast<int>(v.ph), 1};
+        VkImage from = src;
+        if (sharp) { // whole multiples first, each source pixel the same size
+            image_barrier(cmd, mid_, mid_fresh_ ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            mid_fresh_ = false;
+            b.dstOffsets[1] = {static_cast<int>(v.mw), static_cast<int>(v.mh), 1};
+            vkCmdBlitImage(cmd, src, VK_IMAGE_LAYOUT_GENERAL, mid_, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
+            barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            b.srcOffsets[1] = b.dstOffsets[1];
+            from = mid_;
+        }
+        b.dstOffsets[0] = {x0, y0, 0};
+        b.dstOffsets[1] = {x1, y1, 1};
+        vkCmdBlitImage(cmd, from, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b,
+                       sharp || v.linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    }
+    if (shot) {
+        image_barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        VkBufferImageCopy bc{};
+        bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        bc.imageExtent = {ext_w_, ext_h_, 1};
+        vkCmdCopyImageToBuffer(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, pshot_.buf, 1, &bc);
+        barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+        image_barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+    } else {
+        image_barrier(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
+    }
+    vkEndCommandBuffer(cmd);
+    const uint64_t value = pvalue_ + 1u;
+    const uint64_t signal_values[2] = {0, value};
+    const VkSemaphore signals[2] = {done_[idx], timeline_};
+    VkTimelineSemaphoreSubmitInfo ts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    ts.signalSemaphoreValueCount = 2;
+    ts.pSignalSemaphoreValues = signal_values;
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.pNext = &ts;
+    si.waitSemaphoreCount = 1;
+    si.pWaitSemaphores = &acq_[f];
+    si.pWaitDstStageMask = &wait_stage;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    si.signalSemaphoreCount = 2;
+    si.pSignalSemaphores = signals;
+    if (!queue_submit(si, pfence_[f])) return -1;
+    pvalue_ = value;
+    if (v.slot >= 0 && v.slot < kSlots && src == slots_[v.slot].img) slots_[v.slot].read.store(value, std::memory_order_release);
+    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &done_[idx];
+    pi.swapchainCount = 1;
+    pi.pSwapchains = &swap_;
+    pi.pImageIndices = &idx;
+    {
+        std::lock_guard<std::mutex> g(qm_);
+        r = vkQueuePresentKHR(queue_, &pi);
+    }
+    pframe_ = f ^ 1u;
+    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swap_vsync_ = -1; // made again at the next present
+    else if (r != VK_SUCCESS) {
+        fail("vkQueuePresentKHR", r);
+        return -1;
+    }
+    if (v.shot) {
+        if (!shot) {
+            std::memset(v.shot, 0, size_t{v.ow} * v.oh * 4u);
+        } else {
+            vkWaitForFences(dev_, 1, &pfence_[f], VK_TRUE, UINT64_MAX);
+            const auto* s = static_cast<const uint8_t*>(pshot_.map);
+            const bool bgra = swap_fmt_ == VK_FORMAT_B8G8R8A8_UNORM;
+            for (uint32_t y = 0; y < v.oh; ++y)
+                for (uint32_t x = 0; x < v.ow; ++x) {
+                    uint8_t* o = v.shot + (size_t{y} * v.ow + x) * 4u;
+                    if (x >= ext_w_ || y >= ext_h_) { o[0] = o[1] = o[2] = 0; o[3] = 255; continue; }
+                    const uint8_t* p = s + (size_t{y} * ext_w_ + x) * 4u;
+                    o[0] = bgra ? p[2] : p[0];
+                    o[1] = p[1];
+                    o[2] = bgra ? p[0] : p[2];
+                    o[3] = 255;
+                }
+        }
+    }
+    return 1;
 }
 
 bool VkDev::make_pipeline() {
@@ -1080,13 +1595,32 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     dm.pUserData = static_cast<Dev*>(this);
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &ai;
+    // DEC-151: the surface extensions the loader offers, so that the window's
+    // surface can be made on this instance (the renderer shows its pictures)
+    std::vector<const char*> iexts;
+    bool surface_ext = false, platform_ext = false;
+    {
+        uint32_t m = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &m, nullptr);
+        std::vector<VkExtensionProperties> all(m);
+        vkEnumerateInstanceExtensionProperties(nullptr, &m, all.data());
+        static const char* const platform[] = {"VK_KHR_win32_surface", "VK_KHR_xlib_surface", "VK_KHR_xcb_surface",
+                                               "VK_KHR_wayland_surface", "VK_KHR_android_surface", "VK_EXT_metal_surface"};
+        for (auto& e : all) {
+            if (std::strcmp(e.extensionName, "VK_KHR_surface") == 0) { surface_ext = true; iexts.push_back("VK_KHR_surface"); }
+            for (const char* p : platform)
+                if (std::strcmp(e.extensionName, p) == 0) { platform_ext = true; iexts.push_back(p); }
+        }
+        if (!surface_ext) iexts.clear();
+    }
     if (validation) {
         ici.pNext = &dm;
         ici.enabledLayerCount = 1;
         ici.ppEnabledLayerNames = &layer;
-        ici.enabledExtensionCount = 1;
-        ici.ppEnabledExtensionNames = &ext;
+        iexts.push_back(ext);
     }
+    ici.enabledExtensionCount = static_cast<uint32_t>(iexts.size());
+    ici.ppEnabledExtensionNames = iexts.empty() ? nullptr : iexts.data();
     if (vkCreateInstance(&ici, nullptr, &instance_) != VK_SUCCESS) return set_err("vkCreateInstance failed");
     if (validation) {
         auto create = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance_, "vkCreateDebugUtilsMessengerEXT"));
@@ -1202,15 +1736,35 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     il = VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
     il.fragmentShaderPixelInterlock = VK_TRUE;
     if (interlock_) f13.pNext = &il;
+    // DEC-151: timeline semaphores (core in Vulkan 1.2) and the swapchain
+    VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    f12.timelineSemaphore = VK_TRUE;
+    f12.pNext = f.pNext;
+    f.pNext = &f12;
+    std::vector<const char*> dexts;
+    if (interlock_) dexts.push_back(il_ext);
+    if (surface_ext && platform_ext) {
+        uint32_t m = 0;
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, nullptr);
+        std::vector<VkExtensionProperties> all(m);
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, all.data());
+        for (auto& e : all)
+            if (std::strcmp(e.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0) { dexts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME); can_present_ = true; }
+    }
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.pNext = &f;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qi;
-    if (interlock_) {
-        dci.enabledExtensionCount = 1;
-        dci.ppEnabledExtensionNames = &il_ext;
-    }
+    dci.enabledExtensionCount = static_cast<uint32_t>(dexts.size());
+    dci.ppEnabledExtensionNames = dexts.empty() ? nullptr : dexts.data();
     if (vkCreateDevice(phys_, &dci, nullptr, &dev_) != VK_SUCCESS) return set_err("vkCreateDevice failed");
+    {
+        VkSemaphoreTypeCreateInfo st{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+        st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        sci.pNext = &st;
+        if (vkCreateSemaphore(dev_, &sci, nullptr, &timeline_) != VK_SUCCESS) timeline_ = VK_NULL_HANDLE; // no slots then
+    }
     vkGetDeviceQueue(dev_, family_, 0, &queue_);
     begin_rendering_ = reinterpret_cast<PFN_vkCmdBeginRendering>(vkGetDeviceProcAddr(dev_, "vkCmdBeginRendering"));
     end_rendering_ = reinterpret_cast<PFN_vkCmdEndRendering>(vkGetDeviceProcAddr(dev_, "vkCmdEndRendering"));
@@ -1239,7 +1793,11 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
 
 VkDev::~VkDev() {
     if (dev_) {
+        present_stop();
         vkDeviceWaitIdle(dev_);
+        for (Slot& s : slots_) free_rgba(s.img, s.mem);
+        free_buffer(slot_up_);
+        if (timeline_) vkDestroySemaphore(dev_, timeline_, nullptr);
         free_image(tmp_);
         if (pipeline_) vkDestroyPipeline(dev_, pipeline_, nullptr);
         if (pipeline_c_) vkDestroyPipeline(dev_, pipeline_c_, nullptr);
