@@ -31,12 +31,19 @@ Le combat commence à « READY? » vers 5 760, Krillin gagne vers 10 500. Les de
 
 **Le programme remplacé par DEC-153 (`vu1_002c8064`) ne tourne pas en combat** (0 exécution) : il dessine des scènes de l'intro. D'où aucune différence.
 
-Profil par échantillons du même passage (`PS2_RUNNER_SAMPLE`, `PS2_RUNNER_GS_SOURCES=1`, 193 s de processeur) :
+## Où le combat coûte (mesuré le 2026-12-17)
 
-| Fil | Ce qui coûte |
-|---|---|
-| GS (le plus chargé : 170 à 270 ms d'attente par seconde en combat, près de la saturation) | envois de textures par le VIF (`path2`, `trx_host_data`, `ps2_gs_write`) : 52 % du temps de traitement GS du passage (454 M quadwords) ; puis les primitives des modèles (`on_prim`, `layer_for`) |
-| VU1 | `vu1_002b58dc` (≈ 9,5 s) et `vu1_002c368c` (≈ 7,0 s) : les programmes des modèles du combat ; `vu1_002bc8dc` (0,5 s) |
-| EE (jeu) | code du jeu, opérations flottantes imitées (`arith4`, `ps2_vmula`), son (`ps2_hsyn_render_to`) |
+Profil par échantillons (`PS2_RUNNER_SAMPLE`) du passage jusqu'à 10 300 moins celui jusqu'à 5 700 : le combat seul, ≈ 76 s. ⚠ Les échantillons dans `ntdll.dll` sont surtout un biais de l'échantillonneur Windows (un fil qui a tourné un peu puis s'est mis en attente est vu dans l'attente) : ils ne sont pas comptés ci-dessous.
 
-Prochaines cibles pour le combat : les envois de textures sur le fil GS, puis `vu1_002b58dc` et `vu1_002c368c` (même méthode que DEC-153).
+| Fil | Travail mesuré | Détail |
+|---|---|---|
+| GS (image) | ≈ 17 s | `ps2_gs_write` 3,5 s, primitives (`on_prim`, `layer_for`, `vertex`) 4,1 s, écriture des textures `trx_host_data` **1,6 s**, relectures `resolve` 0,8 s |
+| VU1 | ≈ 21 s | `vu1_002b58dc` 9,1 s, `vu1_002c368c` 6,5 s (modèles du combat) |
+| EE (jeu) | ≈ 17 s | opérations flottantes imitées (`arith4`, `ps2_vmula`), accès mémoire, son |
+
+**Textures (compteur provisoire, retiré) :** 3,2 Go envoyés en 73 s de combat (≈ 11 textures 8 bits de 256 × 256 renvoyées à chaque image dans la même zone). Les renvois sont nécessaires : entre deux envois identiques au même endroit, d'autres textures ont réécrit la zone (2 % seulement des octets s'y trouvaient déjà). Un envoi sur ≈ 14 oblige à dessiner d'abord les primitives en attente (≈ 7 000 lots forcés en combat, ≈ 1,6 par image).
+
+**Attente de la carte graphique :** le fil GS attend la carte ≈ 340 à 400 ms par seconde (`gpu=` des lignes de période) : chaque lot de dessin (≈ 430 par seconde) attend la fin du précédent avant d'écrire ses tampons (`VkDev::wait_gpu`, un seul jeu de tampons). C'est la plus grosse part du temps du fil GS en combat, devant l'écriture des textures.
+
+
+Prochaines cibles pour le combat : ne plus attendre la carte graphique entre deux lots de dessin (plusieurs jeux de tampons) ; puis `vu1_002b58dc` et `vu1_002c368c` (même méthode que DEC-153).

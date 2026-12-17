@@ -7,7 +7,7 @@ Mis à jour : 2026-12-17.
 - Points de restauration (locaux) : `backup/avant-natif-2026-12-12`, `backup/avant-migration-2026-12-17`.
 - Fait le 17/12 : diagnostic activable (DEC-147, moteur + launcher), ISSUE-141 corrigée grâce à lui.
 - Reste du diagnostic : validation GPU dans les journaux, son détaillé, fenêtre Android (`technical/DEBUG_SYSTEM.md`).
-- Ensuite : en combat, les envois de textures du fil GS, puis les programmes VU1 des modèles du combat (`vu1_002b58dc`, `vu1_002c368c`) ; voir `performance/FIGHT_BENCH.md`.
+- Ensuite : en combat, l'attente de la carte graphique entre deux lots de dessin (fil GS), puis les programmes VU1 des modèles du combat (`vu1_002b58dc`, `vu1_002c368c`) ; l'écriture des textures ne pèse que ≈ 2 % (`performance/FIGHT_BENCH.md`).
 - Pas fait : `config/native_migration.json` (seul l'affichage a deux chemins aujourd'hui, `PS2_NATIVE_DRAW=0`) ; compilation silencieuse du launcher : non vérifiée visuellement.
 - Travail non commité d'une autre session (2026-12-13) dans l'arbre : mode `PS2_NATIVE_DRAW3D` (pipe, runner, `dbz_draw3d`, tests) ; non validé, laissé tel quel.
 
