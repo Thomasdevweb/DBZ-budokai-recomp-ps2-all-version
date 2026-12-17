@@ -14,6 +14,7 @@
 struct Ps2Window {
     SDL_Window* win;
     SDL_Renderer* ren;
+    char driver[32];       /* renderer name for the logs ("gpu/vulkan": SDL's GPU renderer) */
     SDL_Texture* tex;
     uint32_t tw, th;
     SDL_Texture* mid;      /* SHARP: the picture enlarged by whole multiples */
@@ -26,7 +27,36 @@ struct Ps2Window {
     uint16_t lut[256];     /* HDR: ps2_window_hdr_curve(peak) */
     int touch_on;          /* DEC-110: on-screen touch controls (Android default, PS2_RUNNER_TOUCH) */
     Ps2Touch touch;
+    uint64_t presented;    /* pictures presented (PS2_PRESENT_SHOT) */
 };
+
+/* Diagnostics (DEC-150): PS2_PRESENT_SHOT=<file.ppm>[@n] saves the n-th
+ * picture presented (default 3000) as the screen receives it, read back
+ * from the renderer before presenting: compares presentation paths. */
+static void present_shot(Ps2Window* w) {
+    const char* spec = getenv("PS2_PRESENT_SHOT");
+    if (!spec || !spec[0]) return;
+    char path[512];
+    snprintf(path, sizeof path, "%s", spec);
+    uint64_t at = 3000;
+    char* a = strrchr(path, '@');
+    if (a) { *a = 0; at = strtoull(a + 1, NULL, 10); }
+    if (w->presented != at) return;
+    SDL_Surface* got = SDL_RenderReadPixels(w->ren, NULL);
+    SDL_Surface* rgb = got ? SDL_ConvertSurface(got, SDL_PIXELFORMAT_RGB24) : NULL;
+    FILE* f = rgb ? fopen(path, "wb") : NULL;
+    if (f) {
+        fprintf(f, "P6\n%d %d\n255\n", rgb->w, rgb->h);
+        for (int y = 0; y < rgb->h; ++y) fwrite((const uint8_t*)rgb->pixels + (size_t)y * (size_t)rgb->pitch, 3, (size_t)rgb->w, f);
+        fclose(f);
+    }
+    int ow = 0, oh = 0;
+    SDL_GetRenderOutputSize(w->ren, &ow, &oh);
+    fprintf(stderr, "window: presented picture %llu (%dx%d, output %dx%d) %s %s\n", (unsigned long long)at, got ? got->w : 0, got ? got->h : 0, ow, oh,
+            f ? "saved to" : "not saved:", f ? path : SDL_GetError());
+    SDL_DestroySurface(rgb);
+    SDL_DestroySurface(got);
+}
 
 /* DEC-110: the touch state handed to the input (pad driver thread), and
  * whether a gamepad is connected (then the controls are hidden). One game
@@ -383,10 +413,21 @@ void ps2_window_set_driver(const char* api) {
  * output is HDR (else made again in SDR). */
 static SDL_Renderer* make_renderer(SDL_Window* win, int hdr, int vsync) {
     SDL_Renderer* r = NULL;
-    for (int named = render_driver[0] ? 1 : 0; !r && named >= 0; --named) {
+    /* DEC-150: with Vulkan, SDL's GPU renderer first, on Vulkan too: SDL's
+     * Vulkan renderer allocates and frees device memory for each picture
+     * sent (vkAllocateMemory in SDL_UpdateTexture), the GPU renderer takes
+     * it from its pools. 7.6 % of the game's work on the reference laptop.
+     * SDR only (SDL 3.2 / 3.4): with HDR the Vulkan renderer, as before.
+     * PS2_PRESENT_GPU=0: the Vulkan renderer. */
+    const char* pg = getenv("PS2_PRESENT_GPU");
+    int gpu = !strcmp(render_driver, "vulkan") && !hdr && !(pg && pg[0] == '0');
+    for (int named = render_driver[0] ? 1 + gpu : 0; !r && named >= 0; --named) {
         SDL_PropertiesID p = SDL_CreateProperties();
         SDL_SetPointerProperty(p, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, win);
-        if (named) SDL_SetStringProperty(p, SDL_PROP_RENDERER_CREATE_NAME_STRING, render_driver);
+        if (named == 2) {
+            SDL_SetStringProperty(p, SDL_PROP_RENDERER_CREATE_NAME_STRING, "gpu");
+            SDL_SetStringProperty(p, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, "vulkan");
+        } else if (named) SDL_SetStringProperty(p, SDL_PROP_RENDERER_CREATE_NAME_STRING, render_driver);
         if (hdr) SDL_SetNumberProperty(p, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, SDL_COLORSPACE_SRGB_LINEAR);
         /* adaptive is asked for afterwards (set_vsync): a renderer is not
          * refused for it */
@@ -509,7 +550,12 @@ static void set_fullscreen(Ps2Window* w, int on) {
 
 const char* ps2_window_driver(const Ps2Window* w) {
     const char* n = w && w->ren ? SDL_GetRendererName(w->ren) : NULL;
-    return n ? n : "?";
+    if (!n) return "?";
+    SDL_GPUDevice* g = !strcmp(n, "gpu") ? (SDL_GPUDevice*)SDL_GetPointerProperty(SDL_GetRendererProperties(w->ren), SDL_PROP_RENDERER_GPU_DEVICE_POINTER, NULL) : NULL;
+    const char* api = g ? SDL_GetGPUDeviceDriver(g) : NULL;
+    if (!api) return n;
+    snprintf(((Ps2Window*)w)->driver, sizeof w->driver, "%s/%s", n, api);
+    return w->driver;
 }
 
 void ps2_window_apply(Ps2Window* w, const Ps2DisplayOptions* o) {
@@ -642,6 +688,8 @@ int ps2_window_present(Ps2Window* w, const uint8_t* rgba, uint32_t width, uint32
     SDL_RenderClear(w->ren);
     SDL_RenderTexture(w->ren, src, NULL, &dst);
     if (touch_shown(w)) touch_draw(w);
+    ++w->presented;
+    present_shot(w);
     return SDL_RenderPresent(w->ren) ? 1 : 0;
 }
 

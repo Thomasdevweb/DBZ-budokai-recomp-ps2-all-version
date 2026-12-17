@@ -2201,3 +2201,17 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
   - avant : 796 × 448, 240 images en retard, 60 arrêts, pire image 172 ms, période 3000 à 57,9 images/s, temps CPU 66,4 s, GPU 3D 43 % en moyenne, mémoire privée max 443 Mio ;
   - après : 640 × 448, 12 images en retard (toutes au premier chargement, comme en 4:3), 5 arrêts, pire image 164 ms, 60 images/s sur toutes les périodes, temps CPU 53,4 s, GPU 3D 27 %, mémoire privée max 338 Mio.
 - **Limites ⚠ :** l'image 16:9 du profil bas a la netteté horizontale de la console (étirée), comme avant DEC-108 ; 640 est la largeur habituelle de la console, un jeu dessinant en 512 serait encore légèrement agrandi. Pas mesuré avec le `ps2-game.exe` du paquet (llvm-mingw) ni sur le Steam Deck (profil moyen, 16:10 1280 × 800 : inchangé par le calcul).
+
+## DEC-150 — Présentation : rendu SDL « gpu » (sur Vulkan) à la place du rendu Vulkan de SDL
+
+- **Date :** 2026-12-17. **Statut :** Testé (suites `window`, `live`, `hwprofile`, `debug-log` ; intro réelle mesurée et images de l'écran comparées sur le PC portable de référence, ci-dessous). ⚠ Linux, Steam Deck et Android non essayés.
+- **Constat :** profil par échantillons de l'intro (`PS2_RUNNER_SAMPLE`, après DEC-149) : le fil principal, le plus chargé (56 % du travail), passait ≈ 7,6 % du travail du jeu dans le pilote (`D3DKMTCreateAllocation`, `FreeGpuVirtualAddress`, `DestroyAllocation2`, `Lock2`). Cause, lue dans les sources de SDL : à chaque image, `SDL_UpdateTexture` du rendu Vulkan de SDL crée un tampon, alloue sa mémoire (`vkAllocateMemory`) et la libère deux images plus tard ; `SDL_LockTexture` fait de même. Déjà noté « non traité » dans DEC-125. Le rendu « gpu » de SDL (SDL_gpu) prend cette mémoire dans ses réserves.
+- **Décision :** `ps2_window.c` (`make_renderer`) : quand l'API choisie est Vulkan, la fenêtre essaie d'abord le rendu SDL `gpu` avec un appareil Vulkan (`SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING`) : la présentation reste en Vulkan (DEC-079). Repli sur le rendu Vulkan de SDL s'il n'est pas disponible. En HDR (le rendu `gpu` de SDL n'a que la sortie SDR) et avec `PS2_PRESENT_GPU=0`, rendu Vulkan de SDL comme avant. OpenGL et Direct3D 11 inchangés. Journal : `runner: presentation gpu/vulkan`.
+- **Outil :** `PS2_PRESENT_SHOT=<fichier.ppm>[@n]` enregistre la n-ième image présentée telle que l'écran la reçoit (relue dans le rendu juste avant la présentation).
+- **Mesures (PC portable, build MSYS2, SDL 3.4.22, intro 5 400 VBLANK, fenêtre 1 600 × 900, 16:9, filtre net, journal éteint, passages alternés) :**
+  - temps processeur : rendu Vulkan de SDL 53,4 / 52,7 / 54,0 s (moyenne 53,4) ; rendu `gpu` 46,0 / 48,9 / 50,4 / 47,7 / 47,8 s (moyenne 48,2), soit −9,7 % ;
+  - attente du fil principal sur 90 s : 51,5 à 53,4 s → 57,2 à 60,4 s ;
+  - 60 images/s sur toutes les périodes dans les deux cas ; images en retard 12 / 17 / 25 contre 13 / 16 / 14 / 44 (le passage à 44 : retards de 8 à 33 ms répartis, non reproduits) ;
+  - image à l'écran à la 2 950ᵉ présentation (scène 3D) : 1 600 × 900, identique au bit près entre les deux rendus.
+- **Coût ⚠ :** mémoire privée maximale 338–343 → 413–421 Mio (+75 Mio) et mémoire GPU partagée 122 → 175–191 Mio : réserves de SDL_gpu et son propre appareil. À surveiller sur les machines à 8 Go.
+- **Suite :** l'image fait encore l'aller-retour GPU du GS → processeur → GPU de présentation (≈ 4 % du travail, fil GS) ; la supprimer demande de partager l'image entre les deux appareils, par API (DEC-125).

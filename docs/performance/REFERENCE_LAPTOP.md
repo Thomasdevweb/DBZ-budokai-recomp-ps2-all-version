@@ -56,6 +56,8 @@ Même intro, fenêtre 1 600 × 900, 16:9, journal de diagnostic éteint, build M
 | 3 600 | 60,0 · 412 · 323 | 60,0 · 705 · 113 |
 | Total | 240 images en retard, CPU 66,4 s | 12 images en retard, CPU 53,4 s |
 
+Ensuite DEC-150 (présentation par le rendu SDL « gpu ») : temps processeur moyen 53,4 → 48,2 s sur la même intro, mémoire privée +75 Mio.
+
 Le dessin natif (DEC-146) avait déjà levé l'essentiel du goulot du tableau précédent ; le reste venait du 16:9 dessiné plus large que la console (image agrandie, DEC-149).
 
 ## 4. Mémoire du jeu
