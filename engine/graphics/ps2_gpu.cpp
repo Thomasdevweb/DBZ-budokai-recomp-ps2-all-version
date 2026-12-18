@@ -216,6 +216,14 @@ struct Ps2Gpu {
     uint64_t hd_only_flushes = 0, lo_catch_ups = 0; // DEC-159 statistics
     bool gpu_copies = true;                         // DEC-160: local copies on the GPU (PS2_GPU_COPY=0: off)
     uint64_t gpu_copy_count = 0, hd_copies = 0, host_pages = 0, gone_regained = 0, partial_blocks = 0;
+    // DEC-160: buffers whose blocks textures read go into the GPU copy of
+    // local memory on the GPU (Dev::image_to_vram) at this flush
+    struct VramJob { Image* img; size_t first, n; };
+    std::vector<Dev::VramPage> vram_pages;
+    std::vector<uint32_t> vram_masks; // blocks written in part: their word masks (64 words each)
+    std::vector<VramJob> vram_jobs;
+    uint64_t vram_blocks = 0;
+    bool gpu_vram = true; // PS2_GPU_VRAM=0: read back instead
     std::vector<uint32_t> gone_list;
     std::vector<float> uv_bounds; // DEC-160: texel bounds of each pending primitive (scratch)
     std::vector<uint32_t> mask_vram; // DEC-160: bits a host transfer writes (scratch, local memory layout)
@@ -2483,6 +2491,49 @@ bool prims_read_stale(Ps2Gpu* gp, const Target& u, bool all) {
 }
 bool lo_reads(Ps2Gpu* gp, const Target& u) { return prims_read_stale(gp, u, false); }
 
+// DEC-160: textures of this flush read blocks of u that local memory lacks:
+// those blocks of the pages read go from u's image into the GPU copy of
+// local memory, as the GS stores them, after this flush's uploads (no read
+// back: local memory itself still lacks them, u keeps them pending). 32-bit
+// colour buffers; blocks written in part by the host keep the bits it wrote
+// (their masks go with them). false: read back instead.
+constexpr size_t kVramTargets = 8; // per flush (descriptor sets of the backend)
+bool to_vram(Ps2Gpu* gp, Target& u) {
+    if (!gp->gpu_vram || !gp->dev->to_vram() || u.z || gp->vram_jobs.size() >= kVramTargets) return false;
+    const Rect pend = u.pending();
+    const size_t first = gp->vram_pages.size(), mfirst = gp->vram_masks.size();
+    uint64_t blocks = 0;
+    auto undo = [&] {
+        gp->vram_pages.resize(first);
+        gp->vram_masks.resize(mfirst);
+        return false;
+    };
+    for (uint32_t q : gp->tex_pages) {
+        const uint32_t rel = (q + kPages - u.bp) % kPages;
+        if (rel >= size_t{u.bw} * 64u) continue;
+        const Rect pr = page_rect(u, rel);
+        if (pr.empty()) continue;
+        uint32_t mask = 0, pmask = 0;
+        const uint32_t pbase = static_cast<uint32_t>(gp->vram_masks.size() / 64u);
+        for (uint32_t b = 0; b < 32u; ++b)
+            if (block_stale(u, q * 32u + b, pend)) {
+                mask |= 1u << b;
+                const auto it = u.partial.find(q * 32u + b);
+                if (it == u.partial.end()) continue;
+                if (gp->vram_masks.size() / 64u >= Dev::kVramMaskBlocks) return undo();
+                pmask |= 1u << b;
+                gp->vram_masks.insert(gp->vram_masks.end(), it->second.begin(), it->second.end());
+            }
+        if (!mask) continue;
+        gp->vram_pages.push_back(Dev::VramPage{pr.x0, pr.y0, mask, q * 2048u, pmask, pbase});
+        blocks += static_cast<uint64_t>(std::popcount(mask));
+    }
+    if (!u.behind.empty() && !catch_up_gpu(gp, u)) return undo(); // what only the larger image holds, into u's image
+    if (gp->vram_pages.size() > first) gp->vram_jobs.push_back(Ps2Gpu::VramJob{u.img, first, gp->vram_pages.size() - first});
+    gp->vram_blocks += blocks;
+    return true;
+}
+
 // DEC-160: or a larger copy of a shown buffer (HdTarget.copy, copy_rows).
 uint32_t src_rows(const HdTarget& h) { return h.display ? h.shown_rows : h.copy_rows; }
 HdTarget* pick_hd_source(Ps2Gpu* gp, const HdTarget& hf, Rect& read, uint32_t& src_h) {
@@ -2814,6 +2865,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->lazy_lo = d->lazy_lo() && !(std::getenv("PS2_GPU_LAZY_LO") && std::strcmp(std::getenv("PS2_GPU_LAZY_LO"), "0") == 0);
     // DEC-160: PS2_GPU_COPY=0 leaves local copies to the GS (local memory, after a read back)
     gp->gpu_copies = d->lazy_lo() && !(std::getenv("PS2_GPU_COPY") && std::strcmp(std::getenv("PS2_GPU_COPY"), "0") == 0);
+    gp->gpu_vram = !(std::getenv("PS2_GPU_VRAM") && std::strcmp(std::getenv("PS2_GPU_VRAM"), "0") == 0);
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
     if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0) { // DEC-126 (test)
         // said in the journal: a measurement without it cannot tell whether the mode ran
@@ -2841,7 +2893,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->zb = d->make_image(kDim, kDim);
     // every binding holds a buffer from the start
     bool ok = gp->zb && d->ensure(B_VERT, 64 * 1024) && d->ensure(B_PRIM, 64 * 1024) &&
-              d->ensure(B_VRAM, PS2_GS_VRAM_BYTES) && d->ensure(B_CLUT, sizeof(uint16_t) * 512) && d->ensure(B_REP, 16) &&
+              d->ensure(B_VRAM, PS2_GS_VRAM_BYTES + Dev::kVramMaskBlocks * 256u) && // DEC-160: word masks after local memory d->ensure(B_CLUT, sizeof(uint16_t) * 512) && d->ensure(B_REP, 16) &&
               d->stage(ST_FB, size_t{kDim} * kDim) && d->stage(ST_ZB, size_t{kDim} * kDim) &&
               d->stage(ST_REFRESH, size_t{kPages} * 2048u);
     if (!ok) { set_err("renderer resource creation failed"); ps2_gpu_destroy(gp); return nullptr; }
@@ -3219,13 +3271,16 @@ void draw_pending(Ps2Gpu* gp) {
     // textures read local memory: what was drawn there must be in it first.
     // DEC-160: not the larger copy read by a pass at the larger size only
     // (its texels come from that image; local memory outside it is current)
+    gp->vram_pages.clear();
+    gp->vram_jobs.clear();
+    gp->vram_masks.clear();
     if (gp->uses_tex)
         for (auto& u : gp->targets) {
             if (u->pending().empty()) continue;
             if (hd_only && hs && hs->copy && !hs->display && u->bp == hs->bp && u->bw == hs->bw && !u->z && !lo_reads(gp, *u)) continue;
             for (uint32_t q : gp->tex_pages)
                 if (pending_in(*u, q * 32u, q * 32u + 32u)) { // (DEC-160: by page, then by block of each texture)
-                    if (!u->any_gone || prims_read_stale(gp, *u, true)) resolve(gp, *u);
+                    if ((!u->any_gone || prims_read_stale(gp, *u, true)) && !to_vram(gp, *u)) resolve(gp, *u);
                     break;
                 }
         }
@@ -3248,9 +3303,12 @@ void draw_pending(Ps2Gpu* gp) {
         for (uint32_t q : gp->tex_pages)
             d->upload(B_VRAM, size_t{q} * 8192u, reinterpret_cast<const uint8_t*>(gp->gs->vram) + size_t{q} * 8192u, 8192u);
         d->upload(B_CLUT, 0, gp->cluts.data(), gp->cluts.size() * sizeof(uint16_t));
+        if (!gp->vram_masks.empty()) d->upload(B_VRAM, PS2_GS_VRAM_BYTES, gp->vram_masks.data(), gp->vram_masks.size() * 4u); // DEC-160
     }
 
     d->begin();
+    for (const auto& j : gp->vram_jobs) d->image_to_vram(j.img, gp->vram_pages.data() + j.first, j.n); // DEC-160: after the uploads
+    gp->vram_jobs.clear();
     for (const auto& q : gp->light_decode) d->tex_decode(q.slot, q.t0, q.t1, q.texa, q.clut); // DEC-155: after the uploads
     if (hf) {
         uint32_t staged = 0;
@@ -3404,6 +3462,12 @@ int ps2_gpu_set_lazy_lo(Ps2Gpu* gp, int on) {
             if (!t->behind.empty()) resolve(gp, *t);
     gp->lazy_lo = on && gp->dev->lazy_lo();
     return gp->lazy_lo ? 1 : 0;
+}
+
+int ps2_gpu_set_gpu_vram(Ps2Gpu* gp, int on) {
+    Ctx ctx(gp);
+    gp->gpu_vram = on != 0;
+    return gp->gpu_vram && gp->dev->to_vram() ? 1 : 0;
 }
 
 int ps2_gpu_set_gpu_copies(Ps2Gpu* gp, int on) {
@@ -3656,6 +3720,7 @@ Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* gp) {
     s.host_pages = gp->host_pages;
     s.gone_regained = gp->gone_regained;
     s.partial_blocks = gp->partial_blocks;
+    s.vram_blocks = gp->vram_blocks;
     return s;
 }
 

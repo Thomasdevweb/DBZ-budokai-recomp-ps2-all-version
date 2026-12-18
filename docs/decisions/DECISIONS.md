@@ -2379,3 +2379,23 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 - **Image :** le moulin, la falaise et le ciel du fond sont nets (plus de blocs de la taille de la console) ; le reste ne change pas. 9 captures identiques entre deux passages.
 - **Limites ⚠ :** le fond net coûte 1,5 image/s (−6 %) : l'effet de profondeur est maintenant mélangé à la grande taille. Il reste une relecture par image : la texture 8 bits qui lit 8 lignes de la copie a besoin de la mémoire locale à jour. La supprimer demanderait d'écrire la copie dans la mémoire locale de la carte au format du GS (conversion sur la carte), sans passer par le processeur. 60 images/s restent loin.
+
+## DEC-161 — Les textures lisent les tampons de la carte sans relecture : conversion au format du GS sur la carte
+
+- **Date :** 2026-12-18. **Statut :** Testé (tests Vulkan lavapipe et Radeon : 467 / 934 vérifications, `gpu_copy_test` étendu ; suite `gs-`, `window`, `live`, `hwprofile` : 9 / 9 ; suite complète 49 / 51, mêmes deux échecs anciens `host-input` et `mods-scan` ; combat SLPS-25174 mesuré et capturé). Vulkan seulement ; Direct3D 11 et OpenGL relisent comme avant ⚠. Linux non essayé.
+- **Demande de l'utilisateur :** supprimer la dernière relecture de DEC-160.
+- **Analyse :** à chaque image, une texture 8 bits de 128 × 128 (bloc 6720, TBW 2) lit 8 lignes de la copie de l'image (page 211), dont un bloc écrit en partie par un envoi 8 bits de 344 pixels de large. Les textures lisent une copie de la mémoire locale sur la carte (`B_VRAM`), remplie depuis la mémoire du processeur à chaque envoi : il fallait donc relire l'image du tampon dans la mémoire du processeur.
+- **Décision :**
+  - nouveau programme de la carte `gs_to_vram.comp` : les blocs d'une image de tampon 32 bits sont écrits dans `B_VRAM` au format du GS (page 64 × 32, bloc 8 × 8, tables de `ps2_gs.c`), une page par appel, les blocs choisis par un masque. Pour un bloc écrit en partie par le processeur, les bits envoyés sont gardés grâce au masque de chaque mot, envoyé derrière les 4 Mio de mémoire locale (256 blocs au plus par envoi) ;
+  - `Dev::image_to_vram` (Vulkan), appelé après les envois de l'envoi et avant les dessins et le décodage des textures ;
+  - dans `draw_pending`, quand une texture lit des blocs qu'un tampon gardé sur la carte a dessinés, ces blocs vont dans `B_VRAM` sur la carte au lieu d'une relecture (`to_vram`) ; la mémoire du processeur reste en retard et le tampon reste « en attente » : une vraie lecture par le processeur relit comme avant. Tampons Z, plus de 8 tampons ou de 256 blocs partiels par envoi : relecture ;
+  - `PS2_GPU_VRAM=0` ou `ps2_gpu_set_gpu_vram(g, 0)` remet la relecture ; `gpu_copy_test` compare les trois chemins (mémoire locale, copies sur la carte, textures sur la carte) : mémoire locale et image identiques.
+- **Mesures (portable de référence, combat, fenêtre 1 600 × 900, 100 %) :**
+
+| | Images/s (min) | Temps de la carte | Relectures |
+|---|---|---|---|
+| DEC-160 | 23,2 (22,6) | 212 s | 4 531 / 2 477 Mio |
+| DEC-161 | 24,1 (23,5) | 209 s | 7 / 3 Mio |
+
+- **Image :** 9 captures du combat identiques au pixel près à celles de DEC-160 (fond net).
+- **Limites ⚠ :** chaque envoi qui lit ces blocs les réécrit (la copie de la mémoire locale est remplie à nouveau depuis le processeur) : quelques blocs, coût négligeable mesuré. Il reste 7 relectures sur tout le combat. 60 images/s restent loin : la carte passe son temps dans le dessin agrandi (couches 75 s, dessin 61 s, natif 38 s, Z 17 s).

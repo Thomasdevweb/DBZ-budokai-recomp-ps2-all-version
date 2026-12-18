@@ -1265,16 +1265,20 @@ static void host_write(uint32_t psm, uint32_t dbp, uint32_t dbw, uint32_t x, uin
     for (uint32_t i = 0; i < w * h * bits / 64u; ++i) ps2_gs_write(&gs, PS2_GS_HWREG, (uint64_t)rnd() << 32 | rnd());
 }
 static void gpu_copy_test(void) {
-    static uint32_t out[2][256 * 128];
-    uint64_t copies[2] = {0, 0}, partial[2] = {0, 0}, reads[2] = {0, 0};
+    /* mode 0: through local memory; 1: copies on the GPU, textures read
+     * back; 2: textures put into local memory on the GPU too */
+    static uint32_t out[3][256 * 128];
+    uint64_t copies[3] = {0, 0, 0}, partial[3] = {0, 0, 0}, reads[3] = {0, 0, 0}, vblocks[3] = {0, 0, 0};
     if (!ps2_gpu_set_gpu_copies(vk, 1)) {
         printf("  local copies on the GPU: not on this backend\n");
         return;
     }
-    for (int on = 0; on < 2; ++on) {
+    for (int mode = 0; mode < 3; ++mode) {
+        const int on = mode > 0;
         clear();
         tex_env();
         CHECK_EQ(ps2_gpu_set_gpu_copies(vk, on), on);
+        ps2_gpu_set_gpu_vram(vk, mode == 2);
         rng = 0x1234567887654321ull;
         for (uint32_t i = 0; i < 6; ++i) sprite(0, i * 10, i * 4, i * 10 + 17, i * 4 + 13, rnd(), 0);
         const Ps2GpuHdStats a = ps2_gpu_hd_stats(vk);
@@ -1291,21 +1295,41 @@ static void gpu_copy_test(void) {
                                              (uint64_t)5 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
         tsprite(0, 64, 64, 96, 0, 0, 64 << 4, 32 << 4, 0x80808080u);
         ps2_gpu_flush(vk);
-        reads[on] = stats().resolves - r0;
+        /* second texture read of the copy (after the PSMT4 write: its block
+         * in part, read back), a whole-block one without read back */
+        tsprite(64, 64, 128, 96, 0, 0, 64 << 4, 32 << 4, 0x80808080u);
+        /* drawn into FBP 160, then read as a texture (its blocks into local
+         * memory on the GPU) */
+        ps2_gs_write(&gs, PS2_GS_FRAME_1, 160u | (uint64_t)FBW << 16);
+        for (uint32_t i = 0; i < 5; ++i) sprite(0, i * 11, i * 5, i * 11 + 21, i * 5 + 9, rnd(), 0);
+        ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)(160 * 32) | (uint64_t)FBW << 14 | (uint64_t)PS2_PSMCT32 << 20 | (uint64_t)6 << 26 |
+                                             (uint64_t)5 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+        tsprite(128, 64, 192, 96, 0, 0, 64 << 4, 32 << 4, 0x80808080u);
+        tsprite(192, 64, 256, 96, 0, 0, 64 << 4, 32 << 4, 0x80808080u);
+        ps2_gpu_flush(vk);
+        reads[mode] = stats().resolves - r0;
         const Ps2GpuHdStats b = ps2_gpu_hd_stats(vk);
-        copies[on] = b.gpu_copies - a.gpu_copies;
-        partial[on] = b.partial_blocks - a.partial_blocks;
+        copies[mode] = b.gpu_copies - a.gpu_copies;
+        partial[mode] = b.partial_blocks - a.partial_blocks;
+        vblocks[mode] = b.vram_blocks - a.vram_blocks;
         flush();
         for (uint32_t y = 0; y < 128; ++y)
-            for (uint32_t x = 0; x < 256; ++x) out[on][y * 256 + x] = vram[fbat(y < 96 ? 0 : 128, x, y < 96 ? y : y - 96)];
+            for (uint32_t x = 0; x < 256; ++x) out[mode][y * 256 + x] = vram[fbat(y < 96 ? 0 : 128, x, y < 96 ? y : y - 96)];
     }
     CHECK(memcmp(out[0], out[1], sizeof out[0]) == 0);
+    CHECK(memcmp(out[0], out[2], sizeof out[0]) == 0);
     CHECK_EQ(copies[0], 0);
     CHECK_EQ(copies[1], 1);
     CHECK(partial[1] >= 1);
-    printf("  local copies on the GPU: identical, %llu read backs (%llu through local memory), %llu blocks written in part\n",
-           (unsigned long long)reads[1], (unsigned long long)reads[0], (unsigned long long)partial[1]);
+    CHECK_EQ(vblocks[1], 0);
+    CHECK(vblocks[2] >= 1); /* (read backs: ps2_gpu_flush reads every buffer back at the end) */
+    printf("  local copies on the GPU: identical, read backs %llu / %llu / %llu (through local memory / copies / + textures on the GPU), "
+           "%llu blocks written in part, %llu blocks into local memory on the GPU\n",
+           (unsigned long long)reads[0], (unsigned long long)reads[1], (unsigned long long)reads[2], (unsigned long long)partial[1],
+           (unsigned long long)vblocks[2]);
     ps2_gpu_set_gpu_copies(vk, 1);
+    ps2_gpu_set_gpu_vram(vk, 1);
 }
 #endif
 /* ---- DEC-146: native drawing ------------------------------------------------

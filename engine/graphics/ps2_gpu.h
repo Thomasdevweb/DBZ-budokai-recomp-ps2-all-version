@@ -132,6 +132,11 @@ int ps2_gpu_set_lazy_lo(Ps2Gpu* g, int on);
  * not write. Off: both through local memory (PS2_GPU_COPY=0). Returns the
  * state in effect. */
 int ps2_gpu_set_gpu_copies(Ps2Gpu* g, int on);
+/* DEC-160: on (default where the backend allows it: Vulkan), a texture that
+ * reads pixels a buffer kept on the GPU drew gets them in the GPU copy of
+ * local memory, put there on the GPU in the GS layout, without reading the
+ * buffer back (PS2_GPU_VRAM=0: read back). Returns the state in effect. */
+int ps2_gpu_set_gpu_vram(Ps2Gpu* g, int on);
 
 /* DEC-151 / DEC-152: the shown picture kept on the GPU and presented by this
  * renderer (Vulkan, OpenGL, Direct3D 11). ps2_gpu_present_start(surface):
@@ -187,6 +192,7 @@ typedef struct Ps2GpuHdStats {
     uint64_t host_pages;       /* DEC-160: host transfers of whole pages kept from read backs */
     uint64_t gone_regained;    /* DEC-160: blocks taken back from local memory into a GPU buffer */
     uint64_t partial_blocks;   /* DEC-160: blocks written in part by the host over GPU-only contents */
+    uint64_t vram_blocks;      /* DEC-160: blocks read as textures put into local memory on the GPU (no read back) */
     uint64_t lo_catch_ups;     /* DEC-159: console-resolution images reduced from a larger one (someone read them) */
 } Ps2GpuHdStats;
 Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* g);

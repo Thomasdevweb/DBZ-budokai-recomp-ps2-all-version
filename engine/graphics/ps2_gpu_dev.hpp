@@ -141,6 +141,18 @@ public:
     struct CopyRect { int sx, sy, dx, dy; uint32_t w, h; };
     virtual bool lazy_lo() const { return false; }
     virtual void copy_rects(Image* src, Image* dst, const CopyRect* r, size_t n) { (void)src; (void)dst; (void)r; (void)n; }
+    // DEC-160: blocks of a 32-bit buffer image (PSMCT32) written into B_VRAM
+    // as the GS stores them: for each page, the blocks of mask of the 64 x 32
+    // pixels at (x, y) of im, the page starting at local memory word `word`.
+    // Blocks of pmask (written in part by the host) keep the bits of their
+    // word masks, uploaded to B_VRAM after the 4 MiB of local memory
+    // (kVramMaskBlocks blocks of 64 words), from mask block pbase on, in
+    // block order. After begin() and the uploads it follows, before the
+    // draws (and tex_decode) that read them. false: not offered (read back).
+    struct VramPage { int x, y; uint32_t mask, word, pmask, pbase; };
+    static constexpr uint32_t kVramMaskBlocks = 256;
+    virtual bool to_vram() const { return false; }
+    virtual void image_to_vram(Image* im, const VramPage* p, size_t n) { (void)im; (void)p; (void)n; }
     // the groups in order (vertices of B_VERT); without interlock, each group
     // sees the writes of the previous ones
     virtual void draw(const Pass& p, const Group* groups, size_t n) = 0;

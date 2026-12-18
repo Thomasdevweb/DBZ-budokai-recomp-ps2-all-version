@@ -192,3 +192,12 @@ Même combat, fenêtre 1 600 × 900, 100 % :
 | + envois au bloc près, blocs écrits en partie, textures au bloc près (DEC-160) | 23,2 (22,6) | 212 s (relectures 4 531 / 2 477 Mio) |
 
 La relecture restante (une par image) vient d'une texture 8 bits qui lit 8 lignes de la copie.
+
+### DEC-161 : textures lues sans relecture, conversion sur la carte (2026-12-18)
+
+Même combat, fenêtre 1 600 × 900, 100 % :
+
+| | Images/s (min) | Temps de la carte |
+|---|---|---|
+| DEC-160 | 23,2 (22,6) | 212 s (relectures 4 531 / 2 477 Mio) |
+| DEC-161 | 24,1 (23,5) | 209 s (relectures 7 / 3 Mio ; 306 748 blocs mis dans la mémoire locale de la carte) |

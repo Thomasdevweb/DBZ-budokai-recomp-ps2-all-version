@@ -1,0 +1,37 @@
+#version 450
+// DEC-160: blocks of a 32-bit buffer image written into the GPU copy of GS
+// local memory, as the GS stores them (PSMCT32: page 64 x 32, block 8 x 8,
+// tables of ps2_gs.c). One work group per block of the page; blocks not in
+// mask are left as they are. Blocks of pmask were written in part by the
+// host: local memory keeps the bits of their mask (64 words each after the
+// 4 MiB of local memory, from block pbase on, in block order).
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    ivec2 xy;  // the page's top-left pixel in the image
+    uint mask; // blocks written (bit = block number in the page)
+    uint word; // first word of the page in local memory
+    uint pmask; // blocks written in part
+    uint pbase; // their first mask block
+} pc;
+layout(set = 0, binding = 0, r32ui) uniform readonly uimage2D src;
+layout(std430, set = 0, binding = 1) buffer Vram { uint vram[]; };
+
+const uint block32[32] = uint[](
+    0u, 1u, 4u, 5u, 16u, 17u, 20u, 21u, 2u, 3u, 6u, 7u, 18u, 19u, 22u, 23u,
+    8u, 9u, 12u, 13u, 24u, 25u, 28u, 29u, 10u, 11u, 14u, 15u, 26u, 27u, 30u, 31u);
+
+void main() {
+    uvec2 b = gl_WorkGroupID.xy; // block column 0..7, row 0..3
+    uint blk = block32[b.y * 8u + b.x];
+    if (((pc.mask >> blk) & 1u) == 0u) return;
+    uvec2 l = gl_LocalInvocationID.xy;
+    // ps2_gs.c: ((y >> 1) & 3) * 16 + column32[y & 1][x]
+    uint w = (l.y >> 1) * 16u + (l.x >> 1) * 4u + (l.y & 1u) * 2u + (l.x & 1u);
+    uint a = (pc.word + blk * 64u + w) & 0xfffffu;
+    uint c = imageLoad(src, pc.xy + ivec2(b * 8u + l)).r;
+    if (((pc.pmask >> blk) & 1u) != 0u) {
+        uint m = vram[0x100000u + (pc.pbase + bitCount(pc.pmask & ((1u << blk) - 1u))) * 64u + w];
+        c = (vram[a] & m) | (c & ~m);
+    }
+    vram[a] = c;
+}
