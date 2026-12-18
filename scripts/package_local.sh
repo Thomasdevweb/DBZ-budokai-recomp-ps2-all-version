@@ -17,6 +17,10 @@
 # are checked first. Versions shared with the CI are read from
 # .github/workflows/build.yml; the Windows-only ones are pinned below.
 #
+# Version: X.Y.Z when HEAD carries the annotated tag vX.Y.Z (a release),
+# otherwise 0.0.<commit count>+git<hash>. PS2_PKG_JOBS=N limits the
+# compiler jobs in the containers (machines with little memory: WSL).
+#
 # WORKDIR (outside the repository) receives the committed tree of HEAD
 # (git archive: uncommitted changes are not packaged), the downloads and
 # dist/. Nothing is removed: run again in the same WORKDIR to reuse the
@@ -52,6 +56,9 @@ APPIMAGE_RUNTIME=$(val APPIMAGE_RUNTIME); APPIMAGE_RUNTIME_SHA256=$(val APPIMAGE
 
 sha=$(git -C "$repo" rev-parse --short HEAD)
 version="0.0.$(git -C "$repo" rev-list --count HEAD)+git$sha"
+rtag=$(git -C "$repo" describe --exact-match --match 'v[0-9]*' HEAD 2>/dev/null || true)
+[ -n "$rtag" ] && version="${rtag#v}"
+jobs="${PS2_PKG_JOBS:-}"
 src="$work/src-$sha"
 mkdir -p "$work/zig" "$src" "$work/dist"
 git -C "$repo" archive --format=tar HEAD | tar -x -C "$src"
@@ -112,7 +119,7 @@ RUN f="SDL3-$SDL_VERSION.tar.gz" && \
 EOF
     mkdir -p "$work/dist/linux"
     podman run --rm -v "$src:/src" -v "$work/zig:/zig:ro" -v "$work/dist/linux:/dist" -w /src \
-        -e VERSION="$version" "$image" bash -euc '
+        -e VERSION="$version" ${jobs:+-e CMAKE_BUILD_PARALLEL_LEVEL=$jobs} "$image" bash -euc '
         CC=gcc-13 CXX=g++-13 cmake -S . -B build/deck -G Ninja -DCMAKE_BUILD_TYPE=Release -DPS2_STATIC_CXX_RUNTIME=ON \
           -DCMAKE_PREFIX_PATH=/opt/sdl3 -DVulkan_INCLUDE_DIR=/opt/vkh/include \
           -DPS2_GLSLANG=/opt/glslang/bin/glslangValidator -DPython3_EXECUTABLE=/usr/bin/python3.9 >/dev/null
