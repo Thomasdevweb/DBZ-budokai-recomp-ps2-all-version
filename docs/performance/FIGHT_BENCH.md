@@ -134,3 +134,25 @@ Même combat, 1 600 × 900 : **22,1 images/s** (21,5 au plus bas). 3,15 M de pri
 ### Après DEC-157 (filtre bilinéaire en une lecture groupée)
 
 Même combat, 1 600 × 900 : **22,9 images/s** (21,9 au plus bas). Temps de la carte 221 s : mélange agrandi 66 s, couches agrandies 64 s, natif agrandi 35 s, couches console 25 s, retour Z agrandi 12 s. Sondes : une texture constante donnerait 29 images/s, un filtre « plus proche » partout 24 ; le reste est le coût des pixels des effets et du dessin natif agrandi.
+
+### Coût des effets agrandis : essais (2026-12-18, rien de gardé)
+
+Même combat, 1 600 × 900, portable de référence, après DEC-157 (référence : 22,9 images/s, temps de la carte 221 s).
+
+Surfaces dessinées (compteur temporaire, millions de pixels console, boîtes englobantes, combat court) : natif 2 041 (27,2 M primitives, 32 s), mélange par la carte 3 698 (1,9 M, 35 s), couches 3 982 (0,21 M, 50 s). Les effets sont peu nombreux mais très grands.
+
+Registres des shaders, lus par le pilote (`VK_KHR_pipeline_executable_properties`, sonde temporaire) : 51 à 58 registres vectoriels par pixel, soit 4 vagues par unité au lieu de 10.
+
+| Essai (combat complet) | Images/s | Temps de la carte | Exact |
+|---|---|---|---|
+| Référence DEC-157 | 22,9 | 221 s | oui |
+| Variante légère des shaders (sans décodage de la mémoire locale, sans packs : 40 registres au lieu de 51) pour les primitives à texture décodée ou sans texture | 22,6 | 220 s (couches 64 → 57 s, mélange et natif inchangés) | oui |
+| La même, fragments d'une vague traités primitive par primitive (fiche de la primitive en registres scalaires) | 22,6 | 218 s | oui |
+| Division entière du shader remplacée par une estimation flottante corrigée | 22,2 | 228 s | oui |
+| Test de découpe par multiplications au lieu de divisions | 22,7 | 222 s | oui |
+
+Sondes (combat court, 8 000 VBLANK, image fausse, référence ≈ 22,5) : profondeur non écrite par le shader natif (la carte peut écarter tôt les pixels cachés) 22,4 ; divisions entières remplacées par des divisions flottantes non corrigées 23,4 ; numéro de primitive pris sur le premier pixel de chaque vague 25,1 (trompeur : aux bords, des pixels sont calculés avec une autre primitive et font moins de travail).
+
+Conclusion : ni le nombre de registres, ni la lecture de la fiche de la primitive, ni les divisions, ni le rejet précoce de profondeur ne limitent le mélange et le dessin natif agrandis sur cette carte. Le temps suit la surface des effets en 1 600 × 900 ; pour aller nettement plus loin, il faut dessiner moins de pixels (pas un shader plus court).
+
+Leçon d'outillage : filtrer la sortie de construction avec `grep "rror:"` laisse passer les lignes `ERROR:` de glslang ; une construction arrêtée laissait d'anciens exécutables de test, et des résultats incohérents. Ne lancer les tests que si la construction réussit.
