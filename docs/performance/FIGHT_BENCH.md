@@ -201,3 +201,17 @@ Même combat, fenêtre 1 600 × 900, 100 % :
 |---|---|---|
 | DEC-160 | 23,2 (22,6) | 212 s (relectures 4 531 / 2 477 Mio) |
 | DEC-161 | 24,1 (23,5) | 209 s (relectures 7 / 3 Mio ; 306 748 blocs mis dans la mémoire locale de la carte) |
+
+### Budget d'une image en combat HD et sondes de la transparence (2026-12-18)
+
+Même combat, fenêtre 1 600 × 900, 100 %, après DEC-161. Le fil GS attend la carte 77 % du temps : la carte limite. Temps de carte par image de combat (≈ 31 ms ; 60 images/s demandent 16,7 ms) : transparence agrandie ≈ 16 ms (≈ 7 rendus), dessin en couches agrandi ≈ 6 ms, dessin natif agrandi ≈ 4 ms, retour du Z ≈ 2 ms, copies ≈ 1,7 ms, envois et fin ≈ 1,2 ms.
+
+| Sonde (image fausse, mesure seule) | Images/s | Transparence agrandie (tout le parcours) |
+|---|---|---|
+| Référence DEC-161 | 23,3 à 24,1 | 75 à 81 s |
+| Shader de transparence réduit à une couleur fixe | 31,8 | 28 s |
+| Texture fixe dans la transparence (le reste du shader gardé) | 30,6 | 37 s |
+
+- Dans la transparence : lecture des textures ≈ 38 s, reste du shader ≈ 9 s, pixels et mémoire ≈ 28 s.
+- Essai non gardé : divisions de la lecture de la copie HD faites une fois par pixel au lieu de quatre (aucun gain, 81 s ; le compilateur le faisait déjà).
+- D'un passage à l'autre, les temps varient d'environ 10 % (chaleur du portable) : comparer des écarts plus grands que ça.
