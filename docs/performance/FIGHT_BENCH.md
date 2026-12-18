@@ -156,3 +156,14 @@ Sondes (combat court, 8 000 VBLANK, image fausse, référence ≈ 22,5) : profon
 Conclusion : ni le nombre de registres, ni la lecture de la fiche de la primitive, ni les divisions, ni le rejet précoce de profondeur ne limitent le mélange et le dessin natif agrandis sur cette carte. Le temps suit la surface des effets en 1 600 × 900 ; pour aller nettement plus loin, il faut dessiner moins de pixels (pas un shader plus court).
 
 Leçon d'outillage : filtrer la sortie de construction avec `grep "rror:"` laisse passer les lignes `ERROR:` de glslang ; une construction arrêtée laissait d'anciens exécutables de test, et des résultats incohérents. Ne lancer les tests que si la construction réussit.
+
+
+### DEC-158 : « Scale de résolution » (2026-12-18)
+
+Même combat, fenêtre 1 600 × 900 en 16:9, `render_scale` dans `display.ini` :
+
+| Scale | Taille dessinée | Images/s (min) | Temps de la carte |
+|---|---|---|---|
+| 50 % | 800 × 450 | 40,9 (39,9) | 91 s (couches console 25 s, couches agrandies 16 s, natif agrandi 11 s) |
+| 75 % | 1 200 × 675 | 30,5 (29,7) | 148 s |
+| 100 % | 1 600 × 900 | 22,7 (22,0) | 222 s |

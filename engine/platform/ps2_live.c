@@ -28,6 +28,8 @@ struct Ps2Live {
     int native_w, native_h; /* native resolution: size last sent to the renderer (0: none) */
     int native_frac;  /* native resolution, DYNAMIC: eighths of that size drawn (8: all) */
     int max_scale;    /* DEC-122: limit of the auto setting (0: none) */
+    int pct, pct_want, pct_set; /* DEC-158: render_scale in use / last read */
+    uint64_t pct_at;  /* frame pct_want was first read: applied 20 frames later */
     uint32_t win_frames, win_late; /* frames / late frames of the current window */
     int bad_windows;  /* windows in a row with too many late frames */
     int waited;       /* ps2_live_wait_due done for the next picture (DEC-070) */
@@ -207,6 +209,39 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m) {
     l->scale = m->set_scale ? m->set_scale(m->user, l->setting >= 1 ? l->setting : 1) : 1;
 }
 
+/* DEC-158: the size drawn at render_scale pct: the picture's size on the
+ * screen (DYNAMIC: eighths of it), times pct; AUTO is 100 % within the
+ * hardware profile's limit (DEC-122, DEC-149), a percentage chosen by the
+ * player is drawn as such, never below the console's size */
+void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h) {
+    int pw, ph;
+    ps2_window_picture_size(l->win, pal ? 512u : 448u, &pw, &ph);
+    *w = *h = 0;
+    if (pw <= 0 || ph <= 0) return;
+    pw = pw * l->native_frac / 8;
+    ph = ph * l->native_frac / 8;
+    ps2_render_scaled_size(pw, ph, pct, &pw, &ph);
+    const int capped = pct == PS2_RENDER_SCALE_AUTO ? l->max_scale : 0;
+    const int lines = pal ? 512 : 448;
+    if (capped >= 1 && ph > capped * lines) {
+        /* DEC-122: the hardware profile's limit, same shape */
+        pw = (int)((int64_t)pw * capped * lines / ph);
+        ph = capped * lines;
+    }
+    /* DEC-149: the limit holds on each axis. A 16:9 picture 448 lines
+     * high is 796 wide: wider than the console's 640, so every flush
+     * was drawn twice (the larger image) on a profile meant to draw at
+     * the console's resolution. The window stretches it to 16:9. */
+    if (capped >= 1 && pw > capped * 640) pw = capped * 640;
+    /* never below the console's 640 x 448 (512 lines in PAL): the renderer
+     * draws at least the picture's own size (native_scale), the window
+     * then reduces it; the size shown is the one drawn */
+    if (pw < 640) pw = 640;
+    if (ph < lines) ph = lines;
+    *w = pw;
+    *h = ph;
+}
+
 /* Auto internal scale (DEC-069): follows the window's size. DEC-105: from
  * the console's nominal picture height (448 lines, 512 in PAL), not from
  * the picture shown: right after a change that picture may still be one
@@ -219,21 +254,21 @@ static void auto_scale(Ps2Live* l, int pal) {
         /* native resolution: the picture drawn at its size on the screen
          * (DYNAMIC lowers it by eighths); the renderer takes the scale from
          * each picture's own size */
-        int pw, ph;
-        ps2_window_picture_size(l->win, pal ? 512u : 448u, &pw, &ph);
-        pw = pw * l->native_frac / 8;
-        ph = ph * l->native_frac / 8;
-        const int lines = pal ? 512 : 448;
-        if (l->max_scale >= 1 && ph > l->max_scale * lines) {
-            /* DEC-122: the hardware profile's limit, same shape */
-            pw = (int)((int64_t)pw * l->max_scale * lines / ph);
-            ph = l->max_scale * lines;
+        /* DEC-158: the player's "Scale de résolution" (render_scale), taken
+         * once it has not changed for 20 frames (a held key or a slider
+         * passes many values: the renderer's images are made again only for
+         * the last one) */
+        const int want = ps2_window_options(l->win).render_scale;
+        if (want != l->pct_want) {
+            l->pct_want = want;
+            l->pct_at = l->n;
         }
-        /* DEC-149: the limit holds on each axis. A 16:9 picture 448 lines
-         * high is 796 wide: wider than the console's 640, so every flush
-         * was drawn twice (the larger image) on a profile meant to draw at
-         * the console's resolution. The window stretches it to 16:9. */
-        if (l->max_scale >= 1 && pw > l->max_scale * 640) pw = l->max_scale * 640;
+        if (!l->pct_set || (l->pct != l->pct_want && l->n - l->pct_at >= 20)) {
+            l->pct = l->pct_want;
+            l->pct_set = 1;
+        }
+        int pw, ph;
+        ps2_live_render_size(l, l->pct, pal, &pw, &ph);
         if (pw > 0 && ph > 0 && (pw != l->native_w || ph != l->native_h)) {
             l->menu.set_native(l->menu.user, pw, ph);
             if (l->native_w) ++l->st.scale_changes;

@@ -224,7 +224,9 @@ static void put_px(Ps2Ctx* c, const Tex* t, uint32_t p, unsigned v) {
 /* ---- pictures: a run of glyphs, GLYPH_H rows */
 
 #define GLYPH_H 28 /* 21 (katakana); 28 (Latin letters with accents and descenders, DEC-129) */
-#define PIC_W 200
+#define PIC_W 240     /* room of a picture (DEC-158: "400% 7680x4320", narrowed after) */
+#define LABEL_MAX_W 200 /* widest label or value kept as drawn */
+#define VALUE_MAX_W 156 /* DEC-158: a wider value is narrowed to this (value textures: 160 or more) */
 
 typedef struct Pic {
     uint8_t v[GLYPH_H][PIC_W];
@@ -272,7 +274,7 @@ enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN, G_RU, G_DRAWN_L };
 static const Glyph* value_glyph(char ch) {
     static const Glyph d0 = V(34, 40, 55), d3 = V(34, 25, 39), d4 = V(35, 25, 40), d5 = V(35, 41, 55), d6 = V(36, 25, 39),
                        d9 = V(37, 26, 40), d1 = D('1', 10), d2 = D('2', 14), d7 = D('7', 14), d8 = D('8', 14),
-                       dx = D('x', 12), dc = D(':', 6);
+                       dx = D('x', 12), dc = D(':', 6), dpc = D('%', 13), dsp = D(' ', 6);
     /* capital letters, drawn (widths: I 5, F and L 12, the others 13) */
     static const Glyph letters[] = {D('A', 13), D('B', 13), D('C', 13), D('D', 13), D('E', 13), D('F', 12), D('G', 13), D('H', 13),
                                     D('I', 5),  D('K', 13), D('L', 12), D('N', 13), D('O', 13), D('P', 13), D('R', 13),
@@ -292,6 +294,8 @@ static const Glyph* value_glyph(char ch) {
     case '9': return &d9;
     case 'x': return &dx;
     case ':': return &dc;
+    case '%': return &dpc; /* DEC-158 */
+    case ' ': return &dsp;
     default: return NULL;
     }
 }
@@ -419,6 +423,12 @@ static int drawn_hit(char ch, float x, float y, int label) {
         return 0;
     }
     case ':': return hypotf(x - 3.0f, y - 6.5f) <= 2.2f || hypotf(x - 3.0f, y - 14.5f) <= 2.2f;
+    case '%': { /* DEC-158: two small rings and a slash, thinner stroke */
+        const Pt slash[] = {{11.0f, 1.6f}, {2.0f, 16.4f}};
+        return fabsf(hypotf((x - 3.6f) / 2.2f, (y - 4.6f) / 3.0f) - 1.0f) * 2.4f <= 1.2f ||
+               fabsf(hypotf((x - 9.4f) / 2.2f, (y - 13.4f) / 3.0f) - 1.0f) * 2.4f <= 1.2f || seg_dist(x, y, slash[0], slash[1]) <= 1.3f;
+    }
+    case ' ': return 0;
     default: return 0;
     }
     for (int k = 0; k < 2; ++k)
@@ -505,7 +515,7 @@ static int compose(Ps2Ctx* c, uint32_t base, Pic* p, const Glyph* g, int n) {
     memset(p, 0, sizeof *p);
     p->y0 = 5;
     for (int i = 0; i < n; ++i)
-        if (!add_glyph(c, base, p, &g[i]) || p->w > PIC_W) return 0;
+        if (!add_glyph(c, base, p, &g[i]) || p->w > LABEL_MAX_W) return 0;
     return 1;
 }
 
@@ -514,6 +524,22 @@ static int compose_value(Ps2Ctx* c, uint32_t base, Pic* p, const char* s) {
     for (; *s; ++s) {
         const Glyph* g = value_glyph(*s);
         if (!g || !add_glyph(c, base, p, g) || p->w > PIC_W) return 0;
+    }
+    if (p->w > VALUE_MAX_W) {
+        /* DEC-158: narrowed to VALUE_MAX_W columns (area average) */
+        Pic q = *p;
+        const float k = (float)q.w / (float)VALUE_MAX_W;
+        memset(p->v, 0, sizeof p->v);
+        for (int y = 0; y < GLYPH_H; ++y)
+            for (int x = 0; x < VALUE_MAX_W; ++x) {
+                float a = (float)x * k, b = a + k, acc = 0;
+                for (int i = (int)a; (float)i < b && i < q.w; ++i) {
+                    float lo = a > (float)i ? a : (float)i, hi = b < (float)(i + 1) ? b : (float)(i + 1);
+                    acc += (float)q.v[y][i] * (hi - lo);
+                }
+                p->v[y][x] = (uint8_t)(acc / k + 0.5f);
+            }
+        p->w = VALUE_MAX_W;
     }
     return 1;
 }
@@ -584,7 +610,7 @@ static int latin_letter(Ps2Ctx* c, uint32_t base, Pic* p, uint8_t tex, int x0, i
     Tex t;
     if (!archive_tex(c, base, tex, &t) || x1 <= x0 || (uint32_t)x1 > t.w) return 0;
     int at = p->w ? p->w + gap : 0;
-    if (at + x1 - x0 > PIC_W) return 0;
+    if (at + x1 - x0 > LABEL_MAX_W) return 0;
     for (int y = 0; y < LATIN_H; ++y)
         for (int x = x0; x < x1; ++x)
             if ((uint32_t)(y0 + y) < t.h) blit(p, at + x - x0, y, (int)px(c, &t, (uint32_t)(y0 + y) * t.w + (uint32_t)x));
@@ -696,7 +722,10 @@ static int borrow_donors(Ps2Ctx* c) {
     static const Glyph vsync[] = {DL('V', 15), DL('S', 15), DL('Y', 15), DL('N', 15), DL('C', 15)};
     static const Glyph hdr[] = {DL('H', 15), DL('D', 15), DL('R', 15)};
     static const Glyph dynamic[] = {DL('D', 15), DL('Y', 15), DL('N', 15), DL('A', 15), DL('M', 16), DL('I', 7), DL('C', 15)};
-    int ok = latin ? 1 : compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], render, 6) &&
+    /* DEC-158: レンダリング becomes SCALE ("Scale de résolution"), drawn in every language */
+    static const Glyph scale[] = {DL('S', 15), DL('C', 15), DL('A', 15), DL('L', 14), DL('E', 14)};
+    (void)render;
+    int ok = latin ? 1 : compose(c, base, &pic[P_FULL], full, 7) && compose(c, base, &pic[P_RENDER], scale, 5) &&
              compose(c, base, &pic[P_API], api, 5) && compose(c, base, &pic[P_GFX], gfx, 6) &&
              compose(c, base, &pic[P_ASPECT], aspect_, 5) && compose(c, base, &pic[P_FPS], fps, 7) &&
              compose(c, base, &pic[P_SIZE], size, 5) && compose(c, base, &pic[P_FILTER], filter, 5) &&
@@ -705,7 +734,8 @@ static int borrow_donors(Ps2Ctx* c) {
     /* US / PAL: the labels in the archive's language; drawn capitals where
      * it has no such letters (HDR; VSYNC in German and Italian) */
     for (int i = 0; ok && latin && i < P_LABELS; ++i) {
-        if (latin->labels[i].l) ok = compose_latin(c, base, &pic[i], &latin->labels[i]);
+        if (i == P_RENDER) ok = compose(c, base, &pic[i], scale, 5); /* DEC-158 */
+        else if (latin->labels[i].l) ok = compose_latin(c, base, &pic[i], &latin->labels[i]);
         else if (i == P_VSYNC) ok = compose(c, base, &pic[i], vsync, 5);
         else if (i == P_HDR) ok = compose(c, base, &pic[i], hdr, 3);
         else if (i == P_DYNAMIC) ok = compose(c, base, &pic[i], dynamic, 7);
@@ -719,7 +749,10 @@ static int borrow_donors(Ps2Ctx* c) {
     for (int row = 0; ok && row < G_EXIT; ++row)
         for (int v = 0; ok && v < value_count(row); ++v) {
             Pic p;
-            ok = value_pic(c, base, &p, row, v);
+            /* DEC-158: SCALE's 78 values (sizes that follow the window):
+             * AUTO, OFF and every glyph they use, not each value */
+            if (row == G_RENDER && v == 1) ok = compose_value(c, base, &p, "0123456789% x");
+            else if (row != G_RENDER || v == 0 || v == value_count(row) - 1) ok = value_pic(c, base, &p, row, v);
         }
     Tex vclut, lclut;
     if (!ok || !archive_tex(c, base, VALUE_CLUT_TEX, &vclut) || !archive_tex(c, base, LABEL_CLUT_TEX, &lclut)) return 0;
@@ -862,7 +895,15 @@ static const char* value_text(int row, int v, char* s, size_t n) {
     case G_VSYNC:
     case G_HDR: return NULL;
     case G_SIZE: snprintf(s, n, "%dx%d", dbz_window_sizes[v][0], dbz_window_sizes[v][1]); return s;
-    case G_RENDER: return v == DBZ_SCALE_OFF ? "OFF" : "NATIVE"; /* DEC-108 (DEC-105: OFF) */
+    case G_RENDER: { /* DEC-158: AUTO, 25 % .. 400 %, OFF; with the size drawn */
+        if (v == DBZ_SCALE_COUNT - 1) return "OFF";
+        const int pct = v ? 25 + 5 * (v - 1) : 0;
+        int w = 0, h = 0;
+        if (have_host && host.render_size) host.render_size(host.user, pct, &w, &h);
+        int k = pct ? snprintf(s, n, "%d%%", pct) : snprintf(s, n, "AUTO");
+        if (w > 0 && h > 0 && k > 0 && (size_t)k < n) snprintf(s + k, n - (size_t)k, " %dx%d", w, h);
+        return s;
+    }
     case G_FILTER: return filters[v];
     default: return renderers[v];
     }
@@ -882,7 +923,9 @@ static int value_of(int row) {
     case G_FPS: return set.fps30 != 0;
     case G_FULL: return set.fullscreen != 0;
     case G_SIZE: return set.size >= 0 && set.size < DBZ_SIZE_COUNT ? set.size : 2;
-    case G_RENDER: return set.scale >= 0 && set.scale < DBZ_SCALE_COUNT ? set.scale : 0;
+    case G_RENDER: /* DEC-158 */
+        if (set.scale == DBZ_SCALE_OFF) return DBZ_SCALE_COUNT - 1;
+        return set.res_pct >= 25 && set.res_pct <= 400 && set.res_pct % 5 == 0 ? (set.res_pct - 25) / 5 + 1 : 0;
     case G_DYNAMIC: return set.dynamic != 0;
     case G_FILTER: return set.filter >= 0 && set.filter < DBZ_FILTER_COUNT ? set.filter : 0;
     case G_VSYNC: return set.vsync != 0;
@@ -986,7 +1029,10 @@ static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     case G_FPS: set.fps30 = v; break;
     case G_FULL: set.fullscreen = v; break;
     case G_SIZE: set.size = v; break;
-    case G_RENDER: set.scale = v; break; /* 0: NATIVE, 1: OFF (DEC-108) */
+    case G_RENDER: /* DEC-158: AUTO, 25 % .. 400 %, OFF (DEC-105) */
+        set.scale = v == DBZ_SCALE_COUNT - 1 ? DBZ_SCALE_OFF : 0;
+        if (v < DBZ_SCALE_COUNT - 1) set.res_pct = v ? 25 + 5 * (v - 1) : 0;
+        break;
     case G_DYNAMIC: set.dynamic = v; break;
     case G_FILTER: set.filter = v; break;
     case G_VSYNC: set.vsync = v; break;
@@ -997,6 +1043,11 @@ static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     sprite(c, VALUE_SLOT + gcur, 0x71 + (gcur < 2 ? gcur : 2), value_tex(gcur), A_ON, 0, 1, VALUE_X, ROW_Y(gcur));
     sound(c, 2);
     apply();
+    if (gcur == G_ASPECT || gcur == G_FULL || gcur == G_SIZE || gcur == G_DYNAMIC) {
+        /* DEC-158: the size shown by SCALE follows the new picture size */
+        (void)draw_value(c, G_RENDER, value_of(G_RENDER));
+        sprite(c, VALUE_SLOT + G_RENDER, 0x71 + 2, value_tex(G_RENDER), A_SHOW, 0, 1, VALUE_X, ROW_Y(G_RENDER));
+    }
 }
 
 static void screen_menu(Ps2Ctx* c) {

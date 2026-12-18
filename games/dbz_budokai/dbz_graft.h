@@ -22,8 +22,10 @@ extern "C" {
 extern const int dbz_window_sizes[DBZ_SIZE_COUNT][2];
 /* レンダリング (DEC-108): NATIVE (the picture drawn at its size on the
  * screen: 1280 x 800 on the Steam Deck), OFF (DEC-105: the console's
- * resolution, kept); x2 .. x4 are no longer offered */
-#define DBZ_SCALE_COUNT 2
+ * resolution, kept); x2 .. x4 are no longer offered. DEC-158: the row is
+ * SCALE: AUTO, 25 % .. 400 % by 5 (NATIVE at that percentage of the
+ * picture's size on the screen, res_pct), then OFF */
+#define DBZ_SCALE_COUNT 78
 /* DEC-105: OFF, the console's resolution (last value of レンダリング) */
 #define DBZ_SCALE_OFF 1
 /* フィルター: NEAREST, BILINEAR, SHARP (same order as PS2_FILTER_*) */
@@ -45,6 +47,7 @@ typedef struct DbzSettings {
     int vsync;      /* DEC-095: 0 / 1 */
     int hdr;        /* DEC-095: 0 / 1 (shown in HDR where the screen is) */
     int dynamic;    /* DEC-105: 0 / 1, the scale lowered while the pace is not kept */
+    int res_pct;    /* DEC-158: NATIVE at 25..400 % (0: AUTO, the hardware profile's limit) */
     int max_w, max_h; /* desktop size (0: unknown): larger sizes not offered */
 } DbzSettings;
 
@@ -57,6 +60,9 @@ typedef struct DbzHost {
     /* DEC-097: EXIT chosen on the title menu: closes the game as the
      * window's close button does, never returns (NULL: no EXIT entry) */
     void (*quit)(void* user);
+    /* DEC-158: the size NATIVE draws at res_pct (0: AUTO) for the window
+     * as it is now (NULL, or 0 x 0: only the percentage is shown) */
+    void (*render_size)(void* user, int res_pct, int* w, int* h);
 } DbzHost;
 
 /* Checks the program in c->ram and, when it is one of the analysed builds

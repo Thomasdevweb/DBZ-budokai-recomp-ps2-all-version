@@ -2314,3 +2314,26 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Image :** test « decoded textures » de `gs-vulkan` : 0 écart. Combat, 9 captures : identiques au bit près à celles de DEC-156.
 - **Mesure (portable, même combat) :** **22,1 → 22,9 images/s** (minimum 21,5 → 21,9) ; temps de la carte 228 → 221 s (mélange 70 → 66 s, couches 66 → 64 s ; le natif agrandi ne bouge pas, ses textures sont surtout en « plus proche »).
 - **Tests :** `gs-vulkan` (435 vérifications ; 870 avec la Radeon), suites `gs-`, `window`, `live`, `hwprofile`.
+
+## DEC-158 — « Scale de résolution » : la taille dessinée en pourcentage de l'image à l'écran (25 % à 400 %, jusqu'à 7 680 × 4 320)
+
+- **Date :** 2026-12-18. **Statut :** Testé (tests `window` : lecture et écriture de `render_scale`, tailles calculées, bornes ; `live` : pourcentage dessiné tel quel même sur le profil bas, AUTO gardant sa limite, nouvelle taille envoyée une seule fois 20 images après le dernier changement ; partie scriptée SLPS-25174 : ligne SCALE du menu 画面設定 → グラフィクス, valeurs `AUTO 640x448`, `45% 720x405`, passage à 400 % depuis le menu ; combat mesuré à 50 %, 75 % et 100 %). Vulkan seulement pour la réduction par moitiés ; Direct3D 11 et OpenGL gardent une seule réduction bilinéaire ⚠. Linux non essayé.
+- **Demande de l'utilisateur :** un réglage « Scale de résolution » de 25 % à 400 % par pas de 5 % dans le menu « Écran », la résolution interne affichée à côté, bornée à 7 680 × 4 320 et à la carte graphique, sauvegardée ; images de rendu refaites seulement quand la taille change ; au-dessus de 100 %, une réduction propre ; en dessous, un agrandissement net. Le jeu rame en 1 600 × 900 sur le portable.
+- **Analyse :** le moteur dessine déjà les triangles du jeu directement à la taille demandée (DEC-108) ; le format 4:3 / 16:9 est déjà gardé sans étirement. Il suffisait de multiplier cette taille. Le menu « Écran » est la page グラフィクス du jeu (画面設定), dessinée avec des morceaux de textures du jeu : la ligne レンダリング (NATIVE / OFF) devient SCALE, sans nouvelle texture empruntée. Sous la taille de la console, le rendu dessine quand même 640 × 448 (le reste du moteur lit l'image de la console à cette taille) : 25 % ne descend donc pas plus bas.
+- **Décision :**
+  - `display.ini` : `render_scale = auto|25..400` (pas de 5). AUTO (défaut) = 100 % dans la limite du profil matériel (DEC-122, DEC-149 : la résolution de la console sur le portable) ; un pourcentage choisi est dessiné tel quel, sans cette limite ;
+  - `ps2_render_scaled_size` : taille arrondie, forme gardée, au plus 7 680 × 4 320 (les deux côtés réduits du même rapport), au moins 320 × 240 ; `ps2_live_render_size` : la taille réellement dessinée (au moins 640 × 448, 512 lignes en PAL) ; le rendu la réduit encore d'un huitième à la fois si la carte ne peut pas la tenir (`native_scale`, `maxImageDimension2D`) ;
+  - le pourcentage n'est appliqué qu'après 20 images sans changement : une touche maintenue ne refait les images du rendu que pour la dernière valeur ;
+  - menu : ligne SCALE (lettres dessinées, toutes langues), valeurs AUTO, 25 % … 400 %, OFF, avec la taille (`50% 800x450`) ; « % » et espace ajoutés aux glyphes ; une valeur trop large est resserrée ; la taille affichée est refaite quand le format, la taille de fenêtre, le plein écran ou DYNAMIC changent ;
+  - présentation Vulkan : une image plus de deux fois plus grande que son rectangle est d'abord réduite par moitiés (chaque étape fait la moyenne de 2 × 2 pixels : filtre box), puis copiée en bilinéaire ; images intermédiaires faites seulement quand les tailles changent.
+- **Mesures (portable de référence, combat, fenêtre 1 600 × 900 en 16:9) :**
+
+| Scale | Taille dessinée | Images/s (min) | Temps de la carte |
+|---|---|---|---|
+| 50 % | 800 × 450 | 40,9 (39,9) | 91 s |
+| 75 % | 1 200 × 675 | 30,5 (29,7) | 148 s |
+| 100 % | 1 600 × 900 | 22,7 (22,0) | 222 s |
+| 400 % | 6 400 × 3 600 | 2 à 7 (intro) | — |
+
+  À 400 %, menu : l'écran (1 600 × 900) diffère d'une moyenne 4 × 4 exacte de l'image dessinée de 0,18 niveau en moyenne (0,4 % des pixels à plus de 2 niveaux, captures prises à 20 images d'écart) ; mémoire au plus 2,1 Gio, aucune erreur.
+- **Limites ⚠ :** 60 images/s en 1 600 × 900 à 100 % ne sont pas atteintes sur le portable (22,7) ; même à 50 %, le dessin en couches à la résolution de la console (25 s sur 91) reste. Pas d'agrandissement avec netteté adaptative (type CAS) sous 100 % : les filtres NEAREST / BILINEAR / SHARP existants s'appliquent. Anticrénelage (FXAA, SMAA) non fait. La taille affichée dans le menu suit la fenêtre au moment où la valeur est dessinée.

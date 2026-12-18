@@ -66,6 +66,11 @@ typedef struct Ps2DisplayOptions {
     int dynamic_scale;   /* DEC-105: 0 (default) the internal scale is never
                           * lowered by itself; 1: lowered while this machine
                           * cannot keep the pace (DEC-070 / DEC-072) */
+    int render_scale;    /* DEC-158: native resolution, percent of the
+                          * picture's size on the screen (25..400 by 5;
+                          * see ps2_render_scaled_size), or
+                          * PS2_RENDER_SCALE_AUTO (default): 100 % within
+                          * the hardware profile's limit (DEC-122) */
 } Ps2DisplayOptions;
 enum { PS2_ASPECT_4_3 = 0, PS2_ASPECT_16_9 = 1, PS2_ASPECT_16_10 = 2, PS2_ASPECT_COUNT };
 /* "4:3", "16:9", "16:10"; *w : *h the shape */
@@ -85,6 +90,18 @@ const char* ps2_renderer_name(int renderer);
 #define PS2_SCALE_AUTO 0
 /* DEC-105: the console's resolution, chosen (display.ini "off") */
 #define PS2_SCALE_OFF (-1)
+/* DEC-158: "Scale de résolution" (render_scale of display.ini) */
+#define PS2_RENDER_SCALE_AUTO 0
+#define PS2_RENDER_SCALE_MIN 25
+#define PS2_RENDER_SCALE_MAX 400
+#define PS2_RENDER_SCALE_STEP 5
+#define PS2_RENDER_MAX_W 7680 /* 8K: the largest size drawn */
+#define PS2_RENDER_MAX_H 4320
+/* The size drawn for a picture of pw x ph on the screen at pct percent:
+ * rounded, the shape kept, at most 7680 x 4320 (both sides reduced by the
+ * same ratio), at least 320 x 240. The renderer may still lower it to fit
+ * the device (native_scale) and never draws below the console's size. */
+void ps2_render_scaled_size(int pw, int ph, int pct, int* w, int* h);
 /* 960x720 windowed, nearest, no integer scaling, internal scale auto, 4:3,
  * pictures per second auto (DEC-120) */
 void ps2_display_defaults(Ps2DisplayOptions* o);
@@ -93,7 +110,7 @@ void ps2_display_defaults(Ps2DisplayOptions* o);
  * integer_scale = 0|1, internal_scale = auto|off|1..4, aspect = 4:3|16:9|16:10,
  * fps = auto|max|10..300, renderer = auto|vulkan|opengl|direct3d11|cpu,
  * vsync = 0|1|adaptive,
- * hdr = 0|1, dynamic_scale = 0|1. Keys left out keep their
+ * hdr = 0|1, dynamic_scale = 0|1, render_scale = auto|25..400 (by 5). Keys left out keep their
  * value. Returns 1, or 0 with the first bad line in err (the lines before it
  * are applied). */
 int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t err_size);

@@ -314,6 +314,43 @@ int main(void) {
         CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
         CHECK_EQ(g_native_w, 1600);
         CHECK_EQ(g_native_h, 900);
+        /* DEC-158: a percentage chosen by the player is drawn as such, even
+         * on the low profile (AUTO keeps its limit); taken 20 frames after
+         * its last change (one renderer size for a held key), sent once */
+        ps2_live_set_max_scale(l, 1);
+        int sw, sh;
+        ps2_live_render_size(l, 50, 0, &sw, &sh);
+        CHECK_EQ(sw, 800); CHECK_EQ(sh, 450);
+        ps2_live_render_size(l, PS2_RENDER_SCALE_AUTO, 0, &sw, &sh);
+        CHECK_EQ(sw, 640); CHECK_EQ(sh, 448);
+        ps2_live_render_size(l, 400, 0, &sw, &sh);
+        CHECK_EQ(sw, 6400); CHECK_EQ(sh, 3600);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_w, 640); /* AUTO, low profile */
+        const int calls = g_native_calls;
+        o.render_scale = 55;
+        ps2_live_display(l, &o);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        o.render_scale = 50;
+        ps2_live_display(l, &o);
+        for (int i = 0; i < 19; ++i) CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_calls, calls); /* still changing: not yet */
+        for (int i = 0; i < 2; ++i) CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_calls, calls + 1); /* 50 %, once; 55 % never sent */
+        CHECK_EQ(g_native_w, 800);
+        CHECK_EQ(g_native_h, 450);
+        for (int i = 0; i < 30; ++i) CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_calls, calls + 1);
+        o.render_scale = 400;
+        ps2_live_display(l, &o);
+        for (int i = 0; i < 25; ++i) CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_w, 6400);
+        CHECK_EQ(g_native_h, 3600);
+        o.widescreen = PS2_ASPECT_4_3; /* 1200 x 900 on the screen: 4800 x 3600 */
+        ps2_live_display(l, &o);
+        CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+        CHECK_EQ(g_native_w, 4800);
+        CHECK_EQ(g_native_h, 3600);
         ps2_live_destroy(l);
     }
     free(vram);

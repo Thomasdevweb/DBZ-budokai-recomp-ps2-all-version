@@ -198,6 +198,24 @@ void ps2_display_defaults(Ps2DisplayOptions* o) {
     o->vsync = 1;
     o->hdr = 0;
     o->dynamic_scale = 0;
+    o->render_scale = PS2_RENDER_SCALE_AUTO; /* DEC-158 */
+}
+
+void ps2_render_scaled_size(int pw, int ph, int pct, int* w, int* h) {
+    if (pct < PS2_RENDER_SCALE_MIN || pct > PS2_RENDER_SCALE_MAX) pct = 100;
+    int64_t x = ((int64_t)pw * pct + 50) / 100, y = ((int64_t)ph * pct + 50) / 100;
+    if (x > PS2_RENDER_MAX_W || y > PS2_RENDER_MAX_H) {
+        /* the same ratio on both sides: the side furthest over its limit */
+        if (x * PS2_RENDER_MAX_H > y * PS2_RENDER_MAX_W) {
+            y = (y * PS2_RENDER_MAX_W + x / 2) / x;
+            x = PS2_RENDER_MAX_W;
+        } else {
+            x = (x * PS2_RENDER_MAX_H + y / 2) / y;
+            y = PS2_RENDER_MAX_H;
+        }
+    }
+    *w = x < 320 ? 320 : (int)x;
+    *h = y < 240 ? 240 : (int)y;
 }
 
 static const char* const aspect_names[PS2_ASPECT_COUNT] = {"4:3", "16:9", "16:10"};
@@ -225,15 +243,18 @@ void ps2_display_format(const Ps2DisplayOptions* o, char* out, size_t out_size) 
     if (o->internal_scale >= 1 && o->internal_scale <= 4) snprintf(sc, sizeof sc, "%d", o->internal_scale);
     else snprintf(sc, sizeof sc, o->internal_scale == PS2_SCALE_OFF ? "off" : "auto");
     char fps[8]; /* DEC-120 */
+    char rs[8];  /* DEC-158 */
+    if (o->render_scale >= PS2_RENDER_SCALE_MIN && o->render_scale <= PS2_RENDER_SCALE_MAX) snprintf(rs, sizeof rs, "%d", o->render_scale);
+    else snprintf(rs, sizeof rs, "auto");
     if (o->fps >= PS2_FPS_MIN_CAP && o->fps <= PS2_FPS_MAX_CAP) snprintf(fps, sizeof fps, "%d", o->fps);
     else snprintf(fps, sizeof fps, o->fps == PS2_FPS_MAX ? "max" : "auto");
     snprintf(out, out_size,
              "window = %dx%d\nfullscreen = %d\nfilter = %s\ninteger_scale = %d\ninternal_scale = %s\naspect = %s\nfps = %s\nrenderer = %s\nvsync = %s\nhdr = %d\n"
-             "dynamic_scale = %d\n",
+             "dynamic_scale = %d\nrender_scale = %s\n",
              o->width, o->height, o->fullscreen ? 1 : 0, filters[o->filter >= 0 && o->filter <= 2 ? o->filter : 0], o->integer_scale ? 1 : 0, sc,
              ps2_aspect_name(o->widescreen), fps, ps2_renderer_name(o->renderer),
              o->vsync == PS2_VSYNC_ADAPTIVE ? "adaptive" : o->vsync ? "1" : "0", o->hdr ? 1 : 0,
-             o->dynamic_scale ? 1 : 0);
+             o->dynamic_scale ? 1 : 0, rs);
 }
 
 static int parse_bool(const char* v, int* out) {
@@ -294,6 +315,12 @@ int ps2_display_parse(Ps2DisplayOptions* o, const char* text, char* err, size_t 
             if (!parse_bool(val, &o->hdr)) goto bad;
         } else if (!strcmp(key, "dynamic_scale")) {
             if (!parse_bool(val, &o->dynamic_scale)) goto bad;
+        } else if (!strcmp(key, "render_scale")) { /* DEC-158: auto or percent, 25..400 by 5 */
+            char* e = NULL;
+            long v = strtol(val, &e, 10);
+            if (!strcmp(val, "auto")) o->render_scale = PS2_RENDER_SCALE_AUTO;
+            else if (e == val || (*e && strcmp(e, "%")) || v < PS2_RENDER_SCALE_MIN || v > PS2_RENDER_SCALE_MAX || v % PS2_RENDER_SCALE_STEP) goto bad;
+            else o->render_scale = (int)v;
         } else if (!strcmp(key, "integer_scale")) {
             if (!parse_bool(val, &o->integer_scale)) goto bad;
         } else if (!strcmp(key, "internal_scale")) {

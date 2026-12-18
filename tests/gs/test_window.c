@@ -94,6 +94,52 @@ static void parse(void) {
     }
     o.internal_scale = PS2_SCALE_AUTO;
     o.dynamic_scale = 0;
+    /* DEC-158: render_scale, AUTO by default, 25..400 by 5, written back */
+    {
+        Ps2DisplayOptions d;
+        ps2_display_defaults(&d);
+        CHECK_EQ(d.render_scale, PS2_RENDER_SCALE_AUTO);
+        CHECK_EQ(ps2_display_parse(&d, "render_scale = 50", err, sizeof err), 1);
+        CHECK_EQ(d.render_scale, 50);
+        CHECK_EQ(ps2_display_parse(&d, "render_scale = 400%", err, sizeof err), 1);
+        CHECK_EQ(d.render_scale, 400);
+        CHECK_EQ(ps2_display_parse(&d, "render_scale = 405", err, sizeof err), 0);
+        CHECK_EQ(ps2_display_parse(&d, "render_scale = 20", err, sizeof err), 0);
+        CHECK_EQ(ps2_display_parse(&d, "render_scale = 52", err, sizeof err), 0);
+        CHECK_EQ(ps2_display_parse(&d, "render_scale = x", err, sizeof err), 0);
+        CHECK_EQ(d.render_scale, 400); /* bad lines change nothing */
+        char t[512];
+        ps2_display_format(&d, t, sizeof t);
+        CHECK_EQ(strstr(t, "render_scale = 400\n") != NULL, 1);
+        Ps2DisplayOptions r;
+        ps2_display_defaults(&r);
+        CHECK_EQ(ps2_display_parse(&r, t, err, sizeof err), 1);
+        CHECK_EQ(r.render_scale, 400);
+        CHECK_EQ(ps2_display_parse(&r, "render_scale = auto", err, sizeof err), 1);
+        CHECK_EQ(r.render_scale, PS2_RENDER_SCALE_AUTO);
+        ps2_display_format(&r, t, sizeof t);
+        CHECK_EQ(strstr(t, "render_scale = auto\n") != NULL, 1);
+        /* sizes: rounded, shape kept, at most 7680 x 4320, at least 320 x 240 */
+        int w, h;
+        ps2_render_scaled_size(1600, 900, 100, &w, &h);
+        CHECK_EQ(w, 1600); CHECK_EQ(h, 900);
+        ps2_render_scaled_size(1600, 900, 50, &w, &h);
+        CHECK_EQ(w, 800); CHECK_EQ(h, 450);
+        ps2_render_scaled_size(1600, 900, 25, &w, &h);
+        CHECK_EQ(w, 400); CHECK_EQ(h, 240); /* 225 lines: 240 at least */
+        ps2_render_scaled_size(1600, 900, 135, &w, &h);
+        CHECK_EQ(w, 2160); CHECK_EQ(h, 1215);
+        ps2_render_scaled_size(1920, 1080, 400, &w, &h);
+        CHECK_EQ(w, 7680); CHECK_EQ(h, 4320);
+        ps2_render_scaled_size(1600, 900, 400, &w, &h);
+        CHECK_EQ(w, 6400); CHECK_EQ(h, 3600);
+        ps2_render_scaled_size(3840, 2160, 400, &w, &h);
+        CHECK_EQ(w, 7680); CHECK_EQ(h, 4320);
+        ps2_render_scaled_size(1600, 1200, 400, &w, &h); /* 4:3: the height is the limit */
+        CHECK_EQ(w, 5760); CHECK_EQ(h, 4320);
+        ps2_render_scaled_size(1600, 900, PS2_RENDER_SCALE_AUTO, &w, &h);
+        CHECK_EQ(w, 1600); CHECK_EQ(h, 900);
+    }
     /* DEC-079: graphics API of the renderer, auto by default, written back */
     ps2_display_defaults(&o);
     CHECK_EQ(o.renderer, PS2_RENDERER_AUTO);

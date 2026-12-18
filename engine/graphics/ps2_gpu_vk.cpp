@@ -308,6 +308,17 @@ private:
     uint32_t mid_w_ = 0, mid_h_ = 0;
     bool cpu_fresh_ = false, mid_fresh_ = false; // made: layout UNDEFINED
     uint32_t ext_w_ = 0, ext_h_ = 0;    // the swapchain images' size
+    // DEC-158: a picture more than twice its rectangle is halved first
+    // (each step averages 2 x 2 pixels: a box filter), so no pixel is
+    // skipped by the last bilinear blit; made again only when sizes change
+    struct Half {
+        VkImage img = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        uint32_t w = 0, h = 0;
+        bool fresh = false;
+    };
+    static constexpr int kHalves = 6;
+    Half half_[kHalves];
 };
 
 VKAPI_ATTR VkBool32 VKAPI_CALL on_debug(VkDebugUtilsMessageSeverityFlagBitsEXT sev, VkDebugUtilsMessageTypeFlagsEXT,
@@ -1415,6 +1426,10 @@ void VkDev::present_stop() {
     cpu_w_ = cpu_h_ = 0;
     free_rgba(mid_, mid_mem_);
     mid_w_ = mid_h_ = 0;
+    for (Half& hf : half_) {
+        free_rgba(hf.img, hf.mem);
+        hf.w = hf.h = 0;
+    }
     if (ppool_) vkDestroyCommandPool(dev_, ppool_, nullptr); // frees pcmd_
     ppool_ = VK_NULL_HANDLE;
     pcmd_[0] = pcmd_[1] = VK_NULL_HANDLE;
@@ -1539,6 +1554,26 @@ int VkDev::present(const PresentView& v) {
         mid_h_ = v.mh;
         mid_fresh_ = true;
     }
+    // DEC-158: the halving steps of a picture larger than twice its rectangle
+    int halves = 0;
+    if (src && !sharp && v.dw && v.dh) {
+        uint32_t w = v.pw, h = v.ph;
+        while (halves < kHalves && (w > 2u * v.dw || h > 2u * v.dh)) {
+            if (w > 2u * v.dw) w = (w + 1u) / 2u;
+            if (h > 2u * v.dh) h = (h + 1u) / 2u;
+            Half& hf = half_[halves];
+            if (hf.w != w || hf.h != h) {
+                vkWaitForFences(dev_, 2, both, VK_TRUE, UINT64_MAX);
+                free_rgba(hf.img, hf.mem);
+                hf.w = hf.h = 0;
+                if (!make_rgba(w, h, kRgbaUse, hf.img, hf.mem)) return -1;
+                hf.w = w;
+                hf.h = h;
+                hf.fresh = true;
+            }
+            ++halves;
+        }
+    }
     const VkDeviceSize shot_bytes = VkDeviceSize{ext_w_} * ext_h_ * 4u;
     const bool shot = v.shot && swap_src_;
     if (shot && pshot_.size < shot_bytes) {
@@ -1598,6 +1633,18 @@ int VkDev::present(const PresentView& v) {
             barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             b.srcOffsets[1] = b.dstOffsets[1];
             from = mid_;
+        }
+        for (int i = 0; i < halves; ++i) { // DEC-158: box halving steps
+            Half& hf = half_[i];
+            image_barrier(cmd, hf.img, hf.fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+            hf.fresh = false;
+            b.dstOffsets[0] = {0, 0, 0};
+            b.dstOffsets[1] = {static_cast<int>(hf.w), static_cast<int>(hf.h), 1};
+            vkCmdBlitImage(cmd, from, VK_IMAGE_LAYOUT_GENERAL, hf.img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+            barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            b.srcOffsets[1] = b.dstOffsets[1];
+            from = hf.img;
         }
         b.dstOffsets[0] = {x0, y0, 0};
         b.dstOffsets[1] = {x1, y1, 1};

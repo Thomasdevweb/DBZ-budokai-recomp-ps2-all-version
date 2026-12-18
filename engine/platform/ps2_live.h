@@ -113,6 +113,10 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
  * scale chosen by the player (x1..x4, OFF) is not limited.
  * FR : plafond de la resolution interne en mode auto (profil materiel). */
 void ps2_live_set_max_scale(Ps2Live* l, int max_scale);
+/* DEC-158: the size the native resolution draws at render_scale pct
+ * (PS2_RENDER_SCALE_AUTO or 25..400) for the window as it is now; 0 x 0
+ * when minimised; at least 640 x 448 (PAL 512 lines). Shown by the game's menu next to the percentage. */
+void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h);
 
 /* DEC-130: the PAL game runs its 60 Hz code variant: a PAL picture (512
  * lines) is paced at 59.94 Hz instead of 50. FR : PAL cadence a 59,94 Hz. */

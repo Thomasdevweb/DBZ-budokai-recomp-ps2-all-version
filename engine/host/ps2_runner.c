@@ -716,6 +716,7 @@ static void graft_get(void* user, DbzSettings* s) {
      * x2..x4 of an older display.ini show as NATIVE */
     s->scale = o.internal_scale == PS2_SCALE_OFF ? DBZ_SCALE_OFF : 0;
     s->dynamic = o.dynamic_scale != 0;
+    s->res_pct = o.render_scale; /* DEC-158 */
     s->filter = o.filter >= 0 && o.filter < DBZ_FILTER_COUNT ? o.filter : 0;
     s->vsync = o.vsync != 0;
     s->hdr = o.hdr != 0;
@@ -751,6 +752,7 @@ static void graft_set(void* user, const DbzSettings* s) {
     if (s->scale == DBZ_SCALE_OFF) o.internal_scale = PS2_SCALE_OFF;
     else if (o.internal_scale == PS2_SCALE_OFF) o.internal_scale = PS2_SCALE_AUTO;
     o.dynamic_scale = s->dynamic;                                     /* DEC-105 */
+    o.render_scale = s->res_pct;                                      /* DEC-158 */
     o.filter = s->filter;        /* PS2_FILTER_* */
     if (!s->vsync) o.vsync = 0;
     else if (!o.vsync) o.vsync = 1; /* DEC-120: adaptive kept when on */
@@ -762,6 +764,17 @@ static void graft_set(void* user, const DbzSettings* s) {
     ps2_live_display(frames.live, &o);
 #else
     (void)s;
+#endif
+}
+
+/* DEC-158: the size shown next to the percentage of SCALE */
+static void graft_render_size(void* user, int res_pct, int* w, int* h) {
+    (void)user;
+    *w = *h = 0;
+#ifdef PS2_RUNNER_WINDOW
+    if (frames.live) ps2_live_render_size(frames.live, res_pct, pal50_rate(), w, h);
+#else
+    (void)res_pct;
 #endif
 }
 
@@ -1350,7 +1363,7 @@ static int runner_main(int argc, char** argv) {
 #ifdef PS2_RUNNER_GRAFTS
     /* DEC-076: native grafts of a known game (checked against its code) */
     if (!getenv("PS2_RUNNER_NO_GRAFTS")) {
-        static const DbzHost host = {&c, graft_get, graft_set, graft_quit};
+        static const DbzHost host = {&c, graft_get, graft_set, graft_quit, graft_render_size};
         grafts = dbz_graft_install(&c, &host);
     }
 #endif
