@@ -2358,3 +2358,24 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 - **Image :** mode exact identique à l'avant (0 écart sur 9 captures). Mode rapide : sur 9 captures, 13 % des valeurs diffèrent de plus d'un niveau, 7 % de plus de deux, au plus 109, uniquement sur les bords des objets du fond (falaise, ciel, horizon), là où l'effet de profondeur du jeu remet la copie console de l'image par-dessus. À l'échelle 2,5 (640 → 1 600), une colonne GS sur deux tombe entre deux pixels agrandis : aucun choix de pixel n'y est exact. À l'œil, les deux images sont semblables (blocs du fond décalés d'un pixel).
 - **Limites ⚠ :** la mémoire locale des tampons affichés n'est plus le résultat exact du GS quand l'échelle n'est pas entière (bords des primitives) ; ce qui la lit (ici l'effet de profondeur) le montre. Le fond reste en blocs de la taille de la console dans les deux modes : cet effet mélange une copie 640 × 224 de l'image par-dessus le décor lointain (à traiter à part). 60 images/s restent loin (24,7).
+
+## DEC-160 — Copie locale faite sur la carte, fond lointain net, envois sans relecture au bloc près
+
+- **Date :** 2026-12-18. **Statut :** Testé (tests Vulkan lavapipe et Radeon : 463 / 926 vérifications, dont `gpu_copy_test` ; suite `gs-`, `window`, `live`, `hwprofile` : 9 / 9 ; suite complète 49 / 51, les deux échecs `host-input` et `mods-scan` existaient avant et ne touchent pas ces fichiers ; combat SLPS-25174 mesuré et capturé). Vulkan seulement ; Direct3D 11 et OpenGL gardent le chemin par la mémoire locale ⚠. Linux non essayé.
+- **Demande de l'utilisateur :** pas de relecture inutile ; faire la copie sur la carte et rendre le fond net.
+- **Analyse (sondes sur un combat) :** à chaque image, le jeu copie le tampon affiché (640 × 224, 32 bits) par un transfert local → local (TRXDIR 2) vers le bloc 6720, puis dessine cette copie comme texture sur le décor lointain (effet de profondeur, 4 primitives sur 7 d'un envoi). Lue à la taille de la console, elle donnait les gros blocs du fond. Ensuite le jeu réutilise la zone : textures 8 bits (pages entières), textures 4 bits 384 × 64 (blocs entiers, moitié de page), palettes. Une texture 8 bits de 128 × 128 lit encore 8 lignes de la copie (v jusqu'à 72) à chaque image.
+- **Décision :**
+  - GS : un transfert local → local de pixels 32 bits passe par le rappel `local_copy` ; un envoi hôte → local par `host_pages` avec la liste des blocs remplacés en entier (`trx_full_blocks`) ; le chargement d'une palette ne vide que les blocs qu'il lit (`flush_blocks`) ;
+  - rendu : la copie est faite sur la carte (copie console → console, et grande image → grande image quand la source est un tampon affiché agrandi : `HdTarget.copy`). Les primitives qui lisent la copie la lisent directement à la grande taille (`hs_direct`, mélange en couches `draw_hd_blend`) ;
+  - un envoi hôte sur un tampon gardé sur la carte ne le relit pas quand la mémoire locale est juste pour ce qu'il n'écrit pas : blocs remplacés en entier, blocs sans rien de dessiné depuis la dernière relecture, ou blocs écrits en partie (les bits écrits sont gardés, `Target.partial`, et pris dans la mémoire locale à la relecture). La mémoire locale prend ces blocs (`Target.gone`, un bit par bloc) ; un dessin dans le tampon les reprend d'abord (`regain`) ;
+  - une texture n'oblige à relire que si les texels qu'elle peut lire tombent dans un bloc en retard : zone lue calculée depuis les sommets de chaque primitive (CLAMP, REPEAT dans la texture ; sinon toute la zone du mode), bloc par bloc ;
+  - `PS2_GPU_COPY=0` ou `ps2_gpu_set_gpu_copies(g, 0)` remet le chemin par la mémoire locale ; `gpu_copy_test` compare les deux (mémoire locale et image identiques).
+- **Mesures (portable de référence, combat, fenêtre 1 600 × 900, 100 %) :**
+
+| | Images/s (min) | Temps de la carte | Relectures |
+|---|---|---|---|
+| DEC-159 | 24,7 (24,1) | 198 s | 4 933 / 2 697 Mio |
+| DEC-160 | 23,2 (22,6) | 212 s (couches agrandies 77 s au lieu de 67 s) | 4 531 / 2 477 Mio |
+
+- **Image :** le moulin, la falaise et le ciel du fond sont nets (plus de blocs de la taille de la console) ; le reste ne change pas. 9 captures identiques entre deux passages.
+- **Limites ⚠ :** le fond net coûte 1,5 image/s (−6 %) : l'effet de profondeur est maintenant mélangé à la grande taille. Il reste une relecture par image : la texture 8 bits qui lit 8 lignes de la copie a besoin de la mémoire locale à jour. La supprimer demanderait d'écrire la copie dans la mémoire locale de la carte au format du GS (conversion sur la carte), sans passer par le processeur. 60 images/s restent loin.

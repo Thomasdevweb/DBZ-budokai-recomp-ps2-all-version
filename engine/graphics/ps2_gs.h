@@ -120,6 +120,13 @@ typedef struct Ps2GsPicture {
     uint32_t low;        /* halve: 1 if the field sits one picture line lower (even field) */
 } Ps2GsPicture;
 
+/* DEC-160: a local -> local transfer (TRXDIR 2, DIR 0, PSMCT32): w x h
+ * pixels from (sx, sy) of the buffer at block sbp, width sbw (64 pixels),
+ * to (dx, dy) of the buffer at block dbp, width dbw */
+typedef struct Ps2GsCopy {
+    uint32_t sbp, sbw, sx, sy, dbp, dbw, dx, dy, w, h;
+} Ps2GsCopy;
+
 typedef struct Ps2Gs {
     uint32_t* vram; /* PS2_GS_VRAM_WORDS words, owned by the caller */
 
@@ -159,6 +166,7 @@ typedef struct Ps2Gs {
      * are then the next source pixel, relative to (SSAX, SSAY) */
     int trx_read;
     uint64_t trx_read_pixels; /* pixels handed to the host (diagnostic) */
+    uint64_t gpu_copies;      /* DEC-160: local copies made by the renderer */
 
     uint32_t packed_q;      /* Q of the last PACKED ST, used by PACKED RGBAQ */
 
@@ -214,6 +222,18 @@ typedef struct Ps2Gs {
      * the picture be read from local memory. */
     int (*picture)(void* user, const struct Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* width,
                    uint32_t* height);
+    /* optional (DEC-160): a local -> local copy made by the renderer on its
+     * own GPU copies of the buffers, before any flush. Non-zero: done (the
+     * renderer brings local memory up to date when something reads it); the
+     * GS neither flushes, notifies nor copies. Zero: the usual path. */
+    int (*local_copy)(void* user, const Ps2GsCopy* c);
+    /* optional (DEC-160): a host -> local transfer is about to write blocks
+     * [lo, hi) (conservative, as for changed); full (n of them, or NULL):
+     * the blocks it replaces whole, which are then all it writes. Non-zero:
+     * the renderer flushed what it needed and no longer holds those blocks
+     * (it takes them from local memory again); the GS neither flushes nor
+     * notifies. Zero: the usual path (flush_blocks, changed). */
+    int (*host_pages)(void* user, uint32_t block_lo, uint32_t block_hi, const uint32_t* full, uint32_t n);
     void* user;
 
     /* counters */

@@ -402,6 +402,35 @@ static void trx_src_blocks(const Ps2Gs* gs, uint32_t* lo, uint32_t* hi) {
     *hi = sbp + ((sy + rrh - 1u) / ph + 1u) * per_row * 32u;
 }
 
+/* DEC-160: the blocks (64 words) a host -> local transfer replaces whole:
+ * a rectangle on whole blocks of its format (32 / 16-bit formats and Z:
+ * 8 x 8 and 16 x 8 pixels, PSMT8 16 x 16, PSMT4 32 x 16; not 24-bit, not
+ * 8H / 4HL / 4HH, which keep part of each word), inside the buffer width.
+ * Returns their number (each block once), 0 when not on whole blocks or
+ * more than cap. */
+static uint32_t trx_full_blocks(const Ps2Gs* gs, uint32_t* out, uint32_t cap) {
+    uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
+    uint32_t psm = bits(b, 56, 6), dbp = bits(b, 32, 14), dbw = bits(b, 48, 6);
+    uint32_t dx = bits(pos, 32, 11), dy = bits(pos, 48, 11), rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
+    uint32_t bw_, bh_, pw;
+    switch (psm) {
+    case PS2_PSMCT32: case PS2_PSMZ32: bw_ = 8; bh_ = 8; pw = 64; break;
+    case PS2_PSMCT16: case PS2_PSMCT16S: case PS2_PSMZ16: case PS2_PSMZ16S: bw_ = 16; bh_ = 8; pw = 64; break;
+    case PS2_PSMT8: bw_ = 16; bh_ = 16; pw = 128; break;
+    case PS2_PSMT4: bw_ = 32; bh_ = 16; pw = 128; break;
+    default: return 0;
+    }
+    uint32_t per_row = (psm == PS2_PSMT8 || psm == PS2_PSMT4) ? dbw >> 1 : dbw;
+    if (per_row == 0 || rrw == 0 || rrh == 0 || dx % bw_ || dy % bh_ || rrw % bw_ || rrh % bh_ || dx + rrw > per_row * pw || dy + rrh > 2048u)
+        return 0;
+    uint32_t n = (rrw / bw_) * (rrh / bh_);
+    if (n > cap) return 0;
+    uint32_t k = 0;
+    for (uint32_t y = dy; y < dy + rrh; y += bh_)
+        for (uint32_t x = dx; x < dx + rrw; x += bw_) out[k++] = ps2_gs_word(psm, dbp, dbw, x, y) >> 6;
+    return k;
+}
+
 static void trx_start(Ps2Gs* gs, uint32_t xdir) {
     uint64_t b = gs->reg[PS2_GS_BITBLTBUF], pos = gs->reg[PS2_GS_TRXPOS], rr = gs->reg[PS2_GS_TRXREG];
     uint32_t rrw = bits(rr, 0, 12), rrh = bits(rr, 32, 12);
@@ -411,7 +440,25 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
     gs->trx_bits = 0;
     gs->trx_nbits = 0;
     if (xdir == 3) return; /* transmission deactivated */
-    if (gs->flush) { /* drawn pixels must be in local memory first */
+    if (xdir == 2 && gs->local_copy && bits(pos, 59, 2) == 0 && bits(b, 24, 6) == PS2_PSMCT32 && bits(b, 56, 6) == PS2_PSMCT32 && rrw &&
+        rrh && bits(pos, 0, 11) + rrw <= 2048u && bits(pos, 16, 11) + rrh <= 2048u && bits(pos, 32, 11) + rrw <= 2048u &&
+        bits(pos, 48, 11) + rrh <= 2048u) {
+        /* DEC-160: the renderer copies on the GPU (its copies of the buffers) */
+        Ps2GsCopy c = {bits(b, 0, 14),  bits(b, 16, 6),  bits(pos, 0, 11), bits(pos, 16, 11), bits(b, 32, 14),
+                       bits(b, 48, 6),  bits(pos, 32, 11), bits(pos, 48, 11), rrw,           rrh};
+        if (gs->local_copy(gs->user, &c)) {
+            ++gs->gpu_copies;
+            return;
+        }
+    }
+    int host_done = 0;
+    if (xdir == 0 && gs->host_pages) {
+        uint32_t plo, phi, full[4096];
+        trx_dest_blocks(gs, &plo, &phi);
+        const uint32_t nfull = trx_full_blocks(gs, full, 4096u);
+        host_done = gs->host_pages(gs->user, plo, phi, nfull ? full : NULL, nfull);
+    }
+    if (gs->flush && !host_done) { /* drawn pixels must be in local memory first */
         uint32_t lo, hi;
         if (xdir == 0) trx_dest_blocks(gs, &lo, &hi);
         if (xdir != 0 && gs->flush_blocks) {
@@ -437,7 +484,7 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
         uint32_t lo, hi;
         trx_dest_blocks(gs, &lo, &hi);
         gs->copy_dest(gs->user, lo, hi);
-    } else if (gs->changed && xdir != 1) {
+    } else if (gs->changed && xdir != 1 && !host_done) {
         uint32_t lo = 0, hi = PS2_GS_VRAM_WORDS / 64u;
         if (xdir == 0) trx_dest_blocks(gs, &lo, &hi);
         gs->changed(gs->user, lo, hi);
@@ -536,7 +583,11 @@ static void clut_load(Ps2Gs* gs, uint64_t tex0) {
         hi = b + 1 > hi ? b + 1 : hi;
     }
     /* pending drawing may have written the CLUT source */
-    if (gs->flush && (!gs->writes || gs->writes(gs->user, lo, hi))) gs->flush(gs->user);
+    if (gs->flush && (!gs->writes || gs->writes(gs->user, lo, hi))) {
+        /* DEC-160: only the CLUT's blocks have to be in local memory */
+        if (gs->flush_blocks) gs->flush_blocks(gs->user, lo, hi);
+        else gs->flush(gs->user);
+    }
     ++gs->clut_loads;
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t v = ps2_gs_read_pixel(gs->vram, cfmt, cbp, 1, xs[i], ys[i]);

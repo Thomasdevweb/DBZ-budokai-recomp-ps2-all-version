@@ -178,3 +178,17 @@ Même combat, fenêtre 1 600 × 900, 100 % :
 | DEC-159 | 24,7 (24,1) | 198 s (dessin console 0, rattrapages 4 930 : copies 4,5 s ; relectures 4 933 / 2 697 Mio) |
 
 Restent : couches agrandies 67 s, dessin agrandi 62 s, natif agrandi 38 s, Z agrandi 16 s.
+
+### DEC-160 : copie locale sur la carte, fond net (2026-12-18)
+
+Même combat, fenêtre 1 600 × 900, 100 % :
+
+| | Images/s (min) | Temps de la carte |
+|---|---|---|
+| DEC-159 | 24,7 (24,1) | 198 s (relectures 4 933 / 2 697 Mio) |
+| Copie sur la carte, lue à la taille console | 24,4 | 200 s |
+| + copie lue à la grande taille (dessin en couches) | 22,1 | 218 s (dessin agrandi 108 s) |
+| + mélange agrandi (`draw_hd_blend`) | 22,8 | 211 s |
+| + envois au bloc près, blocs écrits en partie, textures au bloc près (DEC-160) | 23,2 (22,6) | 212 s (relectures 4 531 / 2 477 Mio) |
+
+La relecture restante (une par image) vient d'une texture 8 bits qui lit 8 lignes de la copie.

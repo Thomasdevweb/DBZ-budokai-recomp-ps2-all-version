@@ -1250,6 +1250,63 @@ static void lazy_lo_test(void) {
     ps2_gpu_set_native(vk, 0, 0);
     ps2_gpu_set_lazy_lo(vk, 0);
 }
+/* ---- DEC-160: local copies on the GPU ----------------------------------------
+ * Drawn pixels copied local -> local (TRXDIR 2), then host transfers over the
+ * copy: a whole PSMT8 block (local memory takes it over, nothing read back)
+ * and a few PSMT4 pixels inside a block (the bits written kept from local
+ * memory), then the copy read as a texture. Local memory and the frame must
+ * be those of the copy through local memory. */
+static void host_write(uint32_t psm, uint32_t dbp, uint32_t dbw, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
+    ps2_gs_write(&gs, PS2_GS_BITBLTBUF, (uint64_t)dbp << 32 | (uint64_t)dbw << 48 | (uint64_t)psm << 56);
+    ps2_gs_write(&gs, PS2_GS_TRXPOS, (uint64_t)x << 32 | (uint64_t)y << 48);
+    ps2_gs_write(&gs, PS2_GS_TRXREG, w | (uint64_t)h << 32);
+    ps2_gs_write(&gs, PS2_GS_TRXDIR, 0);
+    const uint32_t bits = psm == PS2_PSMT4 ? 4u : psm == PS2_PSMT8 ? 8u : 32u;
+    for (uint32_t i = 0; i < w * h * bits / 64u; ++i) ps2_gs_write(&gs, PS2_GS_HWREG, (uint64_t)rnd() << 32 | rnd());
+}
+static void gpu_copy_test(void) {
+    static uint32_t out[2][256 * 128];
+    uint64_t copies[2] = {0, 0}, partial[2] = {0, 0}, reads[2] = {0, 0};
+    if (!ps2_gpu_set_gpu_copies(vk, 1)) {
+        printf("  local copies on the GPU: not on this backend\n");
+        return;
+    }
+    for (int on = 0; on < 2; ++on) {
+        clear();
+        tex_env();
+        CHECK_EQ(ps2_gpu_set_gpu_copies(vk, on), on);
+        rng = 0x1234567887654321ull;
+        for (uint32_t i = 0; i < 6; ++i) sprite(0, i * 10, i * 4, i * 10 + 17, i * 4 + 13, rnd(), 0);
+        const Ps2GpuHdStats a = ps2_gpu_hd_stats(vk);
+        const uint64_t r0 = stats().resolves;
+        /* 64 x 32 of FBP 0 to page 128 (block 4096) */
+        ps2_gs_write(&gs, PS2_GS_BITBLTBUF, (uint64_t)FBW << 16 | (uint64_t)4096 << 32 | (uint64_t)FBW << 48);
+        ps2_gs_write(&gs, PS2_GS_TRXPOS, 0);
+        ps2_gs_write(&gs, PS2_GS_TRXREG, 64 | (uint64_t)32 << 32);
+        ps2_gs_write(&gs, PS2_GS_TRXDIR, 2);
+        host_write(PS2_PSMT8, 4096, 2, 0, 0, 16, 16);  /* one whole block */
+        host_write(PS2_PSMT4, 4096, 2, 32, 16, 8, 2);  /* inside a block */
+        /* the copy as a texture into rows 64.. of FBP 0 */
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)4096 | (uint64_t)FBW << 14 | (uint64_t)PS2_PSMCT32 << 20 | (uint64_t)6 << 26 |
+                                             (uint64_t)5 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+        tsprite(0, 64, 64, 96, 0, 0, 64 << 4, 32 << 4, 0x80808080u);
+        ps2_gpu_flush(vk);
+        reads[on] = stats().resolves - r0;
+        const Ps2GpuHdStats b = ps2_gpu_hd_stats(vk);
+        copies[on] = b.gpu_copies - a.gpu_copies;
+        partial[on] = b.partial_blocks - a.partial_blocks;
+        flush();
+        for (uint32_t y = 0; y < 128; ++y)
+            for (uint32_t x = 0; x < 256; ++x) out[on][y * 256 + x] = vram[fbat(y < 96 ? 0 : 128, x, y < 96 ? y : y - 96)];
+    }
+    CHECK(memcmp(out[0], out[1], sizeof out[0]) == 0);
+    CHECK_EQ(copies[0], 0);
+    CHECK_EQ(copies[1], 1);
+    CHECK(partial[1] >= 1);
+    printf("  local copies on the GPU: identical, %llu read backs (%llu through local memory), %llu blocks written in part\n",
+           (unsigned long long)reads[1], (unsigned long long)reads[0], (unsigned long long)partial[1]);
+    ps2_gpu_set_gpu_copies(vk, 1);
+}
 #endif
 /* ---- DEC-146: native drawing ------------------------------------------------
  * Opaque primitives tested GEQUAL on Z24 are drawn by the device's depth
@@ -2514,6 +2571,7 @@ int main(int argc, char** argv) {
         hd_scale();
         hd_native();
         lazy_lo_test();
+        gpu_copy_test();
         hd_scale_change();
         hd_sliver();
         native_draw_test();
