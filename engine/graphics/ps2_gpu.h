@@ -118,6 +118,13 @@ int ps2_gpu_set_scale(Ps2Gpu* g, int scale);
  * ps2_gpu_set_scale: back to the integer scales.
  * FR : résolution native : l'image est dessinée à sa taille à l'écran. */
 void ps2_gpu_set_native(Ps2Gpu* g, uint32_t out_w, uint32_t out_h);
+/* DEC-159: on (default where the backend allows it: Vulkan), a flush into
+ * a shown buffer's larger image is not drawn at the console's resolution
+ * as well; local memory gets it from the larger image when something reads
+ * it (each GS pixel from the first larger pixel at its position). Off: local
+ * memory holds the exact console-resolution result (PS2_GPU_LAZY_LO=0).
+ * Returns the state in effect. */
+int ps2_gpu_set_lazy_lo(Ps2Gpu* g, int on);
 
 /* DEC-151 / DEC-152: the shown picture kept on the GPU and presented by this
  * renderer (Vulkan, OpenGL, Direct3D 11). ps2_gpu_present_start(surface):
@@ -167,6 +174,8 @@ typedef struct Ps2GpuHdStats {
     uint64_t hd_tex_shown;     /* flushes drawn twice whose textures read a shown buffer's pages */
     uint64_t pages_at_picture; /* of pages_refreshed: enlarged when the picture was read */
     uint64_t hd_tex_flushes;   /* flushes whose larger pass read a shown buffer's larger image as texture (DEC-069) */
+    uint64_t hd_only;          /* DEC-159: flushes drawn at the larger size only */
+    uint64_t lo_catch_ups;     /* DEC-159: console-resolution images reduced from a larger one (someone read them) */
 } Ps2GpuHdStats;
 Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* g);
 

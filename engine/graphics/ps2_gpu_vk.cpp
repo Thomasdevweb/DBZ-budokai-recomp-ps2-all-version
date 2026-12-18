@@ -94,6 +94,8 @@ public:
     void image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) override;
     void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
     void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) override;
+    bool lazy_lo() const override { return true; } // DEC-159
+    void copy_rects(Image* src, Image* dst, const CopyRect* r, size_t n) override;
     void draw(const Pass& p, const Group* groups, size_t n) override;
     bool tiles() const override { return pipeline_c_ != VK_NULL_HANDLE; } // DEC-126
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
@@ -720,6 +722,23 @@ void VkDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_
     c.srcOffset = c.dstOffset = {x, y, 0};
     c.extent = {w, h, 1};
     vkCmdCopyImage(cmd_, V(src)->img, VK_IMAGE_LAYOUT_GENERAL, V(dst)->img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    tq_mark(T_COPY);
+}
+
+void VkDev::copy_rects(Image* src, Image* dst, const CopyRect* r, size_t n) {
+    if (!n) return;
+    sync();
+    use(src);
+    use(dst);
+    std::vector<VkImageCopy> c(n);
+    for (size_t i = 0; i < n; ++i) {
+        c[i] = VkImageCopy{};
+        c[i].srcSubresource = c[i].dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c[i].srcOffset = {r[i].sx, r[i].sy, 0};
+        c[i].dstOffset = {r[i].dx, r[i].dy, 0};
+        c[i].extent = {r[i].w, r[i].h, 1};
+    }
+    vkCmdCopyImage(cmd_, V(src)->img, VK_IMAGE_LAYOUT_GENERAL, V(dst)->img, VK_IMAGE_LAYOUT_GENERAL, static_cast<uint32_t>(n), c.data());
     tq_mark(T_COPY);
 }
 

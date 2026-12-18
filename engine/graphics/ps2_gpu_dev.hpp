@@ -135,6 +135,12 @@ public:
     virtual void stage_to_image_scaled(Stage s, size_t off, Image* dst, int x, int y, uint32_t w, uint32_t h) = 0;
     // same rectangle of src into dst
     virtual void copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) = 0;
+    // DEC-159: shown buffers may be drawn at the larger size only (tested
+    // backends; the others keep the console-resolution pass), with
+    // copy_rects: rectangles of src copied 1:1 into dst, in one call
+    struct CopyRect { int sx, sy, dx, dy; uint32_t w, h; };
+    virtual bool lazy_lo() const { return false; }
+    virtual void copy_rects(Image* src, Image* dst, const CopyRect* r, size_t n) { (void)src; (void)dst; (void)r; (void)n; }
     // the groups in order (vertices of B_VERT); without interlock, each group
     // sees the writes of the previous ones
     virtual void draw(const Pass& p, const Group* groups, size_t n) = 0;

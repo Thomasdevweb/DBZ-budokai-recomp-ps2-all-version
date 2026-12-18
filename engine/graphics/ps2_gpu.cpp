@@ -105,11 +105,15 @@ struct HdTarget {
 // FR : un tampon d'image ou de profondeur gardé sur la carte graphique entre
 // deux lots de dessins ; il n'est recopié dans la mémoire locale du GS que
 // lorsque quelque chose la lit (affichage, texture, transfert, CLUT).
+// DEC-159: `behind` (inside valid): drawn only into the larger image of the
+// shown buffer; this image and local memory get it from there (reduced) when
+// something needs them (resolve).
 struct Target {
     uint32_t bp = 0, bw = 0; // FBP / ZBP (2048-word pages) and width (64 pixels)
     bool z = false;
     Image* img = nullptr;
-    Rect valid, dirty;
+    Rect valid, dirty, behind;
+    Rect pending() const { Rect r = dirty; r.add(behind); return r; } // local memory out of date there
     uint64_t used = 0;
 };
 constexpr size_t kTargetsMax = 6; // 16 MiB each
@@ -194,6 +198,11 @@ struct Ps2Gpu {
     std::vector<uint32_t> tile_heads; // scratch of the flush: x0, y0, first, count per tile
     std::vector<uint32_t> tile_list;
     bool hd_textures = false; // Ps2GpuOptions.hd_textures (DEC-069, off since DEC-084)
+    bool lazy_lo = false;     // DEC-159: shown buffers drawn only at the larger size
+    uint64_t hd_only_flushes = 0, lo_catch_ups = 0; // DEC-159 statistics
+    Image* pick = nullptr;                          // DEC-159: work image of resolve
+    uint32_t pick_w = 0, pick_h = 0;
+    std::vector<Dev::CopyRect> pick_rects;
 
     Image* zb = nullptr; // Z image of flushes without Z test (contents unused)
     std::vector<std::unique_ptr<Target>> targets; // DEC-086
@@ -1749,7 +1758,9 @@ void scatter(Ps2Gs* gs, uint32_t psm, uint32_t bp, uint32_t bw, const Rect& r, c
 
 uint32_t pow2_at_least(uint32_t v) { uint32_t p = 1; while (p < v) p <<= 1; return p; }
 
+void before_hd_drop(Ps2Gpu* gp, const HdTarget& h);
 void drop_hd(Ps2Gpu* gp) {
+    for (auto& h : gp->hd) before_hd_drop(gp, *h);
     for (auto& h : gp->hd) gp->dev->free_image(h->img);
     gp->hd.clear();
 }
@@ -1783,11 +1794,13 @@ HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, Scale sx, Scale s
         pow2_at_least(sx.up(w1)) > gp->max_viewport || pow2_at_least(sy.up(kHdLines)) > gp->max_viewport)
         return nullptr;
     if (h) {
+        before_hd_drop(gp, *h);
         gp->dev->free_image(h->img);
         h->img = nullptr;
     } else {
         if (gp->hd.size() >= kHdMax) { // drop the least recently used
             auto old = std::min_element(gp->hd.begin(), gp->hd.end(), [](const auto& a, const auto& b) { return a->used < b->used; });
+            before_hd_drop(gp, **old);
             gp->dev->free_image((*old)->img);
             gp->hd.erase(old);
         }
@@ -1869,16 +1882,55 @@ bool hd_missing(const HdTarget& t, const Rect& r) {
 
 BlockRange target_range(const Target& t, const Rect& r) { return target_blocks(t.bp * 32u, t.bw, r); }
 
-// local memory receives what t drew since its last resolve (waits for the GPU)
-void resolve(Ps2Gpu* gp, Target& t) {
-    if (t.dirty.empty()) return;
+HdTarget* hd_find(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z);
+
+// local memory receives what t drew since its last resolve (waits for the
+// GPU). DEC-159: what only its larger image holds (behind) is first taken
+// from it, unless catch_up is false (the shown picture: the larger image is
+// what is shown, local memory may stay behind). The GS samples pixel (x, y)
+// at its corner; the larger image at x * n / d rounded up: GS pixel (x, y)
+// takes larger pixel (sx.up(x), sy.up(y)), sampled within one larger pixel
+// right and below of the console's own (the same value inside primitives;
+// along their edges it may differ when the scale is not whole). On the
+// device: its rows into a work image, then its columns into t's image.
+void resolve(Ps2Gpu* gp, Target& t, bool catch_up = true) {
+    HdTarget* h = !t.behind.empty() && catch_up ? hd_find(gp, t.bp, t.bw, t.z) : nullptr;
+    if (!t.behind.empty() && catch_up && !h) { // cannot happen: the larger image is never dropped first
+        t.behind = Rect{};
+        t.valid = Rect{};
+    }
+    if (t.dirty.empty() && !h) return;
     Dev* d = gp->dev;
-    const Rect r = t.dirty;
+    Rect r = t.dirty;
+    const Rect b = h ? t.behind : Rect{};
+    if (h) r.add(b);
     const Stage st = t.z ? ST_ZB : ST_FB;
     uint32_t* stage = d->stage(st, size_t{kDim} * kDim);
+    const uint32_t hx0 = h ? h->sx.up(static_cast<uint32_t>(b.x0)) : 0u;
+    const uint32_t hw = h ? h->sx.up(static_cast<uint32_t>(b.x1)) + 1u - hx0 : 0u;
+    if (h && (gp->pick_w < hw || gp->pick_h < b.h())) { // the work image: one larger row per GS row
+        d->free_image(gp->pick);
+        gp->pick_w = std::max(gp->pick_w, hw);
+        gp->pick_h = std::max(gp->pick_h, b.h());
+        gp->pick = d->make_image(gp->pick_w, gp->pick_h);
+        if (!gp->pick) gp->pick_w = gp->pick_h = 0;
+    }
     t.dirty = Rect{};
-    if (!stage) { t.valid = Rect{}; return; }
+    if (h) t.behind = Rect{};
+    if (!stage || (h && !gp->pick)) { t.valid = Rect{}; return; }
     d->begin();
+    if (h) {
+        std::vector<Dev::CopyRect>& c = gp->pick_rects;
+        c.clear();
+        for (uint32_t y = 0; y < b.h(); ++y)
+            c.push_back({static_cast<int>(hx0), static_cast<int>(h->sy.up(static_cast<uint32_t>(b.y0) + y)), 0, static_cast<int>(y), hw, 1u});
+        d->copy_rects(h->img, gp->pick, c.data(), c.size());
+        c.clear();
+        for (uint32_t x = 0; x < b.w(); ++x)
+            c.push_back({static_cast<int>(h->sx.up(static_cast<uint32_t>(b.x0) + x) - hx0), 0, b.x0 + static_cast<int>(x), b.y0, 1u, b.h()});
+        d->copy_rects(gp->pick, t.img, c.data(), c.size());
+        ++gp->lo_catch_ups;
+    }
     d->image_to_stage(t.img, r.x0, r.y0, r.w(), r.h(), st, 0, r.w());
     if (!d->run()) { // contents unknown: read again from local memory
         t.valid = Rect{};
@@ -1906,12 +1958,28 @@ void on_flush_blocks(void* user, uint32_t lo, uint32_t hi) {
     Ctx ctx(gp);
     draw_pending(gp);
     for (auto& t : gp->targets)
-        if (!t->dirty.empty() && overlaps(target_range(*t, t->dirty), {lo, hi})) resolve(gp, *t);
+        if (!t->pending().empty() && overlaps(target_range(*t, t->pending()), {lo, hi})) resolve(gp, *t);
+}
+
+// DEC-159: the shown buffer before a picture: what the console-resolution
+// image drew goes to local memory; what only the larger image holds stays
+// there (the picture is read from it)
+void flush_shown(Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
+    draw_pending(gp);
+    for (auto& t : gp->targets)
+        if (!t->dirty.empty() && overlaps(target_range(*t, t->dirty), {lo, hi})) resolve(gp, *t, false);
+}
+
+// DEC-159: before the larger image of (bp, bw, z) goes away, what only it
+// held goes to its console-resolution image and local memory
+void before_hd_drop(Ps2Gpu* gp, const HdTarget& h) {
+    for (auto& t : gp->targets)
+        if (!t->behind.empty() && t->bp == h.bp && t->bw == h.bw && t->z == h.z) resolve(gp, *t);
 }
 
 bool targets_dirty_in(const Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
     for (const auto& t : gp->targets)
-        if (!t->dirty.empty() && overlaps(target_range(*t, t->dirty), {lo, hi})) return true;
+        if (!t->pending().empty() && overlaps(target_range(*t, t->pending()), {lo, hi})) return true;
     return false;
 }
 
@@ -2119,7 +2187,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     // drawn and the blocks of the shown buffer in local memory
     if (pic->fbw && pic->dbx + pic->w <= pic->fbw * 64u && pic->dby + rows <= 2048u) {
         const uint32_t bp = pic->fbp * 32u;
-        on_flush_blocks(gp, bp + pic->dby / 32u * pic->fbw * 32u, bp + ((pic->dby + rows - 1u) / 32u + 1u) * pic->fbw * 32u);
+        flush_shown(gp, bp + pic->dby / 32u * pic->fbw * 32u, bp + ((pic->dby + rows - 1u) / 32u + 1u) * pic->fbw * 32u);
     } else {
         draw_pending(gp);
         resolve_all(gp);
@@ -2289,6 +2357,8 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->interlock = d->interlock();
     gp->native_ok = d->native(); // DEC-146
     gp->blend_ok = d->blend();   // DEC-154
+    // DEC-159: PS2_GPU_LAZY_LO=0 draws the shown buffers at the console's resolution too (comparisons)
+    gp->lazy_lo = d->lazy_lo() && !(std::getenv("PS2_GPU_LAZY_LO") && std::strcmp(std::getenv("PS2_GPU_LAZY_LO"), "0") == 0);
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
     if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0) { // DEC-126 (test)
         // said in the journal: a measurement without it cannot tell whether the mode ran
@@ -2332,6 +2402,7 @@ void ps2_gpu_destroy(Ps2Gpu* gp) {
         gp->dev->acquire();
         for (auto& h : gp->hd) gp->dev->free_image(h->img);
         gp->dev->free_image(gp->hd_src);
+        gp->dev->free_image(gp->pick); // DEC-159
         for (auto& t : gp->targets) gp->dev->free_image(t->img);
         gp->dev->free_image(gp->zb);
         gp->dev->release();
@@ -2591,8 +2662,8 @@ void draw_pending(Ps2Gpu* gp) {
     // textures read local memory: what was drawn there must be in it first
     if (gp->uses_tex)
         for (auto& u : gp->targets) {
-            if (u->dirty.empty()) continue;
-            BlockRange ur = target_range(*u, u->dirty);
+            if (u->pending().empty()) continue;
+            BlockRange ur = target_range(*u, u->pending());
             for (uint32_t q : gp->tex_pages)
                 if (overlaps(ur, {q * 32u, q * 32u + 32u})) { resolve(gp, *u); break; }
         }
@@ -2677,6 +2748,17 @@ void draw_pending(Ps2Gpu* gp) {
         if (hs) ++gp->hd_stats.hd_tex_flushes;
     }
     if (hf) ++gp->hd_stats.hd_flushes;
+    // DEC-159: a flush into the shown buffer's larger image (with its Z) is
+    // not drawn at the console's resolution: nothing reads that image but
+    // the picture, which comes from the larger one. It is reduced from the
+    // larger image when something needs it (resolve). A flush drawn at the
+    // console's resolution over such an area gets it first.
+    const bool hd_only = gp->lazy_lo && hf && !hs && (!gp->uses_z || hz);
+    if (hd_only) ++gp->hd_only_flushes;
+    else {
+        if (!ft->behind.empty()) resolve(gp, *ft);
+        if (zt && !zt->behind.empty()) resolve(gp, *zt);
+    }
     // DEC-098: a larger image made or remade (scale changed, first use,
     // least recently used dropped) is filled from local memory: what the
     // GPU copy of the buffer drew must be there first. The Z buffer above
@@ -2745,7 +2827,7 @@ void draw_pending(Ps2Gpu* gp) {
         else if (gp->hdmode_count && !gp->interlock && !hsrc && !(sx.one() && sy.one())) draw_hd_blend(gp, p); // DEC-154 (layers: not with the interlock)
         else d->draw(p, gp->groups.data(), gp->groups.size());
     };
-    draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
+    if (!hd_only) draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
     if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? gp->hd_src : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
     gp->stats.groups += tiled || native ? 1u : gp->groups.size();
     if (!gp->page_gen.empty() || !gp->lpage_gen.empty()) { // drawn pages: render targets (DEC-073, DEC-155)
@@ -2756,9 +2838,18 @@ void draw_pending(Ps2Gpu* gp) {
     if (d->run_async()) { // DEC-124: the GPU draws while the next primitives arrive
         // local memory receives it later (resolve), the larger images match
         // it from then on
-        ft->dirty.add(r);
-        if (zt) zt->dirty.add(r);
+        if (hd_only) { // DEC-159
+            ft->behind.add(r);
+            if (zt) zt->behind.add(r);
+        } else {
+            ft->dirty.add(r);
+            if (zt) zt->dirty.add(r);
+        }
     } else {
+        if (hd_only) { // DEC-159: submission failed, contents unknown as below
+            ft->behind = Rect{};
+            if (zt) zt->behind = Rect{};
+        }
         // contents unknown: read again from local memory, enlarged again
         ft->valid = ft->dirty = Rect{};
         if (zt) zt->valid = zt->dirty = Rect{};
@@ -2831,6 +2922,15 @@ int ps2_gpu_set_scale(Ps2Gpu* gp, int scale) {
 
 void ps2_gpu_set_native(Ps2Gpu* gp, uint32_t out_w, uint32_t out_h) {
     gp->native_out.store(out_w && out_h ? uint64_t{out_w} | uint64_t{out_h} << 32 : 0, std::memory_order_relaxed);
+}
+
+int ps2_gpu_set_lazy_lo(Ps2Gpu* gp, int on) {
+    Ctx ctx(gp);
+    if (!on) // what only the larger images hold goes to local memory first
+        for (auto& t : gp->targets)
+            if (!t->behind.empty()) resolve(gp, *t);
+    gp->lazy_lo = on && gp->dev->lazy_lo();
+    return gp->lazy_lo ? 1 : 0;
 }
 
 int ps2_gpu_present_kind(Ps2Gpu* gp) { return gp && gp->dev->slots() ? gp->dev->present_kind() : 0; }
@@ -3070,6 +3170,8 @@ Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* gp) {
     Ps2GpuHdStats s = gp->hd_stats;
     s.scale = gp->scale;
     s.targets = static_cast<uint32_t>(gp->hd.size());
+    s.hd_only = gp->hd_only_flushes;
+    s.lo_catch_ups = gp->lo_catch_ups;
     return s;
 }
 

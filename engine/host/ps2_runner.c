@@ -2353,11 +2353,11 @@ static int runner_main(int argc, char** argv) {
             Ps2GpuHdStats hs = ps2_gpu_hd_stats(vk);
             if (hs.scale > 1 || hs.hd_flushes)
                 fprintf(stderr, "runner: hd scale=%d targets=%u hd_flushes=%llu hd_skipped=%llu pages_refreshed=%llu pages_at_picture=%llu "
-                        "pictures=%llu lo_flushes=%llu lo_prims=%llu hd_tex_shown=%llu hd_tex_flushes=%llu\n", hs.scale, hs.targets,
+                        "pictures=%llu lo_flushes=%llu lo_prims=%llu hd_tex_shown=%llu hd_tex_flushes=%llu hd_only=%llu lo_catch_ups=%llu\n", hs.scale, hs.targets,
                         (unsigned long long)hs.hd_flushes, (unsigned long long)hs.hd_skipped, (unsigned long long)hs.pages_refreshed,
                         (unsigned long long)hs.pages_at_picture, (unsigned long long)hs.pictures, (unsigned long long)hs.lo_flushes,
                         (unsigned long long)hs.lo_prims, (unsigned long long)hs.hd_tex_shown,
-                        (unsigned long long)hs.hd_tex_flushes);
+                        (unsigned long long)hs.hd_tex_flushes, (unsigned long long)hs.hd_only, (unsigned long long)hs.lo_catch_ups);
             Ps2GpuPackStats ps = ps2_gpu_pack_stats(vk);
             if (ps.lookups)
                 fprintf(stderr, "runner: textures lookups=%llu named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu "

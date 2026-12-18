@@ -2337,3 +2337,24 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
   À 400 %, menu : l'écran (1 600 × 900) diffère d'une moyenne 4 × 4 exacte de l'image dessinée de 0,18 niveau en moyenne (0,4 % des pixels à plus de 2 niveaux, captures prises à 20 images d'écart) ; mémoire au plus 2,1 Gio, aucune erreur.
 - **Limites ⚠ :** 60 images/s en 1 600 × 900 à 100 % ne sont pas atteintes sur le portable (22,7) ; même à 50 %, le dessin en couches à la résolution de la console (25 s sur 91) reste. Pas d'agrandissement avec netteté adaptative (type CAS) sous 100 % : les filtres NEAREST / BILINEAR / SHARP existants s'appliquent. Anticrénelage (FXAA, SMAA) non fait. La taille affichée dans le menu suit la fenêtre au moment où la valeur est dessinée.
+
+## DEC-159 — Tampons affichés dessinés à la grande taille seulement ; la mémoire locale rattrapée quand on la lit
+
+- **Date :** 2026-12-18. **Statut :** Testé (tests Vulkan lavapipe et Radeon : 457 / 914 vérifications, dont `lazy_lo_test` ; suite `gs-`, `window`, `live`, `hwprofile` : 9 / 9 ; combat SLPS-25174 mesuré et capturé). Vulkan seulement ; Direct3D 11 et OpenGL gardent le double dessin ⚠. Linux non essayé.
+- **Demande de l'utilisateur :** 60 images/s à 100 % en 1 600 × 900, sans recalculer sans cesse ce qui ne change pas. Première étape choisie : supprimer le dessin à 640 × 448.
+- **Analyse :** chaque envoi au tampon affiché était dessiné deux fois : à la taille de la console (pour la mémoire locale) et à la grande taille (ce qu'on voit). Sonde sur un combat : sur 10 000 relectures, 9 997 venaient de l'image affichée elle-même, qui se lit aussi dans la grande image ; aucune ne venait d'une texture, d'un alias ou d'un remplacement d'image. Le jeu recopie en plus tout le tampon (640 × 224) environ une image sur deux, pour son effet de profondeur sur le fond (4 930 fois dans le combat).
+- **Décision :**
+  - un envoi au tampon affiché, quand sa grande image (et celle du Z s'il y en a un) existe, n'est dessiné qu'à la grande taille ; la zone touchée est notée `behind` sur la copie console au lieu de `dirty` ;
+  - l'image affichée est lue depuis la grande image sans rattraper la mémoire locale (`flush_shown`) ;
+  - toute autre lecture (transfert, texture, effacement ou refonte de la grande image, `ps2_gpu_forget`) rattrape d'abord : sur la carte, une ligne de la grande image par ligne GS dans une image de travail, puis une colonne par colonne GS dans la copie console (`copy_rects`, un seul appel chacun), puis la relecture habituelle. Le GS échantillonne au coin du pixel ; le pixel GS (x, y) prend le pixel agrandi (`up(x)`, `up(y)`), le premier dont l'échantillon n'est pas avant le sien ;
+  - un dessin à la taille de la console sur une zone en retard la rattrape d'abord ;
+  - `PS2_GPU_LAZY_LO=0` ou `ps2_gpu_set_lazy_lo(g, 0)` remet le double dessin (mémoire locale exacte) ; les anciens tests tournent dans ce mode, `lazy_lo_test` compare les deux.
+- **Mesures (portable de référence, combat, fenêtre 1 600 × 900, 100 %) :**
+
+| | Images/s (min) | Temps de la carte | Dessin console | Relectures |
+|---|---|---|---|---|
+| Avant (double dessin) | 22,7 (22,0) | 222 s | 33 s (couches 25, natif 5,7, Z 2,1) | 15 221 / 8 323 Mio |
+| DEC-159 | 24,7 (24,1) | 198 s | 0 (rattrapages : copies 4,5 s) | 4 933 / 2 697 Mio |
+
+- **Image :** mode exact identique à l'avant (0 écart sur 9 captures). Mode rapide : sur 9 captures, 13 % des valeurs diffèrent de plus d'un niveau, 7 % de plus de deux, au plus 109, uniquement sur les bords des objets du fond (falaise, ciel, horizon), là où l'effet de profondeur du jeu remet la copie console de l'image par-dessus. À l'échelle 2,5 (640 → 1 600), une colonne GS sur deux tombe entre deux pixels agrandis : aucun choix de pixel n'y est exact. À l'œil, les deux images sont semblables (blocs du fond décalés d'un pixel).
+- **Limites ⚠ :** la mémoire locale des tampons affichés n'est plus le résultat exact du GS quand l'échelle n'est pas entière (bords des primitives) ; ce qui la lit (ici l'effet de profondeur) le montre. Le fond reste en blocs de la taille de la console dans les deux modes : cet effet mélange une copie 640 × 224 de l'image par-dessus le décor lointain (à traiter à part). 60 images/s restent loin (24,7).

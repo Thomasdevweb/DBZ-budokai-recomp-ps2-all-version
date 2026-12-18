@@ -1177,6 +1177,80 @@ static void run_all(int only_textures) {
 static uint8_t hd_img[128 * 64 * 4], hd_ref[64 * 32 * 4];
 static const uint8_t* hd_px(const uint8_t* img, uint32_t w, uint32_t x, uint32_t y) { return &img[4 * (y * w + x)]; }
 static int is_rgb(const uint8_t* p, uint8_t r, uint8_t g, uint8_t b) { return p[0] == r && p[1] == g && p[2] == b; }
+#ifndef PS2_TEST_SW
+/* ---- DEC-159: shown buffers drawn at the larger size only -----------------
+ * The scene of hd_native drawn twice, with the console-resolution pass and
+ * without it: the same picture; local memory, read after (flush), the same
+ * (sprites on whole GS pixels, a 1:1 texture: each GS pixel's first larger
+ * pixel has its exact value); the picture alone reads nothing back. Then a
+ * sprite drawn into another buffer with the shown one as its texture (a
+ * render-to-texture copy) gets its pixels before they reach local memory. */
+static void lazy_lo_test(void) {
+    static uint8_t img[2][100 * 50 * 4], scratch[100 * 50 * 4];
+    static uint32_t lo[2][64 * 32], cp[2][64 * 32];
+    uint64_t only[2] = {0, 0}, ups[2] = {0, 0}, ups_tex[2] = {0, 0}, pic_ups[2] = {0, 0};
+    if (!ps2_gpu_set_lazy_lo(vk, 1)) { /* backend without it (DEC-159: Vulkan only) */
+        printf("  shown buffer at the larger size only: not on this backend\n");
+        return;
+    }
+    int lazy_ok = 1;
+    for (int lazy = 0; lazy < 2; ++lazy) {
+        clear();
+        env();
+        lazy_ok &= ps2_gpu_set_lazy_lo(vk, lazy) == lazy;
+        ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+        ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+        uint32_t w = 0, h = 0;
+        ps2_gpu_set_native(vk, 100, 50);
+        CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1);
+        Ps2GpuHdStats a = ps2_gpu_hd_stats(vk);
+        sprite(0, 0, 0, 32, 16, 0x000000ffu, 0);
+        CHECK_EQ(ps2_gs_display_field(&gs, scratch, 100 * 50, &w, &h, 0), 1);
+        tex_env();
+        rng = 0x9e3779b97f4a7c15ull; /* the same texture both times */
+        fill_texture(PS2_PSMCT32, 1, 64, 64);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 1, 1, 0, 0, 0));
+        tsprite(0, 16, 64, 32, 0, 0, 64 << 4, 16 << 4, 0x80808080u);
+        CHECK_EQ(ps2_gs_display_field(&gs, img[lazy], 100 * 50, &w, &h, 0), 1);
+        Ps2GpuHdStats a2 = ps2_gpu_hd_stats(vk);
+        CHECK_EQ(ps2_gs_display_field(&gs, scratch, 100 * 50, &w, &h, 0), 1); /* the same picture again, nothing drawn */
+        CHECK(memcmp(scratch, img[lazy], sizeof scratch) == 0);
+        Ps2GpuHdStats b = ps2_gpu_hd_stats(vk);
+        pic_ups[lazy] = b.lo_catch_ups - a2.lo_catch_ups;
+        only[lazy] = b.hd_only - a.hd_only;
+        ups[lazy] = b.lo_catch_ups - a.lo_catch_ups;
+        /* the shown buffer (FBP 0) as a texture, copied 1:1 into FBP 128 */
+        ps2_gs_write(&gs, PS2_GS_FRAME_1, 128u | (uint64_t)FBW << 16);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)FBW << 14 | (uint64_t)PS2_PSMCT32 << 20 | (uint64_t)6 << 26 | (uint64_t)5 << 30 | (uint64_t)1 << 34 |
+                                             (uint64_t)1 << 35);
+        tsprite(0, 0, 64, 32, 0, 0, 64 << 4, 32 << 4, 0x80808080u);
+        flush();
+        ups_tex[lazy] = ps2_gpu_hd_stats(vk).lo_catch_ups - b.lo_catch_ups;
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 64; ++x) {
+                lo[lazy][y * 64 + x] = *pix(x, y);
+                cp[lazy][y * 64 + x] = vram[fbat(128, x, y)];
+            }
+    }
+    CHECK(lazy_ok);
+    CHECK(memcmp(img[0], img[1], sizeof img[0]) == 0);
+    CHECK(memcmp(lo[0], lo[1], sizeof lo[0]) == 0);
+    CHECK(memcmp(cp[0], cp[1], sizeof cp[0]) == 0);
+    CHECK(memcmp(cp[1], lo[1], sizeof lo[1]) == 0); /* the copy has the shown buffer's pixels */
+    CHECK_EQ(only[0], 0);
+    CHECK(only[1] >= 2);
+    CHECK_EQ(pic_ups[1], 0);   /* a picture reads the larger image only */
+    CHECK(ups[1] <= 1);        /* the second sprite's rows read from local memory (area held grown): one reduction first */
+    CHECK(ups_tex[1] >= 1);    /* the texture read brought them back */
+    CHECK_EQ(ups_tex[0], 0);
+    printf("  shown buffer at the larger size only: %llu flushes, %llu reductions when read as a texture\n", (unsigned long long)only[1],
+           (unsigned long long)ups_tex[1]);
+    CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
+    ps2_gpu_set_native(vk, 0, 0);
+    ps2_gpu_set_lazy_lo(vk, 0);
+}
+#endif
 /* ---- DEC-146: native drawing ------------------------------------------------
  * Opaque primitives tested GEQUAL on Z24 are drawn by the device's depth
  * test in one draw. The same scene drawn by a renderer without it (the
@@ -2398,7 +2472,10 @@ static void texture_pack_limit(void) {
 #endif
 
 int main(int argc, char** argv) {
-    setvbuf(stdout, NULL, _IONBF, 0); /* the CI shows how far it went when the driver crashes */
+    setvbuf(stdout, NULL, _IONBF, 0);
+    /* DEC-159: the tests read local memory as the exact GS result; the
+     * larger-size-only mode is tested by lazy_lo_test */
+    putenv((char*)"PS2_GPU_LAZY_LO=0"); /* the CI shows how far it went when the driver crashes */
     int only_textures = argc > 1 && strcmp(argv[1], "textures") == 0; /* quicker runs while developing */
     vram = calloc(PS2_GS_VRAM_WORDS, 4);
     if (!vram) return 2;
@@ -2436,6 +2513,7 @@ int main(int argc, char** argv) {
         run_all(only_textures);
         hd_scale();
         hd_native();
+        lazy_lo_test();
         hd_scale_change();
         hd_sliver();
         native_draw_test();

@@ -167,3 +167,14 @@ Même combat, fenêtre 1 600 × 900 en 16:9, `render_scale` dans `display.ini` :
 | 50 % | 800 × 450 | 40,9 (39,9) | 91 s (couches console 25 s, couches agrandies 16 s, natif agrandi 11 s) |
 | 75 % | 1 200 × 675 | 30,5 (29,7) | 148 s |
 | 100 % | 1 600 × 900 | 22,7 (22,0) | 222 s |
+
+### DEC-159 : tampons affichés dessinés à la grande taille seulement (2026-12-18)
+
+Même combat, fenêtre 1 600 × 900, 100 % :
+
+| | Images/s (min) | Temps de la carte |
+|---|---|---|
+| Avant | 22,7 (22,0) | 222 s (dessin console 33 s, relectures 15 221 / 8 323 Mio) |
+| DEC-159 | 24,7 (24,1) | 198 s (dessin console 0, rattrapages 4 930 : copies 4,5 s ; relectures 4 933 / 2 697 Mio) |
+
+Restent : couches agrandies 67 s, dessin agrandi 62 s, natif agrandi 38 s, Z agrandi 16 s.
