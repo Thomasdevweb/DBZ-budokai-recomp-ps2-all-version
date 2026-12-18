@@ -1,4 +1,7 @@
 /* Diagnostic log (DEC-147): see ps2_debug.h. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L /* strict C (Linux): localtime_r, strnlen, clock_gettime clocks, sigaction */
+#endif
 #include "platform/ps2_debug.h"
 
 #include "platform/ps2_thread.h"
