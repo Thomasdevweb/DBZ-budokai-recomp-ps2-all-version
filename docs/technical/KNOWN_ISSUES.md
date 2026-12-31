@@ -156,7 +156,8 @@
 | ISSUE-154 | Un morceau d'une texture que le jeu vient de dessiner apparaissait dans l'image, en haut de la zone redessinée | Moyenne (image) | deux copies passaient par la même zone de travail ; remplie maintenant après les relectures (DEC-184) | Testé |
 | ISSUE-155 | Texture décodée gardée alors qu'elle avait changé : dessinée par la carte graphique, ou lue au milieu de son envoi | Haute (image) | contenu jugé sur la mémoire locale, pas à jour à ce moment ; traité comme inconnu (DEC-184) | Testé |
 | ISSUE-156 | Jusqu'à 7 points perdus au bord d'un dessin fait dans une texture (Vulkan) | Faible (image) | recopie par blocs de 8 × 8 d'une image qui ne contenait que la zone dessinée ; zone alignée sur ces blocs (DEC-184) | Testé |
-| ISSUE-150 | Tests Vulkan sur RTX 5060 : 7 échecs (`test_render.c` 1625, 1627, 1778 : mélange HD), 10 en mode tuiles ; déjà présents dans 67177c5 | Moyenne | 4 des 7 étaient des erreurs des tests (chemins différents comparés), corrigées ; restent 3 : arrondi du mélange de DEC-154 au-dessus de la tolérance, chemin par défaut sans interlock (aucun avec DEC-171 et DEC-172) | En développement |
+| ISSUE-157 | Mode tuiles (`PS2_GPU_TILES=1`, désactivé par défaut) sur RTX 5060 : 5 échecs de `test_render.c` (couleur et Z différents de la référence dans 2 scènes ; trop peu de primitives par la carte) | Faible | Cause non cherchée ; déjà présents avant DEC-185 | Non commencé |
+| ISSUE-150 | Tests Vulkan sur RTX 5060 : 7 échecs (`test_render.c` 1625, 1627, 1778 : mélange HD), 10 en mode tuiles ; déjà présents dans 67177c5 | Moyenne | 4 des 7 étaient des erreurs des tests (chemins différents comparés), corrigées ; les 3 autres : facteur du mélange réduit à 8 bits par la carte, corrigé par DEC-186 (0 échec) ; mode tuiles : ISSUE-157 | Testé |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 
 ## Règles

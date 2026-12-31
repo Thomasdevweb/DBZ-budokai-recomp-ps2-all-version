@@ -715,10 +715,11 @@ void blend_source(Prim p, uvec4 c, out vec3 src, out float fac) {
             src = vec3(abs((((A - B) * C) >> 7) + D));
         } else {
             // Cs * |C * ([A = Cs] - [B = Cs]) / 128 + [D = Cs]|; the device
-            // rounds to nearest where the GS floors: half a level less in
-            // the result (more of a subtracted source term)
+            // rounds to nearest where the GS floors: 127/256 of a level less in
+            // the result (more of a subtracted source term), so that no 1/128th
+            // falls halfway between two levels (ISSUE-150)
             float k = float(C) * (float(sa == 0u) - float(sb == 0u)) / 128.0 + float(sd == 0u);
-            src = vec3(c.rgb) * abs(k) + (sa == 1u && sb == 0u && sd != 0u ? 0.5 : -0.5);
+            src = vec3(c.rgb) * abs(k) + (sa == 1u && sb == 0u && sd != 0u ? 127.0 : -127.0) / 256.0;
             src = max(src, vec3(0.0));
         }
     }

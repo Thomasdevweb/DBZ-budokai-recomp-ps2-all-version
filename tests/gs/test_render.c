@@ -1832,6 +1832,7 @@ static void hd_native(void) {
  * and some it does not (C = Ad, PABE, Z written), Z tested and not written,
  * alpha tests. alpha_max: largest As / FIX (above 0x80, a destination
  * factor C leaves the primitive to the layered draw). */
+static uint32_t scene_prims = 500; /* 0: the background only */
 static int scene_hw; /* DEC-172: only what the device's own depth and blending can draw, Z written more often and sloping */
 static void hd_blend_scene(uint64_t seed, uint32_t alpha_max, int pal) {
     rng = seed;
@@ -1862,7 +1863,7 @@ static void hd_blend_scene(uint64_t seed, uint32_t alpha_max, int pal) {
     static const uint8_t formulas[][4] = {{0, 1, 0, 1}, {0, 2, 0, 1}, {0, 1, 2, 1}, {0, 2, 2, 1}, {1, 0, 0, 0}, {0, 1, 0, 2},
                                           {2, 0, 0, 1}, {1, 0, 2, 2}, {0, 2, 2, 2}, {0, 0, 0, 0}, {1, 2, 0, 0}, /* device */
                                           {1, 2, 0, 1}, {0, 1, 1, 1}};                                          /* layered (the first: DEC-172) */
-    for (uint32_t n = 0; n < 500; ++n) {
+    for (uint32_t n = 0; n < scene_prims; ++n) {
         const uint64_t after = rng;
         if (scene_hw) rng = seed / 2 * 977u + (after >> 9 & 7u) * 0x51ed270b7ull; /* 8 states a scene: a game has few kinds of primitives */
         const uint8_t* f = formulas[rnd() % (sizeof formulas / sizeof formulas[0] - (scene_hw ? 1u : 0u))];
@@ -1907,22 +1908,75 @@ static void hd_blend_scene(uint64_t seed, uint32_t alpha_max, int pal) {
 
 static uint32_t blend_fb[128 * 64];
 static uint8_t blend_img[2][200 * 100 * 4];
+
+/* ISSUE-150: one layer of each formula the device's blending draws, over a
+ * random background: what one blend rounds differently from the GS */
+static void blend_once_test(Ps2Gpu* lay) {
+    static const uint8_t formulas[][4] = {{0, 1, 0, 1}, {0, 2, 0, 1}, {0, 1, 2, 1}, {0, 2, 2, 1}, {1, 0, 0, 0}, {0, 1, 0, 2},
+                                          {2, 0, 0, 1}, {1, 0, 2, 2}, {0, 2, 2, 2}, {0, 0, 0, 0}, {1, 2, 0, 0}};
+    Ps2Gpu* keep = vk;
+    uint32_t w = 0, h = 0;
+    for (uint32_t k = 0; k < sizeof formulas / sizeof formulas[0]; ++k) {
+        uint32_t less = 0, more = 0, maxd = 0;
+        for (int r = 0; r < 2; ++r) {
+            if (r) ps2_gpu_attach(lay, &gs);
+            vk = r ? lay : keep;
+            ps2_gpu_set_native(vk, 200, 100);
+            scene_prims = 0;
+            hd_blend_scene(0x51ed270b7a3c1ull + k, 0x80u, 0);
+            scene_prims = 500;
+            ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 1, 6, 6, 0, 0, 0, 0, 0)); /* TCC 0: As known, at most 0x80 */
+            ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | 1u << 24 | (uint64_t)1 << 32);
+            ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | 1u << 17);
+            for (uint32_t i = 0; i < 128; ++i) {
+                const uint32_t x0 = i % 16u * 8u, y0 = i / 16u * 8u, u = rnd() % 896u, v = rnd() % 896u;
+                ps2_gs_write(&gs, PS2_GS_ALPHA_1, (uint64_t)formulas[k][0] | (uint64_t)formulas[k][1] << 2 | (uint64_t)formulas[k][2] << 4 |
+                                                      (uint64_t)formulas[k][3] << 6 | (uint64_t)(rnd() % 0x81u) << 32);
+                ps2_gs_write(&gs, PS2_GS_PRIM, 6 | 1u << 4 | 1u << 6 | 1u << 8);
+                rgba((rnd() & 0x00ffffffu) | (rnd() % 0x81u) << 24);
+                uv(u, v);
+                xyz(x0 << 4, y0 << 4, 5, 1);
+                uv(u + 128u, v + 128u);
+                xyz((x0 + 8u) << 4, (y0 + 8u) << 4, 5, 1);
+            }
+            ps2_gpu_flush(vk);
+            CHECK_EQ(ps2_gs_display_field(&gs, blend_img[r], 200 * 100, &w, &h, 0), 1);
+            ps2_gpu_forget(vk);
+            ps2_gpu_set_native(vk, 0, 0);
+        }
+        vk = keep;
+        ps2_gpu_attach(vk, &gs);
+        for (uint32_t i = 0; i < 4u * 200u * 100u; ++i) {
+            if (i % 4u == 3u) continue;
+            const int d = (int)blend_img[0][i] - (int)blend_img[1][i];
+            less += d < 0;
+            more += d > 0;
+            if ((uint32_t)abs(d) > maxd) maxd = (uint32_t)abs(d);
+        }
+        printf("  one blend (%u%u%u%u): of 60000 values %u lower, %u higher, at most %u\n", formulas[k][0], formulas[k][1], formulas[k][2], formulas[k][3], less, more, maxd);
+        const int exact = k == 1 || k == 3 || k == 6 || k == 8 || k == 9; /* no Cd in the product */
+        CHECK(maxd <= (exact ? 0u : 1u));
+    }
+}
 static void hd_blend_test(void) {
+    char err[256], was[16];
+    snprintf(was, sizeof was, "%s", getenv("PS2_HD_BLEND") ? getenv("PS2_HD_BLEND") : "");
 #ifdef _WIN32
     _putenv("PS2_HD_BLEND=0");
 #else
     setenv("PS2_HD_BLEND", "0", 1);
 #endif
-    char err[256];
     Ps2GpuOptions opt = {!(getenv("PS2_VK_HARDWARE") && getenv("PS2_VK_HARDWARE")[0] == '1'), 1, 1, PS2_TEST_API, 1};
     Ps2Gpu* lay = ps2_gpu_create(&opt, err, sizeof err);
 #ifdef _WIN32
-    _putenv("PS2_HD_BLEND=");
+    _putenv_s("PS2_HD_BLEND", was);
 #else
-    unsetenv("PS2_HD_BLEND");
+    if (was[0]) setenv("PS2_HD_BLEND", was, 1);
+    else unsetenv("PS2_HD_BLEND");
 #endif
     CHECK(lay != NULL);
     if (!lay) return;
+    blend_once_test(lay);
     for (int big = 0; big < 3; ++big) { /* 2: 32-bit CLUT texture (DEC-156) */
         uint32_t fb_diff = 0, over1 = 0, maxd = 0, device_prims = 0;
         for (uint32_t seed = 1; seed <= 4; ++seed) {

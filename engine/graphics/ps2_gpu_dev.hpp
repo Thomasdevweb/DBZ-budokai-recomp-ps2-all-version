@@ -249,6 +249,9 @@ public:
     virtual bool tex_make(uint32_t slot, uint32_t w, uint32_t h) { (void)slot; (void)w; (void)h; return false; }
     virtual void tex_decode(uint32_t slot, uint32_t t0, uint32_t t1, uint32_t texa, uint32_t clut) { (void)slot; (void)t0; (void)t1; (void)texa; (void)clut; }
     virtual bool blend() const { return false; }
+    // ISSUE-150: its blending keeps a factor of Cd in 1/128ths (false: rounded
+    // to 8 bits, one level off on a third of the values)
+    virtual bool blend_factor() const { return true; }
     virtual void draw_blend(const Pass& p, const BlendRun* runs, size_t n) { (void)p; (void)runs; (void)n; }
     virtual bool submit() = 0; // runs the recorded work and waits; false on failure
     // submit() timed (DEC-115): submit_ns = time spent running and waiting

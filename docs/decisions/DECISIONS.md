@@ -2641,3 +2641,16 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 | Traitement du GS, combat entier | 14,6 et 13,2 s | 13,5 et 12,0 s (−8 %) |
 | Fil graphique occupé, fin du combat | environ 235 ms/s | environ 191 ms/s (−19 %) |
 | Temps processeur du jeu | 40,2 et 37,0 s | 38,4 et 35,8 s (−4 %) |
+
+## DEC-186 — Mélange exact sur les cartes qui arrondissent le facteur (ISSUE-150)
+
+- **Date :** 2026-12-31. **Statut :** Testé (Windows, RTX 5060, Vulkan, version japonaise). ⚠ Vitesse non mesurée ; Radeon, lavapipe, Adreno, Linux non essayés.
+- **Cause :** dans l'image agrandie, DEC-154 confie certains mélanges à la carte. La RTX 5060 n'y garde que 8 bits du facteur (le ramener à 9, 10 ou 11 bits dans le shader ne change aucun résultat ; le GS compte en 1/128). Un seul mélange donne déjà ±1 sur environ 30 % des valeurs ; les couches les ajoutent.
+- **Décision :**
+  - `Dev::blend_factor()` : faux sur NVIDIA. Les formules où la couleur de l'image est multipliée par un facteur y passent par le dessin en couches, exact ; les autres restent au mélange de la carte, exact pour elles ;
+  - toutes les cartes : correction de 127/256 de niveau au lieu de 1/2, pour qu'aucun 1/128 ne tombe à mi-chemin de deux niveaux ;
+  - `PS2_HD_BLEND=1` : ancien choix, pour comparer.
+- **Portée :** seulement les cartes NVIDIA sans dessin ordonné (*interlock*), ou avec `PS2_VK_NO_INTERLOCK=1`. Avec l'interlock, réglage normal de la RTX 5060, ce chemin ne sert pas : 96 images et le son inchangés. La règle vise tout le fabricant alors qu'une seule carte a été mesurée.
+- **En jeu, sans interlock, 1 600 × 900 :** avant, 24 images sur 96 différentes du dessin ordonné (5 niveaux au plus sur 255) ; après, 96 identiques.
+- **Coût :** primitives mélangées par la carte 976 744 → 262 167, en 7 628 → 25 916 rendus : plus lent en principe, non mesuré (la carte servait à un autre programme).
+- **Tests :** `blend_once_test` : une couche de chacune des 11 formules ; il échoue, avec les 3 contrôles d'origine, quand la correction NVIDIA est retirée. Vulkan 4 022 vérifications, 0 échec ; OpenGL, variantes, `live`, `pipe`, `gs`, `sw` : 0 échec. Mode tuiles (désactivé par défaut) : 9 → 5 échecs, d'une autre cause (ISSUE-157).

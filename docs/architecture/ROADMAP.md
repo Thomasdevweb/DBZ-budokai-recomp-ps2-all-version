@@ -119,3 +119,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-31 : textures envoyées rangées 64 octets à la fois (DEC-183), copie 6,6 fois plus rapide, images et son identiques ; version ARM non exécutée ⚠
 - 2026-12-31 : lots de dessins allégés (DEC-184), traitement du GS −8 % ; trois défauts d'image anciens corrigés (ISSUE-154 à 156), image égale au rendu par le processeur aux quatre instants fautifs
 - 2026-12-31 : modèles envoyés directement au rendu (DEC-185), fil graphique −19 % en combat, images et son identiques sur les trois versions
+- 2026-12-31 : mélange exact sur NVIDIA sans dessin ordonné (DEC-186, ISSUE-150), 0 échec en Vulkan ; vitesse de ce chemin non mesurée ⚠

@@ -216,6 +216,7 @@ struct Ps2Gpu {
     bool batch_native = false;
     // DEC-154: the larger image's blended primitives by the device's own
     // blending (Dev::draw_blend): mode of each pending primitive, -1 if not
+    bool blend_factor = true;   // ISSUE-150: with a factor of Cd too
     bool blend_ok = false;      // the device offers it (and PS2_HD_BLEND is not 0)
     std::vector<int8_t> prim_hdmode;
     uint32_t hdmode_count = 0;  // pending primitives with a mode
@@ -1633,6 +1634,7 @@ int hd_blend_mode(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, 
     if ((p->pabe & 1) || !(p->colclamp & 1)) return -1;
     const int m = blend_terms(field(p->alpha, 0, 8));
     if (m == kBrighten || !blend_factor_fits(gp, p, attr, m)) return -1;
+    if (!gp->blend_factor && (m & 3) >= 2) return -1; // ISSUE-150: drawn exactly, in layers
     return m;
 }
 
@@ -3235,6 +3237,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->interlock = d->interlock();
     gp->native_ok = d->native(); // DEC-146
     gp->blend_ok = d->blend();   // DEC-154
+    gp->blend_factor = d->blend_factor(); // ISSUE-150
     gp->variants = d->variants() && !gp->interlock; // DEC-171
     gp->hw_on = gp->variants && d->hw(); // DEC-172
     if (d->one_pass() || gp->variants) gp->native_ok = gp->blend_ok = false; // DEC-170, DEC-171: no batch cut for them

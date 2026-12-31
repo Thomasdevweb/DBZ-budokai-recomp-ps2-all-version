@@ -130,6 +130,11 @@ public:
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
     bool native() const override { return pipeline_n_ != VK_NULL_HANDLE; } // DEC-146
     bool blend() const override { return pipeline_b_[0] != VK_NULL_HANDLE; } // DEC-154
+    // ISSUE-150: NVIDIA rounds the factor to 8 bits on an 8-bit image (measured, RTX 5060); PS2_HD_BLEND=1: used all the same
+    bool blend_factor() const override {
+        const char* hb = std::getenv("PS2_HD_BLEND");
+        return vendor_id_ != 0x10deu || (hb && hb[0] == '1');
+    }
     bool one_pass() const override { return pipeline_f_[0] != VK_NULL_HANDLE; } // DEC-170
     bool variants() const override { return variants_on_; }                     // DEC-171
     bool hw() const override { return hw_on_; }                                 // DEC-172
@@ -2995,7 +3000,7 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
                 pr.limits.maxPerStageDescriptorSampledImages >= kLSlots + 16u && pr.limits.maxDescriptorSetSampledImages >= kLSlots + 16u &&
                 !(lv && lv[0] == '0');
     }
-    { // DEC-154: dual-source blending, where offered (PS2_HD_BLEND=0 leaves it off)
+    { // DEC-154: dual-source blending, where offered (PS2_HD_BLEND=0 leaves it off, 1: with every factor, ISSUE-150)
         VkPhysicalDeviceFeatures have{};
         vkGetPhysicalDeviceFeatures(phys_, &have);
         const char* hb = std::getenv("PS2_HD_BLEND");
