@@ -2622,3 +2622,22 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 - **Limite :** lire la partie non encore arrivée d'une texture pendant son envoi, par-dessus un ancien dessin, peut encore donner d'anciens points. Jamais vu dans le jeu.
 - **Suite :** le dessin direct des modèles par la carte graphique (audit, priorité 4, point 2).
+
+## DEC-185 — Modèles envoyés directement au rendu
+
+- **Date :** 2026-12-31. **Statut :** Testé (Windows, RTX 5060, Vulkan : Japon, Europe, États-Unis ; OpenGL par ses tests). ⚠ Android, Linux et Direct3D 11 non essayés.
+- **Constat (combat de 7 200 VBLANK) :** le calcul des modèles ne coûte plus que 1,2 s (DEC-182), mais le fil graphique passait 3,6 s à relire leurs 22 millions de triangles registre par registre, et à recalculer pour chacun des réglages identiques à ceux du précédent.
+- **Décision :**
+  - `model_vertices` (`ps2_gs.c`) : les sommets d'un modèle sont lus d'un coup et leurs triangles donnés au rendu. Tout autre paquet, ou un paquet coupé au milieu d'un sommet, suit le chemin d'avant ;
+  - `Ps2GsPrim.state` : numéro qui change dès qu'un réglage change. Un triangle au même numéro reprend les réglages du précédent (`Ps2Gpu.same`), sauf avec un pack de textures ou quand la texture est dans l'image dessinée. `PS2_GPU_SAME_STATE=0` : comme avant.
+- **Pas encore fait :** la transformation des sommets par la carte graphique (`NATIVE_DRAW_3D.md` §5). Elle ne peut plus retirer que le calcul restant du processeur (1,2 s sur ce combat) et changerait légèrement l'image (arrondis). À décider sur un PC ou un téléphone que ce calcul limite.
+- **Tests :** `model_vertices_fast` : 4 000 suites de paquets au hasard, mêmes triangles et mêmes registres que mot par mot ; `same_state_test` : 60 images de couleur et de profondeur identiques, 6 217 triangles concernés. Échecs restants, déjà présents avant : 3 en Vulkan (ISSUE-150), 9 en mode tuiles.
+- **En jeu :** 228 images et le son identiques octet pour octet (Japon, Europe, États-Unis).
+- **Mesure (deux passages de chaque, alternés) :**
+
+| | Avant | Après |
+|---|---|---|
+| Relecture des deux programmes de modèles du combat | 3,8 et 3,6 s | 2,5 et 2,4 s (−34 %) |
+| Traitement du GS, combat entier | 14,6 et 13,2 s | 13,5 et 12,0 s (−8 %) |
+| Fil graphique occupé, fin du combat | environ 235 ms/s | environ 191 ms/s (−19 %) |
+| Temps processeur du jeu | 40,2 et 37,0 s | 38,4 et 35,8 s (−4 %) |

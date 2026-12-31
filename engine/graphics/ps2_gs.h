@@ -108,6 +108,7 @@ typedef struct Ps2GsPrim {
     Ps2GsVertex v[3]; /* in submission order; the last is the drawing (kick) vertex */
     uint64_t frame, zbuf, test, alpha, tex0, tex1, clamp, scissor, xyoffset; /* selected context */
     uint64_t texa, fogcol, dthe, colclamp, pabe, fba, texclut, dimx;
+    uint64_t state; /* DEC-185: Ps2Gs.state; two primitives with the same one (not 0) differ by their vertices only */
 } Ps2GsPrim;
 
 /* Picture the PCRTC shows (ps2_gs_display_field), handed to Ps2Gs.picture. */
@@ -131,6 +132,7 @@ typedef struct Ps2Gs {
     uint32_t* vram; /* PS2_GS_VRAM_WORDS words, owned by the caller */
 
     uint64_t reg[PS2_GS_REG_COUNT]; /* last written value of every general register */
+    uint64_t state;                 /* DEC-185: raised by every write that is not a vertex (0: never written) */
     uint64_t priv[0x110];           /* privileged registers, indexed by offset >> 4 */
     uint32_t csr_events;            /* CSR SIGNAL/FINISH pending bits (0..1), raised by the data path */
     /* CSR HSINT/VSINT/EDWINT pending bits (2..4) and FIELD (bit 13), set by the

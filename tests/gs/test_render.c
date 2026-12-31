@@ -1511,6 +1511,87 @@ static void kept_pages_test(void) {
     printf("  texture pages: same picture, %llu sent (%llu sending all of them), %llu kept\n", (unsigned long long)sent[1],
            (unsigned long long)sent[0], (unsigned long long)kept[1]);
 }
+/* DEC-185: triangles of the same drawing state share what it gives. Random
+ * strips under changing states (texture, CLUT, blending, Z, scissor, a
+ * texture inside the frame buffer drawn over): the same picture as when the
+ * renderer is not told that the states are the same. */
+static void (*same_prim)(void*, const Ps2GsPrim*);
+static uint64_t same_told;
+static void untold_prim(void* u, const Ps2GsPrim* p) {
+    Ps2GsPrim q = *p;
+    q.state = 0;
+    same_prim(u, &q);
+}
+static void told_prim(void* u, const Ps2GsPrim* p) {
+    static uint64_t last;
+    same_told += p->state && p->state == last;
+    last = p->state;
+    same_prim(u, p);
+}
+static void same_state_test(void) {
+    static uint64_t seen[2][60];
+    same_prim = gs.prim;
+    for (int mode = 0; mode < 2; ++mode) {
+        clear();
+        ps2_gpu_forget(vk);
+        tex_env();
+        gs.prim = mode ? told_prim : untold_prim;
+        same_told = 0;
+        rng = 0x5a17c0de12345ull;
+        host_write(PS2_PSMCT32, 4096, 1, 0, 0, 64, 64);
+        host_write(PS2_PSMT8, 4224, 2, 0, 0, 128, 64);
+        host_write(PS2_PSMCT32, 4352, 1, 0, 0, 16, 16);
+        for (uint32_t n = 0; n < 60; ++n) {
+            for (uint32_t k = 0; k < 6; ++k) {
+                const uint32_t kind = rnd() % 4, sx = rnd() % 64, sy = rnd() % 64;
+                /* 32-bit, 8-bit with a CLUT loaded again, or the frame buffer itself (its lower rows) */
+                if (kind < 2) ps2_gs_write(&gs, PS2_GS_TEX0_1, 4096u | (uint64_t)1 << 14 | (uint64_t)6 << 26 | (uint64_t)6 << 30 | (uint64_t)1 << 34);
+                else if (kind == 2) ps2_gs_write(&gs, PS2_GS_TEX0_1, 4224u | (uint64_t)2 << 14 | (uint64_t)PS2_PSMT8 << 20 | (uint64_t)7 << 26 | (uint64_t)6 << 30 |
+                                                                         (uint64_t)1 << 34 | (uint64_t)4352 << 37 | (uint64_t)1 << 61);
+                else ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)(FBW * 32 * 4) | (uint64_t)FBW << 14 | (uint64_t)6 << 26 | (uint64_t)6 << 30 | (uint64_t)1 << 34);
+                ps2_gs_write(&gs, PS2_GS_TEST_1, rnd() % 2 ? 1u << 16 | 2u << 17 : 0);
+                ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | (uint64_t)1 << 24 | (uint64_t)(rnd() % 2) << 32);
+                ps2_gs_write(&gs, PS2_GS_ALPHA_1, rnd() % 2 ? 0x44u : 0x48u);
+                ps2_gs_write(&gs, PS2_GS_SCISSOR_1, sx | (uint64_t)(sx + 100 + rnd() % 90) << 16 | (uint64_t)sy << 32 | (uint64_t)(sy + 100 + rnd() % 90) << 48);
+                /* a strip as the model programs send it: ST, RGBAQ, XYZF2 */
+                static uint32_t pk[1 + 3 * 40][4];
+                const uint32_t nv = 3 + rnd() % 37, prim = 4u | 1u << 3 | (rnd() % 4 ? 1u << 4 : 0u) | (rnd() % 2) << 6;
+                memset(pk, 0, sizeof pk);
+                pk[0][0] = nv | 1u << 15;
+                pk[0][1] = 1u << 14 | prim << 15 | 3u << 28;
+                pk[0][2] = 0x412u;
+                int x = (int)(rnd() % 256), y = (int)(rnd() % 256);
+                for (uint32_t i = 0; i < nv; ++i) {
+                    const float s = (float)(rnd() % 1000) / 500.0f, t = (float)(rnd() % 1000) / 500.0f, one = 1.0f;
+                    memcpy(&pk[1 + 3 * i][0], &s, 4);
+                    memcpy(&pk[1 + 3 * i][1], &t, 4);
+                    memcpy(&pk[1 + 3 * i][2], &one, 4);
+                    for (int c = 0; c < 4; ++c) pk[2 + 3 * i][c] = rnd() % (c == 3 ? 129u : 256u);
+                    x += (int)(rnd() % 61) - 30;
+                    y += (int)(rnd() % 61) - 30;
+                    pk[3 + 3 * i][0] = (uint32_t)((x + 1000) * 16 + (int)(rnd() % 16)) & 0xffffu;
+                    pk[3 + 3 * i][1] = (uint32_t)((y + 1000) * 16 + (int)(rnd() % 16)) & 0xffffu;
+                    pk[3 + 3 * i][2] = (rnd() & 0xffffffu) << 4;
+                    pk[3 + 3 * i][3] = rnd() % 16 == 0 ? 0x8000u : 0u;
+                }
+                for (size_t i = 0; i < 1 + 3 * nv;) i += ps2_gs_gif(&gs, (const uint8_t*)pk[i], 1 + 3 * nv - i);
+            }
+            ps2_gpu_flush(vk);
+            uint64_t h = 14695981039346656037ull;
+            for (uint32_t y = 0; y < 256; ++y)
+                for (uint32_t x = 0; x < 256; ++x) h = ((h ^ *pix(x, y)) * 1099511628211ull ^ *zpix(x, y)) * 1099511628211ull;
+            seen[mode][n] = h;
+        }
+    }
+    gs.prim = same_prim;
+    int bad = 0;
+    for (int i = 0; i < 60; ++i) bad += seen[0][i] != seen[1][i];
+    CHECK_EQ(bad, 0);
+    CHECK(same_told > 2000);
+    env();
+    flush();
+    printf("  triangles of the same state: same pictures, %llu told\n", (unsigned long long)same_told);
+}
 static void gpu_copy_test(void) {
     /* mode 0: through local memory; 1: copies on the GPU, textures read
      * back; 2: textures put into local memory on the GPU too */
@@ -3107,6 +3188,7 @@ int main(int argc, char** argv) {
         large_batch_test();
         read_rect_test();
         kept_pages_test();
+        same_state_test();
         gpu_copy_test();
         hd_scale_change();
         hd_sliver();

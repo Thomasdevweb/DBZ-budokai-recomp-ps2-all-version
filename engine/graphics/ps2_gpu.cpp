@@ -193,6 +193,16 @@ struct Ps2Gpu {
     // ordered pixel interlock: all pending primitives in one draw, ordered
     // per pixel by the device (DEC-042)
     bool interlock = false;
+    // DEC-185: what the last triangle's drawing state gave, kept for the next
+    // ones of the same state (Ps2GsPrim.state) in the same batch: the common
+    // part of their record, and the texture surely not among the blocks drawn
+    struct SameState {
+        uint64_t state = 0; // 0: nothing kept
+        uint64_t clut_loads = 0;
+        PrimRec rec;
+        bool nat = false; // DEC-146: native but for the Z values
+    } same;
+    bool same_on = true; // PS2_GPU_SAME_STATE=0: each triangle on its own (comparisons)
     size_t batch_prims = 0; // DEC-125: pending primitives sent to the GPU in parts of this many (0: whole lists)
     // DEC-126: without the interlock, at the GS resolution, the pending
     // triangles are listed per 16 x 16 tile and drawn by the compute pass
@@ -1658,6 +1668,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         Ps2GsPrim tri[2];
         if (ps2_gs_line_triangles(p, tri)) {
             ++gp->stats.lines;
+            tri[0].state = tri[1].state = 0; // (its own attributes)
             on_prim(user, &tri[0]);
             on_prim(user, &tri[1]);
         }
@@ -1681,51 +1692,64 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     // Z24 tested GEQUAL with Z written and every Z below 2^24 (the device's
     // depth holds Z / 2^24 exactly), alpha test failures kept (KEEP).
     bool nat = false;
-    if (gp->native_ok && (p->type == 3 || p->type == 6) && !(attr & (1u << 6)) && fpsm == PS2_PSMCT32 && field(p->frame, 32, 32) == 0 &&
-        zte && zpsm == 1 && field(p->test, 17, 2) == 2 && !field(p->zbuf, 32, 1) && !field(p->test, 14, 1) &&
-        (!(p->test & 1) || field(p->test, 12, 2) == 0)) {
-        nat = true;
-        for (uint32_t i = 0; i < p->nverts; ++i) nat = nat && p->v[i].z <= 0xffffffu;
-    }
-    // one target per flush: a new frame or Z buffer draws what is pending first
-    if (!gp->prims.empty() &&
-        (fbp != gp->fbp || fbw != gp->fbw || fpsm != gp->fpsm || (zte && gp->uses_z && (zbp != gp->zbp || zpsm != gp->zpsm)) ||
-         nat != gp->batch_native))
-    {
-        Ctx ctx(gp); // DEC-124: drawn, the buffers stay on the GPU
-        draw_pending(gp);
-    } else if (gp->batch_prims && gp->prims.size() >= gp->batch_prims) {
-        // DEC-125: a long list goes in parts, in order: the GPU draws one
-        // while the next is built (otherwise it waits for the whole picture,
-        // and the picture waits for it). FR : envoi par parties.
-        Ctx ctx(gp);
-        draw_pending(gp);
-    }
-    gp->fbp = fbp;
-    gp->fbw = fbw;
-    gp->fpsm = fpsm;
-    // render to texture: a texture read from blocks that pending primitives
-    // write must see their result, so those are drawn first
+    auto z24 = [&] {
+        bool ok = true;
+        for (uint32_t i = 0; i < p->nverts; ++i) ok = ok && p->v[i].z <= 0xffffffu;
+        return ok;
+    };
+    // DEC-185: the state of the triangle before, its batch still pending
+    Ps2Gpu::SameState& kept = gp->same;
+    const bool same = p->state && p->state == kept.state && p->type == 3 && !(gp->batch_prims && gp->prims.size() >= gp->batch_prims) &&
+                      kept.clut_loads == gp->gs->clut_loads && (kept.nat && z24()) == gp->batch_native;
+    bool nat_state = false, target_apart = true;
     BlockRange t{};
-    if (tme) {
-        t = texture_blocks(tpsm, field(p->tex0, 0, 14), field(p->tex0, 14, 6),
-                           texel_max(field(p->clamp, 0, 2), tw, field(p->clamp, 4, 10), field(p->clamp, 14, 10)),
-                           texel_max(field(p->clamp, 2, 2), th, field(p->clamp, 24, 10), field(p->clamp, 34, 10)));
-    }
-    if (tme && !gp->prims.empty()) {
-        // DEC-124: drawn only; the next draw reads back the buffers its
-        // textures overlap (draw_pending), the others stay on the GPU
-        if (overlaps(t, target_blocks(gp->fbp * 32u, gp->fbw, gp->area)) ||
-            (gp->uses_z && overlaps(t, target_blocks(gp->zbp * 32u, gp->fbw, gp->area))))
+    if (same) nat = gp->batch_native;
+    else {
+        if (gp->native_ok && (p->type == 3 || p->type == 6) && !(attr & (1u << 6)) && fpsm == PS2_PSMCT32 && field(p->frame, 32, 32) == 0 &&
+            zte && zpsm == 1 && field(p->test, 17, 2) == 2 && !field(p->zbuf, 32, 1) && !field(p->test, 14, 1) &&
+            (!(p->test & 1) || field(p->test, 12, 2) == 0)) {
+            nat_state = true;
+            nat = z24();
+        }
+        // one target per flush: a new frame or Z buffer draws what is pending first
+        if (!gp->prims.empty() &&
+            (fbp != gp->fbp || fbw != gp->fbw || fpsm != gp->fpsm || (zte && gp->uses_z && (zbp != gp->zbp || zpsm != gp->zpsm)) ||
+             nat != gp->batch_native))
         {
+            Ctx ctx(gp); // DEC-124: drawn, the buffers stay on the GPU
+            draw_pending(gp);
+        } else if (gp->batch_prims && gp->prims.size() >= gp->batch_prims) {
+            // DEC-125: a long list goes in parts, in order: the GPU draws one
+            // while the next is built (otherwise it waits for the whole picture,
+            // and the picture waits for it). FR : envoi par parties.
             Ctx ctx(gp);
             draw_pending(gp);
         }
-    }
-    if (zte) {
-        gp->uses_z = true;
-        gp->zbp = zbp;
-        gp->zpsm = zpsm;
+        gp->fbp = fbp;
+        gp->fbw = fbw;
+        gp->fpsm = fpsm;
+        // render to texture: a texture read from blocks that pending primitives
+        // write must see their result, so those are drawn first
+        if (tme) {
+            t = texture_blocks(tpsm, field(p->tex0, 0, 14), field(p->tex0, 14, 6),
+                               texel_max(field(p->clamp, 0, 2), tw, field(p->clamp, 4, 10), field(p->clamp, 14, 10)),
+                               texel_max(field(p->clamp, 2, 2), th, field(p->clamp, 24, 10), field(p->clamp, 34, 10)));
+        }
+        if (tme && !gp->prims.empty()) {
+            // DEC-124: drawn only; the next draw reads back the buffers its
+            // textures overlap (draw_pending), the others stay on the GPU
+            if (overlaps(t, target_blocks(gp->fbp * 32u, gp->fbw, gp->area)) ||
+                (gp->uses_z && overlaps(t, target_blocks(gp->zbp * 32u, gp->fbw, gp->area))))
+            {
+                Ctx ctx(gp);
+                draw_pending(gp);
+            }
+        }
+        if (zte) {
+            gp->uses_z = true;
+            gp->zbp = zbp;
+            gp->zpsm = zpsm;
+        }
     }
 
     int ofx = static_cast<int>(field(p->xyoffset, 0, 16)), ofy = static_cast<int>(field(p->xyoffset, 32, 16));
@@ -1766,7 +1790,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         if (box.empty()) return;
     }
 
-    PrimRec r{};
+    PrimRec r = same ? kept.rec : PrimRec{};
     r.ltex = UINT32_MAX; // DEC-155: set at the flush (light_prepare)
     const Ps2GsVertex& last = p->v[n - 1]; // flat colour / sprite attributes: last vertex (to confirm)
     bool gouraud = p->type == 3 && (attr & (1u << 3));
@@ -1774,6 +1798,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     r.flags = (gouraud ? F_GOURAUD : 0) | (zinterp ? F_ZINTERP : 0) | ((attr & (1u << 6)) ? F_ABE : 0) |
               ((p->pabe & 1) ? F_PABE : 0) | ((p->fba & 1) ? F_FBA : 0) | ((p->colclamp & 1) ? F_COLCLAMP : 0) |
               (fpsm == PS2_PSMCT24 ? F_FB24 : 0) | (zpsm == 1 ? F_Z24 : 0) | (field(p->zbuf, 32, 1) ? F_ZMSK : 0);
+    if (same) r.flags |= kept.rec.flags & (F_TEX | F_FST);
     r.rgba = last.rgbaq_lo;
     r.z = last.z;
     // DEC-098: fog, after the texture function: F of each vertex
@@ -1788,7 +1813,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     r.fix = field(p->alpha, 32, 8);
     r.sx = field(p->scissor, 0, 11) | field(p->scissor, 16, 11) << 16;
     r.sy = field(p->scissor, 32, 11) | field(p->scissor, 48, 11) << 16;
-    if (tme) {
+    if (tme && !same) {
         // local memory pages the shader may read, uploaded at the flush
         uint32_t first = t.lo / 32u, lastp = (t.hi - 1u) / 32u;
         if (lastp - first >= kPages - 1u) { first = 0; lastp = kPages - 1u; }
@@ -1841,6 +1866,22 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     }
     uint32_t pid = static_cast<uint32_t>(gp->prims.size());
     gp->prims.push_back(r);
+    if (!same) {
+        // kept for the next ones: not with a texture pack (a name for the part
+        // each triangle reads), nor a texture the batch may draw over as it
+        // grows (within this scissor)
+        if (tme) {
+            Rect most = gp->area;
+            most.add(Rect{0, 0, static_cast<int>(kDim) - 1, std::min(sc.y1, static_cast<int>(kDim) - 1)});
+            target_apart = !overlaps(t, target_blocks(gp->fbp * 32u, gp->fbw, most)) &&
+                           !(gp->uses_z && overlaps(t, target_blocks(gp->zbp * 32u, gp->fbw, most)));
+        }
+        const bool keep = gp->same_on && p->type == 3 && target_apart && (!tme || gp->page_gen.empty());
+        kept.state = keep ? p->state : 0;
+        kept.clut_loads = gp->gs->clut_loads;
+        kept.rec = r;
+        kept.nat = nat_state;
+    }
     if (gp->variants) // DEC-171: GS pixels of its samples, at any scale
         gp->prim_inside.push_back(static_cast<int>(std::floor(minx)) >= sc.x0 && static_cast<int>(std::ceil(maxx)) - 1 <= sc.x1 &&
                                   static_cast<int>(std::floor(miny)) >= sc.y0 && static_cast<int>(std::ceil(maxy)) - 1 <= sc.y1);
@@ -3098,6 +3139,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
 }
 
 void reset_pending(Ps2Gpu* gp) {
+    gp->same.state = 0;
     for (uint32_t q : gp->tex_pages) gp->tex_page[q] = 0;
     gp->tex_pages.clear();
     gp->cluts.clear();
@@ -3202,6 +3244,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->pick_pass = !(std::getenv("PS2_GPU_PICK") && std::strcmp(std::getenv("PS2_GPU_PICK"), "0") == 0);
     // DEC-160: PS2_GPU_COPY=0 leaves local copies to the GS (local memory, after a read back)
     gp->gpu_copies = d->lazy_lo() && !(std::getenv("PS2_GPU_COPY") && std::strcmp(std::getenv("PS2_GPU_COPY"), "0") == 0);
+    if (const char* k = std::getenv("PS2_GPU_SAME_STATE")) gp->same_on = std::strcmp(k, "0") != 0; // DEC-185
     if (const char* k = std::getenv("PS2_GPU_KEEP_PAGES")) gp->keep_pages = std::strcmp(k, "0") != 0; // DEC-184
     gp->page_check = std::getenv("PS2_GPU_PAGE_CHECK") && std::strcmp(std::getenv("PS2_GPU_PAGE_CHECK"), "0") != 0; // DEC-179
     gp->gpu_vram = !(std::getenv("PS2_GPU_VRAM") && std::strcmp(std::getenv("PS2_GPU_VRAM"), "0") == 0);

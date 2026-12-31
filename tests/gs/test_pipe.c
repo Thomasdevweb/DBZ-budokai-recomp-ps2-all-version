@@ -14,6 +14,7 @@
 #include "runtime/ps2_pipe.h"
 
 #include <setjmp.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -88,7 +89,7 @@ static Sys sys[2];
 static void on_prim(void* u, const Ps2GsPrim* p) {
     Sys* s = (Sys*)u;
     const uint8_t* b = (const uint8_t*)p;
-    for (size_t i = 0; i < sizeof *p; ++i) s->prim_hash = (s->prim_hash ^ b[i]) * 1099511628211u;
+    for (size_t i = 0; i < offsetof(Ps2GsPrim, state); ++i) s->prim_hash = (s->prim_hash ^ b[i]) * 1099511628211u;
     ++s->prims;
 }
 

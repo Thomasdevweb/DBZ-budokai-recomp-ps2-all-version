@@ -770,8 +770,8 @@ static uint64_t prim_source(const Ps2Gs* gs) {
     return (gs->reg[PS2_GS_PRIM] & 7) | (a & 0x7f8);
 }
 
-static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
-    ++gs->prims;
+/* everything but the vertices of the primitives of this type kicked now */
+static void prim_state(Ps2Gs* gs, uint32_t type, Ps2GsPrim* out) {
     uint64_t pr = prim_source(gs);
     uint64_t xyoffset;
     {
@@ -786,8 +786,7 @@ static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
     memset(&p, 0, sizeof p);
     p.type = type;
     p.attr = (uint32_t)(pr & 0x7f8);
-    p.nverts = n;
-    for (uint32_t i = 0; i < n; ++i) p.v[i] = v[i];
+    p.state = gs->state;
     unsigned c2 = (pr >> 9) & 1; /* CTXT */
     p.frame = gs->reg[PS2_GS_FRAME_1 + c2];
     p.zbuf = gs->reg[PS2_GS_ZBUF_1 + c2];
@@ -806,6 +805,16 @@ static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
     p.pabe = gs->reg[PS2_GS_PABE];
     p.texclut = gs->reg[PS2_GS_TEXCLUT];
     p.dimx = gs->reg[PS2_GS_DIMX];
+    *out = p;
+}
+
+static void emit(Ps2Gs* gs, uint32_t type, const Ps2GsVertex* v, uint32_t n) {
+    ++gs->prims;
+    Ps2GsPrim p;
+    prim_state(gs, type, &p);
+    if (!gs->prim) return;
+    p.nverts = n;
+    for (uint32_t i = 0; i < n; ++i) p.v[i] = v[i];
     gs->prim(gs->user, &p);
 }
 
@@ -877,6 +886,8 @@ static int reg_defined(uint32_t a) {
 void ps2_gs_write(Ps2Gs* gs, uint32_t addr, uint64_t v) {
     if (addr >= PS2_GS_REG_COUNT || !reg_defined(addr)) { ++gs->unsupported[PS2_GSU_REG]; return; }
     ++gs->reg_writes;
+    if (addr > PS2_GS_XYZ2 && addr != PS2_GS_FOG && addr != PS2_GS_XYZF3 && addr != PS2_GS_XYZ3) ++gs->state; /* DEC-185 */
+    else if (addr == PS2_GS_PRIM && gs->reg[addr] != v) ++gs->state;
     gs->reg[addr] = v;
     switch (addr) {
     case PS2_GS_PRIM:
@@ -991,6 +1002,92 @@ static void packed(Ps2Gs* gs, uint32_t desc, uint64_t lo, uint64_t hi) {
     }
 }
 
+#if defined(_MSC_VER) || (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+#define GS_MODELS 1
+/* DEC-185: the vertices of a model (PACKED [ST] RGBAQ XYZF2 / XYZ2, triangles,
+ * strips or fans), as the drawing programs send them: straight to the
+ * renderer, without a register write for each quadword. Same primitives and
+ * same registers afterwards as packed() on each. Returns the vertices taken
+ * (0: another kind of packet).
+ * FR : sommets d'un modele donnes directement au rendu, sans passer par
+ * les registres un a un ; memes primitives, memes registres a la fin. */
+static uint32_t model_vertices(Ps2Gs* gs, const uint8_t* q, size_t n) {
+    const uint32_t nreg = gs->tag_nreg, type = (uint32_t)(gs->reg[PS2_GS_PRIM] & 7);
+    const uint32_t regs = (uint32_t)gs->tag_regs & (nreg == 3 ? 0xfffu : 0xffu);
+    if (type < 3 || type > 5) return 0;
+    if (!(nreg == 3 && (regs == 0x412u || regs == 0x512u)) && !(nreg == 2 && (regs == 0x41u || regs == 0x51u))) return 0;
+    const int st = nreg == 3, fog = (regs >> (4u * (nreg - 1u))) == 4u;
+    size_t k = n / nreg;
+    if (k > gs->loops_left) k = gs->loops_left;
+    if (!k) return 0;
+    Ps2GsPrim p;
+    int ready = 0;
+    Ps2GsVertex* const vq = gs->queue;
+    Ps2GsVertex c = gs->cur;
+    uint64_t last[2] = {0, 0};
+    int kicked[2] = {0, 0};
+    for (size_t i = 0; i < k; ++i) {
+        uint32_t w[4];
+        if (st) {
+            memcpy(w, q, 16);
+            q += 16;
+            c.s = w[0];
+            c.t = w[1];
+            gs->packed_q = w[2];
+        }
+        memcpy(w, q, 16);
+        q += 16;
+        c.rgbaq_lo = (w[0] & 255u) | (w[1] & 255u) << 8 | (w[2] & 255u) << 16 | (w[3] & 255u) << 24;
+        c.q = gs->packed_q;
+        memcpy(w, q, 16);
+        q += 16;
+        const int adc = (int)(w[3] >> 15 & 1u);
+        c.x = w[0] & 0xffffu;
+        c.y = w[1] & 0xffffu;
+        if (fog) {
+            c.z = w[2] >> 4 & 0xffffffu;
+            c.f = w[3] >> 4 & 0xffu;
+        } else c.z = w[2];
+        last[adc] = (uint64_t)(c.x | c.y << 16) | (uint64_t)c.z << 32 | (fog ? (uint64_t)c.f << 56 : 0u);
+        kicked[adc] = 1;
+        vq[gs->queued++] = c;
+        if (gs->queued < 3) continue;
+        if (!adc) {
+            ++gs->prims;
+            if (!ready) {
+                prim_state(gs, 3, &p);
+                p.nverts = 3;
+                ready = 1;
+            }
+            if (gs->prim) {
+                p.v[0] = vq[0];
+                p.v[1] = vq[1];
+                p.v[2] = vq[2];
+                gs->prim(gs->user, &p);
+            }
+        }
+        if (type == 3) gs->queued = 0;
+        else {
+            if (type == 4) vq[0] = vq[1];
+            vq[1] = vq[2];
+            gs->queued = 2;
+        }
+    }
+    /* the registers as the last vertex leaves them (x, y, z of gs->cur are not kept) */
+    gs->cur.s = c.s;
+    gs->cur.t = c.t;
+    gs->cur.rgbaq_lo = c.rgbaq_lo;
+    gs->cur.q = c.q;
+    gs->cur.f = c.f;
+    if (st) gs->reg[PS2_GS_ST] = (uint64_t)c.s | (uint64_t)c.t << 32;
+    gs->reg[PS2_GS_RGBAQ] = (uint64_t)c.rgbaq_lo | (uint64_t)c.q << 32;
+    if (kicked[0]) gs->reg[fog ? PS2_GS_XYZF2 : PS2_GS_XYZ2] = last[0];
+    if (kicked[1]) gs->reg[fog ? PS2_GS_XYZF3 : PS2_GS_XYZ3] = last[1];
+    gs->reg_writes += (uint64_t)k * nreg;
+    return (uint32_t)k;
+}
+#endif
+
 int ps2_gs_gif_idle(const Ps2Gs* gs) { return !gs->tag_active; }
 
 size_t ps2_gs_gif(Ps2Gs* gs, const uint8_t* qw, size_t n) {
@@ -1015,6 +1112,19 @@ size_t ps2_gs_gif(Ps2Gs* gs, const uint8_t* qw, size_t n) {
             if (!gs->tag_active && gs->tag_eop) { ++gs->packets; return i; }
             continue;
         }
+#ifdef GS_MODELS
+        if (gs->tag_flg == 0 && gs->reg_index == 0) {
+            const uint32_t k = model_vertices(gs, q, n - (i - 1));
+            if (k) {
+                i += (size_t)k * gs->tag_nreg - 1;
+                gs->loops_left -= k;
+                if (gs->loops_left) continue;
+                gs->tag_active = 0;
+                if (gs->tag_eop) { ++gs->packets; return i; }
+                continue;
+            }
+        }
+#endif
         if (gs->tag_flg == 0) { /* PACKED: one register per quadword */
             packed(gs, (uint32_t)(gs->tag_regs >> (4 * gs->reg_index)) & 15u, lo, hi);
             if (++gs->reg_index == gs->tag_nreg) {
@@ -1119,6 +1229,7 @@ void ps2_gs_priv_write(Ps2Gs* gs, uint32_t off, uint64_t v) {
         return;
     }
     gs->priv[off >> 4] = v;
+    ++gs->state; /* (SMODE2 changes the offset of the primitives) */
 }
 
 uint64_t ps2_gs_csr_value(uint32_t events, uint32_t sys, uint32_t field) {

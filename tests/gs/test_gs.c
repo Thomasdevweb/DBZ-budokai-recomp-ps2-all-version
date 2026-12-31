@@ -1293,6 +1293,57 @@ static void fuzz(void) {
 
 /* ISSUE-120: rows read at once (texture pack names) give what
  * ps2_gs_read_pixel gives, for every format, odd widths, wrap-around */
+/* DEC-185: the vertices of a model packet read at once: the same primitives,
+ * registers, counters and pending vertices as one quadword at a time (which
+ * takes the register path), over random packets cut anywhere */
+static uint32_t mv_rng = 0x2545f491u;
+static uint32_t mv_rnd(void) { mv_rng ^= mv_rng << 13; mv_rng ^= mv_rng >> 17; mv_rng ^= mv_rng << 5; return mv_rng; }
+static uint64_t mv_hash;
+static uint64_t mv_count;
+static void mv_prim(void* u, const Ps2GsPrim* p) {
+    (void)u;
+    const uint8_t* b = (const uint8_t*)p;
+    for (size_t i = 0; i < offsetof(Ps2GsPrim, state) + sizeof p->state; ++i) mv_hash = (mv_hash ^ b[i]) * UINT64_C(1099511628211);
+    ++mv_count;
+}
+static void model_vertices_fast(void) {
+    static const uint32_t regs[7] = {0x412, 0x512, 0x41, 0x51, 0x4125, 0x421, 0xc12};
+    static uint8_t buf[16 * 800];
+    static Ps2Gs one, all;
+    static uint32_t mem[PS2_GS_VRAM_WORDS];
+    int bad = 0;
+    uint64_t prims = 0;
+    ps2_gs_init(&one, mem);
+    ps2_gs_init(&all, mem);
+    one.prim = all.prim = mv_prim;
+    for (int n = 0; n < 4000; ++n) {
+        size_t q = 0;
+        for (int t = 0; t < 3; ++t) {
+            const uint32_t k = mv_rnd() % 60u, desc = regs[mv_rnd() % 7u], nreg = desc > 0xfffu ? 4u : desc > 0xffu ? 3u : 2u;
+            const uint32_t prim = (mv_rnd() % 8u ? 3u + mv_rnd() % 3u : mv_rnd() % 7u) | (mv_rnd() & 0x7f8u);
+            const uint32_t tag[4] = {k | (mv_rnd() % 2u) << 15, (mv_rnd() % 4u ? 1u << 14 : 0u) | prim << 15 | nreg << 28, desc, 0};
+            memcpy(buf + 16 * q++, tag, 16);
+            for (uint32_t i = 0; i < k * nreg; ++i) {
+                uint32_t w[4] = {mv_rnd(), mv_rnd(), mv_rnd(), mv_rnd()};
+                memcpy(buf + 16 * q++, w, 16);
+            }
+        }
+        uint64_t h[2];
+        for (size_t i = 0; i < q; ++i) ps2_gs_gif(&one, buf + 16 * i, 1);
+        h[0] = mv_hash;
+        prims += mv_count;
+        mv_hash = mv_count = 0;
+        const size_t cut = n % 2 ? q : mv_rnd() % (q + 1u);
+        for (size_t i = 0; i < cut;) i += ps2_gs_gif(&all, buf + 16 * i, cut - i);
+        for (size_t i = cut; i < q;) i += ps2_gs_gif(&all, buf + 16 * i, q - i);
+        h[1] = mv_hash;
+        mv_hash = mv_count = 0;
+        bad += h[0] != h[1] || memcmp(&one, &all, sizeof one) != 0;
+    }
+    CHECK_EQ(bad, 0);
+    CHECK(prims > 100000);
+}
+
 static void read_rows(void) {
     uint32_t seed = 12345u;
     for (uint32_t i = 0; i < PS2_GS_VRAM_WORDS; ++i) { seed = seed * 1664525u + 1013904223u; vram[i] = seed; }
@@ -1317,6 +1368,7 @@ int main(void) {
     if (!vram || !ctx.ram) return 2;
     layout();
     read_rows();
+    model_vertices_fast();
     transfers();
     transfers_fast();
     transfers_read();
