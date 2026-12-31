@@ -647,7 +647,7 @@ if(SDL3_FOUND)
   # DEC-124: sampling profiler (development tool, PS2_RUNNER_SAMPLE)
   add_library(ps2sampler STATIC engine/platform/ps2_sampler.c)
   target_include_directories(ps2sampler PUBLIC engine)
-  target_link_libraries(ps2sampler PUBLIC Threads::Threads)
+  target_link_libraries(ps2sampler PUBLIC Threads::Threads ${CMAKE_DL_LIBS}) # dladdr: libdl before glibc 2.34
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # timer_create lives in librt before glibc 2.34 (Ubuntu 20.04 package build)
     # FR : timer_create est dans librt avant glibc 2.34 (paquet Ubuntu 20.04)
