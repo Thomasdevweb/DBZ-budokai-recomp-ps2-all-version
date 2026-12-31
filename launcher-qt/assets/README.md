@@ -11,16 +11,21 @@ Noms reconnus (png, jpg, jpeg, webp) :
 | Bannière | `banner_<jeu>` | `banner_budokai1.jpg` |
 | Logo (colonne JEUX) | `logo_<jeu>` | `logo_budokai1.png` |
 | Icône de la fenêtre | `launcher_icon` | `launcher_icon.jpg` |
+| Icône de la fenêtre après la combinaison secrète | `easter_egg` | `easter_egg.jpg` |
 
 Régions : `jp`, `us`, `eu`, `kr`, `cn`, `asia`. Jeux : `budokai1`, `budokai2`, `budokai3`, `infinite_world`.
 
 ## Provenance
 
-Les 7 images présentes (`banner_budokai1.jpg`, `budokai1_eu.jpg`, `budokai1_jp.jpg`,
-`budokai2_eu.jpg`, `budokai3_jp.jpg`, `infinite_world_jp.jpg`, `launcher_icon.jpg`) viennent
+Les 7 images reprises (`banner_budokai1.jpg`, `budokai1_eu.jpg`, `budokai1_jp.jpg`,
+`budokai2_eu.jpg`, `budokai3_jp.jpg`, `infinite_world_jp.jpg`, `easter_egg.jpg`) viennent
 du dépôt de référence `github.com/Thomasdevweb/DBZ_Launcher_recompiled` (commit `54a86c2`,
 dossier `assets/`), copiées sans modification et versionnées à la demande de l'utilisateur
 (2026-12-03, DEC-093). Ce dépôt ne déclare pas de licence et les images représentent la
 licence Dragon Ball : leur redistribution relève de l'utilisateur.
+
+`launcher_icon.jpg` est le logo OpenDBZDC fourni par l'utilisateur (2026-12-31), copie de
+`docs/images/opendbzdc_logo.jpg`. L'ancienne icône du dépôt de référence (`launcher_icon.jpg`)
+s'appelle maintenant `easter_egg.jpg`.
 
 Une image placée par le joueur dans `<données>/Library/covers/` sous le même nom est prioritaire.

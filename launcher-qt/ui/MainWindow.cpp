@@ -875,6 +875,8 @@ void MainWindow::openPath(const QString& path) {
 }
 
 void MainWindow::launchLegacy() {
+    // Easter egg: the former icon of the launcher comes back with the secret shortcut
+    if (const QString egg = ctx_.assets.find({QStringLiteral("easter_egg")}); !egg.isEmpty()) setWindowIcon(QIcon(egg));
     const QString exe = ctx_.tools.legacyLauncher();
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("combinaison secrète : ancien lanceur %1").arg(exe));
     if (exe.isEmpty() || !QFileInfo(exe).isExecutable()) {

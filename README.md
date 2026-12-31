@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/opendbzdc_logo.gif" alt="OpenDBZDC" width="640">
+</p>
+
 # PS2 Native Reconstruction Engine
 
 Projet de recompilation des Jeux de la serie DRAGON BALL Z 	DIMPS
