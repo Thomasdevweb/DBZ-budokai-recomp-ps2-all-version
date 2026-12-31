@@ -356,7 +356,7 @@ struct Ps2Gpu {
         bool live = false;
     };
     bool light_on = false;
-    uint64_t lgen = 0, light_flush = 0;
+    uint64_t lgen = 0, light_flush = 0, light_unknown = 0;
     std::vector<uint64_t> lpage_gen;
     std::vector<uint64_t> lpage_hash, lpage_hashed; // hash of each page's words, valid while lpage_hashed == lpage_gen
     std::vector<LightTex> light;                     // index = slot of the device
@@ -373,6 +373,12 @@ struct Ps2Gpu {
     std::vector<uint64_t> written = std::vector<uint64_t>(PS2_GS_VRAM_WORDS / 2048u, 0);
     bool page_check = false;
     uint64_t page_compared = 0, page_skipped = 0, page_missed = 0;
+    // DEC-184: written[] of each page when the GPU's local memory (B_VRAM)
+    // last received it (0: not known); PS2_GPU_PAGE_CHECK=1 keeps what was sent
+    std::vector<uint64_t> vram_sent = std::vector<uint64_t>(PS2_GS_VRAM_WORDS / 2048u, 0);
+    std::vector<uint32_t> vram_copy;
+    bool keep_pages = true; // PS2_GPU_KEEP_PAGES=0: all of them sent each time, as before (comparisons)
+    uint64_t vram_uploads = 0, vram_kept = 0;
     uint64_t gen = 0;                  // change counter of local memory pages
     std::vector<uint64_t> page_gen;    // last change of each 8 KiB page
     std::vector<uint8_t> page_rt;      // page last written by drawing (render target): not named
@@ -2079,6 +2085,28 @@ bool mirror_current(Ps2Gpu* gp, const HdTarget& t, size_t i, uint32_t col, uint3
     return true;
 }
 
+// DEC-184: page q of local memory for the GPU's textures, sent only when
+// written since the last time (a texture read by many flushes was sent for
+// each). Same rule as above for a transfer not finished.
+void send_vram_page(Ps2Gpu* gp, uint32_t q) {
+    const uint32_t* page = gp->gs->vram + size_t{q} * 2048u;
+    uint64_t& sent = gp->vram_sent[q];
+    if (gp->keep_pages && sent && sent == gp->written[q]) {
+        if (!gp->page_check || std::memcmp(gp->vram_copy.data() + size_t{q} * 2048u, page, 8192u) == 0) {
+            ++gp->vram_kept;
+            return;
+        }
+        if (gp->page_missed++ == 0) std::fprintf(stderr, "ps2_gpu: page %u of local memory changed without a count (DEC-184)\n", q);
+    }
+    gp->dev->upload(B_VRAM, size_t{q} * 8192u, page, 8192u);
+    ++gp->vram_uploads;
+    sent = gp->gs->trx_active ? 0u : gp->written[q];
+    if (gp->page_check) {
+        gp->vram_copy.resize(PS2_GS_VRAM_WORDS);
+        std::memcpy(gp->vram_copy.data() + size_t{q} * 2048u, page, 8192u);
+    }
+}
+
 // Records the enlargement of the pages of t covering GS rectangle r whose
 // local memory changed since t last matched it. staged: pages of the
 // refresh stage already used in this submission.
@@ -2148,6 +2176,16 @@ Rect page_rect(const Target& t, uint32_t rel) {
     Rect p{static_cast<int>(col * 64u), static_cast<int>(row * 32u), static_cast<int>(col * 64u + 63u), static_cast<int>(row * 32u + 31u)};
     if (p.x1 >= static_cast<int>(kDim) || p.y1 >= static_cast<int>(kDim)) return Rect{};
     return p;
+}
+// ISSUE-156: the blocks (8 x 8) r touches, whole: a buffer kept on the GPU
+// goes back to its texture's memory there by blocks (to_vram), so its image
+// must hold all of each (the pixels beside what was drawn were lost)
+Rect whole_blocks(Rect r) {
+    r.x0 &= ~7;
+    r.y0 &= ~7;
+    r.x1 = std::min(r.x1 | 7, static_cast<int>(kDim) - 1);
+    r.y1 = std::min(r.y1 | 7, static_cast<int>(kDim) - 1);
+    return r;
 }
 Rect intersect(const Rect& a, const Rect& b) {
     Rect r{std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)};
@@ -2541,6 +2579,7 @@ int on_local_copy(void* user, const Ps2GsCopy* c) {
         resolve(gp, *dt);
         g = dr;
         if (!dt->valid.empty()) g.add(dt->valid);
+        g = whole_blocks(g);
         uint32_t* stage = d->stage(ST_FB, size_t{kDim} * kDim);
         if (!stage) return 0;
         gather(gp->gs, PS2_PSMCT32, dt->bp * 32u, dt->bw, g, stage);
@@ -3163,6 +3202,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->pick_pass = !(std::getenv("PS2_GPU_PICK") && std::strcmp(std::getenv("PS2_GPU_PICK"), "0") == 0);
     // DEC-160: PS2_GPU_COPY=0 leaves local copies to the GS (local memory, after a read back)
     gp->gpu_copies = d->lazy_lo() && !(std::getenv("PS2_GPU_COPY") && std::strcmp(std::getenv("PS2_GPU_COPY"), "0") == 0);
+    if (const char* k = std::getenv("PS2_GPU_KEEP_PAGES")) gp->keep_pages = std::strcmp(k, "0") != 0; // DEC-184
     gp->page_check = std::getenv("PS2_GPU_PAGE_CHECK") && std::strcmp(std::getenv("PS2_GPU_PAGE_CHECK"), "0") != 0; // DEC-179
     gp->gpu_vram = !(std::getenv("PS2_GPU_VRAM") && std::strcmp(std::getenv("PS2_GPU_VRAM"), "0") == 0);
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
@@ -3322,11 +3362,20 @@ uint64_t light_key(uint32_t t0, uint32_t t1, uint32_t texa, uint64_t clut) {
     return fnv(&clut, 8, fnv(&texa, 4, fnv(&t1, 4, fnv(&t0, 4))));
 }
 
+// ISSUE-155: this flush takes page q from what the GPU drew (to_vram): local
+// memory is out of date there, its contents say nothing about the texture
+bool light_gpu_page(const Ps2Gpu* gp, uint32_t q) {
+    for (const auto& p : gp->vram_pages)
+        if (p.word / 2048u == q) return true;
+    return false;
+}
+
 // Hash of the pages a texture reads, each page hashed once per change.
 uint64_t light_content(Ps2Gpu* gp, uint32_t lo, uint32_t n) {
     uint64_t h = 0x9e3779b97f4a7c15ull ^ n;
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t q = (lo + i) % kPages;
+        if (light_gpu_page(gp, q)) return ++gp->light_unknown; // equal to no other
         if (gp->lpage_hashed[q] != gp->lpage_gen[q]) {
             const uint64_t* w = reinterpret_cast<const uint64_t*>(reinterpret_cast<const uint8_t*>(gp->gs->vram) + size_t{q} * 8192u);
             uint64_t a = 0x243f6a8885a308d3ull, b = 0x13198a2e03707344ull;
@@ -3337,7 +3386,7 @@ uint64_t light_content(Ps2Gpu* gp, uint32_t lo, uint32_t n) {
                 b ^= b >> 31;
             }
             gp->lpage_hash[q] = a ^ (b * 0x165667b19e3779f9ull);
-            gp->lpage_hashed[q] = gp->lpage_gen[q];
+            gp->lpage_hashed[q] = gp->gs->trx_active ? UINT64_MAX : gp->lpage_gen[q]; // ISSUE-155
         }
         h = (h ^ gp->lpage_hash[q]) * 0x100000001b3ull;
         h ^= h >> 32;
@@ -3361,6 +3410,9 @@ uint32_t light_slot(Ps2Gpu* gp, const PrimRec& p) {
     BlockRange br = texture_blocks(psm, p.t0 & 0x3fffu, (p.t0 >> 14) & 63u, (1u << tw) - 1u, (1u << th) - 1u);
     uint32_t lo = br.lo / 32u, n = (br.hi - 1u) / 32u - lo + 1u;
     if (n >= kPages) { lo = 0; n = kPages; }
+    // ISSUE-155: a transfer counts when it starts and writes until it ends:
+    // meanwhile what is decoded holds for this flush only
+    const uint64_t seen = gp->gs->trx_active ? 0u : gp->lgen;
     auto it = gp->light_of.find(key);
     uint32_t slot = UINT32_MAX;
     if (it != gp->light_of.end()) {
@@ -3374,7 +3426,7 @@ uint32_t light_slot(Ps2Gpu* gp, const PrimRec& p) {
         for (uint32_t i = 0; i < e.n && !stale; ++i) stale = gp->lpage_gen[(e.lo + i) % kPages] > e.stamp;
         // pages written again: decoded again only if their contents changed
         if (stale && light_content(gp, e.lo, e.n) == e.content) {
-            e.stamp = gp->lgen;
+            e.stamp = seen;
             stale = false;
         }
         if (!stale) { e.used = gp->light_flush; return slot; }
@@ -3439,7 +3491,7 @@ uint32_t light_slot(Ps2Gpu* gp, const PrimRec& p) {
     Ps2Gpu::LightTex& e = gp->light[slot];
     e.lo = lo;
     e.n = n;
-    e.stamp = gp->lgen;
+    e.stamp = seen;
     e.content = light_content(gp, lo, n);
     e.used = gp->light_flush;
     gp->light_decode.push_back({slot, p.t0, p.t1, p.texa, p.clut});
@@ -3454,8 +3506,17 @@ void light_prepare(Ps2Gpu* gp) {
     ++gp->light_flush;
     gp->light_clut_hash.clear();
     uint64_t n = 0;
+    // DEC-184: neighbouring primitives nearly always read the same texture: a
+    // slot found this flush stays right until its end (nothing writes local
+    // memory meanwhile, and a slot in use is not taken back)
+    const PrimRec* last = nullptr;
     for (PrimRec& p : gp->prims) {
-        p.ltex = light_eligible(p) ? light_slot(gp, p) : UINT32_MAX;
+        if (!light_eligible(p)) p.ltex = UINT32_MAX;
+        else if (last && last->t0 == p.t0 && !((last->t1 ^ p.t1) & 0xff9fu) && last->texa == p.texa && last->clut == p.clut) p.ltex = last->ltex;
+        else {
+            p.ltex = light_slot(gp, p);
+            last = p.ltex != UINT32_MAX ? &p : nullptr;
+        }
         n += p.ltex != UINT32_MAX;
     }
     gp->stats.light_prims += n;
@@ -3491,29 +3552,27 @@ void draw_pending(Ps2Gpu* gp) {
     // the area must be in the images: what they do not hold yet comes from
     // local memory (after their own drawing went back there)
     Rect fg, zg;
-    // (DEC-163: the stage asked for only when used: it waits for the GPU)
-    auto prepare = [&](Target* tg, uint32_t psm, Stage st, Rect& g) {
-        if (tg->valid.contains(r)) return true;
+    auto prepare = [&](Target* tg, Rect& g) {
+        if (tg->valid.contains(r)) return;
         resolve(gp, *tg);
         g = r;
         if (!tg->valid.empty()) g.add(tg->valid);
-        uint32_t* stage = d->stage(st, size_t{kDim} * kDim);
-        if (!stage) { g = Rect{}; return false; }
-        gather(gp->gs, psm, tg->bp * 32u, tg->bw, g, stage);
-        tg->valid = g;
-        return true;
+        g = whole_blocks(g);
+        tg->valid = g; // (its pixels: fetch, below)
     };
-    if (!prepare(ft, PS2_PSMCT32, ST_FB, fg) || (zt && !prepare(zt, PS2_PSMZ32, ST_ZB, zg))) {
-        if (!fg.empty()) ft->valid = Rect{}; // not sent to its image
-        reset_pending(gp);
-        return;
-    } // Z width = FBW (to confirm)
+    prepare(ft, fg);
+    if (zt) prepare(zt, zg); // Z width = FBW (to confirm)
 
     if (gp->rep_uploaded < gp->rep_data.size()) { // replacements loaded since the last flush (DEC-073)
         bool rep_grown = false;
         // ISSUE-120: the whole room at once, so the buffer never grows
         // (each growth sent every replacement again: a hitch)
-        if (!d->ensure(B_REP, gp->rep_max_words * 4, &rep_grown)) { reset_pending(gp); return; }
+        if (!d->ensure(B_REP, gp->rep_max_words * 4, &rep_grown)) {
+            if (!fg.empty()) ft->valid = Rect{}; // not sent to its image
+            if (!zg.empty()) zt->valid = Rect{};
+            reset_pending(gp);
+            return;
+        }
         if (rep_grown) gp->rep_uploaded = 0;
         d->upload(B_REP, gp->rep_uploaded * 4, gp->rep_data.data() + gp->rep_uploaded, (gp->rep_data.size() - gp->rep_uploaded) * 4);
         gp->rep_uploaded = gp->rep_data.size();
@@ -3603,6 +3662,23 @@ void draw_pending(Ps2Gpu* gp) {
     // (fg / zg not empty: prepare() already resolved that buffer.)
     if (hf && fg.empty() && !ft->dirty.empty() && hd_missing(*hf, r)) resolve(gp, *ft);
     if (hz && zg.empty() && zt && !zt->dirty.empty() && hd_missing(*hz, r)) resolve(gp, *zt);
+    // ISSUE-154: the pixels the images lack put in the stages only now: the
+    // read backs above (a texture just drawn) use the same stages, and part
+    // of that texture was drawn at the top of the area instead.
+    // FR : zones de travail remplies apres les relectures, qui les ecrasaient.
+    // (DEC-163: the stage asked for only when used: it waits for the GPU)
+    auto fetch = [&](Target* tg, uint32_t psm, Stage st, const Rect& g) {
+        if (g.empty()) return true;
+        uint32_t* stage = d->stage(st, size_t{kDim} * kDim);
+        if (stage) gather(gp->gs, psm, tg->bp * 32u, tg->bw, g, stage);
+        return stage != nullptr;
+    };
+    if (!fetch(ft, PS2_PSMCT32, ST_FB, fg) || (zt && !fetch(zt, PS2_PSMZ32, ST_ZB, zg))) {
+        if (!fg.empty()) ft->valid = Rect{};
+        if (!zg.empty()) zt->valid = Rect{};
+        reset_pending(gp);
+        return;
+    }
     // DEC-163: sized here and not before: what precedes may submit work
     // (catch_up_gpu, resolve), and the buffers written below are then the
     // next frame's
@@ -3619,7 +3695,12 @@ void draw_pending(Ps2Gpu* gp) {
         }
         ok = d->ensure(B_TILES, std::max<size_t>(gp->tile_heads.size(), 4) * 4) && d->ensure(B_TLIST, std::max<size_t>(gp->tile_list.size(), 1) * 4);
     }
-    if (!ok) { reset_pending(gp); return; }
+    if (!ok) {
+        if (!fg.empty()) ft->valid = Rect{};
+        if (!zg.empty()) zt->valid = Rect{};
+        reset_pending(gp);
+        return;
+    }
     light_prepare(gp); // DEC-155: PrimRec.ltex
     // DEC-172: the larger image, every primitive within what the device does
     // by itself: in the game's order, or in that of the layers when the
@@ -3670,8 +3751,9 @@ void draw_pending(Ps2Gpu* gp) {
     }
     d->upload(B_PRIM, 0, gp->prims.data(), gp->prims.size() * sizeof(PrimRec));
     if (gp->uses_tex) { // textures read local memory as it is before this flush's primitives
-        for (uint32_t q : gp->tex_pages)
-            d->upload(B_VRAM, size_t{q} * 8192u, reinterpret_cast<const uint8_t*>(gp->gs->vram) + size_t{q} * 8192u, 8192u);
+        for (uint32_t q : gp->tex_pages) send_vram_page(gp, q);
+        for (const auto& j : gp->vram_jobs) // DEC-184: these pages become what the GPU drew, not local memory
+            for (size_t i = 0; i < j.n; ++i) gp->vram_sent[gp->vram_pages[j.first + i].word / 2048u % kPages] = 0;
         d->upload(B_CLUT, 0, gp->cluts.data(), gp->cluts.size() * sizeof(uint16_t));
         if (!gp->vram_masks.empty()) d->upload(B_VRAM, PS2_GS_VRAM_BYTES, gp->vram_masks.data(), gp->vram_masks.size() * 4u); // DEC-160
     }
@@ -3770,6 +3852,7 @@ void draw_pending(Ps2Gpu* gp) {
             if (zt) zt->behind = Rect{};
         }
         // contents unknown: read again from local memory, enlarged again
+        std::fill(gp->vram_sent.begin(), gp->vram_sent.end(), 0);
         ft->valid = ft->dirty = ft->caught = Rect{};
         if (zt) zt->valid = zt->dirty = zt->caught = Rect{};
         for (HdTarget* t : {hf, hz})
@@ -4117,6 +4200,8 @@ Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* gp) {
     s.pages_compared = gp->page_compared;
     s.pages_unwritten = gp->page_skipped;
     s.pages_missed = gp->page_missed;
+    s.vram_uploads = gp->vram_uploads;
+    s.vram_kept = gp->vram_kept;
     s.host_pages = gp->host_pages;
     s.gone_regained = gp->gone_regained;
     s.partial_blocks = gp->partial_blocks;

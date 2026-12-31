@@ -204,6 +204,8 @@ typedef struct Ps2GpuHdStats {
     uint64_t pages_compared;   /* written since the last check: compared word by word */
     uint64_t pages_unwritten;  /* not written since: no comparison */
     uint64_t pages_missed;     /* PS2_GPU_PAGE_CHECK=1: changed without a count (must stay 0) */
+    uint64_t vram_uploads;     /* DEC-184: texture pages sent to the GPU */
+    uint64_t vram_kept;        /* DEC-184: not sent again, unchanged since */
 } Ps2GpuHdStats;
 Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* g);
 

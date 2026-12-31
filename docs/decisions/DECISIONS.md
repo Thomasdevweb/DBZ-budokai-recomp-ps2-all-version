@@ -2600,3 +2600,25 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 | Temps processeur du jeu | 48,9 et 52,2 s | 46,9 et 45,2 s |
 
 - **Suite :** ce qui précède chaque envoi (dessins en attente, environ 7 lots par image) est maintenant la plus grosse part de ces envois.
+
+## DEC-184 — Lots de dessins : moins de travail refait, trois défauts d'image corrigés
+
+- **Date :** 2026-12-31. **Statut :** Testé (Windows, RTX 5060 : Vulkan au Japon et en Europe, OpenGL par ses tests seulement). ⚠ États-Unis, Android, Linux et Direct3D 11 non essayés.
+- **Mesure de départ (combat de 7 200 VBLANK, 52 000 lots) :** le nombre de lots n'est pas le problème principal. Enregistrer et envoyer les commandes : 6,0 milliards de cycles ; attendre la carte : 7,3 ; retrouver la texture décodée de chaque primitive : 5,3 ; renvoyer 1,5 million de pages de 8 Ko, souvent inchangées : 2,2.
+- **Décision (`ps2_gpu.cpp`) :**
+  - une page de texture n'est renvoyée que si elle a été écrite depuis (numéros de DEC-179). `PS2_GPU_KEEP_PAGES=0` : comme avant ; `PS2_GPU_PAGE_CHECK=1` contrôle aussi ces pages ;
+  - une primitive qui lit la même texture que la précédente reprend sa réponse.
+- **Écarté : réunir les lots.** Le jeu écrit une nouvelle texture là où les dessins en attente lisent l'ancienne : il faudrait garder plusieurs versions de chaque page, pour gagner au mieux une partie des 6,0 milliards ci-dessus.
+- **Écarté : quatre envois en vol sur PC (`PS2_VK_FRAMES=4`) :** écart dans le bruit, environ 40 Mio de plus.
+- **Défauts anciens trouvés par le nouveau test (`kept_pages_test`) et corrigés :** ISSUE-154, ISSUE-155, ISSUE-156.
+- **Tests :** `kept_pages_test` : 400 étapes au hasard, image comparée toutes les 4 étapes à celle où tout est renvoyé. Cinq essais avec une correction retirée : quatre détectés ; la remise à zéro après une copie faite par la carte n'est pas détectée, gardée par prudence. OpenGL 0 échec, Vulkan 3 (ISSUE-150). `tests_and_masks` prépare maintenant ses valeurs de Z avant de dessiner : il écrivait la mémoire sans le signaler.
+- **En jeu :** 260 images comparées avec la version précédente, 256 identiques octet pour octet, son identique, 0 page oubliée. Les 4 autres étaient fausses avant : à la taille de la console, jusqu'à 73 % de points visiblement différents du rendu par le processeur, 0 maintenant.
+- **Mesure (deux passages de chaque, un à la fois) :**
+
+| | Avant | Après |
+|---|---|---|
+| Traitement du GS | 14,5 et 14,4 s | 13,4 et 13,2 s (−8 %) |
+| Temps processeur du jeu | 37,8 et 38,6 s | 36,5 et 36,5 s (−4 %) |
+
+- **Limite :** lire la partie non encore arrivée d'une texture pendant son envoi, par-dessus un ancien dessin, peut encore donner d'anciens points. Jamais vu dans le jeu.
+- **Suite :** le dessin direct des modèles par la carte graphique (audit, priorité 4, point 2).

@@ -401,11 +401,10 @@ static void tests_and_masks(void) {
     clear();
     env();
     const uint32_t zs[4] = {0x1000, 0x2000, 0x3000, 0x2000};
+    for (uint32_t x = 0; x < 16; ++x) *zpix(x, 0) = *zpix(x, 1) = 0xaa002000u; /* (written here: before any draw, the renderer is not told) */
     for (uint32_t ztst = 0; ztst < 4; ++ztst)
         for (uint32_t j = 0; j < 4; ++j) {
             uint32_t x = ztst * 4 + j;
-            *zpix(x, 0) = 0xaa002000u;
-            *zpix(x, 1) = 0xaa002000u;
             ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | ztst << 17);
             ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP);
             sprite(0, x, 0, x + 1, 1, 0x80000001u + x, zs[j]);
@@ -1433,6 +1432,84 @@ static void read_rect_test(void) {
     printf("  small reads: %llu straight from the GPU (each repeated once), %llu read backs for the others and the comparison\n",
            (unsigned long long)(stats().peeks - p0), (unsigned long long)(stats().resolves - r0));
     env();
+}
+/* DEC-184: texture pages of local memory are sent to the GPU only when they
+ * were written since. Random draws reading four textures (32-bit and 8-bit,
+ * two pages each) while transfers, complete or stopped in the middle, local
+ * copies and drawing into them change their pages: the same picture as when
+ * everything is sent again before each draw (ps2_gpu_forget). Also ISSUE-154: a texture just drawn read back by a
+ * flush that takes a new part of its buffer from local memory. */
+static void kept_pages_test(void) {
+    static uint64_t seen[2][100]; /* the picture every 4 steps */
+    uint64_t sent[2], kept[2];
+    const uint64_t miss = ps2_gpu_hd_stats(vk).pages_missed;
+    for (int mode = 0; mode < 2; ++mode) {
+        clear();
+        ps2_gpu_forget(vk);
+        tex_env();
+        rng = 0x0fedcba987654321ull;
+        const Ps2GpuHdStats a = ps2_gpu_hd_stats(vk);
+        for (uint32_t n = 0; n < 400; ++n) {
+            const uint32_t base = 4096 + n / 50 * 512; /* new ones now and then: one changed often is no longer decoded */
+            if (n % 50 == 0)
+                for (uint32_t t = 0; t < 4; ++t) host_write(PS2_PSMCT32, base + t * 64, 1, 0, 0, 64, 64);
+            const uint32_t t = rnd() % 4, bp = base + t * 64, kind = rnd() % 8;
+            uint32_t rest = 0;
+            if (kind == 0) host_write(PS2_PSMCT32, bp, 1, rnd() % 32, rnd() % 32, 16, 8);
+            else if (kind == 1) { /* half of a transfer now, the rest after the draw */
+                host_write(PS2_PSMCT32, bp, 1, 0, 0, 64, 0);
+                ps2_gs_write(&gs, PS2_GS_TRXREG, 64 | (uint64_t)32 << 32);
+                ps2_gs_write(&gs, PS2_GS_TRXDIR, 0);
+                for (rest = 512; rest; --rest) ps2_gs_write(&gs, PS2_GS_HWREG, (uint64_t)rnd() << 32 | rnd());
+                rest = 512;
+            } else if (kind == 2) { /* drawn into: its first page */
+                ps2_gs_write(&gs, PS2_GS_FRAME_1, bp / 32 | (uint64_t)1 << 16);
+                sprite(0, rnd() % 32, rnd() % 16, 33 + rnd() % 31, 17 + rnd() % 15, rnd(), 0);
+                ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16);
+            } else if (kind == 3) { /* copied from another one */
+                ps2_gs_write(&gs, PS2_GS_BITBLTBUF, (uint64_t)(base + (t + 1) % 4 * 64) | (uint64_t)1 << 16 | (uint64_t)bp << 32 | (uint64_t)1 << 48);
+                ps2_gs_write(&gs, PS2_GS_TRXPOS, 0);
+                ps2_gs_write(&gs, PS2_GS_TRXREG, 64 | (uint64_t)32 << 32);
+                ps2_gs_write(&gs, PS2_GS_TRXDIR, 2);
+            }
+            for (uint32_t k = 0; k < 3; ++k) {
+                const uint32_t s = k ? rnd() % 4 : t, x = rnd() % 192, y = rnd() % 192;
+                if (rnd() % 3) ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)(base + s * 64) | (uint64_t)1 << 14 | (uint64_t)PS2_PSMCT32 << 20 |
+                                                                    (uint64_t)6 << 26 | (uint64_t)6 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+                else ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)(base + s * 64) | (uint64_t)2 << 14 | (uint64_t)PS2_PSMT8 << 20 |
+                                                          (uint64_t)7 << 26 | (uint64_t)6 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+                /* (of a transfer going on, what has arrived: its first 16 rows) */
+                const uint32_t rows = rest && s == t ? 16 : 64;
+                tsprite(x, y, x + 64, y + rows, 0, 0, 64 << 4, rows << 4, 0x80808080u);
+                if (!mode) ps2_gpu_forget(vk);
+            }
+            if (mode) {
+                /* the pending primitives drawn as in the game: a new frame buffer */
+                ps2_gs_write(&gs, PS2_GS_FRAME_1, 200u | (uint64_t)1 << 16);
+                sprite(0, 0, 0, 1, 1, 0, 0);
+                ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16);
+            }
+            for (; rest; --rest) ps2_gs_write(&gs, PS2_GS_HWREG, (uint64_t)rnd() << 32 | rnd());
+            if (n % 4 != 3) continue;
+            ps2_gpu_flush(vk);
+            uint64_t h = 14695981039346656037ull;
+            for (uint32_t y = 0; y < 256; ++y)
+                for (uint32_t x = 0; x < 256; ++x) h = (h ^ *pix(x, y)) * 1099511628211ull;
+            seen[mode][n / 4] = h;
+        }
+        const Ps2GpuHdStats b = ps2_gpu_hd_stats(vk);
+        sent[mode] = b.vram_uploads - a.vram_uploads;
+        kept[mode] = b.vram_kept - a.vram_kept;
+    }
+    int bad = 0;
+    for (int i = 0; i < 100; ++i) bad += seen[0][i] != seen[1][i];
+    CHECK_EQ(bad, 0);
+    flush();
+    CHECK(kept[1] > 200);
+    CHECK(sent[1] < sent[0]);
+    CHECK_EQ(ps2_gpu_hd_stats(vk).pages_missed, miss);
+    printf("  texture pages: same picture, %llu sent (%llu sending all of them), %llu kept\n", (unsigned long long)sent[1],
+           (unsigned long long)sent[0], (unsigned long long)kept[1]);
 }
 static void gpu_copy_test(void) {
     /* mode 0: through local memory; 1: copies on the GPU, textures read
@@ -3029,6 +3106,7 @@ int main(int argc, char** argv) {
         pick_pass_test();
         large_batch_test();
         read_rect_test();
+        kept_pages_test();
         gpu_copy_test();
         hd_scale_change();
         hd_sliver();

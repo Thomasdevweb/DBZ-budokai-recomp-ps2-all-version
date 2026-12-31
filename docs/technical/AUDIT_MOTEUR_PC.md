@@ -8,7 +8,7 @@ Branche `devtest`, commit `2e351df`. Audit seul : aucun fichier du moteur modifi
 
 **Fin de ce qui se fait sur ce PC, 2026-12-31 :** tâches 2.3, 2.4, 3.5 et priorité 4, point 1, faites (DEC-178 à DEC-181). L'hypothèse du §5 est tranchée : les versions Europe et États-Unis n'utilisaient pas le programme natif ; corrigé. Correction de la ligne ci-dessus : la CI ne compile ni le lanceur Qt, ni Direct3D 11 (outils absents), ils restent à vérifier. Restent : 3.6 (vrais PC modestes, matériel à trouver), A8 et le reste de 1.2 (diagnostic seulement), puis le dessin natif des combats (priorité 4, point 2).
 
-**Priorité 4, point 2, commencée le 2026-12-31 :** calcul des modèles des combats en natif (DEC-182). Copie des textures accélérée (DEC-183). Restent les dessins forcés avant chaque envoi, puis le dessin direct par la carte.
+**Priorité 4, point 2, commencée le 2026-12-31 :** calcul des modèles des combats en natif (DEC-182). Copie des textures accélérée (DEC-183). Lots de dessins allégés (DEC-184). Reste le dessin direct par la carte.
 
 Niveaux de preuve : **confirmé** (mesuré ou lu dans le code), **probable** (déduit de mesures), **hypothèse** (à vérifier).
 
