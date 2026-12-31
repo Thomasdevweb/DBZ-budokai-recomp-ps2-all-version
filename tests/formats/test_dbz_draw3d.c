@@ -10,6 +10,7 @@
 #include "dbz_budokai/dbz_draw3d.h"
 
 static int checks, failures;
+static const Dbz3dProgram* prog = &dbz_draw3d_programs[DBZ3D_LIT];
 #define CHECK(c) do { ++checks; if (!(c)) { ++failures; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
 static uint8_t mem[16384];
@@ -95,7 +96,7 @@ static void list_batch(void) {
     vertex(top, 7, 2200, 100, 10);
     vertex(top, 8, 2100, 300, 10);
     Dbz3dRunState st = {0, 0};
-    const int r = dbz_draw3d_run(mem, top, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16);
+    const int r = dbz_draw3d_run(prog, mem, top, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16);
     CHECK(r == 1);
     CHECK(st.tpc == 0x298u && st.vi13 == 3);
     /* PRIM reset, the fan (tag, 4 vertices, tag 72 and its 3 NOPs), the batch */
@@ -132,7 +133,7 @@ static void strip_batch(void) {
     vertex(top, 2, 100, 200, 10);
     vertex(top, 3, 200, 200, 10);
     Dbz3dRunState st = {0, 0};
-    CHECK(dbz_draw3d_run(mem, top, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 1);
+    CHECK(dbz_draw3d_run(prog, mem, top, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 1);
     CHECK(st.tpc == 0x510u);
     CHECK(packet_n == 1 && got_n == 1 + 12 + 4);
     CHECK(word(0, 0) == 4u && word(0, 1) == 0x300e4000u);
@@ -140,22 +141,62 @@ static void strip_batch(void) {
     for (int i = 0; i < 4; ++i) CHECK((word(3 + 3u * (size_t)i, 3) & 0x8000u) == 0);
     /* an MSCNT continuation keeps the strip */
     got_n = packet_n = 0;
-    CHECK(dbz_draw3d_run(mem, top, 0x510, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 1);
+    CHECK(dbz_draw3d_run(prog, mem, top, 0x510, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 1);
     CHECK(word(0, 1) == 0x300e4000u && st.tpc == 0x510u);
+}
+
+/* DEC-182: fog from the depth, kept on a vertex whose triangle is not drawn;
+ * colours of the vertices instead of lights */
+static void fog_batch(int which) {
+    setup();
+    prog = &dbz_draw3d_programs[which];
+    const uint32_t top = 200;
+    putf(52, 255, 10, 100, 2); /* most, least, factor, end */
+    put(top, 0, 3, 0, 0);
+    vertex(top, 0, 100, 100, 10);
+    vertex(top, 1, 2100, 100, 10); /* past x = 2000: cut */
+    vertex(top, 2, 100, 200, 10);
+    for (uint32_t i = 0; i < 3; ++i) putf(top + 2u + 3u * i, 0.5f, 0.25f, 1, 2);
+    if (which == DBZ3D_COLOUR_FOG) putf(51, 100, 100, 100, 32);
+    Dbz3dRunState st = {0, 0};
+    CHECK(dbz_draw3d_run(prog, mem, top, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 1);
+    CHECK(st.tpc == prog->list_pc);
+    CHECK(packet_n == 3);
+    const size_t b = packets[2];
+    CHECK(word(b + 3, 3) == 100u * 16u); /* w 1: (2 - 1) * 100 */
+    CHECK(word(b + 9, 3) == (100u * 16u | 0x8000u));
+    CHECK(word(2 + 2, 3) == 100u * 16u); /* the cut piece too: w back to 1 */
+    CHECK(!memcmp(mem + 16u * 70u, mem + 16u * 52u, 16));
+    if (which == DBZ3D_COLOUR_FOG) {
+        CHECK(word(b + 2, 0) == 50u && word(b + 2, 1) == 25u && word(b + 2, 2) == 100u && word(b + 2, 3) == 64u);
+        CHECK(mem[16u * 66u + 3] == 0); /* no colour limit in this one */
+    }
+    /* limits of the fog: far behind the end, and before it */
+    putf(52, 80, 10, 100, 2);
+    got_n = packet_n = 0;
+    dbz_draw3d_run(prog, mem, top, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16);
+    CHECK(word(packets[2] + 3, 3) == 80u * 16u);
+    putf(52, 80, 10, 100, 0);
+    got_n = packet_n = 0;
+    dbz_draw3d_run(prog, mem, top, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16);
+    CHECK(word(packets[2] + 3, 3) == 10u * 16u);
+    /* another program's continuation is refused */
+    CHECK(dbz_draw3d_run(prog, mem, top, 0x298, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0);
+    prog = &dbz_draw3d_programs[DBZ3D_LIT];
 }
 
 static void refused(void) {
     setup();
     Dbz3dRunState st = {0x123, 7};
     put(200, 0, 3, 0, 0);
-    CHECK(dbz_draw3d_run(mem, 200, 0x0, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0); /* setup */
+    CHECK(dbz_draw3d_run(prog, mem, 200, 0x0, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0); /* setup */
     put(200, 0, 0, 0, 0);
-    CHECK(dbz_draw3d_run(mem, 200, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0); /* empty */
+    CHECK(dbz_draw3d_run(prog, mem, 200, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0); /* empty */
     put(200, 0, DBZ3D_BATCH_MAX + 1, 0, 0);
-    CHECK(dbz_draw3d_run(mem, 200, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0); /* too long */
+    CHECK(dbz_draw3d_run(prog, mem, 200, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0); /* too long */
     put(200, 0, 3, 0, 0);
     put(48, 0x8000u, 0x300dc000u, 0x421u, 0); /* other registers */
-    CHECK(dbz_draw3d_run(mem, 200, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0);
+    CHECK(dbz_draw3d_run(prog, mem, 200, 0x40, (const uint32_t(*)[4])vf, &st, emit, NULL, out, sizeof out / 16) == 0);
     CHECK(got_n == 0 && st.tpc == 0x123u && st.vi13 == 7);
     CHECK(mem[16u * 73u] == 0); /* nothing stored */
 }
@@ -163,12 +204,14 @@ static void refused(void) {
 int main(void) {
     {   /* DEC-181: only the analysed code is taken for the model program */
         static uint8_t code[4808];
-        CHECK(!dbz_draw3d_is_program(NULL, 4808));
-        CHECK(!dbz_draw3d_is_program(code, 4808));
-        CHECK(!dbz_draw3d_is_program(code, 4800));
+        CHECK(dbz_draw3d_find(NULL, 4808) == -1);
+        CHECK(dbz_draw3d_find(code, 4808) == -1);
+        CHECK(dbz_draw3d_find(code, 4800) == -1);
     }
     list_batch();
     strip_batch();
+    fog_batch(DBZ3D_LIT_FOG);
+    fog_batch(DBZ3D_COLOUR_FOG);
     refused();
     printf("dbz draw3d: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

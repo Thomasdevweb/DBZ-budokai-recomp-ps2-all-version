@@ -241,7 +241,12 @@ extern const uint32_t ps2_module_code_variants __attribute__((weak)); /* DEC-130
 #ifdef PS2_RUNNER_VU1
 /* DEC-145: the native computation of the game's model program, compared
  * with the recompiled microprogram after each of its runs */
-static int32_t draw3d_image = -1;
+static int32_t draw3d_image = -1; /* PS2_DRAW3D_CHECK: the program with lights only */
+enum { DRAW3D_IMAGES = 256 };
+static uint8_t draw3d_program[DRAW3D_IMAGES]; /* by image: 1 + index in dbz_draw3d_programs, 0: not done natively */
+static const Dbz3dProgram* draw3d_of(int32_t image) {
+    return image >= 0 && image < DRAW3D_IMAGES && draw3d_program[image] ? &dbz_draw3d_programs[draw3d_program[image] - 1] : NULL;
+}
 static void draw3d_after_run(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
     (void)user;
     if (image == draw3d_image) dbz_draw3d_check(v->mem, v->top, pc);
@@ -254,12 +259,13 @@ static uint8_t native_out[16 * NATIVE_QW];
 static void native_emit(void* user, const uint8_t* q, size_t n) { ps2_vu_send((Ps2Vu*)user, q, n); }
 static int native_vu_run(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
     (void)user;
-    if (image != draw3d_image) return 0;
+    const Dbz3dProgram* const prog = draw3d_of(image);
+    if (!prog) return 0;
     Dbz3dRunState st = {v->tpc, v->vi[13]};
-    if (!dbz_draw3d_run(v->mem, v->top, pc, (const uint32_t(*)[4])v->vf, &st, native_emit, v, native_out, NATIVE_QW)) return 0;
+    if (!dbz_draw3d_run(prog, v->mem, v->top, pc, (const uint32_t(*)[4])v->vf, &st, native_emit, v, native_out, NATIVE_QW)) return 0;
     v->tpc = st.tpc;
     v->vi[13] = st.vi13;
-    if (pc == 0x40u) memset(v->vf[31], 0, 16); /* the entry clears vf31 (0xd8) */
+    if (pc == 0x40u) memset(v->vf[31], 0, 16); /* the entry clears vf31 */
     return 1;
 }
 static struct {
@@ -287,7 +293,7 @@ static void vucheck_emit(void* user, const uint8_t* q, size_t n) {
 }
 static int vucheck_before(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
     (void)user;
-    if (image != draw3d_image) return 0;
+    if (!draw3d_of(image)) return 0;
     memcpy(vucheck.mem, v->mem, sizeof vucheck.mem);
     memcpy(vucheck.vf, v->vf, sizeof vucheck.vf);
     vucheck.st.tpc = v->tpc;
@@ -301,20 +307,21 @@ static int vucheck_before(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
 static void vucheck_after(void* user, Ps2Vu* v, int32_t image, uint32_t pc) {
     (void)user;
     (void)pc;
-    if (image != draw3d_image || !vucheck.on) return;
+    const Dbz3dProgram* const prog = draw3d_of(image);
+    if (!prog || !vucheck.on) return;
     vucheck.on = 0;
-    if (!dbz_draw3d_run(vucheck.mem, vucheck.top, vucheck.pc, (const uint32_t(*)[4])vucheck.vf, &vucheck.st, vucheck_emit,
+    if (!dbz_draw3d_run(prog, vucheck.mem, vucheck.top, vucheck.pc, (const uint32_t(*)[4])vucheck.vf, &vucheck.st, vucheck_emit,
                         NULL, native_out, NATIVE_QW))
         return; /* not a batch the native run takes (setup, ...) */
-    dbz_draw3d_compare(vucheck.prog, vucheck.np, vucheck.nat, vucheck.nn);
+    dbz_draw3d_compare((int)(prog - dbz_draw3d_programs), vucheck.prog, vucheck.np, vucheck.nat, vucheck.nn);
     if (vucheck.st.tpc != v->tpc)
         fprintf(stderr, "native vu check: tpc %x, program %x\n", vucheck.st.tpc, v->tpc);
     if (memcmp(vucheck.mem + 16u * 72u, v->mem + 16u * 72u, 48) || memcmp(vucheck.mem + 16u * 155u, v->mem + 16u * 155u, 16) ||
-        memcmp(vucheck.mem + 16u * 66u, v->mem + 16u * 66u, 16))
+        memcmp(vucheck.mem + 16u * 66u, v->mem + 16u * 66u, 16) || memcmp(vucheck.mem + 16u * 70u, v->mem + 16u * 70u, 16))
     {
         static int shown;
         for (uint32_t q = 66u; q <= 155u && shown < 6; ++q)
-            if ((q == 66u || (q >= 72u && q <= 74u) || q == 155u) && memcmp(vucheck.mem + 16u * q, v->mem + 16u * q, 16)) {
+            if ((q == 66u || q == 70u || (q >= 72u && q <= 74u) || q == 155u) && memcmp(vucheck.mem + 16u * q, v->mem + 16u * q, 16)) {
                 const uint32_t* x = (const uint32_t*)(vucheck.mem + 16u * q);
                 const uint32_t* y = (const uint32_t*)(v->mem + 16u * q);
                 fprintf(stderr, "native vu check: qw %u pc %x native %08x %08x %08x %08x program %08x %08x %08x %08x\n", q, vucheck.pc,
@@ -1648,7 +1655,7 @@ static int runner_main(int argc, char** argv) {
     ps2_vu1_init(&vu, &gs, RUNNER_VU1, RUNNER_VU1_COUNT);
     if (getenv("PS2_DRAW3D_CHECK") && atoi(getenv("PS2_DRAW3D_CHECK")) > 0) /* DEC-145 diagnostics */
         for (size_t i = 0; i < RUNNER_VU1_COUNT; ++i)
-            if (dbz_draw3d_is_program(RUNNER_VU1[i].code, RUNNER_VU1[i].size)) {
+            if (dbz_draw3d_find(RUNNER_VU1[i].code, RUNNER_VU1[i].size) == DBZ3D_LIT) {
                 draw3d_image = (int32_t)i;
                 vu.after_run = draw3d_after_run;
                 fprintf(stderr, "runner: draw3d check on (image %zu)\n", i);
@@ -1656,14 +1663,19 @@ static int runner_main(int argc, char** argv) {
     {   /* DEC-153: the model program natively */
         const char* nv = getenv("PS2_NATIVE_VU");
         const int mode = !nv || !*nv ? 1 : !strcmp(nv, "check") ? 2 : nv[0] == '0' ? 0 : 1; /* on by default; 0: the program */
-        for (size_t i = 0; mode && i < RUNNER_VU1_COUNT; ++i)
-            if (dbz_draw3d_is_program(RUNNER_VU1[i].code, RUNNER_VU1[i].size)) draw3d_image = (int32_t)i;
-        if (mode == 1 && draw3d_image >= 0) {
+        int found = 0;
+        for (size_t i = 0; mode && i < RUNNER_VU1_COUNT && i < DRAW3D_IMAGES; ++i) { /* known by their code, never by their address (DEC-181) */
+            const int p = dbz_draw3d_find(RUNNER_VU1[i].code, RUNNER_VU1[i].size);
+            if (p < 0) continue;
+            draw3d_program[i] = (uint8_t)(p + 1);
+            ++found;
+            fprintf(stderr, "runner: model program native (DEC-153, DEC-182), %s: %s\n", RUNNER_VU1[i].name ? RUNNER_VU1[i].name : "?",
+                    dbz_draw3d_programs[p].what);
+        }
+        if (mode && !found) fprintf(stderr, "runner: model programs not found in this game: its own programs run\n");
+        if (mode == 1 && found) {
             vu.native_run = native_vu_run;
-            fprintf(stderr, "runner: model program native (DEC-153), %s\n", RUNNER_VU1[draw3d_image].name ? RUNNER_VU1[draw3d_image].name : "?");
-        } else if (mode && draw3d_image < 0) { /* DEC-181: known by its code, never by its address */
-            fprintf(stderr, "runner: model program not found in this game: its own program runs\n");
-        } else if (mode == 2 && draw3d_image >= 0) {
+        } else if (mode == 2 && found) {
             vucheck.cap = 1u << 16;
             vucheck.prog = (uint8_t*)malloc(16u * vucheck.cap);
             vucheck.nat = (uint8_t*)malloc(16u * vucheck.cap);

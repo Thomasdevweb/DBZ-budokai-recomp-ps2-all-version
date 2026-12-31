@@ -1,6 +1,6 @@
 # Dessin natif des modèles 3D (DEC-145) — analyse de départ
 
-Date : 2026-12-12, mis à jour le 2026-12-17. Statut : **En développement**. Étapes 1 et 2 faites ; le programme entier (sommets, rejet, découpage, paquets) tourne en natif par défaut (DEC-153, §4 quinquies) ; le dessin GPU des maillages (étape 3) n'est pas commencé. Machine : portable de référence (`docs/performance/REFERENCE_LAPTOP.md`).
+Date : 2026-12-12, mis à jour le 2026-12-17. Statut : **En développement**. Étapes 1 et 2 faites ; trois programmes entiers (sommets, rejet, découpage, paquets) tournent en natif par défaut, dont les deux du combat (DEC-153, DEC-182, §4 quinquies et sexies) ; le dessin GPU des maillages (étape 3) n'est pas commencé. Machine : portable de référence (`docs/performance/REFERENCE_LAPTOP.md`).
 
 But : remplacer le chemin PS2 des modèles 3D (EE → DMA → VIF1 → microprogramme VU1 → paquets GIF → GS imité → couches ordonnées) par un dessin direct sur le GPU : maillages gardés dans des tampons de sommets, transformation et éclairage dans un shader, mélange par les états du GPU, quelques gros appels par image. Le chemin PS2 de ces objets sera supprimé une fois le dessin natif vérifié (branche de secours `backup/avant-natif-2026-12-12`).
 
@@ -99,7 +99,25 @@ Par sommet, en plus du §4 : g = (E·A)·p (registres vf13..16). Une fenêtre de
 
 `dbz_draw3d_run` refait tout cela ; `PS2_NATIVE_VU=check` compare ses paquets à ceux du programme (résultats dans DEC-153).
 
-⚠ Banc de combat (`performance/FIGHT_BENCH.md`) : `vu1_002c8064` ne tourne pas en combat ; les modèles du combat passent par `vu1_002b58dc` et `vu1_002c368c`.
+`vu1_002c8064` ne tourne pas en combat ; les modèles du combat passent par `vu1_002b58dc` et `vu1_002c368c` (§4 sexies).
+
+## 4 sexies. Les deux programmes du combat (DEC-182)
+
+Lus en entier : même programme que `vu1_002c8064` (mêmes entrées, même découpage, mêmes paquets), avec ces différences :
+
+| | `002c8064` | `002b58dc` | `002c368c` |
+|---|---|---|---|
+| Rôle dans le combat mesuré | aucun (intro) | 18,5 M de primitives | 3,6 M de primitives |
+| 2ᵉ quadword du sommet | normale | normale | couleur |
+| Couleur | lumières, limite 54 → 66 | pareil | couleur × matériau (51 → 73), sans limite |
+| Brouillard | non | oui | oui |
+| Reprise `MSCNT` (liste / bande) | 0x298 / 0x510 | 0x2b8 / 0x540 | 0x270 / 0x4c8 |
+
+Brouillard : constantes au quadword 52, copiées en 70 : (plus grand, plus petit, facteur, fin). F = max(min((fin − w) × facteur, plus grand), plus petit), rangé dans les bits 4 à 11 du dernier mot du sommet (XYZF2), aussi pour les morceaux découpés. Un sommet marqué « non dessiné » garde son brouillard.
+
+Les 92 programmes de dessin du jeu sont identiques octet pour octet dans les versions Japon, Europe et États-Unis ; seules les adresses changent.
+
+Prochain de la même famille : `vu1_002bc8dc` (position seule, couleur unie, paquets de 2 registres ; 1,3 M de primitives dans le combat).
 
 ## 5. Étapes suivantes
 

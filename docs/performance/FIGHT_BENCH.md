@@ -48,7 +48,7 @@ Profil par échantillons (`PS2_RUNNER_SAMPLE`) du passage jusqu'à 10 300 moins 
 **Attente de la carte graphique :** le fil GS attend la carte ≈ 340 à 400 ms par seconde (`gpu=` des lignes de période) : chaque lot de dessin (≈ 430 par seconde) attend la fin du précédent avant d'écrire ses tampons (`VkDev::wait_gpu`, un seul jeu de tampons). C'est la plus grosse part du temps du fil GS en combat, devant l'écriture des textures.
 
 
-Prochaines cibles pour le combat : ne plus attendre la carte graphique entre deux lots de dessin (plusieurs jeux de tampons) ; puis `vu1_002b58dc` et `vu1_002c368c` (même méthode que DEC-153).
+Prochaines cibles pour le combat : ne plus attendre la carte graphique entre deux lots de dessin (plusieurs jeux de tampons) ; puis `vu1_002b58dc` et `vu1_002c368c` (même méthode que DEC-153). **Fait le 2026-12-31 (DEC-182) :** 88 % des exécutions VU1 du passage sont natives.
 
 ## Combat en HD à la taille de l'écran (mesuré le 2026-12-17)
 

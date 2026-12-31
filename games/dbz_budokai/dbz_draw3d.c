@@ -255,7 +255,16 @@ static int tag_is_vertices(const uint32_t t[4]) { /* PACKED, ST RGBAQ XYZ2 */
     return ((t[1] >> 26) & 3u) == 0 && tag_nreg(t) == 3 && (t[2] & 0xfffu) == 0x412u;
 }
 
-static void emit_fan(const PolyV* p, int n, const float f[4][4], const uint32_t t74[4], const uint32_t t155[4],
+/* last word of a vertex: the fog coefficient in bits 4..11 (XYZF2) */
+static uint32_t fog_word(const float* fog, float w, float q) {
+    if (!fog) return (uint32_t)gs_word(w * q * 16.0f);
+    float x = (fog[3] - w) * fog[2];
+    x = x < fog[0] ? x : fog[0];
+    x = x > fog[1] ? x : fog[1];
+    return (uint32_t)gs_word(x * 16.0f);
+}
+
+static void emit_fan(const PolyV* p, int n, const float f[4][4], const float* fog, const uint32_t t74[4], const uint32_t t155[4],
                      const uint32_t t72[4], Dbz3dEmit emit, void* user) {
     uint8_t buf[16 * (2 + 3 * POLY_MAX + 4)];
     put_qw(buf, t74[0], t74[1], t74[2], t74[3]);
@@ -271,7 +280,7 @@ static void emit_fan(const PolyV* p, int n, const float f[4][4], const uint32_t 
         put_qw(q + 16, (uint32_t)gs_word(p[i].col[0]), (uint32_t)gs_word(p[i].col[1]), (uint32_t)gs_word(p[i].col[2]),
                (uint32_t)gs_word(p[i].col[3]));
         put_qw(q + 32, (uint32_t)gs_word(c[0] * qq * 16.0f), (uint32_t)gs_word(c[1] * qq * 16.0f),
-               (uint32_t)gs_word(c[2] * qq * 16.0f), (uint32_t)gs_word(c[3] * qq * 16.0f));
+               (uint32_t)gs_word(c[2] * qq * 16.0f), fog_word(fog, c[3], qq));
     }
     put_qw(q, t72[0], t72[1], t72[2], t72[3]);
     memset(q + 16, 0, 48); /* the three NOP registers of tag 72 */
@@ -279,21 +288,32 @@ static void emit_fan(const PolyV* p, int n, const float f[4][4], const uint32_t 
     emit(user, buf, (size_t)(q - buf) / 16u);
 }
 
-int dbz_draw3d_is_program(const uint8_t* code, uint32_t size) {
-    if (!code || size != 4808u) return 0;
-    uint64_t h = UINT64_C(14695981039346656037);
-    for (uint32_t i = 0; i < size; ++i) h = (h ^ code[i]) * UINT64_C(1099511628211);
-    return h == UINT64_C(0xd45e3205854d043a);
+/* DEC-182, read from the code of each (NATIVE_DRAW_3D.md, chapter 4 sexies) */
+const Dbz3dProgram dbz_draw3d_programs[DBZ3D_PROGRAMS] = {
+    {"lights", 4808u, UINT64_C(0xd45e3205854d043a), 0x298u, 0x510u, 1, 0},
+    {"lights and fog", 4872u, UINT64_C(0x162fc2fea8324829), 0x2b8u, 0x540u, 1, 1},
+    {"vertex colours and fog", 4752u, UINT64_C(0xa01fb4c780c1321c), 0x270u, 0x4c8u, 0, 1},
+};
+
+int dbz_draw3d_find(const uint8_t* code, uint32_t size) {
+    if (!code) return -1;
+    for (int p = 0; p < DBZ3D_PROGRAMS; ++p) {
+        if (dbz_draw3d_programs[p].size != size) continue;
+        uint64_t h = UINT64_C(14695981039346656037);
+        for (uint32_t i = 0; i < size; ++i) h = (h ^ code[i]) * UINT64_C(1099511628211);
+        if (h == dbz_draw3d_programs[p].fnv) return p;
+    }
+    return -1;
 }
 
-int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32][4], Dbz3dRunState* st, Dbz3dEmit emit,
+int dbz_draw3d_run(const Dbz3dProgram* prog, uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32][4], Dbz3dRunState* st, Dbz3dEmit emit,
                    void* user, uint8_t* out, size_t out_qw) {
-    if (pc != 0x40u && pc != 0x298u && pc != 0x510u) return 0;
+    if (pc != 0x40u && pc != prog->list_pc && pc != prog->strip_pc) return 0;
     uint32_t head[4];
     memcpy(head, mem + 16u * (top & 0x3ffu), 16);
     const int n = (int)(head[1] & 0xffffu);
     if (n <= 0 || n > DBZ3D_BATCH_MAX || out_qw < (size_t)(1 + 3 * n + 4)) return 0;
-    const int strip = pc == 0x40u ? (int)(head[0] & 1u) : pc == 0x510u;
+    const int strip = pc == 0x40u ? (int)(head[0] & 1u) : pc == prog->strip_pc;
     uint32_t t74[4], t72[4], t155[4], t48[4];
     memcpy(t48, mem + 16u * 48u, 16);
     if (pc == 0x40u) {
@@ -313,13 +333,14 @@ int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32
         return 0;
     if (pc == 0x40u) { /* the entry's own stores (0x40..0xc0, 0x3a0 / 0x108) */
         memcpy(mem + 16u * 73u, mem + 16u * 51u, 16);
-        memcpy(mem + 16u * 66u, mem + 16u * 54u, 16);
+        if (prog->lit) memcpy(mem + 16u * 66u, mem + 16u * 54u, 16);
+        if (prog->fog) memcpy(mem + 16u * 70u, mem + 16u * 52u, 16);
         memcpy(mem + 16u * 72u, t72, 16);
         memcpy(mem + 16u * 155u, t155, 16);
         memcpy(mem + 16u * 74u, t74, 16);
         st->vi13 = 3;
     }
-    float screen[4][4], normal[4][4], light[4][4], clipm[4][4], f[4][4], material[4], limit[4];
+    float screen[4][4], normal[4][4], light[4][4], clipm[4][4], f[4][4], material[4], limit[4], fogc[4];
     for (int i = 0; i < 4; ++i) {
         memcpy(screen[i], vf[1 + i], 16);
         memcpy(normal[i], vf[5 + i], 16);
@@ -329,6 +350,8 @@ int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32
     }
     qw(mem, 73u, material);
     qw(mem, 66u, limit);
+    qw(mem, 70u, fogc);
+    const float* const fog = prog->fog ? fogc : NULL;
     const int gouraud = (t155[1] & 8u) != 0;
     uint8_t* q = out;
     put_qw(q, strip ? (uint32_t)n & 0xffffu : ((uint32_t)n + 0x8000u) & 0xffffu, t74[1], t74[2], t74[3]);
@@ -336,7 +359,7 @@ int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32
     PolyV tri[3]; /* the last three vertices: g, colour, texture coordinates */
     int vi5 = -2, vi6 = -2, vi13 = strip ? 0 : st->vi13;
     for (int i = 0; i < n; ++i, q += 48) {
-        float p[4], nn[4], uv[4], c[4], l[4], col[4], g[4];
+        float p[4], nn[4], uv[4], c[4], g[4]; /* nn: normal, or colour */
         const uint32_t base = top + 1u + 3u * (uint32_t)i;
         qw(mem, base, p);
         qw(mem, base + 1u, nn);
@@ -344,19 +367,24 @@ int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32
         apply((const float(*)[4])screen, p, c);
         apply((const float(*)[4])clipm, p, g);
         const float qq = 1.0f / c[3];
-        apply((const float(*)[4])normal, nn, l);
-        for (int k = 0; k < 4; ++k) l[k] = l[k] > 0.0f ? l[k] : 0.0f;
-        apply((const float(*)[4])light, l, col);
         int32_t rgba[4];
-        for (int k = 0; k < 4; ++k) {
-            float x = material[k] * col[k];
-            if (x > limit[k]) x = limit[k];
-            rgba[k] = gs_word(x);
+        if (prog->lit) {
+            float l[4], col[4];
+            apply((const float(*)[4])normal, nn, l);
+            for (int k = 0; k < 4; ++k) l[k] = l[k] > 0.0f ? l[k] : 0.0f;
+            apply((const float(*)[4])light, l, col);
+            for (int k = 0; k < 4; ++k) {
+                float x = material[k] * col[k];
+                if (x > limit[k]) x = limit[k];
+                rgba[k] = gs_word(x);
+            }
+        } else {
+            for (int k = 0; k < 4; ++k) rgba[k] = gs_word(nn[k] * material[k]);
         }
         put_qw(q, fbits(uv[0] * qq), fbits(uv[1] * qq), fbits(uv[2] * qq), 0);
         put_qw(q + 16, (uint32_t)rgba[0], (uint32_t)rgba[1], (uint32_t)rgba[2], (uint32_t)rgba[3]);
         put_qw(q + 32, (uint32_t)gs_word(c[0] * qq * 16.0f), (uint32_t)gs_word(c[1] * qq * 16.0f),
-               (uint32_t)gs_word(c[2] * qq * 16.0f), (uint32_t)gs_word(c[3] * qq * 16.0f));
+               (uint32_t)gs_word(c[2] * qq * 16.0f), fog_word(fog, c[3], qq));
         tri[0] = tri[1];
         tri[1] = tri[2];
         memcpy(tri[2].g, g, 16);
@@ -381,12 +409,14 @@ int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32
                 for (int k = 0; k < 2; ++k) memcpy(poly[k].col, tri[2].col, 16);
             const int m = clip_poly(poly);
             if (m) {
-                emit_fan(poly, m, (const float(*)[4])f, t74, t155, t72, emit, user);
+                emit_fan(poly, m, (const float(*)[4])f, fog, t74, t155, t72, emit, user);
                 const uint32_t nl = (uint32_t)m;
                 memcpy(mem + 16u * 155u, &nl, 4); /* the program builds the fan's tag there */
             }
         }
-        uint32_t w3 = 0x8000u; /* ADC: this triangle is not drawn from the batch */
+        uint32_t w3 = 0; /* ADC: this triangle is not drawn from the batch */
+        if (fog) memcpy(&w3, q + 44, 4); /* the fog stays: the next triangles use this vertex */
+        w3 = ((w3 & 0xffffu) + 0x8000u) & 0xffffu;
         memcpy(q + 44, &w3, 4);
     }
     if (strip) {
@@ -395,22 +425,23 @@ int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32
         q += 64;
     }
     if (!strip) st->vi13 = (uint16_t)vi13;
-    st->tpc = strip ? 0x510u : 0x298u;
+    st->tpc = strip ? prog->strip_pc : prog->list_pc;
     emit(user, out, (size_t)(q - out) / 16u);
     return 1;
 }
 
 /* ---- native run compared with the program's packets (diagnostics) -------- */
 typedef struct CmpPart { /* [0]: batch packets, [1]: cut fans */
-    uint64_t qw, xy[3], z_far, rgba[3], st_far, adc_diff, outside, xy_far_in, z_far_in, st_far_in;
-    int32_t worst_xy, worst_rgba;
+    uint64_t qw, xy[3], z_far, rgba[3], fog[3], st_far, adc_diff, outside, xy_far_in, z_far_in, st_far_in;
+    int32_t worst_xy, worst_xy_in, worst_rgba;
     double worst_z, worst_st, worst_z_in;
 } CmpPart;
-static struct {
+typedef struct Cmp {
     uint64_t runs, same_shape, shape_diff, fan_runs;
     CmpPart part[2];
     int printed;
-} cmp;
+} Cmp;
+static Cmp cmps[DBZ3D_PROGRAMS];
 
 static void cmp_vertex_reg(CmpPart* c, uint32_t reg, const uint32_t a[4], const uint32_t b[4], int inside) {
     ++c->qw;
@@ -439,16 +470,20 @@ static void cmp_vertex_reg(CmpPart* c, uint32_t reg, const uint32_t a[4], const 
         ++c->xy[w == 0 ? 0 : w <= 2 ? 1 : 2];
         c->xy_far_in += (uint64_t)(w > 2 && inside);
         if (w > c->worst_xy) c->worst_xy = w;
+        if (inside && w > c->worst_xy_in) c->worst_xy_in = w;
         const double dz = fabs((double)a[2] - (double)b[2]) / ((double)a[2] > 1.0 ? (double)a[2] : 1.0);
         if (dz > 1e-5) { ++c->z_far; c->z_far_in += (uint64_t)inside; }
         if (inside && dz > c->worst_z_in) c->worst_z_in = dz;
         if (dz > c->worst_z) c->worst_z = dz;
         if ((a[3] ^ b[3]) & 0x8000u) ++c->adc_diff;
+        const int32_t df = iabs32((int32_t)((a[3] >> 4) & 0xffu) - (int32_t)((b[3] >> 4) & 0xffu));
+        ++c->fog[df == 0 ? 0 : df == 1 ? 1 : 2];
     }
 }
 
-void dbz_draw3d_compare(const uint8_t* prog, size_t np, const uint8_t* nat, size_t nn) {
-    ++cmp.runs;
+void dbz_draw3d_compare(int program, const uint8_t* prog, size_t np, const uint8_t* nat, size_t nn) {
+    Cmp* const cm = &cmps[program];
+    ++cm->runs;
     size_t i = 0, j = 0;
     int fans = 0;
     while (i < np && j < nn) {
@@ -469,34 +504,39 @@ void dbz_draw3d_compare(const uint8_t* prog, size_t np, const uint8_t* nat, size
                 memcpy(a, prog + 16u * i, 16);
                 memcpy(b, nat + 16u * j, 16);
                 const int inside = fan || l >= DBZ3D_BATCH_MAX || last_inside[l]; /* fans: all inside */
-                cmp_vertex_reg(&cmp.part[fan], (uint32_t)(regs >> (4u * r)) & 0xfu, a, b, inside);
+                cmp_vertex_reg(&cm->part[fan], (uint32_t)(regs >> (4u * r)) & 0xfu, a, b, inside);
             }
     }
 done:
-    if (fans) ++cmp.fan_runs;
-    if (i == np && j == nn) ++cmp.same_shape;
+    if (fans) ++cm->fan_runs;
+    if (i == np && j == nn) ++cm->same_shape;
     else {
-        ++cmp.shape_diff;
-        if (cmp.printed < 8) {
-            ++cmp.printed;
+        ++cm->shape_diff;
+        if (cm->printed < 8) {
+            ++cm->printed;
             fprintf(stderr, "native vu: packets differ at qw %zu / %zu (program %zu qw, native %zu qw)\n", i, j, np, nn);
         }
     }
-    if (cmp.runs % 200000u == 0u) dbz_draw3d_compare_report();
+    if (cm->runs % 200000u == 0u) dbz_draw3d_compare_report();
 }
 
 void dbz_draw3d_compare_report(void) {
-    fprintf(stderr, "native vu check: runs=%llu same_shape=%llu shape_diff=%llu runs_with_cuts=%llu\n", (unsigned long long)cmp.runs,
-            (unsigned long long)cmp.same_shape, (unsigned long long)cmp.shape_diff, (unsigned long long)cmp.fan_runs);
+    for (int p = 0; p < DBZ3D_PROGRAMS; ++p) {
+        const Cmp* const cm = &cmps[p];
+        if (!cm->runs) continue;
+    fprintf(stderr, "native vu check, %s: runs=%llu same_shape=%llu shape_diff=%llu runs_with_cuts=%llu\n", dbz_draw3d_programs[p].what, (unsigned long long)cm->runs,
+            (unsigned long long)cm->same_shape, (unsigned long long)cm->shape_diff, (unsigned long long)cm->fan_runs);
     for (int f = 0; f < 2; ++f) {
-        const CmpPart* c = &cmp.part[f];
+        const CmpPart* c = &cm->part[f];
         fprintf(stderr,
                 "native vu check %s: qwords=%llu xy exact/<=2/far=%llu/%llu/%llu (worst %d/16 px) rgba exact/1/far=%llu/%llu/%llu "
-                "(worst %d) z_far=%llu (worst %.3g) st_far=%llu (worst %.3g) adc_diff=%llu; outside the guard band: %llu vertices; far and inside: xy=%llu z=%llu (worst %.3g) st=%llu\n",
+                "(worst %d) fog exact/1/far=%llu/%llu/%llu z_far=%llu (worst %.3g) st_far=%llu (worst %.3g) adc_diff=%llu; outside the guard band: %llu vertices; far and inside: xy=%llu (worst %d/16 px) z=%llu (worst %.3g) st=%llu\n",
                 f ? "cut fans" : "batches", (unsigned long long)c->qw, (unsigned long long)c->xy[0], (unsigned long long)c->xy[1],
                 (unsigned long long)c->xy[2], c->worst_xy, (unsigned long long)c->rgba[0], (unsigned long long)c->rgba[1],
-                (unsigned long long)c->rgba[2], c->worst_rgba, (unsigned long long)c->z_far, c->worst_z,
+                (unsigned long long)c->rgba[2], c->worst_rgba, (unsigned long long)c->fog[0], (unsigned long long)c->fog[1],
+                (unsigned long long)c->fog[2], (unsigned long long)c->z_far, c->worst_z,
                 (unsigned long long)c->st_far, c->worst_st, (unsigned long long)c->adc_diff, (unsigned long long)c->outside,
-                (unsigned long long)c->xy_far_in, (unsigned long long)c->z_far_in, c->worst_z_in, (unsigned long long)c->st_far_in);
+                (unsigned long long)c->xy_far_in, c->worst_xy_in, (unsigned long long)c->z_far_in, c->worst_z_in, (unsigned long long)c->st_far_in);
     }
+}
 }

@@ -2563,3 +2563,23 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Contrôle, intro américaine (`PS2_NATIVE_VU=check`) :** 581 542 exécutions, structure des paquets identique dans 100 % des cas ; sommets visibles des lots à 2/16 de pixel au plus, 6 sommets de découpe jusqu'à 6/16 (comme au Japon, DEC-153). Dans l'intro européenne jusqu'à 4 500 VBLANK, ce programme ne tourne pas (0 exécution).
 - **Référence des combats :** `scripts/fight_reference.ps1` rejoue le combat du banc sans carte mémoire et garde les empreintes d'une image par seconde et de tout le son, jamais les images ni le son. Relancé après une modification, il dit ce qui a changé. Images comparables seulement sur la même carte graphique, le même rendu et la même échelle : sinon, refus. ⚠ Un nouveau pilote peut aussi changer les images.
 - **Tests :** deux passages identiques (26 images et le son) ; empreinte modifiée : détectée ; échelle différente : refusée.
+
+## DEC-182 — Les modèles 3D des combats calculés en natif
+
+- **Date :** 2026-12-31. **Statut :** Testé (Japon, États-Unis, Europe ; PC Windows, RTX 5060, Vulkan). ⚠ Android et Linux non essayés.
+- **Demande de l'utilisateur :** « commence le dessin natif des combats » (audit, priorité 4, point 2). Ceci est la première partie.
+- **Constat :** les personnages et décors des combats passent par deux programmes VU1, `vu1_002b58dc` et `vu1_002c368c`. Ce sont des variantes de celui de DEC-153 : brouillard en plus, et couleur par sommet au lieu des lumières pour le second (`NATIVE_DRAW_3D.md` §4 sexies).
+- **Décision :** `dbz_draw3d_run` reçoit la variante (`Dbz3dProgram` : empreinte du code, adresses de reprise, lumières, brouillard) au lieu de trois copies du même code. Lot non reconnu : le programme d'origine tourne, comme avant. `PS2_NATIVE_VU=0` remet les programmes d'origine, `check` compare.
+- **Comparaison valeur par valeur (`check`) :**
+
+| Partie | Exécutions des deux programmes | Structure différente | Pire écart d'un sommet visible |
+|---|---|---|---|
+| Combat japonais, 8 400 VBLANK | 4 047 359 | 0 | 1/16 de pixel |
+| Intro et combat de démonstration, Europe, 6 600 VBLANK | 3 082 984 | 4 | 4/16 (modèles, relevé jusqu'à 5 400 VBLANK), 8/16 (morceaux découpés) |
+| Intro, États-Unis, 5 400 VBLANK | 230 793 | 0 | 4/16 (modèles), 6/16 (morceaux découpés) |
+
+  Couleurs et brouillard : 1 unité d'écart au plus. Les 4 cas : un sommet de plus ou de moins sur un triangle coupé au bord.
+- **Images du combat, avant et après :** pas identiques octet pour octet (flottants du PC au lieu de ceux de la PS2 imités) ; au pire 0,012 % des points visiblement différents (plus de 24 sur 255). **Son identique octet pour octet.**
+- **Mesure (même programme, combat de 7 200 VBLANK, natif coupé puis activé) :** temps processeur 55,4 → 47,6 s (−14 %) ; travail du fil des modèles pendant le combat 4,1 → 1,2 s (−71 %), échantillons `ntdll` non comptés. 88 % des exécutions VU1 sont natives. Toujours 60 images/s : ce PC n'était pas limité.
+- **Limites ⚠ :** seul le calcul des modèles est natif. Les paquets passent encore par le GS reconstruit ; le dessin direct par la carte graphique n'est pas commencé.
+- **Suite, d'après les mesures :** dans ce combat, 66 % du temps de traitement du GS vient des envois directs (`path2`, 306 M de quadwords), surtout des textures renvoyées à chaque image. Les garder décodées sur la carte est la prochaine étape la plus rentable.
