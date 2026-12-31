@@ -161,6 +161,12 @@ static void refused(void) {
 }
 
 int main(void) {
+    {   /* DEC-181: only the analysed code is taken for the model program */
+        static uint8_t code[4808];
+        CHECK(!dbz_draw3d_is_program(NULL, 4808));
+        CHECK(!dbz_draw3d_is_program(code, 4808));
+        CHECK(!dbz_draw3d_is_program(code, 4800));
+    }
     list_batch();
     strip_batch();
     refused();

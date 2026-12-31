@@ -47,7 +47,7 @@ Ps2Audio* ps2_audio_open(const char** why) {
 }
 
 uint32_t ps2_audio_queued(const Ps2Audio* a) {
-    int n = SDL_GetAudioStreamQueued(a->stream);
+    int n = SDL_GetAudioStreamQueued(a->stream); /* -1: failed, taken as empty */
     return n > 0 ? (uint32_t)n / 4u : 0;
 }
 
@@ -74,7 +74,7 @@ static void push_piece(Ps2Audio* a, const int16_t* lr, uint32_t frames) {
     if (q == 0 && a->playing) { /* the device ran dry: a gap; wait for the lead again */
         ++a->st.underruns;
         if (since < 40000000u) ++a->st.gaps;
-        SDL_PauseAudioStreamDevice(a->stream);
+        if (!SDL_PauseAudioStreamDevice(a->stream) && a->st.errors++ == 0) fprintf(stderr, "ps2_audio: pause refused: %s\n", SDL_GetError());
         a->playing = 0;
     }
     a->st.frames_in += frames;

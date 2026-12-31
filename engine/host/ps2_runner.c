@@ -821,6 +821,17 @@ static void graft_render_size(void* user, int res_pct, int* w, int* h) {
 #endif
 }
 
+/* DEC-178: this percentage draws more than the hardware profile's limit */
+static int graft_over_profile(void* user, int res_pct) {
+    (void)user;
+#ifdef PS2_RUNNER_WINDOW
+    return frames.live ? ps2_live_over_profile(frames.live, res_pct, pal50_rate()) : 0;
+#else
+    (void)res_pct;
+    return 0;
+#endif
+}
+
 /* DEC-174: the renderer in use, as the G_API row of the game's screen counts
  * them (PS2_RENDERER_*: auto, vulkan, opengl, direct3d11, cpu) */
 static const char* runner_used = "none";
@@ -1481,7 +1492,7 @@ static int runner_main(int argc, char** argv) {
 #ifdef PS2_RUNNER_GRAFTS
     /* DEC-076: native grafts of a known game (checked against its code) */
     if (!getenv("PS2_RUNNER_NO_GRAFTS")) {
-        static const DbzHost host = {&c, graft_get, graft_set, graft_quit, graft_render_size, graft_renderer_used};
+        static const DbzHost host = {&c, graft_get, graft_set, graft_quit, graft_render_size, graft_renderer_used, graft_over_profile};
         grafts = dbz_graft_install(&c, &host);
     }
 #endif
@@ -1637,7 +1648,7 @@ static int runner_main(int argc, char** argv) {
     ps2_vu1_init(&vu, &gs, RUNNER_VU1, RUNNER_VU1_COUNT);
     if (getenv("PS2_DRAW3D_CHECK") && atoi(getenv("PS2_DRAW3D_CHECK")) > 0) /* DEC-145 diagnostics */
         for (size_t i = 0; i < RUNNER_VU1_COUNT; ++i)
-            if (RUNNER_VU1[i].name && !strcmp(RUNNER_VU1[i].name, "vu1_002c8064")) {
+            if (dbz_draw3d_is_program(RUNNER_VU1[i].code, RUNNER_VU1[i].size)) {
                 draw3d_image = (int32_t)i;
                 vu.after_run = draw3d_after_run;
                 fprintf(stderr, "runner: draw3d check on (image %zu)\n", i);
@@ -1646,10 +1657,12 @@ static int runner_main(int argc, char** argv) {
         const char* nv = getenv("PS2_NATIVE_VU");
         const int mode = !nv || !*nv ? 1 : !strcmp(nv, "check") ? 2 : nv[0] == '0' ? 0 : 1; /* on by default; 0: the program */
         for (size_t i = 0; mode && i < RUNNER_VU1_COUNT; ++i)
-            if (RUNNER_VU1[i].name && !strcmp(RUNNER_VU1[i].name, "vu1_002c8064")) draw3d_image = (int32_t)i;
+            if (dbz_draw3d_is_program(RUNNER_VU1[i].code, RUNNER_VU1[i].size)) draw3d_image = (int32_t)i;
         if (mode == 1 && draw3d_image >= 0) {
             vu.native_run = native_vu_run;
-            fprintf(stderr, "runner: model program native (DEC-153)\n");
+            fprintf(stderr, "runner: model program native (DEC-153), %s\n", RUNNER_VU1[draw3d_image].name ? RUNNER_VU1[draw3d_image].name : "?");
+        } else if (mode && draw3d_image < 0) { /* DEC-181: known by its code, never by its address */
+            fprintf(stderr, "runner: model program not found in this game: its own program runs\n");
         } else if (mode == 2 && draw3d_image >= 0) {
             vucheck.cap = 1u << 16;
             vucheck.prog = (uint8_t*)malloc(16u * vucheck.cap);
@@ -2505,24 +2518,26 @@ static int runner_main(int argc, char** argv) {
             Ps2GpuHdStats hs = ps2_gpu_hd_stats(vk);
             if (hs.scale > 1 || hs.hd_flushes)
                 fprintf(stderr, "runner: hd scale=%d targets=%u hd_flushes=%llu hd_skipped=%llu pages_refreshed=%llu pages_at_picture=%llu "
-                        "pictures=%llu lo_flushes=%llu lo_prims=%llu hd_tex_shown=%llu hd_tex_flushes=%llu hd_only=%llu lo_catch_ups=%llu gpu_copies=%llu hd_copies=%llu host_pages=%llu regained=%llu partial=%llu vram_blocks=%llu\n", hs.scale, hs.targets,
+                        "pictures=%llu lo_flushes=%llu lo_prims=%llu hd_tex_shown=%llu hd_tex_flushes=%llu hd_only=%llu lo_catch_ups=%llu gpu_copies=%llu hd_copies=%llu host_pages=%llu regained=%llu partial=%llu vram_blocks=%llu pages_compared=%llu pages_unwritten=%llu pages_missed=%llu\n", hs.scale, hs.targets,
                         (unsigned long long)hs.hd_flushes, (unsigned long long)hs.hd_skipped, (unsigned long long)hs.pages_refreshed,
                         (unsigned long long)hs.pages_at_picture, (unsigned long long)hs.pictures, (unsigned long long)hs.lo_flushes,
                         (unsigned long long)hs.lo_prims, (unsigned long long)hs.hd_tex_shown,
                         (unsigned long long)hs.hd_tex_flushes, (unsigned long long)hs.hd_only, (unsigned long long)hs.lo_catch_ups,
                         (unsigned long long)hs.gpu_copies, (unsigned long long)hs.hd_copies, (unsigned long long)hs.host_pages,
                         (unsigned long long)hs.gone_regained, (unsigned long long)hs.partial_blocks,
-                        (unsigned long long)hs.vram_blocks);
+                        (unsigned long long)hs.vram_blocks, (unsigned long long)hs.pages_compared,
+                        (unsigned long long)hs.pages_unwritten, (unsigned long long)hs.pages_missed);
             Ps2GpuPackStats ps = ps2_gpu_pack_stats(vk);
             if (ps.lookups)
                 fprintf(stderr, "runner: textures lookups=%llu named=%llu loaded=%llu replaced_prims=%llu exported=%llu render_targets=%llu "
-                        "upscale_asked=%llu upscaled=%llu upscale_dropped=%llu compactions=%llu compacted_out=%llu rep_pic_max_kib=%llu rep_deferred=%llu moved_hits=%llu zone_hits=%llu streamed_skips=%llu\n",
+                        "upscale_asked=%llu upscaled=%llu upscale_dropped=%llu compactions=%llu compacted_out=%llu rep_pic_max_kib=%llu rep_deferred=%llu moved_hits=%llu zone_hits=%llu streamed_skips=%llu upscale_waits=%llu upscale_max_mib=%llu\n",
                         (unsigned long long)ps.lookups, (unsigned long long)ps.named, (unsigned long long)ps.loaded, (unsigned long long)ps.replaced_prims,
                         (unsigned long long)ps.exported, (unsigned long long)ps.render_targets, (unsigned long long)ps.upscale_asked,
                         (unsigned long long)ps.upscaled, (unsigned long long)ps.upscale_dropped, (unsigned long long)ps.compactions,
                         (unsigned long long)ps.compacted_out, (unsigned long long)(ps.rep_pic_max_bytes >> 10),
                         (unsigned long long)ps.rep_deferred, (unsigned long long)ps.moved_hits,
-                        (unsigned long long)ps.zone_hits, (unsigned long long)ps.streamed_skips);
+                        (unsigned long long)ps.zone_hits, (unsigned long long)ps.streamed_skips,
+                        (unsigned long long)ps.upscale_waits, (unsigned long long)(ps.upscale_max_bytes >> 20));
             if (texpack)
                 fprintf(stderr, "runner: texture cache preloaded=%llu on_demand=%llu not_ready=%llu evicted=%llu mib=%llu preload_left=%llu "
                         "listed=%llu extra_started=%llu extra_decoded=%llu demand_peak=%llu%s\n",

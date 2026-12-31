@@ -6,6 +6,8 @@ Branche `devtest`, commit `2e351df`. Audit seul : aucun fichier du moteur modifi
 
 **Suite, 2026-12-31 :** tâches 2.5, 3.1, 3.2, 3.3 et 3.4 faites (DEC-174 à DEC-177). À confirmer par la CI : Direct3D 11 et lanceur Qt.
 
+**Fin de ce qui se fait sur ce PC, 2026-12-31 :** tâches 2.3, 2.4, 3.5 et priorité 4, point 1, faites (DEC-178 à DEC-181). L'hypothèse du §5 est tranchée : les versions Europe et États-Unis n'utilisaient pas le programme natif ; corrigé. Correction de la ligne ci-dessus : la CI ne compile ni le lanceur Qt, ni Direct3D 11 (outils absents), ils restent à vérifier. Restent : 3.6 (vrais PC modestes, matériel à trouver), A8 et le reste de 1.2 (diagnostic seulement), puis le dessin natif des combats (priorité 4, point 2).
+
 Niveaux de preuve : **confirmé** (mesuré ou lu dans le code), **probable** (déduit de mesures), **hypothèse** (à vérifier).
 
 ## 1. Résumé

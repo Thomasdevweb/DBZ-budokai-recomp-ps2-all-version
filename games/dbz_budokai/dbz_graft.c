@@ -225,7 +225,7 @@ static void put_px(Ps2Ctx* c, const Tex* t, uint32_t p, unsigned v) {
 /* ---- pictures: a run of glyphs, GLYPH_H rows */
 
 #define GLYPH_H 28 /* 21 (katakana); 28 (Latin letters with accents and descenders, DEC-129) */
-#define PIC_W 240     /* room of a picture (DEC-158: "400% 7680x4320", narrowed after) */
+#define PIC_W 264     /* room of a picture (DEC-158: "400% 7680x4320", narrowed after) */
 #define LABEL_MAX_W 200 /* widest label or value kept as drawn */
 #define VALUE_MAX_W 156 /* DEC-158: a wider value is narrowed to this (value textures: 160 or more) */
 
@@ -275,7 +275,7 @@ enum { G_PLAIN, G_DAKUTEN, G_NO_HANDAKUTEN, G_SMALL, G_DRAWN, G_RU, G_DRAWN_L };
 static const Glyph* value_glyph(char ch) {
     static const Glyph d0 = V(34, 40, 55), d3 = V(34, 25, 39), d4 = V(35, 25, 40), d5 = V(35, 41, 55), d6 = V(36, 25, 39),
                        d9 = V(37, 26, 40), d1 = D('1', 10), d2 = D('2', 14), d7 = D('7', 14), d8 = D('8', 14),
-                       dx = D('x', 12), dc = D(':', 6), dpc = D('%', 13), dsp = D(' ', 6);
+                       dx = D('x', 12), dc = D(':', 6), dpc = D('%', 13), dsp = D(' ', 6), dex = D('!', 6);
     /* capital letters, drawn (widths: I 5, F and L 12, the others 13) */
     static const Glyph letters[] = {D('A', 13), D('B', 13), D('C', 13), D('D', 13), D('E', 13), D('F', 12), D('G', 13), D('H', 13),
                                     D('I', 5),  D('K', 13), D('L', 12), D('N', 13), D('O', 13), D('P', 13), D('R', 13),
@@ -297,6 +297,7 @@ static const Glyph* value_glyph(char ch) {
     case ':': return &dc;
     case '%': return &dpc; /* DEC-158 */
     case ' ': return &dsp;
+    case '!': return &dex; /* DEC-178 */
     default: return NULL;
     }
 }
@@ -428,6 +429,10 @@ static int drawn_hit(char ch, float x, float y, int label) {
         const Pt slash[] = {{11.0f, 1.6f}, {2.0f, 16.4f}};
         return fabsf(hypotf((x - 3.6f) / 2.2f, (y - 4.6f) / 3.0f) - 1.0f) * 2.4f <= 1.2f ||
                fabsf(hypotf((x - 9.4f) / 2.2f, (y - 13.4f) / 3.0f) - 1.0f) * 2.4f <= 1.2f || seg_dist(x, y, slash[0], slash[1]) <= 1.3f;
+    }
+    case '!': { /* DEC-178 */
+        const Pt bar[] = {{3.0f, 2.0f}, {3.0f, 10.6f}};
+        return seg_dist(x, y, bar[0], bar[1]) <= r || hypotf(x - 3.0f, y - 15.4f) <= 2.0f;
     }
     case ' ': return 0;
     default: return 0;
@@ -675,7 +680,7 @@ static const char* value_text(int row, int v, char* s, size_t n);
 static const Glyph on_glyphs[] = {GL_O, GL_N}, off_glyphs[] = {GL_O, GL_FU};
 
 static int value_pic(Ps2Ctx* c, uint32_t base, Pic* p, int row, int v) {
-    char s[16];
+    char s[24];
     const char* text = value_text(row, v, s, sizeof s);
     if (text) return compose_value(c, base, p, text);
     if (latin) return compose_box(c, base, p, v ? &latin->on : &latin->off);
@@ -752,7 +757,7 @@ static int borrow_donors(Ps2Ctx* c) {
             Pic p;
             /* DEC-158: SCALE's 78 values (sizes that follow the window):
              * AUTO, OFF and every glyph they use, not each value */
-            if (row == G_RENDER && v == 1) ok = compose_value(c, base, &p, "0123456789% x");
+            if (row == G_RENDER && v == 1) ok = compose_value(c, base, &p, "0123456789% x!");
             else if (row != G_RENDER || v == 0 || v == value_count(row) - 1) ok = value_pic(c, base, &p, row, v);
         }
     Tex vclut, lclut;
@@ -902,7 +907,10 @@ static const char* value_text(int row, int v, char* s, size_t n) {
         int w = 0, h = 0;
         if (have_host && host.render_size) host.render_size(host.user, pct, &w, &h);
         int k = pct ? snprintf(s, n, "%d%%", pct) : snprintf(s, n, "AUTO");
-        if (w > 0 && h > 0 && k > 0 && (size_t)k < n) snprintf(s + k, n - (size_t)k, " %dx%d", w, h);
+        if (w > 0 && h > 0 && k > 0 && (size_t)k < n) k += snprintf(s + k, n - (size_t)k, " %dx%d", w, h);
+        /* DEC-178: more than this machine's profile: the player is warned, the choice kept */
+        if (pct && have_host && host.over_profile && host.over_profile(host.user, pct) && k > 0 && (size_t)k < n)
+            snprintf(s + k, n - (size_t)k, " !");
         return s;
     }
     case G_FILTER: return filters[v];

@@ -553,7 +553,7 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
                                                           .arg(tools_.compilerLabel));
     ProcessRunner runner(c.env, c.log.get(), opt_.lowPriority);
     runner.setMemoryGuard(LC_COMPILE_JOB_MIB, LC_RAM_RESERVE_MIB); // never start one more when memory runs low
-    const JobOutcome o = runner.run(jobs, opt_.threads, c.cancel, [&](std::size_t i, qint64 ms) {
+    const auto finished = [&](std::size_t i, qint64 ms) {
         const QString u = jobUnits[qsizetype(i)];
         const QString obj = objDir + QLatin1Char('/') + u + QStringLiteral(".o");
         QFile::remove(obj); // our own previous object
@@ -566,7 +566,29 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
         ++c.result.unitsCompiled;
         ++c.p.itemsDone;
         c.update(double(c.p.itemsDone) / double(jobs.size()), QStringLiteral("%1 compilé").arg(u));
-    });
+    };
+    JobOutcome o = runner.run(jobs, opt_.threads, c.cancel, finished);
+    if (!o.ok && !o.cancelled && !lc_generic_cpu() && c.result.modifiedSources.isEmpty()) {
+        // DEC-180, as the SDL launcher (DEC-119): once more for a generic
+        // processor, the units still to do. Not with sources the player
+        // edited: the error is then most likely theirs.
+        c.warn(QStringLiteral("compilation impossible pour ce processeur précis, nouvel essai pour un processeur générique (%1)").arg(o.error));
+        lc_use_generic_cpu();
+        std::vector<Job> left;
+        QStringList leftUnits;
+        for (const QString& u : jobUnits) {
+            const QString obj = objDir + QLatin1Char('/') + u + QStringLiteral(".o");
+            if (known.value(u).toObject().value(QStringLiteral("key")).toString() == keys[units.indexOf(u)] && QFileInfo::exists(obj)) continue;
+            left.push_back({QStringLiteral("compilation de %1").arg(u),
+                            tools_.compileArgs(c.source + QLatin1Char('/') + u, obj + QStringLiteral(".new")), {}});
+            leftUnits << u;
+        }
+        jobs = std::move(left);
+        jobUnits = leftUnits;
+        c.p.itemsTotal = int(jobs.size());
+        c.p.itemsDone = 0;
+        o = runner.run(jobs, opt_.threads, c.cancel, finished);
+    }
     if (o.cancelled) return c.cancelNow();
     if (!o.ok) return c.fail(o.error);
     // the library is relinked only if something changed or it is missing

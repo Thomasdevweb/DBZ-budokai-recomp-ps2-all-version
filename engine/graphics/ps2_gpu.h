@@ -200,6 +200,10 @@ typedef struct Ps2GpuHdStats {
     uint64_t partial_blocks;   /* DEC-160: blocks written in part by the host over GPU-only contents */
     uint64_t vram_blocks;      /* DEC-160: blocks read as textures put into local memory on the GPU (no read back) */
     uint64_t lo_catch_ups;     /* DEC-159: console-resolution images reduced from a larger one (someone read them) */
+    /* DEC-179: pages of larger images checked against local memory */
+    uint64_t pages_compared;   /* written since the last check: compared word by word */
+    uint64_t pages_unwritten;  /* not written since: no comparison */
+    uint64_t pages_missed;     /* PS2_GPU_PAGE_CHECK=1: changed without a count (must stay 0) */
 } Ps2GpuHdStats;
 Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* g);
 
@@ -240,6 +244,9 @@ typedef struct Ps2GpuPackStats {
     /* DEC-133 */
     uint64_t zone_hits;         /* names found by the texel values their zone reads (pages changed around it) */
     uint64_t streamed_skips;    /* namings left out: a slot changing every picture, never in the pack */
+    /* DEC-180: at most 128 MiB of textures waiting for the upscaling (and the one that passes it) */
+    uint64_t upscale_waits;     /* pictures x textures that found it full (asked again later) */
+    uint64_t upscale_max_bytes; /* most held at once */
     /* DEC-132 */
     uint64_t usage_listed;      /* names of the usage list read (in the pack), decoded first */
     uint64_t extra_started;     /* extra decoding threads started while the game waited */

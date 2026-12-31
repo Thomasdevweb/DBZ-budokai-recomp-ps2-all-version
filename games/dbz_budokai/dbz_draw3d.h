@@ -43,6 +43,11 @@ void dbz_draw3d_object(const uint8_t* vu_mem, Dbz3dObject* o);
  * vertices written. */
 int dbz_draw3d_batch(const uint8_t* vu_mem, uint32_t top, const Dbz3dObject* o, Dbz3dVertex* out, int max, int* topology);
 
+/* DEC-181: 1 when this VU1 program is the model program done natively here,
+ * from its code (size and FNV-1a 64), not its address: the Japanese,
+ * European and US versions hold the same 4808 bytes at different places */
+int dbz_draw3d_is_program(const uint8_t* code, uint32_t size);
+
 /* The whole program natively for one batch (DEC-153): vertices, guard-band
  * rejection and cutting, and the GIF packets the program would send, given
  * to emit in its order (the cut fans first, the batch packet last, written

@@ -2219,6 +2219,26 @@ static void hd_scale(void) {
         for (uint32_t y = 0; y < 2; ++y) blue &= is_rgb(hd_px(hd_img, 128, x, y), 0, 0, 255);
     CHECK(blue);
     CHECK(is_rgb(hd_px(hd_img, 128, 4, 0), 255, 0, 0));        /* the rest of the larger drawing stays */
+    /* DEC-179: a picture shown again: no page compared nor enlarged; a
+     * transfer still going on when a picture is read (here two of its four
+     * pixels) is seen both then and once it is complete */
+    Ps2GpuHdStats n0 = ps2_gpu_hd_stats(vk);
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    Ps2GpuHdStats n1 = ps2_gpu_hd_stats(vk);
+    CHECK_EQ(n1.pages_compared, n0.pages_compared);
+    CHECK_EQ(n1.pages_refreshed, n0.pages_refreshed);
+    CHECK(n1.pages_unwritten > n0.pages_unwritten);
+    ps2_gs_write(&gs, PS2_GS_TRXPOS, (uint64_t)8 << 32);
+    ps2_gs_write(&gs, PS2_GS_TRXREG, 4 | (uint64_t)1 << 32);
+    ps2_gs_write(&gs, PS2_GS_TRXDIR, 0);
+    ps2_gs_write(&gs, PS2_GS_HWREG, 0x00ff000000ff0000ull);
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    CHECK(is_rgb(hd_px(hd_img, 128, 16, 0), 0, 0, 255));
+    CHECK(is_rgb(hd_px(hd_img, 128, 20, 0), 255, 0, 0));
+    ps2_gs_write(&gs, PS2_GS_HWREG, 0x00ff000000ff0000ull);
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    CHECK(is_rgb(hd_px(hd_img, 128, 20, 0), 0, 0, 255));
+    CHECK_EQ(ps2_gpu_hd_stats(vk).pages_missed, 0u);
     /* scale 1: the GS picture again, as read from local memory */
     CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
     CHECK_EQ(ps2_gs_display_field(&gs, hd_ref, 64 * 32, &w, &h, 0), 1);

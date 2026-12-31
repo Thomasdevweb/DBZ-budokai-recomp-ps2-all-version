@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
         s.vram_mib = 8000; s.ram_total_mib = 16000; s.ram_avail_mib = 12000; s.cpu_threads_all = 12;
         CHECK_EQ(ps2_hw_device_class(&s), PS2_CLASS_MID_PC);
         ps2_hw_budget(&s, 1, 20, 10, &b);
-        CHECK_EQ(b.tex_vram_mib, 800u); CHECK_EQ(b.tex_ram_mib, 2400u - 800u);
+        CHECK_EQ(b.tex_vram_mib, 800u); CHECK_EQ(b.tex_ram_mib, 2400u - 256u); /* DEC-180: its buffer never passes 256 MiB */
         /* no GPU memory known (OpenGL, Direct3D 11, CPU renderer): standard GPU budget */
         memset(&s, 0, sizeof s);
         s.os = PS2_OS_WINDOWS; s.cpu_threads = s.cpu_threads_all = 8; s.ram_total_mib = 16000; s.ram_avail_mib = 10000;
@@ -137,7 +137,10 @@ int main(int argc, char** argv) {
         CHECK_EQ(ps2_hw_device_class(&s), PS2_CLASS_ANDROID);
         ps2_hw_budget(&s, 1, 20, 10, &b);
         CHECK_EQ(b.shared, 1); CHECK_EQ(b.tex_vram_mib, 760u);
-        CHECK_EQ(b.tex_ram_mib, (uint64_t)MIN_TEXTURE_RAM_BUDGET_MB); /* 600 - 760 < 0: the minimum */
+        CHECK_EQ(b.tex_ram_mib, 600u - 256u);
+        s.ram_avail_mib = 1000; /* 200 - 256 < 0: the minimum */
+        ps2_hw_budget(&s, 1, 20, 10, &b);
+        CHECK_EQ(b.tex_ram_mib, (uint64_t)MIN_TEXTURE_RAM_BUDGET_MB); CHECK_EQ(b.raised, 1);
         /* limited: 2 threads, 3 GiB */
         memset(&s, 0, sizeof s);
         s.cpu_threads = s.cpu_threads_all = 2; s.ram_total_mib = 3000;

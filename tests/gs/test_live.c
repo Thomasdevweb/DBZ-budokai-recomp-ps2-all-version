@@ -255,6 +255,26 @@ int main(void) {
         CHECK_EQ(ps2_live_stats(l).scale, 1);
         ps2_live_options(l, &o);
         CHECK_EQ(o.internal_scale, PS2_SCALE_OFF);
+        {   /* DEC-180: settings that cannot be written: counted, tried again,
+             * written once the folder exists; nothing left aside */
+            const char *dir = "test_live_dir", *in_dir = "test_live_dir/display.ini";
+            remove(in_dir);
+            SDL_RemovePath(dir);
+            Ps2LiveMenu bad = {NULL, fake_set_scale, PS2_SCALE_OFF, in_dir, NULL};
+            ps2_live_menu(l, &bad);
+            const uint64_t failed = ps2_live_stats(l).save_failures;
+            ps2_live_options(l, &o);
+            o.vsync = !o.vsync;
+            ps2_live_display(l, &o);
+            for (int i = 0; i < 61; ++i) CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+            CHECK(ps2_live_stats(l).save_failures >= failed + 2);
+            CHECK(SDL_CreateDirectory(dir));
+            for (int i = 0; i < 31; ++i) CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
+            CHECK(SDL_GetPathInfo(in_dir, NULL));
+            CHECK(!SDL_GetPathInfo("test_live_dir/display.ini.part", NULL));
+            CHECK(SDL_RemovePath(in_dir));
+            CHECK(SDL_RemovePath(dir));
+        }
         {
             Ps2LiveMenu m2 = {NULL, fake_set_scale, PS2_SCALE_OFF, ini, NULL};
             ps2_live_menu(l, &m2);
@@ -332,6 +352,16 @@ int main(void) {
         CHECK_EQ(sw, 640); CHECK_EQ(sh, 512);
         ps2_live_render_size(l, 400, 0, &sw, &sh);
         CHECK_EQ(sw, 6400); CHECK_EQ(sh, 3600);
+        /* DEC-178: warned above the profile's limit, never for AUTO, never without a limit */
+        CHECK_EQ(ps2_live_over_profile(l, 50, 0), 1); /* 800 x 450 > 640 x 448 */
+        CHECK_EQ(ps2_live_over_profile(l, 45, 0), 0);
+        CHECK_EQ(ps2_live_over_profile(l, PS2_RENDER_SCALE_AUTO, 0), 0);
+        ps2_live_set_max_scale(l, 2);
+        CHECK_EQ(ps2_live_over_profile(l, 50, 0), 0);
+        CHECK_EQ(ps2_live_over_profile(l, 100, 0), 1); /* 1600 x 900 > 1280 x 896 */
+        ps2_live_set_max_scale(l, 0);
+        CHECK_EQ(ps2_live_over_profile(l, 400, 0), 0);
+        ps2_live_set_max_scale(l, 1);
         CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);
         CHECK_EQ(g_native_w, 640); /* AUTO, low profile */
         const int calls = g_native_calls;

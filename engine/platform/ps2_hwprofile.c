@@ -346,8 +346,13 @@ void ps2_hw_budget(const Ps2HwScan* s, int scanner_enabled, int ram_pct, int vra
     if (ram_base) {
         out->tex_ram_mib = ram_base * (uint64_t)ram_pct / 100u;
         /* the GPU's part of a shared memory is RAM too: taken from the RAM
-         * budget (both together stay within ram_pct) */
-        if (out->shared) out->tex_ram_mib = out->tex_ram_mib > out->tex_vram_mib ? out->tex_ram_mib - out->tex_vram_mib : 0;
+         * budget (both together stay within ram_pct). DEC-180: what the
+         * renderer can really take of it (its buffer of replacements never
+         * passes PS2_TEXTURE_GPU_MAX_MIB), not the whole ceiling */
+        if (out->shared) {
+            const uint64_t part = out->tex_vram_mib < PS2_TEXTURE_GPU_MAX_MIB ? out->tex_vram_mib : PS2_TEXTURE_GPU_MAX_MIB;
+            out->tex_ram_mib = out->tex_ram_mib > part ? out->tex_ram_mib - part : 0;
+        }
     }
     out->scanned = ram_base != 0 || s->vram_mib != 0;
     if (out->tex_ram_mib < MIN_TEXTURE_RAM_BUDGET_MB) { out->tex_ram_mib = MIN_TEXTURE_RAM_BUDGET_MB; out->raised = 1; }

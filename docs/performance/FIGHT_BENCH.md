@@ -21,6 +21,8 @@ Le combat commence à « READY? » vers 5 760, Krillin gagne vers 10 500. Les de
 
 **Reproductible :** deux passages, 16 captures prises au même VBLANK (`PS2_RUNNER_SNAP_DIR`, toutes les 300 de 5 700 à 10 200) identiques octet pour octet. ⚠ Une capture `PS2_PRESENT_SHOT` (numéro d'image présentée, pas VBLANK) n'est pas comparable d'un réglage à l'autre : le numéro dépend des retards.
 
+**Contrôle automatique (DEC-181) :** `scripts/fight_reference.ps1 -Iso <ISO> -Reference ref.json -Save` avant une modification, puis la même commande sans `-Save` après : empreintes d'une image par seconde et de tout le son.
+
 ## Premiers résultats (portable de référence, build MSYS2, Vulkan, 1 600 × 900, 16:9, échelle fixe)
 
 | Mesure | `PS2_NATIVE_VU=1` (défaut) | `PS2_NATIVE_VU=0` |

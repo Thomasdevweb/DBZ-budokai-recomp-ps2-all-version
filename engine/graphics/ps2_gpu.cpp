@@ -3,6 +3,7 @@
 // (DEC-079): what to draw, where, with which textures; the backend
 // (ps2_gpu_dev.hpp) holds the images and runs the shader. Register field
 // positions: GS User's Manual.
+#include "platform/ps2_hwconfig.h"
 #include "graphics/ps2_gpu.h"
 
 #include <algorithm>
@@ -95,6 +96,7 @@ struct HdTarget {
     Image* img = nullptr;
     std::vector<uint32_t> mirror;
     std::vector<uint8_t> valid;
+    std::vector<uint64_t> seen; // DEC-179: written[] of each page when it last equalled mirror (0: not known)
     uint64_t used = 0;
     uint32_t cols() const { return bw; }
     uint32_t rows() const { return h1 / 32u; }
@@ -363,6 +365,14 @@ struct Ps2Gpu {
     std::vector<uint64_t> light_clut_hash;           // per CLUT version of this flush (0: not yet)
     struct LightDecode { uint32_t slot, t0, t1, texa, clut; };
     std::vector<LightDecode> light_decode; // recorded after begin()
+    // DEC-179: count of the writes to local memory, and the last one of each
+    // 8 KiB page: a larger image's page is compared with its mirror only when
+    // written since. PS2_GPU_PAGE_CHECK=1 compares them all and reports a
+    // page changed without a count (page_missed).
+    uint64_t writes = 0;
+    std::vector<uint64_t> written = std::vector<uint64_t>(PS2_GS_VRAM_WORDS / 2048u, 0);
+    bool page_check = false;
+    uint64_t page_compared = 0, page_skipped = 0, page_missed = 0;
     uint64_t gen = 0;                  // change counter of local memory pages
     std::vector<uint64_t> page_gen;    // last change of each 8 KiB page
     std::vector<uint8_t> page_rt;      // page last written by drawing (render target): not named
@@ -414,6 +424,7 @@ struct Ps2Gpu {
         bool waiting = false;  // ISSUE-120: the pack's replacement was not decoded yet
         uint64_t wait_gen = 0; // TexCache::ready_gen() when it was looked at
         uint64_t retry_pic = 0; // DEC-133: deferred by the per-picture limit: tried again from this picture (0: none)
+        uint64_t up_wait = UINT64_MAX; // DEC-180: picture it last found the upscaling queue full in
         uint64_t up_seen = 0;  // up_loaded when rep_of was last looked at
         // DEC-133: streamed slots (kept when the entry is made anew)
         uint64_t change_pic = UINT64_MAX; // picture of the last change of its texels
@@ -458,11 +469,13 @@ struct Ps2Gpu {
     // into reps like a pack's replacements when ready (the original is
     // drawn until then)
     int up_n = 0, up_style = 0;
-    struct UpJob { uint64_t name; uint32_t w, h; std::vector<uint8_t> px; };
-    struct UpDone { uint64_t name; uint32_t w, h, levels; uint8_t* px; };
+    struct UpJob { uint64_t name; uint32_t w, h; std::vector<uint8_t> px; size_t cost; };
+    struct UpDone { uint64_t name; uint32_t w, h, levels; uint8_t* px; size_t cost; };
     std::mutex up_m;
     std::condition_variable up_cv;
     std::deque<UpJob> up_jobs;
+    size_t up_max = 0;   // kUpMaxBytes
+    size_t up_bytes = 0; // DEC-180: asked and not taken yet, as RGBA once upscaled (renderer's thread)
     std::vector<UpDone> up_done;
     std::atomic<int> up_ready{0};
     bool up_stop = false;
@@ -856,6 +869,14 @@ int on_touches(void* user, uint32_t lo, uint32_t hi) {
 // the flush). Textures read from pages the renderer drew (render targets:
 // effects, copies of the picture) change every frame and are never named.
 
+// DEC-179: local memory blocks [lo, hi) are written (transfer, local copy, resolve)
+void mark_written(Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
+    if (hi <= lo) return;
+    if (hi - lo >= kBlocks) { lo = 0; hi = kBlocks; }
+    ++gp->writes;
+    for (uint32_t pg = lo / 32u; pg <= (hi - 1u) / 32u; ++pg) gp->written[pg % kPages] = gp->writes;
+}
+
 void mark_pages(Ps2Gpu* gp, uint32_t lo, uint32_t hi, int rt) {
     if (!gp->lpage_gen.empty()) { // DEC-155
         ++gp->lgen;
@@ -876,6 +897,7 @@ void on_changed(void* user, uint32_t lo, uint32_t hi) {
     auto* gp = static_cast<Ps2Gpu*>(user);
     // from the host: a texture now (no longer a render target); local copy
     // (all memory announced): what it copies is unknown, flags kept
+    mark_written(gp, lo, hi);
     mark_pages(gp, lo, hi, hi - lo >= kBlocks ? -1 : 0);
     targets_forget(gp, lo, hi); // DEC-086: local memory changes there
 }
@@ -886,6 +908,7 @@ void on_changed(void* user, uint32_t lo, uint32_t hi) {
 // FR : copie locale : seuls les tampons GPU sous la destination sont recopiés.
 void on_copy_dest(void* user, uint32_t lo, uint32_t hi) {
     auto* gp = static_cast<Ps2Gpu*>(user);
+    mark_written(gp, lo, hi);
     mark_pages(gp, 0, kBlocks, -1);
     targets_forget(gp, lo, hi);
 }
@@ -899,6 +922,7 @@ uint64_t fnv(const void* d, size_t n, uint64_t x = 14695981039346656037ull) {
 // 256 MiB of replacements at most, less where the device's storage buffers
 // are smaller (gp->rep_max_words: lavapipe, Mesa OpenGL and Direct3D 11 read 128 MiB)
 constexpr size_t kRepMaxWords = size_t{64} << 20;
+static_assert(kRepMaxWords * 4u == size_t{PS2_TEXTURE_GPU_MAX_MIB} << 20, "ps2_hwconfig.h: the RAM budget counts this buffer");
 // DEC-133: new replacement bytes per picture (a few ms of copies)
 constexpr size_t kRepPicBytes = size_t{32} << 20;
 
@@ -978,6 +1002,15 @@ int32_t load_rep(Ps2Gpu* gp, uint64_t name) {
     return idx;
 }
 
+// DEC-180: memory the textures waiting for the worker or for up_drain may
+// take together (reached: no new one; the last one accepted may go over)
+// PS2_GPU_UPSCALE_MIB=N: another limit (tests)
+constexpr size_t kUpMaxBytes = size_t{128} << 20;
+size_t up_cost(const Ps2Gpu* gp, uint32_t w, uint32_t h) {
+    const size_t n = static_cast<size_t>(ps2_upscale_factor(w, h, gp->up_n));
+    return size_t{w} * h * 4u * (n * n + 1u); // the original and its upscaled copy
+}
+
 // DEC-096: the upscaling worker (one thread: the game already keeps three busy)
 void up_worker(Ps2Gpu* gp) {
     for (;;) {
@@ -994,7 +1027,7 @@ void up_worker(Ps2Gpu* gp) {
         uint32_t ow = job.w * static_cast<uint32_t>(n), oh = job.h * static_cast<uint32_t>(n), levels = 0;
         out = mip_chain(out, ow, oh, &levels); // ISSUE-120: smaller levels for when it is drawn small
         std::lock_guard<std::mutex> lk(gp->up_m);
-        gp->up_done.push_back({job.name, ow, oh, levels, out});
+        gp->up_done.push_back({job.name, ow, oh, levels, out, job.cost});
         gp->up_ready.store(1, std::memory_order_release);
     }
 }
@@ -1018,6 +1051,7 @@ void up_drain(Ps2Gpu* gp) {
         }
         int32_t idx = d.px ? add_rep(gp, d.name, d.px, d.w, d.h, d.levels) : -1;
         std::free(d.px);
+        gp->up_bytes -= std::min(gp->up_bytes, d.cost);
         if (idx < 0 && d.px) {
             gp->up_asked.erase(d.name); // no room now: asked again when drawn again
             ++gp->pack_stats.upscale_dropped;
@@ -1094,6 +1128,7 @@ void up_stop(Ps2Gpu* gp) {
     for (auto& d : gp->up_done) std::free(d.px);
     gp->up_done.clear();
     gp->up_jobs.clear();
+    gp->up_bytes = 0;
 }
 
 // DEC-078: texel area a sprite reads, u0 | v0 << 16 | w << 32 | h << 48;
@@ -1484,13 +1519,19 @@ int32_t texture_rep(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t first, uint32_t las
         Ps2Gpu::Seen& sn = gp->seen[e.own]; // (own == name when not replaced)
         if (sn.last_picture != gp->pictures) { sn.last_picture = gp->pictures; ++sn.pictures; }
     }
-    if (up_want && gp->seen[e.own].pictures >= 3) {
+    // DEC-180: enough waiting already: asked again when drawn again
+    if (up_want && gp->seen[e.own].pictures >= 3 && gp->up_bytes >= gp->up_max) {
+        if (e.up_wait != gp->pictures) ++gp->pack_stats.upscale_waits;
+        e.up_wait = gp->pictures;
+    } else if (up_want && gp->seen[e.own].pictures >= 3) {
         e.up_done = true;
         if (gp->up_asked.size() < (size_t{1} << 20) && gp->up_asked.insert(e.name).second) {
             uint32_t w, h;
             const uint8_t* px = texture_texels(gp, p, key, first, last, &w, &h);
             if (px && ps2_upscale_factor(w, h, gp->up_n)) {
-                Ps2Gpu::UpJob job{e.name, w, h, std::vector<uint8_t>(px, px + size_t{w} * h * 4)};
+                Ps2Gpu::UpJob job{e.name, w, h, std::vector<uint8_t>(px, px + size_t{w} * h * 4), up_cost(gp, w, h)};
+                gp->up_bytes += job.cost;
+                gp->pack_stats.upscale_max_bytes = std::max<uint64_t>(gp->pack_stats.upscale_max_bytes, gp->up_bytes);
                 {
                     std::lock_guard<std::mutex> lk(gp->up_m);
                     gp->up_jobs.push_back(std::move(job));
@@ -2004,6 +2045,7 @@ HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, Scale sx, Scale s
     h->h1 = kHdLines;
     h->mirror.assign(size_t{h->cols()} * h->rows() * 2048u, 0);
     h->valid.assign(size_t{h->cols()} * h->rows(), 0);
+    h->seen.assign(size_t{h->cols()} * h->rows(), 0);
     h->used = ++gp->hd_tick;
     h->img = gp->dev->make_image(sx.up(w1), sy.up(kHdLines));
     if (!h->img) {
@@ -2016,6 +2058,25 @@ HdTarget* hd_get(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, Scale sx, Scale s
 
 const uint32_t* vram_page(const Ps2Gpu* gp, const HdTarget& t, uint32_t col, uint32_t row) {
     return gp->gs->vram + size_t{(t.bp + row * t.bw + col) % kPages} * 2048u;
+}
+
+// DEC-179: page i (col, row) of t equals its mirror as local memory is now.
+// A transfer from the host counts when it starts and writes until it ends:
+// meanwhile nothing is known.
+void mirror_seen(const Ps2Gpu* gp, HdTarget& t, size_t i, uint32_t col, uint32_t row) {
+    t.seen[i] = gp->gs->trx_active ? 0u : gp->written[(t.bp + row * t.bw + col) % kPages];
+}
+
+// ... and it still does: not written since (0: never known)
+bool mirror_current(Ps2Gpu* gp, const HdTarget& t, size_t i, uint32_t col, uint32_t row) {
+    if (!t.seen[i] || t.seen[i] != gp->written[(t.bp + row * t.bw + col) % kPages]) return false;
+    if (gp->page_check && std::memcmp(t.mirror.data() + i * 2048u, vram_page(gp, t, col, row), 8192u) != 0) {
+        if (gp->page_missed++ == 0)
+            std::fprintf(stderr, "ps2_gpu: page %u of buffer %x changed without a count (DEC-179)\n", row * t.bw + col, t.bp);
+        return false;
+    }
+    ++gp->page_skipped;
+    return true;
 }
 
 // Records the enlargement of the pages of t covering GS rectangle r whose
@@ -2032,12 +2093,20 @@ void record_refresh(Ps2Gpu* gp, HdTarget& t, const Rect& r, uint32_t& staged) {
             size_t i = size_t{row} * t.cols() + col;
             const uint32_t* src = vram_page(gp, t, col, row);
             uint32_t* mir = t.mirror.data() + i * 2048u;
-            if (t.valid[i] && std::memcmp(mir, src, 8192u) == 0) continue;
+            if (t.valid[i]) {
+                if (mirror_current(gp, t, i, col, row)) continue;
+                ++gp->page_compared;
+                if (std::memcmp(mir, src, 8192u) == 0) {
+                    mirror_seen(gp, t, i, col, row);
+                    continue;
+                }
+            }
             if (staged >= kPages) return; // cannot happen: at most cols x rows <= kPages pages per submission
             Rect pr{static_cast<int>(col * 64u), static_cast<int>(row * 32u), static_cast<int>(col * 64u + 63u), static_cast<int>(row * 32u + 31u)};
             gather(gp->gs, psm, t.bp * 32u, t.bw, pr, stage + size_t{staged} * 2048u);
             std::memcpy(mir, src, 8192u);
             t.valid[i] = 1;
+            mirror_seen(gp, t, i, col, row);
             const uint32_t ix = t.sx.up(col * 64u), iy = t.sy.up(row * 32u);
             gp->dev->stage_to_image_scaled(ST_REFRESH, size_t{staged} * 2048u, t.img, static_cast<int>(ix), static_cast<int>(iy),
                                            t.sx.up(col * 64u + 64u) - ix, t.sy.up(row * 32u + 32u) - iy);
@@ -2055,6 +2124,7 @@ void mirror_pages(Ps2Gpu* gp, HdTarget& t, const Rect& r) {
             size_t i = size_t{row} * t.cols() + col;
             if (!t.valid[i]) continue;
             std::memcpy(t.mirror.data() + i * 2048u, vram_page(gp, t, col, row), 8192u);
+            mirror_seen(gp, t, i, col, row);
         }
 }
 
@@ -2300,6 +2370,8 @@ void resolve(Ps2Gpu* gp, Target& t, bool catch_up) {
     ++gp->stats.resolves; // DEC-124
     gp->stats.readback_kib += size_t{r.w()} * r.h() * 4u / 1024u;
     scatter(gp->gs, t.z ? PS2_PSMZ32 : PS2_PSMCT32, t.bp * 32u, t.bw, r, stage);
+    const BlockRange w = target_range(t, r);
+    mark_written(gp, w.lo, w.hi);
     // the larger image of this buffer (DEC-064) matches local memory again
     if (HdTarget* h = hd_find(gp, t.bp, t.bw, t.z)) mirror_pages(gp, *h, r);
 }
@@ -2523,6 +2595,7 @@ int on_local_copy(void* user, const Ps2GsCopy* c) {
                 const size_t i = size_t{row} * hd->cols() + col;
                 std::memcpy(hd->mirror.data() + i * 2048u, vram_page(gp, *hd, col, row), 8192u);
                 hd->valid[i] = 1;
+                mirror_seen(gp, *hd, i, col, row);
             }
         hd->copy = true;
         hd->copy_rows = std::max(hd->copy_rows, (c->dy + c->h) / 32u);
@@ -2599,6 +2672,7 @@ int on_host_pages(void* user, uint32_t lo, uint32_t hi, const uint32_t* full, ui
     }
     if (masks)
         for (uint32_t q = lo; q < hi; ++q) std::memset(gp->mask_vram.data() + size_t{q % kBlocks} * 64u, 0, 256u);
+    mark_written(gp, lo, hi);
     mark_pages(gp, lo, hi, 0); // a texture now (as on_changed)
     ++gp->host_pages;
     return 1;
@@ -3089,6 +3163,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->pick_pass = !(std::getenv("PS2_GPU_PICK") && std::strcmp(std::getenv("PS2_GPU_PICK"), "0") == 0);
     // DEC-160: PS2_GPU_COPY=0 leaves local copies to the GS (local memory, after a read back)
     gp->gpu_copies = d->lazy_lo() && !(std::getenv("PS2_GPU_COPY") && std::strcmp(std::getenv("PS2_GPU_COPY"), "0") == 0);
+    gp->page_check = std::getenv("PS2_GPU_PAGE_CHECK") && std::strcmp(std::getenv("PS2_GPU_PAGE_CHECK"), "0") != 0; // DEC-179
     gp->gpu_vram = !(std::getenv("PS2_GPU_VRAM") && std::strcmp(std::getenv("PS2_GPU_VRAM"), "0") == 0);
     if (const char* bp = std::getenv("PS2_GPU_BATCH")) gp->batch_prims = static_cast<size_t>(std::strtoul(bp, nullptr, 10));
     if (const char* tv = std::getenv("PS2_GPU_TILES"); tv && std::strcmp(tv, "1") == 0) { // DEC-126 (test)
@@ -3145,6 +3220,7 @@ void ps2_gpu_destroy(Ps2Gpu* gp) {
 
 void ps2_gpu_attach(Ps2Gpu* gp, Ps2Gs* gs) {
     gp->gs = gs;
+    mark_written(gp, 0, kBlocks); // another local memory (DEC-179)
     gs->prim = on_prim;
     gs->flush = on_flush;
     gs->flush_blocks = on_flush_blocks;
@@ -3713,6 +3789,7 @@ void ps2_gpu_forget(Ps2Gpu* gp) {
         resolve(gp, *t);
         t->valid = Rect{};
     }
+    mark_written(gp, 0, kBlocks);
     if (!gp->lpage_gen.empty()) { // DEC-155: decoded textures read again
         ++gp->lgen;
         std::fill(gp->lpage_gen.begin(), gp->lpage_gen.end(), gp->lgen);
@@ -3945,6 +4022,8 @@ void ps2_gpu_set_upscale(Ps2Gpu* gp, int factor, int style) {
     ps2_gpu_flush(gp);
     up_stop(gp);
     gp->up_stop = false;
+    const char* mib = std::getenv("PS2_GPU_UPSCALE_MIB");
+    gp->up_max = mib && std::atoi(mib) > 0 ? static_cast<size_t>(std::atoi(mib)) << 20 : kUpMaxBytes;
     gp->up_n = factor >= PS2_UPSCALE_MIN && factor <= PS2_UPSCALE_MAX ? factor : 0;
     gp->up_style = style == PS2_UPSCALE_DIGITAL ? PS2_UPSCALE_DIGITAL : PS2_UPSCALE_STANDARD;
     gp->tex_names.clear();
@@ -4035,6 +4114,9 @@ Ps2GpuHdStats ps2_gpu_hd_stats(const Ps2Gpu* gp) {
     s.lo_catch_ups = gp->lo_catch_ups;
     s.gpu_copies = gp->gpu_copy_count;
     s.hd_copies = gp->hd_copies;
+    s.pages_compared = gp->page_compared;
+    s.pages_unwritten = gp->page_skipped;
+    s.pages_missed = gp->page_missed;
     s.host_pages = gp->host_pages;
     s.gone_regained = gp->gone_regained;
     s.partial_blocks = gp->partial_blocks;

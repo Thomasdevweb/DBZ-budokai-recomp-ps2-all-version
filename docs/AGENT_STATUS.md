@@ -4,4 +4,4 @@ Mis à jour : 2026-12-17. Aucun agent actif. Les tâches de cette étape ont ét
 
 ## Audit du moteur PC (2026-12-31)
 
-Rapport et plan priorisé : `docs/technical/AUDIT_MOTEUR_PC.md`. État : étapes 1.1 à 1.3, 2.1, 2.2 (DEC-173), 2.5 et 3.1 à 3.4 (DEC-174 à DEC-177) faites ; la suite attend le choix de l'utilisateur. Aucun agent actif.
+Rapport et plan priorisé : `docs/technical/AUDIT_MOTEUR_PC.md`. État : étapes 1.1 à 1.3, 2.1, 2.2 (DEC-173), 2.3 à 2.5, 3.1 à 3.5 et 4.1 (DEC-174 à DEC-181) faites ; restent 3.6 (matériel) et le dessin natif des combats (4.2), qui attend le choix de l'utilisateur. Aucun agent actif.

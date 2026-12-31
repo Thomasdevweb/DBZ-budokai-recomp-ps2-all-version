@@ -2528,3 +2528,38 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Base :** 8 copies de l'utilisateur : Budokai 1 Japon, Europe, États-Unis (jouables) ; Budokai 2 Japon et Europe, Budokai 3 Japon, Europe et Europe Collector (reconnues). ⚠ Non comparées à une base publique (RISK-008).
 - **Limites ⚠ :** une copie légitime différente (autre pressage, autre outil) est refusée tant que son empreinte n'est pas ajoutée. Un jeu déjà préparé par le lanceur Qt reste jouable.
 - **Tests :** copie américaine avec un seul octet changé : refusée ; Budokai 2 : « reconnu, mais non pris en charge » ; les trois versions jouables : au moins une empreinte (test).
+
+## DEC-178 — Le joueur est averti quand l'échelle choisie dépasse son matériel
+
+- **Date :** 2026-12-31. **Statut :** Testé (PC Windows, limite simulée).
+- **Constat :** AUTO respecte la limite du profil matériel, un pourcentage choisi à la main ne la respecte pas (audit, C4).
+- **Décision :** le choix du joueur est gardé tel quel. Dans les réglages du jeu, SCALE montre un « ! » après la taille quand elle dépasse la limite d'AUTO, et le journal l'explique. Rien ne s'affiche pour AUTO, ni sur un PC sans limite.
+- **Tests :** `live` ; menu du jeu regardé avec `PS2_RUNNER_MAX_SCALE=1`.
+
+## DEC-179 — Pages comparées seulement si elles ont été écrites
+
+- **Date :** 2026-12-31. **Statut :** Testé (Vulkan et OpenGL, RTX 5060).
+- **Constat :** à chaque lot, chaque page de 8 Ko sous une image agrandie était comparée octet par octet pour savoir si elle avait changé (audit, C3).
+- **Décision (`ps2_gpu.cpp`) :** chaque écriture dans la mémoire du GS (transfert, copie, relecture du GPU) note un numéro par page. Une page dont le numéro n'a pas bougé n'est plus comparée ; les autres le sont comme avant. Pendant un transfert en cours, rien n'est tenu pour sûr.
+- **Contrôle :** `PS2_GPU_PAGE_CHECK=1` compare quand même et compte les oublis (`pages_missed`, qui doit rester à 0).
+- **Tests :** combat japonais de 6 600 VBLANK : 5 035 306 comparaisons évitées, 0 restante, 0 oubli. 66 captures et tout le son identiques octet pour octet avant et après.
+- **Mesure (même combat de 7 200 VBLANK, deux passages de chaque, un à la fois) :** temps processeur 53,7 et 53,4 s → 50,8 et 50,9 s (−5 %) ; fil graphique occupé environ 9 % de moins pendant le combat (de 355 à 324 ms par seconde). Toujours 60 images/s : ce PC n'était pas limité.
+
+## DEC-180 — Échecs signalés, mémoire bornée
+
+- **Date :** 2026-12-31. **Statut :** Testé, sauf le lanceur Qt, non compilé ici ⚠.
+- **Réglages du jeu :** écrits dans un fichier à part puis renommés ; en cas d'échec, message dans le journal et nouvel essai toutes les 30 images. Avant, l'échec était muet et le réglage perdu.
+- **Son :** une pause refusée par le système est comptée et signalée, comme les autres erreurs (DEC-173).
+- **Textures agrandies par le jeu :** 128 Mio au plus en attente (la dernière acceptée peut dépasser) ; les suivantes sont redemandées quand elles sont dessinées à nouveau.
+- **Mémoire partagée (GPU intégré, Android, Steam Deck) :** seule la part que le GPU peut vraiment prendre (256 Mio) est retirée du budget RAM des textures, au lieu de tout son plafond. Exemple : 12 Go libres sur un PC Intel, 2 144 Mio au lieu de 1 600.
+- **Lanceur Qt :** si la compilation pour ce processeur échoue, un second essai est fait pour un processeur générique, comme dans le lanceur SDL (DEC-119). Pas si le joueur a modifié les sources.
+- **Tests :** `live` (dossier absent, puis créé), `hwprofile` (83) ; jeu réel, textures ×4 : file limitée exprès à 2 Mio, 591 mises en attente, 17 Mio au plus, 140 textures sur 142 agrandies quand même. Avec la limite normale : 59 Mio au plus, aucune attente.
+
+## DEC-181 — Programme VU1 reconnu par son code, référence image et son du combat
+
+- **Date :** 2026-12-31. **Statut :** Testé (Japon, États-Unis). Europe : code identique, mais non exécuté pendant l'essai ⚠.
+- **Constat :** le programme des modèles remplacé par du code natif (DEC-153) était cherché par son nom, qui contient son adresse. **Les versions Europe et États-Unis ne l'utilisaient donc jamais**, alors qu'elles contiennent les mêmes 4 808 octets à une autre adresse.
+- **Décision :** `dbz_draw3d_is_program` le reconnaît par sa taille et une empreinte de son code. Absent : le programme d'origine tourne et le journal le dit.
+- **Contrôle, intro américaine (`PS2_NATIVE_VU=check`) :** 581 542 exécutions, structure des paquets identique dans 100 % des cas ; sommets visibles des lots à 2/16 de pixel au plus, 6 sommets de découpe jusqu'à 6/16 (comme au Japon, DEC-153). Dans l'intro européenne jusqu'à 4 500 VBLANK, ce programme ne tourne pas (0 exécution).
+- **Référence des combats :** `scripts/fight_reference.ps1` rejoue le combat du banc sans carte mémoire et garde les empreintes d'une image par seconde et de tout le son, jamais les images ni le son. Relancé après une modification, il dit ce qui a changé. Images comparables seulement sur la même carte graphique, le même rendu et la même échelle : sinon, refus. ⚠ Un nouveau pilote peut aussi changer les images.
+- **Tests :** deux passages identiques (26 images et le son) ; empreinte modifiée : détectée ; échelle différente : refusée.

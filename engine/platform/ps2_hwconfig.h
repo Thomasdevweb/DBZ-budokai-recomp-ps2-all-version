@@ -12,6 +12,9 @@
 #define MIN_TEXTURE_RAM_BUDGET_MB 256
 #define MIN_TEXTURE_VRAM_BUDGET_MB 64
 
+// Most the renderer ever takes of the GPU budget (ps2_gpu.cpp checks it), MiB
+#define PS2_TEXTURE_GPU_MAX_MIB 256
+
 /* Hardware resource configuration (DEC-135). Edit the values above, then
  * rebuild the game. They are CEILINGS for the memory the HD texture
  * replacements may hold, never targets: nothing is allocated to reach them.
@@ -24,7 +27,8 @@
  *  - MAX_VRAM_USAGE_PERCENT: the GPU buffer of replacements, in percent of
  *    the GPU's memory (also never more than 256 MiB nor the device's
  *    largest storage buffer). Integrated GPUs share the system RAM: their
- *    part is also taken out of the RAM budget.
+ *    part (what the buffer can really take, DEC-180) is also taken out of
+ *    the RAM budget.
  * When a budget is full, the textures drawn least recently make room and
  * are loaded again when drawn again (the original is drawn meanwhile, a few
  * pictures); quality is never lowered.

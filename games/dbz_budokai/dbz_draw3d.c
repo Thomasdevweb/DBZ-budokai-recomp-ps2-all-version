@@ -279,6 +279,13 @@ static void emit_fan(const PolyV* p, int n, const float f[4][4], const uint32_t 
     emit(user, buf, (size_t)(q - buf) / 16u);
 }
 
+int dbz_draw3d_is_program(const uint8_t* code, uint32_t size) {
+    if (!code || size != 4808u) return 0;
+    uint64_t h = UINT64_C(14695981039346656037);
+    for (uint32_t i = 0; i < size; ++i) h = (h ^ code[i]) * UINT64_C(1099511628211);
+    return h == UINT64_C(0xd45e3205854d043a);
+}
+
 int dbz_draw3d_run(uint8_t* mem, uint32_t top, uint32_t pc, const uint32_t vf[32][4], Dbz3dRunState* st, Dbz3dEmit emit,
                    void* user, uint8_t* out, size_t out_qw) {
     if (pc != 0x40u && pc != 0x298u && pc != 0x510u) return 0;

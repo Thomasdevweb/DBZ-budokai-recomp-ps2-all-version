@@ -49,6 +49,7 @@ typedef struct Ps2LiveStats {
     uint64_t late_big; /* frames more than 50 ms late (stalls) */
     uint64_t scale_downs; /* scale lowered because frames were late (DEC-070; also a chosen scale, DEC-072) */
     uint64_t scale_changes; /* internal scale changed by the auto setting (DEC-069) */
+    uint64_t save_failures; /* DEC-180: display.ini could not be written (tried again) */
     int scale;         /* internal scale in use */
     uint64_t shown;    /* DEC-120: pictures actually presented (frames minus
                         * those left out by the fps limit) */
@@ -118,6 +119,9 @@ void ps2_live_set_max_scale(Ps2Live* l, int max_scale);
  * (PS2_RENDER_SCALE_AUTO or 25..400) for the window as it is now; 0 x 0
  * when minimised; at least 640 x 448 (PAL 512 lines). Shown by the game's menu next to the percentage. */
 void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h);
+/* DEC-178: 1 when percentage pct (not AUTO) draws more than the hardware
+ * profile's limit (ps2_live_set_max_scale) would let AUTO draw */
+int ps2_live_over_profile(Ps2Live* l, int pct, int pal);
 
 /* DEC-130: the PAL game runs its 60 Hz code variant: a PAL picture (512
  * lines) is paced at 59.94 Hz instead of 50. FR : PAL cadence a 59,94 Hz. */

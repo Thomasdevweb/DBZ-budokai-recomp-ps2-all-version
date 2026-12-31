@@ -28,6 +28,7 @@ struct Ps2Live {
     int native_w, native_h; /* native resolution: size last sent to the renderer (0: none) */
     int native_frac;  /* native resolution, DYNAMIC: eighths of that size drawn (8: all) */
     int max_scale;    /* DEC-122: limit of the auto setting (0: none) */
+    int save_ok_said; /* DEC-180 */
     int pct, pct_want, pct_set; /* DEC-158: render_scale in use / last read */
     uint64_t pct_at;  /* frame pct_want was first read: applied 20 frames later */
     uint32_t win_frames, win_late; /* frames / late frames of the current window */
@@ -213,11 +214,11 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m) {
  * screen (DYNAMIC: eighths of it), times pct; AUTO is 100 % within the
  * hardware profile's limit (DEC-122, DEC-149), a percentage chosen by the
  * player is drawn as such, never below the console's size */
-void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h) {
+static int render_size(Ps2Live* l, int pct, int pal, int* w, int* h) {
     int pw, ph;
     ps2_window_picture_size(l->win, pal ? 512u : 448u, &pw, &ph);
     *w = *h = 0;
-    if (pw <= 0 || ph <= 0) return;
+    if (pw <= 0 || ph <= 0) return 0;
     pw = pw * l->native_frac / 8;
     ph = ph * l->native_frac / 8;
     ps2_render_scaled_size(pw, ph, pct, &pw, &ph);
@@ -246,6 +247,13 @@ void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h) {
     }
     *w = pw;
     *h = ph;
+    /* DEC-178: the size drawn is above what AUTO would allow here */
+    return l->max_scale >= 1 && (ph > l->max_scale * lines || pw > l->max_scale * 640);
+}
+void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h) { (void)render_size(l, pct, pal, w, h); }
+int ps2_live_over_profile(Ps2Live* l, int pct, int pal) {
+    int w, h;
+    return render_size(l, pct, pal, &w, &h);
 }
 
 /* Auto internal scale (DEC-069): follows the window's size. DEC-105: from
@@ -280,6 +288,9 @@ static void auto_scale(Ps2Live* l, int pal) {
             if (l->native_w) ++l->st.scale_changes;
             l->native_w = pw;
             l->native_h = ph;
+            if (ps2_live_over_profile(l, l->pct, pal))
+                fprintf(stderr, "ps2_live: render_scale %d %% (%dx%d) is above this machine's hardware profile (x%d): the game may slow down, AUTO stays within it\n",
+                        l->pct, pw, ph, l->max_scale);
             int s = (ph + (int)(pal ? 256u : 224u)) / (int)(pal ? 512u : 448u); /* shown in the stats: rounded */
             l->scale = s < 1 ? 1 : s;
         }
@@ -322,12 +333,27 @@ static void save_settings(Ps2Live* l) {
     o.internal_scale = l->setting;
     if (!l->have_saved) { l->saved = o; l->have_saved = 1; return; }
     if (memcmp(&o, &l->saved, sizeof o) == 0) return;
-    char text[512];
+    char text[512], part[sizeof l->save_path + 8];
     ps2_display_format(&o, text, sizeof text);
-    FILE* f = fopen(l->save_path, "wb");
+    /* DEC-180: written aside then renamed (a full disk leaves the previous
+     * settings), tried again every 30 frames until it is done
+     * FR : reglages ecrits a cote puis renommes, reessayes en cas d'echec */
+    snprintf(part, sizeof part, "%s.part", l->save_path);
+    FILE* f = fopen(part, "wb");
+    int ok = f != NULL;
     if (f) {
-        fputs(text, f);
-        fclose(f);
+        ok = fputs(text, f) >= 0;
+        ok = fclose(f) == 0 && ok;
+        ok = ok && SDL_RenamePath(part, l->save_path);
+        if (!ok) remove(part);
+    }
+    if (!ok) {
+        if (l->st.save_failures++ == 0) fprintf(stderr, "ps2_live: settings not saved to %s: tried again until it can be written\n", l->save_path);
+        return;
+    }
+    if (l->st.save_failures && !l->save_ok_said) {
+        l->save_ok_said = 1;
+        fprintf(stderr, "ps2_live: settings saved after %llu failed tries\n", (unsigned long long)l->st.save_failures);
     }
     l->saved = o;
 }

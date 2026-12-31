@@ -66,6 +66,9 @@ typedef struct DbzHost {
     /* DEC-174: the renderer in use (index of the renderers offered, 1..), shown
      * next to AUTO (NULL, or 0: unknown) */
     int (*renderer_used)(void* user);
+    /* DEC-178: 1 when res_pct draws more than this machine's hardware
+     * profile allows AUTO: shown with a "!" (NULL: never) */
+    int (*over_profile)(void* user, int res_pct);
 } DbzHost;
 
 /* Checks the program in c->ram and, when it is one of the analysed builds

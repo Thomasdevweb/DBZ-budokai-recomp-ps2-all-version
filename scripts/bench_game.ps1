@@ -9,6 +9,7 @@ settings are copied, never written.
            new game without memory card, Versus, COM vs COM, Son Goku against
            Krillin, first stage; the fight runs on its own from VBLANK 5 760
            to Krillin's win near 10 500. Stops at VBLANK 10 300 unless -VBlanks.
+  -NoSave  no memory card: always the same run (fight_reference.ps1).
   -RenderScale  render_scale of display.ini for this run (auto or 25..400).
   default  the intro without input, 5 400 VBLANK (90 s of the game).
 
@@ -28,6 +29,7 @@ param(
     [string]$Install = "$env:APPDATA\dbz-budokai-recomp\DBZ1\JAP",
     [int]$VBlanks = 0,
     [switch]$Fight,
+    [switch]$NoSave,
     [hashtable]$Extra = @{},
     [string]$DisplayIni = "",
     [string]$RenderScale = "",
@@ -48,7 +50,7 @@ $save = Join-Path $Out "save-$Name"; $cfg = Join-Path $Out "cfg-$Name"
 Remove-Item -Recurse -Force $save, $cfg -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $save, $cfg | Out-Null
 $card = "$root\save\DBZ1\JAP\card0.ps2"
-if (Test-Path $card) { Copy-Item $card $save }
+if (-not $NoSave -and (Test-Path $card)) { Copy-Item $card $save }
 $ini = if ($DisplayIni) { $DisplayIni } else { "$root\config\DBZ1\JAP\display.ini" }
 if (Test-Path $ini) { Copy-Item $ini "$cfg\display.ini" }
 if ($RenderScale) {
