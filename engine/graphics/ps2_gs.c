@@ -262,6 +262,135 @@ void ps2_gs_read_row(const uint32_t* vram, uint32_t psm, uint32_t bp, uint32_t b
     }
 }
 
+/* DEC-183: whole columns at once. A column is 64 bytes in a row of local
+ * memory: 16 x 4 pixels in PSMT8, 32 x 4 in PSMT4, 8 x 2 in PSMCT32. The
+ * order of its bytes is the one of the table above (tests/gs/test_gs.c
+ * compares both ways on every column); every second column of a block swaps
+ * the other pair of rows.
+ * FR : range 64 octets a la fois au lieu d'un seul : memes octets. */
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define TRX_COLUMNS 1
+typedef __m128i V16;
+static inline V16 v_load(const uint8_t* p) { return _mm_loadu_si128((const __m128i*)(const void*)p); }
+static inline void v_store(uint32_t* p, V16 a) { _mm_storeu_si128((__m128i*)(void*)p, a); }
+static inline V16 v_lo8(V16 a, V16 b) { return _mm_unpacklo_epi8(a, b); }
+static inline V16 v_hi8(V16 a, V16 b) { return _mm_unpackhi_epi8(a, b); }
+static inline V16 v_lo16(V16 a, V16 b) { return _mm_unpacklo_epi16(a, b); }
+static inline V16 v_hi16(V16 a, V16 b) { return _mm_unpackhi_epi16(a, b); }
+static inline V16 v_lo64(V16 a, V16 b) { return _mm_unpacklo_epi64(a, b); }
+static inline V16 v_hi64(V16 a, V16 b) { return _mm_unpackhi_epi64(a, b); }
+static inline V16 v_swap32(V16 a) { return _mm_shuffle_epi32(a, 0xb1); }
+static inline V16 v_swap16(V16 a) { return _mm_or_si128(_mm_slli_epi32(a, 16), _mm_srli_epi32(a, 16)); }
+/* low nibbles of a and b in one byte (a low), then the high ones */
+static inline V16 v_nib_lo(V16 a, V16 b) {
+    const V16 m = _mm_set1_epi8(15);
+    return _mm_or_si128(_mm_and_si128(a, m), _mm_slli_epi16(_mm_and_si128(b, m), 4));
+}
+static inline V16 v_nib_hi(V16 a, V16 b) {
+    const V16 m = _mm_set1_epi8(15);
+    return _mm_or_si128(_mm_and_si128(_mm_srli_epi16(a, 4), m), _mm_andnot_si128(m, b));
+}
+#elif defined(__aarch64__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#include <arm_neon.h>
+#define TRX_COLUMNS 1
+typedef uint8x16_t V16;
+static inline V16 v_load(const uint8_t* p) { return vld1q_u8(p); }
+static inline void v_store(uint32_t* p, V16 a) { vst1q_u8((uint8_t*)p, a); }
+static inline V16 v_lo8(V16 a, V16 b) { return vzip1q_u8(a, b); }
+static inline V16 v_hi8(V16 a, V16 b) { return vzip2q_u8(a, b); }
+static inline V16 v_lo16(V16 a, V16 b) { return vreinterpretq_u8_u16(vzip1q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b))); }
+static inline V16 v_hi16(V16 a, V16 b) { return vreinterpretq_u8_u16(vzip2q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b))); }
+static inline V16 v_lo64(V16 a, V16 b) { return vreinterpretq_u8_u64(vzip1q_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b))); }
+static inline V16 v_hi64(V16 a, V16 b) { return vreinterpretq_u8_u64(vzip2q_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b))); }
+static inline V16 v_swap32(V16 a) { return vreinterpretq_u8_u32(vrev64q_u32(vreinterpretq_u32_u8(a))); }
+static inline V16 v_swap16(V16 a) { return vreinterpretq_u8_u16(vrev32q_u16(vreinterpretq_u16_u8(a))); }
+static inline V16 v_nib_lo(V16 a, V16 b) { return vsliq_n_u8(vandq_u8(a, vdupq_n_u8(15)), b, 4); }
+static inline V16 v_nib_hi(V16 a, V16 b) { return vsriq_n_u8(b, a, 4); }
+#endif
+
+#ifdef TRX_COLUMNS
+/* dwords of rows 0 / 2 (a, b) and 1 / 3 (c, d), in order, to the column */
+static inline void column_store(uint32_t* w, V16 a, V16 b, V16 c, V16 d) {
+    v_store(w, v_lo64(a, c));
+    v_store(w + 4, v_hi64(a, c));
+    v_store(w + 8, v_lo64(b, d));
+    v_store(w + 12, v_hi64(b, d));
+}
+static inline void trx_column8(uint32_t* w, const uint8_t* s, size_t pitch, int odd) {
+    V16 r[4];
+    for (int k = 0; k < 4; ++k) r[k] = v_load(s + pitch * (size_t)k);
+    const int sw = odd ? 0 : 2;
+    r[sw] = v_swap32(r[sw]);
+    r[sw + 1] = v_swap32(r[sw + 1]);
+    const V16 a = v_lo8(r[0], r[2]), b = v_hi8(r[0], r[2]), c = v_lo8(r[1], r[3]), d = v_hi8(r[1], r[3]);
+    column_store(w, v_lo16(a, b), v_hi16(a, b), v_lo16(c, d), v_hi16(c, d));
+}
+static inline void trx_column4(uint32_t* w, const uint8_t* s, size_t pitch, int odd) {
+    V16 r[4], out[4];
+    for (int k = 0; k < 4; ++k) r[k] = v_load(s + pitch * (size_t)k);
+    const int sw = odd ? 0 : 2;
+    r[sw] = v_swap16(r[sw]);
+    r[sw + 1] = v_swap16(r[sw + 1]);
+    for (int k = 0; k < 2; ++k) {
+        /* p[i] = pixel i of row k (low) and of row k + 2 (high), i = 0..31 */
+        const V16 lo = v_nib_lo(r[k], r[k + 2]), hi = v_nib_hi(r[k], r[k + 2]);
+        const V16 p0 = v_lo8(lo, hi), p1 = v_hi8(lo, hi);
+        const V16 a = v_lo8(p0, v_hi64(p0, p0)), b = v_lo8(p1, v_hi64(p1, p1));
+        out[2 * k] = v_lo16(a, b);
+        out[2 * k + 1] = v_hi16(a, b);
+    }
+    column_store(w, out[0], out[1], out[2], out[3]);
+}
+static inline void trx_column32(uint32_t* w, const uint8_t* s, size_t pitch) {
+    const V16 a = v_load(s), b = v_load(s + 16), c = v_load(s + pitch), d = v_load(s + pitch + 16);
+    column_store(w, a, b, c, d);
+}
+
+/* Rows of the transfer done by whole columns, from the start of a row;
+ * returns the bytes used (0: not aligned, or not enough data) */
+static size_t trx_columns(Ps2Gs* gs, const TrxTable* t, uint32_t bpp, const uint8_t* d, size_t n, uint32_t bp, uint32_t bwp, uint32_t dx,
+                          uint32_t dy, uint32_t rrw, uint32_t rrh) {
+    const uint32_t cw = 256u / bpp / (bpp == 32 ? 1u : 2u), ch = bpp == 32 ? 2u : 4u; /* 8 x 2, 16 x 4, 32 x 4 */
+    if (gs->trx_x || dx % cw || rrw < cw || (rrw & 1u) || dx + rrw > 2048u || dy + rrh > 2048u || (dy + gs->trx_y) % ch) return 0;
+    const size_t pitch = (size_t)rrw * bpp / 8u;
+    const uint32_t xm = (1u << t->xsh) - 1u, ym = (1u << t->ysh) - 1u, wrap = PS2_GS_VRAM_BYTES * 2u - 1u;
+    uint32_t* vram = gs->vram;
+    size_t used = 0;
+    while (gs->trx_y + ch <= rrh && n - used >= pitch * ch) {
+        const uint8_t* s = d + used;
+        const uint32_t y = dy + gs->trx_y, row = (y >> t->ysh) * bwp;
+        const uint16_t* off = t->off + ((y & ym) << t->xsh);
+        const int odd = (int)((y / ch) & 1u);
+        uint32_t k = 0;
+        for (; k + cw <= rrw; k += cw) {
+            const uint32_t x = dx + k;
+            /* the first byte of the column, whatever its rows' order */
+            uint32_t* w = &vram[(((bp + (row + (x >> t->xsh)) * 32u) * 512u + off[x & xm]) & wrap) >> 3 & ~15u];
+            if (bpp == 8) trx_column8(w, s + k, pitch, odd);
+            else if (bpp == 4) trx_column4(w, s + k / 2u, pitch, odd);
+            else trx_column32(w, s + k * 4u, pitch);
+        }
+        for (uint32_t j = 0; j < ch && k < rrw; ++j) { /* the pixels past the last whole column */
+            const uint16_t* offj = t->off + (((y + j) & ym) << t->xsh); /* same page: ch divides its height */
+            const uint8_t* sj = s + pitch * j;
+            for (uint32_t i = k; i < rrw; ++i) {
+                const uint32_t x = dx + i, nib = ((bp + (row + (x >> t->xsh)) * 32u) * 512u + offj[x & xm]) & wrap, sh = (nib & 7u) * 4u;
+                uint32_t v;
+                if (bpp == 32) memcpy(&v, sj + 4u * i, 4);
+                else if (bpp == 8) v = sj[i];
+                else v = (uint32_t)(sj[i >> 1] >> (4u * (i & 1u))) & 15u;
+                vram[nib >> 3] = (vram[nib >> 3] & ~(t->mask << sh)) | (v << sh);
+            }
+        }
+        used += pitch * ch;
+        gs->trx_y += ch;
+    }
+    if (gs->trx_y >= rrh) gs->trx_active = 0;
+    return used;
+}
+#endif
+
 /* Writes whole pixels from d while the transfer is active; returns the
  * bytes used (a multiple of the pixel size; PSMT4: both nibbles of a byte,
  * the second one dropped if the transfer ends after the first, as in the
@@ -276,6 +405,13 @@ static size_t trx_fast(Ps2Gs* gs, const TrxTable* t, uint32_t bpp, const uint8_t
     if (bpp != 4) { /* 32 and 8 bits: one pixel per 4 or 1 bytes, by runs inside one page of one row */
         const uint32_t step = bpp == 32 ? 4u : 1u, wrap = PS2_GS_VRAM_BYTES * 2u - 1u, mask = t->mask;
         while (gs->trx_active && used + step <= n) {
+#ifdef TRX_COLUMNS
+            if (!gs->trx_x) {
+                const size_t c = trx_columns(gs, t, bpp, d + used, n - used, bp, bwp, dx, dy, rrw, rrh);
+                used += c;
+                if (c) continue;
+            }
+#endif
             uint32_t y = (dy + gs->trx_y) & 2047u, row = (y >> t->ysh) * bwp, yo = (y & ym) << t->xsh;
             uint32_t x = (dx + gs->trx_x) & 2047u;
             uint32_t run = (xm + 1u) - (x & xm);                     /* to the end of the page */
@@ -318,6 +454,13 @@ static size_t trx_fast(Ps2Gs* gs, const TrxTable* t, uint32_t bpp, const uint8_t
     }
     uint32_t per_byte = bpp == 4 ? 2u : 1u, step = bpp == 32 ? 4u : 1u;
     while (used + step <= n && gs->trx_active) {
+#ifdef TRX_COLUMNS
+        if (!gs->trx_x) {
+            const size_t c = trx_columns(gs, t, bpp, d + used, n - used, bp, bwp, dx, dy, rrw, rrh);
+            used += c;
+            if (c) continue;
+        }
+#endif
         uint32_t v = bpp == 32 ? (uint32_t)d[used] | (uint32_t)d[used + 1] << 8 | (uint32_t)d[used + 2] << 16 | (uint32_t)d[used + 3] << 24
                                : d[used];
         used += step;

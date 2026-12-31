@@ -319,7 +319,9 @@ static void clut(void) {
  * rectangles, positions (wrapping at 2048), buffer bases (wrapping at the
  * end of local memory) and widths (odd ones too), over random memory,
  * compared word for word with the same pixels written by
- * ps2_gs_write_pixel. Data is fed one quadword per call half of the time. */
+ * ps2_gs_write_pixel. Data is fed one quadword per call half of the time.
+ * From 600 on (DEC-183): on whole columns, as the game's textures, fed in
+ * pieces of any size. */
 static uint64_t trng = 0x0123456789abcdefull;
 static uint32_t trnd(void) { trng ^= trng << 13; trng ^= trng >> 7; trng ^= trng << 17; return (uint32_t)(trng >> 32); }
 static void transfers_fast(void) {
@@ -328,12 +330,19 @@ static void transfers_fast(void) {
     static uint8_t data[80 * 40 * 4 + 16];
     int bad_cases = 0, cases = 0;
     if (!ref) { CHECK(0); return; }
-    for (int it = 0; it < 600; ++it) {
+    for (int it = 0; it < 3000; ++it) {
         int k = it % 3;
+        const int columns = it >= 600;
         uint32_t psm = psms[k], bpp = bpps[k];
         uint32_t bp = (it % 7 == 0) ? 16384u - 1u - trnd() % 64u : trnd() % 16384u, bw = 1u + trnd() % 20u;
         uint32_t dx = (it % 5 == 0) ? 2048u - 1u - trnd() % 40u : trnd() % 300u, dy = (it % 6 == 0) ? 2048u - 1u - trnd() % 20u : trnd() % 300u;
         uint32_t w = 1u + trnd() % 80u, h = 1u + trnd() % 40u;
+        if (columns) {
+            bw = (dx & 1u) ? 2u + 2u * (trnd() % 6u) : bw;
+            dx = trnd() % 8u * 32u + (it % 8 == 0 ? 8u : 0u);
+            dy = trnd() % 80u * 4u + (it % 11 == 0 ? trnd() % 4u : 0u);
+            w = it % 4 == 0 ? w : 8u + trnd() % 10u * 8u;
+        }
         if (bpp == 4 && (w * h) & 1u) ++w; /* whole bytes */
         uint32_t npx = w * h, nbytes = npx * bpp / 8u, nqw = (nbytes + 15u) / 16u;
         for (uint32_t i = 0; i < nqw * 16u; ++i) data[i] = (uint8_t)trnd();
@@ -362,7 +371,12 @@ static void transfers_fast(void) {
         else {
             size_t done = 0;
             while (done < head) done += ps2_gs_gif(&gs, pk + 16 * done, head - done);
-            for (size_t q = head; q < npk; ++q) ps2_gs_gif(&gs, pk + 16 * q, 1);
+            for (size_t q = head; q < npk;) {
+                size_t c = columns ? 1u + trnd() % 90u : 1u;
+                if (c > npk - q) c = npk - q;
+                ps2_gs_gif(&gs, pk + 16 * q, c);
+                q += c;
+            }
         }
         ++cases;
         if (memcmp(ref, vram, PS2_GS_VRAM_BYTES) != 0 || gs.trx_active) {

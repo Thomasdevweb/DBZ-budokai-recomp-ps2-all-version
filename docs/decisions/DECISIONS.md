@@ -2583,3 +2583,20 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Mesure (même programme, combat de 7 200 VBLANK, natif coupé puis activé) :** temps processeur 55,4 → 47,6 s (−14 %) ; travail du fil des modèles pendant le combat 4,1 → 1,2 s (−71 %), échantillons `ntdll` non comptés. 88 % des exécutions VU1 sont natives. Toujours 60 images/s : ce PC n'était pas limité.
 - **Limites ⚠ :** seul le calcul des modèles est natif. Les paquets passent encore par le GS reconstruit ; le dessin direct par la carte graphique n'est pas commencé.
 - **Suite, d'après les mesures :** dans ce combat, 66 % du temps de traitement du GS vient des envois directs (`path2`, 306 M de quadwords), surtout des textures renvoyées à chaque image. Les garder décodées sur la carte est la prochaine étape la plus rentable.
+
+## DEC-183 — Textures envoyées : rangées 64 octets à la fois
+
+- **Date :** 2026-12-31. **Statut :** Testé (Windows, Japon et Europe). ⚠ Version ARM (NEON) compilée pour Android, jamais exécutée.
+- **Mesure de départ (combat de 7 200 VBLANK) :** 4,8 Go de textures en 151 000 envois. 22,2 milliards de cycles dans la copie vers la mémoire locale, pixel par pixel ; 14,3 dans ce qui précède chaque envoi, surtout les dessins en attente.
+- **Décision (`trx_columns`, `ps2_gs.c`) :** les colonnes entières (16 × 4 pixels en 8 bits, 32 × 4 en 4 bits, 8 × 2 en 32 bits) sont rangées d'un coup, en SSE2 ou NEON. Bords, lignes non alignées et envois coupés en morceaux : chemin d'avant. Autre processeur : rien ne change.
+- **Écarté pour l'instant :** garder les textures décodées sur la carte (proposé dans DEC-182). Le jeu réutilise les mêmes zones pour des textures différentes : il faut de toute façon écrire la mémoire, et un cache mal invalidé donnerait de fausses images.
+- **Tests :** 3 000 transferts aléatoires identiques à l'écriture pixel par pixel, dont 2 400 sur des colonnes ; une erreur volontaire est détectée. En jeu : 96 images (Japon, combat compris) et 66 (Europe) identiques octet pour octet, son compris.
+- **Mesure (deux passages de chaque, un à la fois) :**
+
+| | Avant | Après |
+|---|---|---|
+| Copie des textures (un passage avec sonde) | 22,2 milliards de cycles | 3,3 |
+| Traitement du GS | 20,0 et 20,9 s | 16,2 et 16,0 s |
+| Temps processeur du jeu | 48,9 et 52,2 s | 46,9 et 45,2 s |
+
+- **Suite :** ce qui précède chaque envoi (dessins en attente, environ 7 lots par image) est maintenant la plus grosse part de ces envois.
