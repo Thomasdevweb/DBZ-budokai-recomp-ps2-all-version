@@ -183,6 +183,40 @@ PS2FI_ALWAYS_INLINE int ps2fi_op4_sse2(uint32_t r[4], const uint32_t a[4], const
 #endif
 }
 #endif
+#if !defined(PS2FI_SSE2) && defined(__aarch64__) && !defined(__AARCH64EB__)
+/* ARM64 (phones; every ARMv8-A processor has these instructions): the same
+ * operations and the same rejected cases as the SSE2 version (DEC-164). */
+#define PS2FI_NEON 1
+#include <arm_neon.h>
+PS2FI_ALWAYS_INLINE int ps2fi_op4_neon(uint32_t r[4], const uint32_t a[4], const uint32_t b[4], int op) {
+    const uint32x4_t expm = vdupq_n_u32(0x7f800000u), sign = vdupq_n_u32(PS2FI_SIGN);
+    uint32x4_t va = vld1q_u32(a), vb = vld1q_u32(b);
+    const uint32x4_t ea = vandq_u32(va, expm), eb = vandq_u32(vb, expm);
+    const uint32x4_t za = vceqzq_u32(ea), zb = vceqzq_u32(eb);
+    uint32x4_t bad = vorrq_u32(vceqq_u32(ea, expm), vceqq_u32(eb, expm)); /* exponent 255 */
+    if (op != 2) /* both non-zero and exponents more than 24 apart: the double sum would round */
+        bad = vorrq_u32(bad, vbicq_u32(vcgtq_u32(vabdq_u32(ea, eb), vdupq_n_u32(24u << 23)), vorrq_u32(za, zb)));
+    va = vbicq_u32(va, vbicq_u32(za, sign)); /* denormal: signed zero */
+    vb = vbicq_u32(vb, vbicq_u32(zb, sign));
+    if (op == 1) vb = veorq_u32(vb, sign);
+    const float32x4_t fa = vreinterpretq_f32_u32(va), fb = vreinterpretq_f32_u32(vb);
+    const float64x2_t alo = vcvt_f64_f32(vget_low_f32(fa)), ahi = vcvt_high_f64_f32(fa);
+    const float64x2_t blo = vcvt_f64_f32(vget_low_f32(fb)), bhi = vcvt_high_f64_f32(fb);
+    const float64x2_t slo = op == 2 ? vmulq_f64(alo, blo) : vaddq_f64(alo, blo);
+    const float64x2_t shi = op == 2 ? vmulq_f64(ahi, bhi) : vaddq_f64(ahi, bhi);
+    const uint64x2_t trunc = vdupq_n_u64(0xffffffffe0000000u), absm = vdupq_n_u64(0x7fffffffffffffffu);
+    const uint64x2_t rlo = vandq_u64(vreinterpretq_u64_f64(slo), trunc), rhi = vandq_u64(vreinterpretq_u64_f64(shi), trunc);
+    /* out of range unless 0 or 2^-126 <= |r| < 2^128 (below: the difference wraps) */
+    const uint64x2_t lo = vdupq_n_u64(0x3810000000000000u), span = vdupq_n_u64(0x47f0000000000000u - 0x3810000000000000u);
+    const uint64x2_t mlo = vandq_u64(rlo, absm), mhi = vandq_u64(rhi, absm);
+    const uint64x2_t olo = vbicq_u64(vcgeq_u64(vsubq_u64(mlo, lo), span), vceqzq_u64(mlo));
+    const uint64x2_t ohi = vbicq_u64(vcgeq_u64(vsubq_u64(mhi, lo), span), vceqzq_u64(mhi));
+    const uint32x4_t out = vcombine_u32(vmovn_u64(olo), vmovn_u64(ohi));
+    if (vmaxvq_u32(vorrq_u32(bad, out))) return 0;
+    vst1q_u32(r, vreinterpretq_u32_f32(vcvt_high_f32_f64(vcvt_f32_f64(vreinterpretq_f64_u64(rlo)), vreinterpretq_f64_u64(rhi))));
+    return 1;
+}
+#endif
 /* Rare lanes (flags, exponent 255, far exponents): out of line, so that the
  * fast path above is inlined at every VU instruction with op constant
  * (DEC-090). */
@@ -192,6 +226,8 @@ PS2FI_NOINLINE void ps2fi_op4_slow(uint32_t r[4], const uint32_t a[4], const uin
 PS2FI_ALWAYS_INLINE void ps2fi_op4(uint32_t r[4], const uint32_t a[4], const uint32_t b[4], int op, uint32_t* fl) {
 #ifdef PS2FI_SSE2
     if (ps2fi_op4_sse2(r, a, b, op)) return;
+#elif defined(PS2FI_NEON)
+    if (ps2fi_op4_neon(r, a, b, op)) return;
 #endif
     ps2fi_op4_slow(r, a, b, op, fl);
 }

@@ -2,7 +2,7 @@
 # FR : Fabrique l'APK bêta Android (lanceur + jeu recompilé sur le téléphone) avec Podman.
 # Android beta APK (DEC-109), built on this machine with rootless Podman:
 #
-#   scripts/package_android.sh WORKDIR ICON.(png|webp|jpg)
+#   scripts/package_android.sh WORKDIR ICON.(png|webp|jpg)   (the project's: docs/images/opendbzdc_logo.jpg)
 #
 # The APK holds the launcher (libps2launcher.so), the game host
 # (libps2game.so), SDL3, the two recompilers and Zig for arm64 (programs

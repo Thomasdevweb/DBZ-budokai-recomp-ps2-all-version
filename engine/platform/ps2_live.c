@@ -405,7 +405,9 @@ static int pace_and_show(Ps2Live* l, int pal) {
     l->st.cap_mhz = ps2_live_cap_mhz(ps2_window_options(l->win).fps, l->refresh_mhz, ps2_window_vsync_active(l->win));
     tell_cadence(l, ps2_live_game_mhz(rate_pal(l, pal)));
     if (ps2_live_pick(&l->pick_acc, ps2_live_game_mhz(rate_pal(l, pal)), l->st.cap_mhz)) {
+        const uint64_t t0 = SDL_GetTicksNS();
         show(l);
+        l->st.show_ns += SDL_GetTicksNS() - t0;
         ++l->st.shown;
     }
     ++l->n;

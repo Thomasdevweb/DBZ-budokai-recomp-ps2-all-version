@@ -20,6 +20,14 @@ layout(location = 1) out float v_z;
 layout(location = 2) flat out uint v_pid;
 layout(location = 3) out vec3 v_stq;
 layout(location = 4) out float v_f;
+#ifdef PS2_SPEC // DEC-171: what the pixels need of the primitive's record (gs_draw.frag, same locations)
+layout(std430, set = 0, binding = 2) readonly buffer Prims { uint w[]; }; // 31 words each: struct Prim
+layout(location = 5) flat out uvec4 f_a;
+layout(location = 6) flat out uvec4 f_b;
+layout(location = 7) flat out uvec4 f_c;
+layout(location = 8) flat out ivec4 f_x;
+layout(location = 9) flat out ivec4 f_y;
+#endif
 void main() {
     // A GS pixel x samples at x (its top-left corner): the image pixel i of
     // the N-times pass samples at i / N, so a vertex at GS x lands at x * N
@@ -29,7 +37,11 @@ void main() {
 #ifdef PS2_NATIVE
     // DEC-146: 24-bit GS Z in the hardware depth buffer, as Z / 2^24 (exact
     // in float for whole values); OpenGL's clip range is -1..1
+#ifdef PS2_HW // DEC-172: the Z of the record where it does not change over the primitive
+    float d = ((w[in_pid * 31u] & 2u) != 0u ? clamp(in_z, 0.0, 16777215.0) : float(w[in_pid * 31u + 2u] & 0xffffffu)) / 16777216.0;
+#else
     float d = clamp(in_z, 0.0, 16777215.0) / 16777216.0;
+#endif
 #ifdef VULKAN
     gl_Position.z = d;
 #else
@@ -41,4 +53,12 @@ void main() {
     v_pid = in_pid;
     v_stq = in_stqf.xyz;
     v_f = in_stqf.w;
+#ifdef PS2_SPEC
+    uint b = in_pid * 31u;
+    f_a = uvec4(w[b + 1u], w[b + 2u], w[b + 6u] | (w[b + 4u] >> 4 & 255u) << 8 | (w[b + 9u] >> 26 & 15u) << 16 | (w[b + 10u] & 15u) << 20, w[b + 3u]);
+    f_b = uvec4(w[b + 7u], w[b + 8u], w[b + 12u], w[b + 13u]);
+    f_c = uvec4(w[b + 29u], (w[b + 24u] >> 31) != 0u ? w[b + 9u] : w[b + 30u], w[b + 11u], w[b + 24u]);
+    f_x = ivec4(w[b + 15u], w[b + 16u], w[b + 17u], w[b + 18u]);
+    f_y = ivec4(w[b + 19u], w[b + 20u], w[b + 21u], w[b + 22u]);
+#endif
 }

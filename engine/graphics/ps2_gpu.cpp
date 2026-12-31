@@ -258,6 +258,20 @@ struct Ps2Gpu {
     std::vector<Shape> layer_shapes;                   // DEC-123: outlines of the pending primitives
     std::vector<uint32_t> shape_seen;                  // DEC-124: last query that found this outline apart
     std::vector<uint32_t> prim_layer;                  // layer of each pending primitive
+    // DEC-171: programs per kind of primitive: the kinds of this flush (0: any), of each primitive
+    bool variants = false;
+    std::vector<uint8_t> prim_inside;  // drawn whole inside its scissor
+    std::vector<uint64_t> kinds;
+    std::vector<uint32_t> prim_kind;
+    // DEC-172: the larger image by the device's depth test and blending:
+    // the pending primitives it cannot draw, and the boxes for their layers
+    // (computed only when the flush cannot go that way)
+    bool hw_on = false;
+    uint32_t hw_no = 0;
+    std::vector<uint8_t> prim_hw; // 1: the device can
+    struct Segment { uint32_t first, count; bool slow, z; }; // groups drawn alike (order_runs)
+    std::vector<Segment> segs;
+    std::vector<Rect> prim_obox;
     uint32_t layers = 0;
     LayerTile layer_tiles[kLayerTiles * kLayerTiles];
     std::vector<uint32_t> tiles_used;
@@ -633,18 +647,117 @@ uint32_t layer_for(Ps2Gpu* gp, const Rect& b, const Shape& sh) {
     return l;
 }
 
+// DEC-171: the kind of a primitive for the device's programs: what the pixel
+// shader decides on, the choices without effect left out so that few kinds
+// remain. 0: drawn by the program for any primitive (texture not decoded or
+// replaced by a pack).
+uint64_t variant_key(const PrimRec& p, bool inside) {
+    VariantKey k{};
+    if (p.flags & F_TEX) {
+        // read from a larger image: a 32-bit texture only (no TEXA)
+        k.hd = !p.rep_wh && (p.hd & 0x80000000u) && (p.t0 >> 20 & 63u) == PS2_PSMCT32;
+        if (!k.hd && (p.ltex == UINT32_MAX || p.rep_wh || (p.hd & 0x80000000u))) return 0;
+    }
+    k.flags = p.flags & (F_GOURAUD | F_FBA | F_COLCLAMP | F_FB24 | F_FOG | F_FOG_INTERP);
+    if (p.flags & F_ABE) {
+        k.flags |= p.flags & (F_ABE | F_PABE);
+        k.alpha = p.alpha & 255u;
+    }
+    if ((p.test & 1u) && (p.test >> 1 & 7u) != 1u) k.test |= p.test & 0x300fu; // ATE, ATST, AFAIL (ALWAYS: no test)
+    if (p.test & 1u << 14) k.test |= p.test & 3u << 14;                        // DATE, DATM
+    if ((p.test & 1u << 16) && !((p.test >> 17 & 3u) == 1u && (p.flags & F_ZMSK))) { // ZTE, ZTST (ALWAYS and not written: no Z)
+        k.test |= p.test & 7u << 16;
+        k.flags |= p.flags & (F_ZINTERP | F_Z24 | F_ZMSK);
+    }
+    if (p.flags & F_TEX) {
+        k.flags |= p.flags & (F_TEX | F_FST | F_SPRITE_UV);
+        k.wrap = p.c0 & 15u;
+        const uint32_t mmin = p.t1 >> 17 & 7u;
+        const bool mag = p.t1 >> 16 & 1u, min = mmin == 1u || mmin == 4u || mmin == 5u;
+        const bool fixed = (p.t1 >> 20 & 1u) || (p.flags & F_FST); // the level of detail is K
+        k.filter = mag == min ? (mag ? 1u : 0u) : fixed ? ((p.k <= 0 ? mag : min) ? 1u : 0u) : 2u;
+        k.t1 = p.t1 & (k.filter == 2u ? 0x7f0070u : 0x70u);
+    }
+    k.scissor = !inside;
+    k.mask = p.fbmsk != 0;
+    return k.pack();
+}
+
+// DEC-172: the pending vertices as runs of one kind, in the game's order, in
+// segments: what the device draws by itself, and the few primitives it
+// cannot (slow: a blend by the destination's alpha, a texture read from a
+// larger image), each a group of its own, drawn as before between the others.
+// false: too many of those.
+// FR : les rares dessins que la puce ne sait pas faire seule sont faits a part,
+// sans ralentir tous les autres.
+bool order_runs(Ps2Gpu* gp) {
+    constexpr uint32_t kSlow = 64, kSegments = 12;
+    if (gp->hw_no > kSlow) return false;
+    gp->groups.clear();
+    gp->segs.clear();
+    uint32_t pid = UINT32_MAX, nslow = 0;
+    uint64_t last = 0;
+    for (size_t v = 0; v < gp->verts.size(); v += 3) {
+        if (gp->verts[v].pid != pid) {
+            pid = gp->verts[v].pid;
+            const PrimRec& p = gp->prims[pid];
+            const uint64_t key = variant_key(p, gp->prim_inside[pid] != 0);
+            const bool slow = !key || !gp->prim_hw[pid];
+            if (slow && ++nslow > kSlow) return false;
+            if (gp->segs.empty() || gp->segs.back().slow != slow) {
+                if (gp->segs.size() == kSegments) return false;
+                gp->segs.push_back({static_cast<uint32_t>(gp->groups.size()), 0, slow, false});
+                last = 0;
+            }
+            if (slow || key != last) {
+                gp->groups.push_back({static_cast<uint32_t>(v), 0, key, false});
+                ++gp->segs.back().count;
+                last = key;
+            }
+            // its Z buffer has an effect (not ALWAYS without writing)
+            gp->segs.back().z |= (p.test >> 16 & 1u) && !((p.test >> 17 & 3u) == 1u && (p.flags & F_ZMSK));
+        }
+        gp->groups.back().count += 3;
+    }
+    return !gp->groups.empty();
+}
+
 // DEC-112: vertices sorted by layer (stable: a primitive keeps its vertex
-// order), one group per layer
+// order), one group per layer. DEC-171: within a layer, by kind of primitive
+// (they do not overlap: any order gives the same picture).
 void order_layers(Ps2Gpu* gp) {
-    const uint32_t n = gp->layers;
+    uint32_t kinds = 1;
+    if (gp->variants) {
+        gp->kinds.assign(1, 0);
+        gp->prim_kind.resize(gp->prims.size());
+        uint32_t at = 0; // that of the previous primitive: most often the same
+        for (size_t i = 0; i < gp->prims.size(); ++i) {
+            const uint64_t k = variant_key(gp->prims[i], gp->prim_inside[i] != 0);
+            if (gp->kinds[at] != k) {
+                at = static_cast<uint32_t>(std::find(gp->kinds.begin(), gp->kinds.end(), k) - gp->kinds.begin());
+                if (at == gp->kinds.size()) {
+                    if (at < 64u) gp->kinds.push_back(k);
+                    else at = 0;
+                }
+            }
+            gp->prim_kind[i] = at;
+        }
+        kinds = static_cast<uint32_t>(gp->kinds.size());
+    }
+    const uint32_t n = gp->layers * kinds;
+    auto bucket = [&](uint32_t pid) { return gp->variants ? gp->prim_layer[pid] * kinds + gp->prim_kind[pid] : gp->prim_layer[pid]; };
     gp->layer_start.assign(n + 1u, 0);
-    for (const Vertex& v : gp->verts) ++gp->layer_start[gp->prim_layer[v.pid] + 1u];
+    for (const Vertex& v : gp->verts) ++gp->layer_start[bucket(v.pid) + 1u];
     for (uint32_t l = 0; l < n; ++l) gp->layer_start[l + 1u] += gp->layer_start[l];
     gp->groups.clear();
+    uint32_t layer = UINT32_MAX;
     for (uint32_t l = 0; l < n; ++l)
-        if (gp->layer_start[l + 1u] > gp->layer_start[l]) gp->groups.push_back({gp->layer_start[l], gp->layer_start[l + 1u] - gp->layer_start[l]});
+        if (gp->layer_start[l + 1u] > gp->layer_start[l]) {
+            gp->groups.push_back({gp->layer_start[l], gp->layer_start[l + 1u] - gp->layer_start[l], gp->variants ? gp->kinds[l % kinds] : 0, l / kinds == layer});
+            layer = l / kinds;
+        }
     gp->verts_layered.resize(gp->verts.size());
-    for (const Vertex& v : gp->verts) gp->verts_layered[gp->layer_start[gp->prim_layer[v.pid]]++] = v;
+    for (const Vertex& v : gp->verts) gp->verts_layered[gp->layer_start[bucket(v.pid)]++] = v;
     gp->verts.swap(gp->verts_layered);
 }
 
@@ -1445,6 +1558,13 @@ uint32_t max_source_alpha(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr) {
     }
 }
 
+// The device clamps the factor C to 1: where it multiplies Cd, C must stay
+// at most 0x80 (1.0) whatever the pixel. m: blend_terms()
+bool blend_factor_fits(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr, int m) {
+    if (m < 0) return false;
+    if (m != kBrighten && (m & 3) < 2) return true;
+    return (field(p->alpha, 4, 2) == 2 ? field(p->alpha, 32, 8) : max_source_alpha(gp, p, attr)) <= 0x80u;
+}
 int hd_blend_mode(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, bool zte) {
     if (p->type != 3 && p->type != 6) return -1;
     if (fpsm != PS2_PSMCT32 || field(p->frame, 32, 32) != 0) return -1;
@@ -1453,23 +1573,33 @@ int hd_blend_mode(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, 
     if ((p->test & 1) && field(p->test, 12, 2) == 3) return -1;    // RGB_ONLY
     if (!(attr & (1u << 6))) return 0;                             // no blending: Cs, op add, factor zero
     if ((p->pabe & 1) || !(p->colclamp & 1)) return -1;
-    const uint32_t a = field(p->alpha, 0, 2), b = field(p->alpha, 2, 2), c = field(p->alpha, 4, 2), d = field(p->alpha, 6, 2);
-    if (a == 3 || b == 3 || d == 3 || c == 1 || c == 3) return -1; // reserved selectors, C = Ad
-    // coefficients of Cs and Cd: C * ([A = x] - [B = x]) + [D = x]
-    const int ks = int(a == 0) - int(b == 0), ds = int(d == 0), kd = int(a == 1) - int(b == 1), dd = int(d == 1);
-    int fd;
-    bool dneg = false;
-    if (kd == 0) fd = dd;                           // zero or one
-    else if (kd == 1) { if (dd) return -1; fd = 2; } // C (1 + C: no)
-    else if (dd) fd = 3;                            // 1 - C
-    else { fd = 2; dneg = true; }                   // - C
-    const bool sneg = ks == -1 && ds == 0;
-    if (dneg && ks == 1 && ds == 1) return -1;      // (1 + C) Cs - C Cd: the source term above 1
-    // the device clamps the factor C to 1: where it multiplies Cd, C must
-    // stay at most 0x80 (1.0) whatever the pixel
-    if (fd >= 2 && (c == 2 ? field(p->alpha, 32, 8) : max_source_alpha(gp, p, attr)) > 0x80u) return -1;
-    const int op = dneg ? 1 : sneg ? 2 : 0;
-    return op * 4 + fd;
+    const int m = blend_terms(field(p->alpha, 0, 8));
+    if (m == kBrighten || !blend_factor_fits(gp, p, attr, m)) return -1;
+    return m;
+}
+
+// DEC-172: drawn into the larger image by the device's depth test and
+// blending: 1, or why not: a frame not of 32 bits or with a mask, the
+// destination alpha test, a Z buffer not of 24 bits, an alpha test that
+// writes a part, a blend the device does not have, a factor above 1.
+enum { HW_NO = 0, HW_YES = 1, HW_FRAME, HW_DATE, HW_Z, HW_ATEST, HW_BLEND, HW_FACTOR, HW_WHY };
+int hw_prim(Ps2Gpu* gp, const Ps2GsPrim* p, uint32_t attr, uint32_t fpsm, uint32_t zpsm, bool zte) {
+    if (p->type != 3 && p->type != 6) return HW_NO;
+    if (fpsm != PS2_PSMCT32 || field(p->frame, 32, 32) != 0) return HW_FRAME;
+    if (field(p->test, 14, 1)) return HW_DATE;
+    if (zte && (zpsm != 1 || field(p->test, 17, 2) == 0)) return HW_Z;
+    if ((p->test & 1) && field(p->test, 1, 3) != 1) { // can fail
+        const uint32_t afail = field(p->test, 12, 2);
+        const bool zw = zte && !field(p->zbuf, 32, 1);
+        if (afail == 3 || (afail != 0 && zw)) return HW_ATEST;
+    }
+    if (attr & (1u << 6)) {
+        if ((p->pabe & 1) || !(p->colclamp & 1)) return HW_BLEND;
+        const int m = blend_terms(field(p->alpha, 0, 8));
+        if (m < 0) return HW_BLEND;
+        if (!blend_factor_fits(gp, p, attr, m)) return HW_FACTOR;
+    }
+    return HW_YES;
 }
 
 void on_prim(void* user, const Ps2GsPrim* p) {
@@ -1663,6 +1793,9 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     }
     uint32_t pid = static_cast<uint32_t>(gp->prims.size());
     gp->prims.push_back(r);
+    if (gp->variants) // DEC-171: GS pixels of its samples, at any scale
+        gp->prim_inside.push_back(static_cast<int>(std::floor(minx)) >= sc.x0 && static_cast<int>(std::ceil(maxx)) - 1 <= sc.x1 &&
+                                  static_cast<int>(std::floor(miny)) >= sc.y0 && static_cast<int>(std::ceil(maxy)) - 1 <= sc.y1);
     { // DEC-154
         const int m = !nat && gp->blend_ok && gp->hd_on() ? hd_blend_mode(gp, p, attr, fpsm, zte) : -1;
         gp->prim_hdmode.push_back(static_cast<int8_t>(m));
@@ -1718,9 +1851,18 @@ void on_prim(void* user, const Ps2GsPrim* p) {
             }
         }
         shape_finish(sh);
-        const uint32_t l = layer_for(gp, obox, sh); // DEC-112, DEC-123
-        gp->prim_layer.push_back(l);
-        gp->layers = std::max(gp->layers, l + 1u);
+        if (gp->hw_on && (gp->prims.size() == 1u ? gp->hd_on() : !gp->prim_obox.empty())) gp->prim_obox.push_back(obox); // DEC-172: layers only if needed
+        else {
+            const uint32_t l = layer_for(gp, obox, sh); // DEC-112, DEC-123
+            gp->prim_layer.push_back(l);
+            gp->layers = std::max(gp->layers, l + 1u);
+        }
+        if (gp->hw_on) {
+            const int why = hw_prim(gp, p, attr, fpsm, zpsm, zte);
+            if (why != HW_YES) ++gp->hw_no;
+            gp->prim_hw.push_back(why == HW_YES);
+            ++gp->stats.hw_why[why];
+        }
     }
     gp->area.add(box);
     uint32_t before = static_cast<uint32_t>(gp->verts.size());
@@ -1813,6 +1955,12 @@ void apply_scale(Ps2Gpu* gp) {
     Scale y = make_scale(static_cast<uint32_t>(w >> 32 & 0xffffu), static_cast<uint32_t>(w >> 48));
     if (x == gp->scx && y == gp->scy) return;
     drop_hd(gp);
+    // the work images follow the scale too: kept, a visit to 400 % would hold
+    // its device memory until the game ends
+    gp->dev->free_image(gp->hd_src);
+    gp->dev->free_image(gp->pick);
+    gp->hd_src = gp->pick = nullptr;
+    gp->hd_src_w = gp->hd_src_h = gp->pick_w = gp->pick_h = 0;
     gp->scx = x;
     gp->scy = y;
     gp->scale = static_cast<int>(std::lround(std::max(x.f(), y.f())));
@@ -2216,6 +2364,48 @@ Target* get_target(Ps2Gpu* gp, uint32_t bp, uint32_t bw, bool z, const Target* k
     t->used = ++gp->target_tick;
     gp->targets.push_back(std::move(t));
     return gp->targets.back().get();
+}
+
+// DEC-166: a few pixels the game reads back (the lens flare's depth test,
+// once per picture), taken from the buffer kept on the GPU: only they are
+// copied, instead of all that was drawn since the last read back, and the
+// buffer stays as it was. 0 when the buffer is not surely all there is to
+// know about them (the usual path then brings local memory up to date).
+// FR : lecture de quelques pixels directement sur la carte graphique.
+int on_read_rect(void* user, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t* out) {
+    auto* gp = static_cast<Ps2Gpu*>(user);
+    if (!gp->gs || bp % 32u || !bw) return 0;
+    // past the buffer's width: the same words as the next row of pages (the
+    // sun beside the screen: x = 712 of a 640 wide buffer)
+    while (x >= bw * 64u) { x -= bw * 64u; y += 32u; }
+    if (x + w > bw * 64u || x + w > kDim || y + h > kDim) return 0;
+    const Rect r{static_cast<int>(x), static_cast<int>(y), static_cast<int>(x + w - 1u), static_cast<int>(y + h - 1u)};
+    Ctx ctx(gp);
+    draw_pending(gp);
+    Target* t = nullptr;
+    for (auto& u : gp->targets)
+        if (u->bp == bp / 32u && u->bw == bw && u->z == (psm == PS2_PSMZ32)) t = u.get();
+    if (!t || t->any_gone || !t->partial.empty()) return 0;
+    const BlockRange blocks = target_blocks(bp, bw, r);
+    for (auto& u : gp->targets)
+        if (u.get() != t && pending_in(*u, blocks.lo, blocks.hi)) return 0;
+    if (!catch_up_gpu(gp, *t)) return 0;
+    if (!t->valid.overlaps(r)) { // never held by the buffer: local memory has them
+        for (uint32_t j = 0; j < h; ++j)
+            for (uint32_t i = 0; i < w; ++i) out[j * w + i] = static_cast<uint32_t>(ps2_gs_read_pixel(gp->gs->vram, psm, bp, bw, x + i, y + j));
+        ++gp->stats.peeks;
+        return 1;
+    }
+    if (!t->valid.contains(r)) return 0;
+    Dev* d = gp->dev;
+    const uint32_t* st = d->stage(ST_PEEK, 64u);
+    if (!st) return 0;
+    d->begin();
+    d->image_to_stage(t->img, r.x0, r.y0, w, h, ST_PEEK, 0, w);
+    if (!d->run()) return 0;
+    std::memcpy(out, st, size_t{w} * h * 4u);
+    ++gp->stats.peeks;
+    return 1;
 }
 
 // DEC-160: a local copy of PSMCT32 pixels (Ps2GsCopy) made on the GPU, when
@@ -2792,6 +2982,10 @@ void reset_pending(Ps2Gpu* gp) {
     }
     gp->tiles_used.clear();
     gp->prim_layer.clear();
+    gp->prim_inside.clear();
+    gp->prim_obox.clear();
+    gp->hw_no = 0;
+    gp->prim_hw.clear();
     gp->prim_hdmode.clear();
     gp->hdmode_count = 0;
     for (uint32_t t : gp->tiles_touched) gp->tile_tris[t].clear(); // DEC-126
@@ -2861,6 +3055,9 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->interlock = d->interlock();
     gp->native_ok = d->native(); // DEC-146
     gp->blend_ok = d->blend();   // DEC-154
+    gp->variants = d->variants() && !gp->interlock; // DEC-171
+    gp->hw_on = gp->variants && d->hw(); // DEC-172
+    if (d->one_pass() || gp->variants) gp->native_ok = gp->blend_ok = false; // DEC-170, DEC-171: no batch cut for them
     // DEC-159: PS2_GPU_LAZY_LO=0 draws the shown buffers at the console's resolution too (comparisons)
     gp->lazy_lo = d->lazy_lo() && !(std::getenv("PS2_GPU_LAZY_LO") && std::strcmp(std::getenv("PS2_GPU_LAZY_LO"), "0") == 0);
     // DEC-160: PS2_GPU_COPY=0 leaves local copies to the GS (local memory, after a read back)
@@ -2893,7 +3090,8 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->zb = d->make_image(kDim, kDim);
     // every binding holds a buffer from the start
     bool ok = gp->zb && d->ensure(B_VERT, 64 * 1024) && d->ensure(B_PRIM, 64 * 1024) &&
-              d->ensure(B_VRAM, PS2_GS_VRAM_BYTES + Dev::kVramMaskBlocks * 256u) && // DEC-160: word masks after local memory d->ensure(B_CLUT, sizeof(uint16_t) * 512) && d->ensure(B_REP, 16) &&
+              d->ensure(B_VRAM, PS2_GS_VRAM_BYTES + Dev::kVramMaskBlocks * 256u) && // DEC-160: word masks after local memory
+              d->ensure(B_CLUT, sizeof(uint16_t) * 512) && d->ensure(B_REP, 16) &&
               d->stage(ST_FB, size_t{kDim} * kDim) && d->stage(ST_ZB, size_t{kDim} * kDim) &&
               d->stage(ST_REFRESH, size_t{kPages} * 2048u);
     if (!ok) { set_err("renderer resource creation failed"); ps2_gpu_destroy(gp); return nullptr; }
@@ -2930,6 +3128,7 @@ void ps2_gpu_attach(Ps2Gpu* gp, Ps2Gs* gs) {
     gs->copy_dest = on_copy_dest;
     gs->local_copy = on_local_copy; // DEC-160
     gs->host_pages = on_host_pages;
+    gs->read_rect = on_read_rect; // DEC-166
     gs->user = gp;
 }
 
@@ -3067,7 +3266,7 @@ uint32_t light_slot(Ps2Gpu* gp, const PrimRec& p) {
     }
     if (slot != UINT32_MAX) {
         Ps2Gpu::LightTex& e = gp->light[slot];
-        if (e.redecodes > 3) return UINT32_MAX;
+        if (e.redecodes > 3 && !gp->hw_on) return UINT32_MAX; // (DEC-172: decoding costs less than the slower program)
         bool stale = false;
         for (uint32_t i = 0; i < e.n && !stale; ++i) stale = gp->lpage_gen[(e.lo + i) % kPages] > e.stamp;
         // pages written again: decoded again only if their contents changed
@@ -3095,15 +3294,34 @@ uint32_t light_slot(Ps2Gpu* gp, const PrimRec& p) {
             }
             return best;
         };
-        // (a slot taken back is remade at its new size: the budget bounds new slots)
+        // light_bytes counts the images made, also those of slots no longer
+        // live: it is what the device holds
+        auto forget = [&](Ps2Gpu::LightTex& e) {
+            if (e.live) gp->light_of.erase(light_key(e.t0, e.t1, e.texa, e.clut));
+            e.live = false;
+        };
         slot = take();
         if (slot == UINT32_MAX) return UINT32_MAX;
-        Ps2Gpu::LightTex& e = gp->light[slot];
-        if (e.live) {
-            gp->light_bytes -= e.bytes;
-            gp->light_of.erase(light_key(e.t0, e.t1, e.texa, e.clut));
-            e.live = false;
+        // a slot taken back is remade at the new size, maybe larger: the
+        // least recently read ones are given back until it fits the budget
+        while (gp->light_bytes - gp->light[slot].bytes + bytes > kLightBudget) {
+            uint32_t old = UINT32_MAX;
+            for (uint32_t i = 0; i < gp->light.size(); ++i) {
+                const auto& e = gp->light[i];
+                if (i == slot || e.bytes <= 4u || (e.live && e.used == gp->light_flush)) continue;
+                if (old == UINT32_MAX || e.used < gp->light[old].used) old = i;
+            }
+            if (old == UINT32_MAX) return UINT32_MAX; // all read by this flush: this one stays undecoded
+            Ps2Gpu::LightTex& o = gp->light[old];
+            forget(o);
+            if (!d->tex_make(old, 1, 1)) return UINT32_MAX;
+            gp->light_bytes -= o.bytes - 4u;
+            o.bytes = 4u;
         }
+        Ps2Gpu::LightTex& e = gp->light[slot];
+        forget(e);
+        gp->light_bytes -= e.bytes;
+        e.bytes = 0;
         if (!d->tex_make(slot, 1u << tw, 1u << th)) return UINT32_MAX;
         e = Ps2Gpu::LightTex{};
         e.t0 = p.t0;
@@ -3143,7 +3361,7 @@ void light_prepare(Ps2Gpu* gp) {
 void draw_pending(Ps2Gpu* gp) {
     if (gp->prims.empty() || !gp->gs) { reset_pending(gp); return; }
     const bool tiled = gp->batch_tiled, native = gp->batch_native;
-    if (!gp->interlock && !tiled && !native) order_layers(gp);
+    if (!gp->interlock && !tiled && !native && !gp->variants) order_layers(gp);
     // DEC-126: the scale changed within a tiled batch (no larger pass for it):
     // the larger images are remade from local memory later
     if (tiled && gp->hd_on()) drop_hd(gp);
@@ -3151,9 +3369,6 @@ void draw_pending(Ps2Gpu* gp) {
     ++gp->stats.flushes;
     const Rect r = gp->area;
     const uint32_t fbp = gp->fbp * 32u, zbp = gp->zbp * 32u; // FBP/ZBP count 2048-word pages = 32 blocks
-    uint32_t* fb_stage = d->stage(ST_FB, size_t{kDim} * kDim);
-    uint32_t* zb_stage = d->stage(ST_ZB, size_t{kDim} * kDim);
-    if (!fb_stage || !zb_stage) { reset_pending(gp); return; }
     Target* ft = get_target(gp, gp->fbp, gp->fbw, false, nullptr);
     Target* zt = gp->uses_z ? get_target(gp, gp->zbp, gp->fbw, true, ft) : nullptr;
     if (!ft || (gp->uses_z && !zt)) { reset_pending(gp); return; }
@@ -3173,31 +3388,24 @@ void draw_pending(Ps2Gpu* gp) {
     // the area must be in the images: what they do not hold yet comes from
     // local memory (after their own drawing went back there)
     Rect fg, zg;
-    auto prepare = [&](Target* tg, uint32_t psm, uint32_t* stage, Rect& g) {
-        if (tg->valid.contains(r)) return;
+    // (DEC-163: the stage asked for only when used: it waits for the GPU)
+    auto prepare = [&](Target* tg, uint32_t psm, Stage st, Rect& g) {
+        if (tg->valid.contains(r)) return true;
         resolve(gp, *tg);
         g = r;
         if (!tg->valid.empty()) g.add(tg->valid);
+        uint32_t* stage = d->stage(st, size_t{kDim} * kDim);
+        if (!stage) { g = Rect{}; return false; }
         gather(gp->gs, psm, tg->bp * 32u, tg->bw, g, stage);
         tg->valid = g;
+        return true;
     };
-    prepare(ft, PS2_PSMCT32, fb_stage, fg);
-    if (zt) prepare(zt, PS2_PSMZ32, zb_stage, zg); // Z width = FBW (to confirm)
+    if (!prepare(ft, PS2_PSMCT32, ST_FB, fg) || (zt && !prepare(zt, PS2_PSMZ32, ST_ZB, zg))) {
+        if (!fg.empty()) ft->valid = Rect{}; // not sent to its image
+        reset_pending(gp);
+        return;
+    } // Z width = FBW (to confirm)
 
-    bool ok = d->ensure(B_VERT, gp->verts.size() * sizeof(Vertex)) && d->ensure(B_PRIM, gp->prims.size() * sizeof(PrimRec)) &&
-              d->ensure(B_CLUT, std::max<size_t>(gp->cluts.size(), 512) * sizeof(uint16_t));
-    if (ok && tiled) { // DEC-126: headers and lists, tiles in any order (each pixel belongs to one tile)
-        gp->tile_heads.clear();
-        gp->tile_list.clear();
-        for (uint32_t ti : gp->tiles_touched) {
-            const auto& l = gp->tile_tris[ti];
-            gp->tile_heads.insert(gp->tile_heads.end(), {(ti % kTileGrid) << kTileShift, (ti / kTileGrid) << kTileShift,
-                                                         static_cast<uint32_t>(gp->tile_list.size()), static_cast<uint32_t>(l.size())});
-            gp->tile_list.insert(gp->tile_list.end(), l.begin(), l.end());
-        }
-        ok = d->ensure(B_TILES, std::max<size_t>(gp->tile_heads.size(), 4) * 4) && d->ensure(B_TLIST, std::max<size_t>(gp->tile_list.size(), 1) * 4);
-    }
-    if (!ok) { reset_pending(gp); return; }
     if (gp->rep_uploaded < gp->rep_data.size()) { // replacements loaded since the last flush (DEC-073)
         bool rep_grown = false;
         // ISSUE-120: the whole room at once, so the buffer never grows
@@ -3292,12 +3500,71 @@ void draw_pending(Ps2Gpu* gp) {
     // (fg / zg not empty: prepare() already resolved that buffer.)
     if (hf && fg.empty() && !ft->dirty.empty() && hd_missing(*hf, r)) resolve(gp, *ft);
     if (hz && zg.empty() && zt && !zt->dirty.empty() && hd_missing(*hz, r)) resolve(gp, *zt);
+    // DEC-163: sized here and not before: what precedes may submit work
+    // (catch_up_gpu, resolve), and the buffers written below are then the
+    // next frame's
+    bool ok = d->ensure(B_VERT, gp->verts.size() * sizeof(Vertex)) && d->ensure(B_PRIM, gp->prims.size() * sizeof(PrimRec)) &&
+              d->ensure(B_CLUT, std::max<size_t>(gp->cluts.size(), 512) * sizeof(uint16_t));
+    if (ok && tiled) { // DEC-126: headers and lists, tiles in any order (each pixel belongs to one tile)
+        gp->tile_heads.clear();
+        gp->tile_list.clear();
+        for (uint32_t ti : gp->tiles_touched) {
+            const auto& l = gp->tile_tris[ti];
+            gp->tile_heads.insert(gp->tile_heads.end(), {(ti % kTileGrid) << kTileShift, (ti / kTileGrid) << kTileShift,
+                                                         static_cast<uint32_t>(gp->tile_list.size()), static_cast<uint32_t>(l.size())});
+            gp->tile_list.insert(gp->tile_list.end(), l.begin(), l.end());
+        }
+        ok = d->ensure(B_TILES, std::max<size_t>(gp->tile_heads.size(), 4) * 4) && d->ensure(B_TLIST, std::max<size_t>(gp->tile_list.size(), 1) * 4);
+    }
+    if (!ok) { reset_pending(gp); return; }
+    light_prepare(gp); // DEC-155: PrimRec.ltex
+    // DEC-172: the larger image, every primitive within what the device does
+    // by itself: in the game's order, or in that of the layers when the
+    // console's resolution is drawn too (both give the same picture)
+    bool hw = gp->hw_on && hf && (hd_only || !gp->hw_no) && !tiled && !native && (!gp->uses_z || hz);
+    auto ready = [&](size_t first, size_t n) { return d->hw_ready(gp->groups.data() + first, n, gp->uses_z, hf->sx.one() && hf->sy.one()); };
+    if (hw && hd_only) {
+        hw = order_runs(gp);
+        for (const auto& q : gp->segs)
+            if (hw && !q.slow) hw = ready(q.first, q.count);
+    }
+    if (gp->variants && !(hw && hd_only) && !tiled && !native) { // DEC-171: the kinds depend on ltex
+        for (const Rect& b : gp->prim_obox) {
+            Shape sh; // the larger pass: boxes only
+            shape_finish(sh);
+            const uint32_t l = layer_for(gp, b, sh);
+            gp->prim_layer.push_back(l);
+            gp->layers = std::max(gp->layers, l + 1u);
+        }
+        order_layers(gp);
+        for (const Group& g : gp->groups) hw = hw && g.key; // (not hd_only)
+        if (hw) hw = ready(0, gp->groups.size());
+        if (hw) gp->segs.assign(1, {0, static_cast<uint32_t>(gp->groups.size()), false, gp->uses_z});
+    }
+    if (gp->hw_on && hf) { // diagnostics (DEC-168): how the larger image was drawn, and why not by the device alone
+        int why = PS2_DD_DEVICE;
+        if (!hw) {
+            why = gp->hw_no ? PS2_DD_STATE : PS2_DD_PROGRAM;
+            for (size_t i = 0; why == PS2_DD_PROGRAM && i < gp->prims.size(); ++i) {
+                const PrimRec& q = gp->prims[i];
+                if (!(q.flags & F_TEX)) continue;
+                if (q.hd & 0x80000000u) why = PS2_DD_LARGER_TEXTURE;
+                else if (q.rep_wh) why = PS2_DD_PACK_TEXTURE;
+                else if (q.ltex == UINT32_MAX) why = PS2_DD_TEXTURE;
+            }
+        }
+        size_t slow = 0;
+        if (hw && hd_only)
+            for (const auto& q : gp->segs) slow += q.slow ? q.count : 0u; // (a group each)
+        ++gp->stats.dd_flushes[why];
+        gp->stats.dd_prims[why] += gp->prims.size() - slow;
+        gp->stats.dd_prims[PS2_DD_APART] += slow;
+    }
     d->upload(B_VERT, 0, gp->verts.data(), gp->verts.size() * sizeof(Vertex));
     if (tiled) {
         d->upload(B_TILES, 0, gp->tile_heads.data(), gp->tile_heads.size() * 4);
         d->upload(B_TLIST, 0, gp->tile_list.data(), gp->tile_list.size() * 4);
     }
-    light_prepare(gp); // DEC-155: PrimRec.ltex
     d->upload(B_PRIM, 0, gp->prims.data(), gp->prims.size() * sizeof(PrimRec));
     if (gp->uses_tex) { // textures read local memory as it is before this flush's primitives
         for (uint32_t q : gp->tex_pages)
@@ -3340,7 +3607,8 @@ void draw_pending(Ps2Gpu* gp) {
         p.pc = PushConstants{{2.0f * sx.f() / static_cast<float>(p.vw), 2.0f * sy.f() / static_cast<float>(p.vh)},
                              {sx.n, sy.n}, {hsrc ? hsrc->w1 : 0u, hsrc ? hs_h : 0u}, {sx.d, sy.d}};
         // only the pixels of the pending area (all of the image at GS resolution, as before)
-        if (sx.one() && sy.one()) { p.sc_x = 0; p.sc_y = 0; p.sc_w = img_w; p.sc_h = img_h; }
+        p.uses_z = gp->uses_z;
+        if (sx.one() && sy.one() && !d->one_pass()) { p.sc_x = 0; p.sc_y = 0; p.sc_w = img_w; p.sc_h = img_h; }
         else {
             const uint32_t x0 = sx.up(static_cast<uint32_t>(r.x0)), y0 = sy.up(static_cast<uint32_t>(r.y0));
             p.sc_x = static_cast<int>(x0);
@@ -3353,6 +3621,16 @@ void draw_pending(Ps2Gpu* gp) {
             d->draw_native(p, static_cast<uint32_t>(gp->verts.size()), static_cast<int>(x0), static_cast<int>(y0),
                            sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0, sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0);
             ++gp->stats.native_draws;
+        } else if (hw && fbi == hf->img) {
+            for (const auto& q : gp->segs) {
+                if (!q.slow) { d->draw_hw(p, gp->groups.data() + q.first, q.count); continue; }
+                Pass s = p;
+                s.uses_z = q.z;
+                if (!q.z) s.zb = gp->zb; // its Z stays where it is
+                d->draw(s, gp->groups.data() + q.first, q.count);
+            }
+            ++gp->stats.native_draws;
+            gp->stats.native_prims += gp->prims.size();
         } else if (tiled && sx.one() && sy.one()) d->draw_tiles(p, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
         // DEC-154 (layers: not with the interlock); DEC-160: also reading a larger copy (another image)
         else if (gp->hdmode_count && !gp->interlock && (!hsrc || (hsrc->copy && !hsrc->display)) && !(sx.one() && sy.one())) draw_hd_blend(gp, p);
@@ -3360,7 +3638,8 @@ void draw_pending(Ps2Gpu* gp) {
     };
     if (!hd_only) draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
     if (hf) draw_pass(hf->img, hz ? hz->img : zimg, hs ? (hs_direct ? hs->img : gp->hd_src) : nullptr, hf->sx, hf->sy, hf->sx.up(hf->w1), hf->sy.up(hf->h1), hs);
-    gp->stats.groups += tiled || native ? 1u : gp->groups.size();
+    if (tiled || native || (hw && hd_only)) ++gp->stats.groups;
+    else for (const Group& g : gp->groups) gp->stats.groups += !g.join;
     if (!gp->page_gen.empty() || !gp->lpage_gen.empty()) { // drawn pages: render targets (DEC-073, DEC-155)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);
         mark_pages(gp, fr.lo, fr.hi, 1);
@@ -3423,6 +3702,7 @@ int ps2_gpu_interlock(const Ps2Gpu* gp) { return gp->interlock ? 1 : 0; }
 int ps2_gpu_tiles(const Ps2Gpu* gp) { return gp->tiles_mode ? 1 : 0; }
 int ps2_gpu_native_draw(const Ps2Gpu* gp) { return gp->native_ok ? 1 : 0; }
 int ps2_gpu_hd_blend(const Ps2Gpu* gp) { return gp->blend_ok ? 1 : 0; }
+int ps2_gpu_hw(const Ps2Gpu* gp) { return gp->hw_on ? 1 : 0; }
 int ps2_gpu_light(const Ps2Gpu* gp) { return gp->light_on ? 1 : 0; }
 uint64_t ps2_gpu_submit_ns(const Ps2Gpu* gp) { return gp->dev->submit_ns.load(std::memory_order_relaxed); }
 

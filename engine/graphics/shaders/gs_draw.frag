@@ -36,7 +36,17 @@ layout(push_constant) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; 
 #define BIND(n) binding = n
 layout(std140, binding = 0) uniform PC { vec2 ndc; uvec2 scale; uvec2 src; uvec2 den; } pc;
 #endif
-#ifndef PS2_NATIVE // DEC-146: the native pass writes the frame as a colour attachment (Direct3D: slot 0 is its render target)
+#if defined(PS2_ONEPASS)
+// DEC-170: the frame and Z words are attachments of the pass, read back where
+// they are being drawn (a tile GPU: its own memory, no trip to RAM). The
+// renderer puts a barrier between primitives that overlap, within the pass.
+layout(input_attachment_index = 0, BIND(0)) uniform usubpassInput fb_in;
+layout(location = 0) out uint o_fb;
+#ifndef PS2_NOZ // PS2_NOZ: no primitive of the pass has a Z buffer
+layout(input_attachment_index = 1, BIND(1)) uniform usubpassInput zb_in;
+layout(location = 1) out uint o_zb;
+#endif
+#elif !defined(PS2_NATIVE) // DEC-146: the native pass writes the frame as a colour attachment (Direct3D: slot 0 is its render target)
 layout(BIND(0), r32ui) uniform coherent uimage2D fb;
 layout(BIND(1), r32ui) uniform coherent uimage2D zb;
 #endif
@@ -79,6 +89,45 @@ layout(std430, BIND(4)) readonly buffer Clut { uint clut[]; }; // CLUT buffer ve
 layout(BIND(5), r32ui) uniform readonly uimage2D hdtex;
 // DEC-073: texels of the texture pack replacements, RGBA8 (A on the GS scale)
 layout(std430, BIND(6)) readonly buffer Rep { uint rep[]; };
+
+#ifdef PS2_SPEC
+// DEC-171: one program per kind of primitive. What the primitives of a draw
+// have in common is known when the program is compiled (the choices below
+// disappear from it); the rest comes with the vertices (gs_draw.vert), not
+// from the Prims buffer: 31 words read again for each pixel cost a phone GPU
+// more than the pixel itself. The code is the same as for any primitive.
+// FR : un programme par sorte de dessin, au lieu d'un seul qui sait tout faire.
+layout(constant_id = 0) const uint SC_FLAGS = 0u;     // F_*
+layout(constant_id = 1) const uint SC_TEST = 0u;      // TEST without AREF
+layout(constant_id = 2) const uint SC_ALPHA = 0u;     // A B C D
+layout(constant_id = 3) const uint SC_T1 = 0u;        // t1 without TH
+layout(constant_id = 4) const uint SC_WRAP = 0u;      // WMS | WMT << 2
+layout(constant_id = 5) const uint SC_FILTER = 2u;    // 0 nearest, 1 bilinear, 2 by the level of detail
+layout(constant_id = 6) const uint SC_SCISSOR = 1u;   // 0: the primitive lies inside its scissor
+layout(constant_id = 7) const uint SC_ONE = 0u;       // 1: GS resolution
+layout(constant_id = 8) const uint SC_MASK = 1u;      // 0: FBMSK is 0
+layout(constant_id = 9) const uint SC_HD = 0u;        // 1: texture read from a larger image (32 bits)
+layout(location = 5) flat in uvec4 f_a; // rgba, z, FIX | AREF << 8 | TW << 16 | TH << 20, FBMSK
+layout(location = 6) flat in uvec4 f_b; // sx, sy, c0, c1
+layout(location = 7) flat in uvec4 f_c; // fog, ltex (SC_HD: t0), k, hd
+layout(location = 8) flat in ivec4 f_x; // spx0, spx1, spu0, spu1
+layout(location = 9) flat in ivec4 f_y; // spy0, spy1, spv0, spv1
+#define P_TW(p) ((f_a.z >> 16) & 15u)
+#define P_TH(p) ((f_a.z >> 20) & 15u)
+#define P_WMS(p) (SC_WRAP & 3u)
+#define P_WMT(p) (SC_WRAP >> 2)
+#define P_AREF(p) ((f_a.z >> 8) & 255u)
+#define P_LTEX(p) (SC_HD == 0u)
+#define P_HD(p) (SC_HD != 0u)
+#else
+#define P_TW(p) (((p).t0 >> 26) & 15u)
+#define P_TH(p) ((p).t1 & 15u)
+#define P_WMS(p) ((p).c0 & 3u)
+#define P_WMT(p) (((p).c0 >> 2) & 3u)
+#define P_AREF(p) (((p).test >> 4) & 255u)
+#define P_LTEX(p) ((p).ltex != 0xffffffffu)
+#define P_HD(p) (((p).hd & 0x80000000u) != 0u)
+#endif
 
 const uint F_GOURAUD = 1u, F_ZINTERP = 2u, F_ABE = 4u, F_PABE = 8u, F_FBA = 16u, F_COLCLAMP = 32u,
            F_FB24 = 64u, F_Z24 = 128u, F_ZMSK = 256u, F_TEX = 512u, F_FST = 1024u, F_SPRITE_UV = 2048u,
@@ -227,7 +276,7 @@ uvec4 unpack_texel(uint c) { return uvec4(c & 255u, (c >> 8) & 255u, (c >> 16) &
 #endif
 uvec4 tex_read(Prim p, int u, int v) {
 #ifdef PS2_DTEX
-    if (p.ltex != 0xffffffffu) return unpack_texel(texelFetch(usampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp_rep), ivec2(u, v), 0).r);
+    if (P_LTEX(p)) return unpack_texel(texelFetch(usampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp_rep), ivec2(u, v), 0).r);
 #endif
     return texel(p, u, v);
 }
@@ -241,7 +290,15 @@ int wrap(int c, uint mode, uint size_log2, uint mn, uint mx) {
     return int((uint(c) & mn) | mx);                      // REGION_REPEAT
 }
 
-int floordiv(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
+// floor(a / b), exact for quotients below 2^21: the float quotient is at most
+// one off, put right with the remainder (DEC-171: an integer division costs
+// phone GPUs several times that, and % is undefined for negative operands)
+int floordiv(int a, int b) {
+    int q = int(floor(float(a) / float(b)));
+    int r = a - q * b;
+    if (b < 0) { r = -r; b = -b; }
+    return r < 0 ? q - 1 : r >= b ? q + 1 : q;
+}
 
 // Larger texture (DEC-069): texel (u, v) of the larger image, in its pixels
 // counted from the texture's origin; 32 / 24-bit as texel() does. Outside
@@ -345,13 +402,18 @@ uvec4 rep_sample(Prim p, vec2 t, vec2 dx, vec2 dy, bool linear) {
 
 // Texture colour at this fragment (image pixel xy), in 1/16 texel coordinates.
 uvec4 sample_texture(Prim p, ivec2 xy) {
-    uint tw = (p.t0 >> 26) & 15u, th = p.t1 & 15u;
+    uint tw = P_TW(p), th = P_TH(p);
     int u16, v16;
     if ((p.flags & F_SPRITE_UV) != 0u) {
         // sprite in UV mode: exact linear mapping from the sample position, in
         // 1/16 GS pixel: image pixel / scale (the vertex stage's rule), i.e.
         // x * 16 at scale 1; native resolution: image pixel * den / scale
+#ifdef PS2_SPEC
+        int x16 = SC_ONE != 0u ? xy.x * 16 : floordiv(xy.x * 16 * int(pc.den.x), int(pc.scale.x));
+        int y16 = SC_ONE != 0u ? xy.y * 16 : floordiv(xy.y * 16 * int(pc.den.y), int(pc.scale.y));
+#else
         int x16 = floordiv(xy.x * 16 * int(pc.den.x), int(pc.scale.x)), y16 = floordiv(xy.y * 16 * int(pc.den.y), int(pc.scale.y));
+#endif
         u16 = p.spx1 == p.spx0 ? p.spu0 : p.spu0 + floordiv((x16 - p.spx0) * (p.spu1 - p.spu0), p.spx1 - p.spx0);
         v16 = p.spy1 == p.spy0 ? p.spv0 : p.spv0 + floordiv((y16 - p.spy0) * (p.spv1 - p.spv0), p.spy1 - p.spy0);
     } else if ((p.flags & F_FST) != 0u) {
@@ -368,8 +430,12 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
         lod += log2(1.0 / abs(v_stq.z)) * float(1u << ((p.t1 >> 21) & 3u));
     uint mmin = (p.t1 >> 17) & 7u;
     bool linear = lod <= 0.0 ? ((p.t1 >> 16) & 1u) != 0u : (mmin == 1u || mmin == 4u || mmin == 5u);
-    uint wms = p.c0 & 3u, wmt = (p.c0 >> 2) & 3u;
+#ifdef PS2_SPEC
+    if (SC_FILTER != 2u) linear = SC_FILTER == 1u;
+#endif
+    uint wms = P_WMS(p), wmt = P_WMT(p);
     uint minu = (p.c0 >> 4) & 1023u, maxu = (p.c0 >> 14) & 1023u, minv = p.c1 & 1023u, maxv = (p.c1 >> 10) & 1023u;
+#ifndef PS2_SPEC // (not replaced)
     if (p.rep_wh != 0u) {
         // position in texels at the precision of this pass (DEC-073)
         vec2 t, dx, dy; // and its change per image pixel (ISSUE-120)
@@ -392,7 +458,8 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
         }
         return rep_sample(p, t, dx, dy, linear);
     }
-    if ((p.hd & 0x80000000u) != 0u && (pc.scale.x != pc.den.x || pc.scale.y != pc.den.y)) {
+#endif
+    if (P_HD(p) && (pc.scale.x != pc.den.x || pc.scale.y != pc.den.y)) {
         // the same position in 1/16 larger texels: more precise than u16 * s
         uint nx = pc.scale.x, ny = pc.scale.y, dxn = pc.den.x, dyn = pc.den.y;
         int hu, hv;
@@ -440,7 +507,7 @@ uvec4 sample_texture(Prim p, ivec2 xy) {
     // DEC-157: the 4 texels in one gather of the packed decoded texture; the
     // sampler wraps them as wrap() does for REPEAT and CLAMP (the footprint
     // of (i + 1) / size is texels i and i + 1)
-    if (p.ltex != 0xffffffffu && wms == wmt && wms <= 1u) {
+    if (P_LTEX(p) && wms == wmt && wms <= 1u) {
         vec2 g = vec2(float((ub >> 4) + 1) / float(1 << tw), float((vb >> 4) + 1) / float(1 << th));
         uvec4 q = wms == 0u ? textureGather(usampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp_rep), g, 0)
                             : textureGather(usampler2D(dtexs[nonuniformEXT(p.ltex)], dsmp_clamp), g, 0);
@@ -476,12 +543,52 @@ uvec4 texture_function(Prim p, uvec4 cf, uvec4 ct) {
     return uvec4(rgb, a);
 }
 
+#ifdef PS2_SPEC
+Prim spec_prim() { // DEC-171: the record, from the program's constants and the vertices
+    Prim p;
+    p.flags = SC_FLAGS;
+    p.rgba = f_a.x;
+    p.z = f_a.y;
+    p.fbmsk = SC_MASK != 0u ? f_a.w : 0u;
+    p.test = SC_TEST;
+    p.alpha = SC_ALPHA;
+    p.fix = f_a.z & 255u;
+    p.sx = f_b.x;
+    p.sy = f_b.y;
+    p.t1 = SC_T1;
+    p.k = int(f_c.z);
+    p.c0 = f_b.z;
+    p.c1 = f_b.w;
+    p.fog = f_c.x;
+    p.ltex = f_c.y;
+    p.t0 = SC_HD != 0u ? f_c.y : 0u;
+    p.hd = f_c.w;
+    p.spx0 = f_x.x; p.spx1 = f_x.y; p.spu0 = f_x.z; p.spu1 = f_x.w;
+    p.spy0 = f_y.x; p.spy1 = f_y.y; p.spv0 = f_y.z; p.spv1 = f_y.w;
+    return p;
+}
+#endif
+
 #ifndef PS2_NATIVE
+#ifdef PS2_ONEPASS
+#define NOTHING discard // the attachments keep their words
+#else
+#define NOTHING return
+#endif
 void draw() {
+#ifdef PS2_SPEC
+    Prim p = spec_prim();
+#else
     Prim p = prims[v_pid];
+#endif
     ivec2 xy = g_xy;
-    uint x = uint(xy.x) * pc.den.x / pc.scale.x, y = uint(xy.y) * pc.den.y / pc.scale.y; // GS pixel (scissor)
-    if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) return;
+#ifdef PS2_SPEC
+    if (SC_SCISSOR != 0u)
+#endif
+    {
+        uint x = uint(xy.x) * pc.den.x / pc.scale.x, y = uint(xy.y) * pc.den.y / pc.scale.y; // GS pixel (scissor)
+        if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) NOTHING;
+    }
 
     uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
                                           : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
@@ -494,12 +601,16 @@ void draw() {
     uint z = (p.flags & F_ZINTERP) != 0u ? uint(clamp(v_z, 0.0, 4294967040.0)) : p.z;
     if ((p.flags & F_Z24) != 0u) z &= 0xffffffu; // to confirm: low 24 bits used
 
+#ifdef PS2_ONEPASS
+    uint d = subpassLoad(fb_in).r;
+#else
     uint d = imageLoad(fb, xy).r;
+#endif
     uint t = p.test;
     // alpha test
     bool apass = true;
     if ((t & 1u) != 0u) {
-        uint aref = (t >> 4) & 255u;
+        uint aref = P_AREF(p);
         switch ((t >> 1) & 7u) {
         case 0u: apass = false; break;
         case 1u: apass = true; break;
@@ -512,22 +623,37 @@ void draw() {
         }
     }
     uint afail = (t >> 12) & 3u;
-    if (!apass && afail == 0u) return; // KEEP
+    if (!apass && afail == 0u) NOTHING; // KEEP
     // destination alpha test (DATE / DATM) on bit 7 of the destination alpha
-    if ((t & (1u << 14)) != 0u && ((d >> 31) & 1u) != ((t >> 15) & 1u)) return;
+    if ((t & (1u << 14)) != 0u && ((d >> 31) & 1u) != ((t >> 15) & 1u)) NOTHING;
     // Z test (ZTE = 0: no Z read or write, to confirm)
+#ifdef PS2_NOZ
+    const bool zte = false;
+#else
     bool zte = (t & (1u << 16)) != 0u;
+#endif
     uint zd = 0u;
+#if defined(PS2_ONEPASS) && !defined(PS2_NOZ)
+    zd = subpassLoad(zb_in).r;
+#endif
     if (zte) {
+#ifndef PS2_ONEPASS
         zd = imageLoad(zb, xy).r;
+#endif
         uint zcmp = (p.flags & F_Z24) != 0u ? (zd & 0xffffffu) : zd;
         switch ((t >> 17) & 3u) {
-        case 0u: return;                       // NEVER
-        case 1u: break;                        // ALWAYS
-        case 2u: if (z < zcmp) return; break;  // GEQUAL
-        default: if (z <= zcmp) return; break; // GREATER
+        case 0u: NOTHING;                       // NEVER
+        case 1u: break;                         // ALWAYS
+        case 2u: if (z < zcmp) NOTHING; break;  // GEQUAL
+        default: if (z <= zcmp) NOTHING; break; // GREATER
         }
     }
+#ifdef PS2_ONEPASS // what is not written below keeps its word
+    o_fb = d;
+#ifndef PS2_NOZ
+    o_zb = zd;
+#endif
+#endif
     bool write_fb = apass || afail == 1u || afail == 3u;
     bool write_z = zte && (p.flags & F_ZMSK) == 0u && (apass || afail == 2u);
 
@@ -552,11 +678,49 @@ void draw() {
         uint mask = p.fbmsk;
         if (afail == 3u && !apass) mask |= 0xff000000u;   // RGB_ONLY
         if ((p.flags & F_FB24) != 0u) mask |= 0xff000000u; // CT24 keeps bits 24..31 of local memory
+#ifdef PS2_ONEPASS
+        o_fb = (d & mask) | (n & ~mask);
+#else
         imageStore(fb, xy, uvec4((d & mask) | (n & ~mask)));
+#endif
     }
     if (write_z) {
         uint nz = (p.flags & F_Z24) != 0u ? ((zd & 0xff000000u) | z) : z;
+#ifndef PS2_ONEPASS
         imageStore(zb, xy, uvec4(nz));
+#elif !defined(PS2_NOZ)
+        o_zb = nz;
+#endif
+    }
+}
+#endif
+
+#if defined(PS2_BLEND) || defined(PS2_HW)
+// DEC-154: what the device's blending gets: the source term and the factor of Cd
+void blend_source(Prim p, uvec4 c, out vec3 src, out float fac) {
+    src = vec3(c.rgb); // the source term (its size), in levels
+    fac = 0.0;
+    if ((p.flags & F_ABE) != 0u) {
+        uint s = p.alpha;
+        uint sa = s & 3u, sb = (s >> 2) & 3u, sc = (s >> 4) & 3u, sd = (s >> 6) & 3u;
+        int C = sc == 0u ? int(c.a) : int(p.fix);
+        fac = min(float(C) / 128.0, 1.0);
+        if (sa == 1u && sb != 1u && sd == 1u) {
+            src = vec3(255.0 * fac); // DEC-172 (kBrighten): times Cd by the device, added to Cd
+        } else if (sa != 1u && sb != 1u) {
+            // no Cd in the product: the GS's own integer term, exact; the
+            // device only adds Cd (D = Cd) or nothing
+            ivec3 cs = ivec3(c.rgb);
+            ivec3 A = sa == 0u ? cs : ivec3(0), B = sb == 0u ? cs : ivec3(0), D = sd == 0u ? cs : ivec3(0);
+            src = vec3(abs((((A - B) * C) >> 7) + D));
+        } else {
+            // Cs * |C * ([A = Cs] - [B = Cs]) / 128 + [D = Cs]|; the device
+            // rounds to nearest where the GS floors: half a level less in
+            // the result (more of a subtracted source term)
+            float k = float(C) * (float(sa == 0u) - float(sb == 0u)) / 128.0 + float(sd == 0u);
+            src = vec3(c.rgb) * abs(k) + (sa == 1u && sb == 0u && sd != 0u ? 0.5 : -0.5);
+            src = max(src, vec3(0.0));
+        }
     }
 }
 #endif
@@ -641,6 +805,56 @@ void main() {
         g_tdy = sy.xy / sy.z - v_stq.xy / v_stq.z;
         draw();
     }
+}
+#elif defined(PS2_HW)
+// ---- DEC-172: any primitive of the larger image, by the device itself ----
+// The device's depth test (Z24 as Z / 2^24) and blending (see PS2_BLEND) do
+// what draw() does with the frame and Z words read back, in the order the
+// game draws, without a barrier. One program per kind of primitive.
+// PS2_HWZ: Z changes over the triangle; its whole value, as draw(), is the
+// fragment's depth (otherwise the vertices give it).
+layout(location = 0, index = 0) out vec4 o_col;
+layout(location = 0, index = 1) out vec4 o_fac;
+void main() {
+    g_xy = ivec2(gl_FragCoord.xy);
+    Prim p = spec_prim();
+    if (SC_SCISSOR != 0u) {
+        uint x = uint(g_xy.x) * pc.den.x / pc.scale.x, y = uint(g_xy.y) * pc.den.y / pc.scale.y;
+        if (x < (p.sx & 0xffffu) || x > (p.sx >> 16) || y < (p.sy & 0xffffu) || y > (p.sy >> 16)) discard;
+    }
+    uvec4 c = (p.flags & F_GOURAUD) != 0u ? uvec4(clamp(floor(v_col + 0.5), 0.0, 255.0))
+                                          : uvec4(p.rgba & 255u, (p.rgba >> 8) & 255u, (p.rgba >> 16) & 255u, p.rgba >> 24);
+    if ((p.flags & F_TEX) != 0u) c = texture_function(p, c, sample_texture(p, g_xy));
+    if ((p.flags & F_FOG) != 0u) {
+        uint f = (p.flags & F_FOG_INTERP) != 0u ? uint(clamp(floor(v_f + 0.5), 0.0, 255.0)) : p.fog >> 24;
+        uvec3 fc = uvec3(p.fog & 255u, (p.fog >> 8) & 255u, (p.fog >> 16) & 255u);
+        c.rgb = (f * c.rgb + (255u - f) * fc) >> 8;
+    }
+    uint t = p.test;
+    if ((t & 1u) != 0u && ((t >> 12) & 3u) != 1u) { // alpha test (FB_ONLY: the colour is written anyway, Z is not)
+        uint aref = P_AREF(p);
+        bool apass;
+        switch ((t >> 1) & 7u) {
+        case 0u: apass = false; break;
+        case 1u: apass = true; break;
+        case 2u: apass = c.a < aref; break;
+        case 3u: apass = c.a <= aref; break;
+        case 4u: apass = c.a == aref; break;
+        case 5u: apass = c.a >= aref; break;
+        case 6u: apass = c.a > aref; break;
+        default: apass = c.a != aref; break;
+        }
+        if (!apass) discard;
+    }
+    vec3 src;
+    float fac;
+    blend_source(p, c, src, fac);
+    uint a = c.a | ((p.flags & F_FBA) != 0u ? 0x80u : 0u);
+    o_col = vec4(src / 255.0, float(a) / 255.0);
+    o_fac = vec4(fac);
+#ifdef PS2_HWZ
+    gl_FragDepth = float(uint(clamp(v_z, 0.0, 4294967040.0)) & 0xffffffu) / 16777216.0;
+#endif
 }
 #elif defined(PS2_NATIVE)
 // ---- DEC-146: native drawing of opaque, Z-tested primitives ----
@@ -750,28 +964,9 @@ void main() {
         default: if (z <= zcmp) discard; break;
         }
     }
-    vec3 src = vec3(c.rgb); // the source term (its size), in levels
-    float fac = 0.0;
-    if ((p.flags & F_ABE) != 0u) {
-        uint s = p.alpha;
-        uint sa = s & 3u, sb = (s >> 2) & 3u, sc = (s >> 4) & 3u, sd = (s >> 6) & 3u;
-        int C = sc == 0u ? int(c.a) : int(p.fix);
-        fac = min(float(C) / 128.0, 1.0);
-        if (sa != 1u && sb != 1u) {
-            // no Cd in the product: the GS's own integer term, exact; the
-            // device only adds Cd (D = Cd) or nothing
-            ivec3 cs = ivec3(c.rgb);
-            ivec3 A = sa == 0u ? cs : ivec3(0), B = sb == 0u ? cs : ivec3(0), D = sd == 0u ? cs : ivec3(0);
-            src = vec3(abs((((A - B) * C) >> 7) + D));
-        } else {
-            // Cs * |C * ([A = Cs] - [B = Cs]) / 128 + [D = Cs]|; the device
-            // rounds to nearest where the GS floors: half a level less in
-            // the result (more of a subtracted source term)
-            float k = float(C) * (float(sa == 0u) - float(sb == 0u)) / 128.0 + float(sd == 0u);
-            src = vec3(c.rgb) * abs(k) + (sa == 1u && sb == 0u && sd != 0u ? 0.5 : -0.5);
-            src = max(src, vec3(0.0));
-        }
-    }
+    vec3 src;
+    float fac;
+    blend_source(p, c, src, fac);
     uint a = c.a | ((p.flags & F_FBA) != 0u ? 0x80u : 0u);
     o_col = vec4(src / 255.0, float(a) / 255.0);
     o_fac = vec4(fac);
@@ -779,10 +974,12 @@ void main() {
 #else
 void main() {
     g_xy = ivec2(gl_FragCoord.xy);
+#ifndef PS2_SPEC
     // ISSUE-120: here, before any branch (derivatives need uniform control flow)
     vec2 tq = v_stq.xy / v_stq.z;
     g_tdx = dFdx(tq);
     g_tdy = dFdy(tq);
+#endif
 #ifdef PS2_INTERLOCK
     beginInvocationInterlockARB();
     draw();

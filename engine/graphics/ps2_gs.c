@@ -439,6 +439,7 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
     gs->trx_x = gs->trx_y = 0;
     gs->trx_bits = 0;
     gs->trx_nbits = 0;
+    gs->trx_peeked = 0;
     if (xdir == 3) return; /* transmission deactivated */
     if (xdir == 2 && gs->local_copy && bits(pos, 59, 2) == 0 && bits(b, 24, 6) == PS2_PSMCT32 && bits(b, 56, 6) == PS2_PSMCT32 && rrw &&
         rrh && bits(pos, 0, 11) + rrw <= 2048u && bits(pos, 16, 11) + rrh <= 2048u && bits(pos, 32, 11) + rrw <= 2048u &&
@@ -450,6 +451,13 @@ static void trx_start(Ps2Gs* gs, uint32_t xdir) {
             ++gs->gpu_copies;
             return;
         }
+    }
+    if (xdir == 1 && gs->read_rect && rrw && rrh && rrw * rrh <= 64u && bits(pos, 0, 11) + rrw <= 2048u && bits(pos, 16, 11) + rrh <= 2048u &&
+        (bits(b, 24, 6) == PS2_PSMCT32 || bits(b, 24, 6) == PS2_PSMZ32) &&
+        gs->read_rect(gs->user, bits(b, 24, 6), bits(b, 0, 14), bits(b, 16, 6), bits(pos, 0, 11), bits(pos, 16, 11), rrw, rrh, gs->trx_peek)) {
+        gs->trx_peeked = 1; /* DEC-166: read on the GPU, local memory not brought up to date */
+        gs->trx_read = 1;
+        return;
     }
     int host_done = 0;
     if (xdir == 0 && gs->host_pages) {
@@ -528,7 +536,8 @@ size_t ps2_gs_trx_read(Ps2Gs* gs, uint8_t* out, size_t qwords) {
         for (int i = 0; i < 16; ++i) {
             while (gs->trx_nbits < 8u && gs->trx_y < rrh) {
                 /* coordinates wrap at 2048 and the value fits in bpp bits (ps2_gs_read_pixel) */
-                uint64_t v = ps2_gs_read_pixel(gs->vram, spsm, sbp, sbw, sx + gs->trx_x, sy + gs->trx_y);
+                uint64_t v = gs->trx_peeked ? gs->trx_peek[(gs->trx_y * rrw + gs->trx_x) & 63u] /* TRXREG may be written meanwhile */
+                                            : ps2_gs_read_pixel(gs->vram, spsm, sbp, sbw, sx + gs->trx_x, sy + gs->trx_y);
                 gs->trx_bits |= v << gs->trx_nbits;
                 gs->trx_nbits += bpp;
                 ++gs->trx_read_pixels;

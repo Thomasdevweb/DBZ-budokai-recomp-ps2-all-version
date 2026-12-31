@@ -69,8 +69,8 @@ def main():
                 mods.append((lo, lo + int(w[2], 16), 0, " ".join(w[3:])))
             elif w[0] == "thread":
                 names[int(w[1])] = " ".join(w[2:])
-            elif w[0] == "s" and len(w) == 4:
-                samples.append((int(w[1]), int(w[2], 16), int(w[3])))
+            elif w[0] == "s" and len(w) >= 4:  # tid pc count [caller]
+                samples.append((int(w[1]), int(w[2], 16), int(w[3]), int(w[4], 16) if len(w) > 4 else 0))
     mods.sort()
     starts = [m[0] for m in mods]
 
@@ -82,7 +82,7 @@ def main():
     per_file = collections.defaultdict(set)
     where = {}
     bases = {}
-    for _, pc, _ in samples:
+    for pc in {s[1] for s in samples} | {s[3] for s in samples if s[3]}:
         m = module_of(pc)
         if not m:
             where[pc] = ("?", None)
@@ -118,18 +118,23 @@ def main():
                 func[(path, x)] = fn if fn and fn != "??" else None
 
     by_thread = collections.Counter()
-    for tid, _, n in samples:
+    for tid, _, n, _ in samples:
         by_thread[tid] += n
     total = sum(by_thread.values())
     print(f"{system}: {total} samples (about 1 per ms of running time), {len(by_thread)} threads")
     for tid, n in by_thread.most_common(a.threads):
         fns = collections.Counter()
-        for t, pc, c in samples:
+        for t, pc, c, caller in samples:
             if t != tid:
                 continue
             name, loc = where[pc]
             fn = func.get(loc) if loc else None
-            fns[f"{name}: {fn}" if fn else name] += c
+            text = f"{name}: {fn}" if fn else name
+            if caller:  # C library: what called it says more than which one
+                cname, cloc = where[caller]
+                cfn = func.get(cloc) if cloc else None
+                text = f"{name} <- {cname}: {cfn}" if cfn else f"{name} <- {cname}"
+            fns[text] += c
         print(f"\n== thread {tid} {names.get(tid, '')}: {n} samples ({n * 100 / total:.1f} %)")
         for f, c in fns.most_common(a.top):
             print(f"{c:8d} {c * 100 / n:5.1f} %  {f[:110]}")

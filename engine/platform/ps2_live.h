@@ -42,6 +42,7 @@ typedef struct Ps2LiveStats {
     uint64_t black;    /* of which: no displayable picture (black) */
     uint64_t resyncs;  /* schedule restarted (host behind) */
     uint64_t waited_ns;/* time spent waiting for the schedule */
+    uint64_t show_ns;  /* time spent presenting, swapchain included (DEC-163) */
     uint64_t late;     /* frames ready after their due time (paced) */
     uint64_t late_max_ns; /* worst lateness */
     uint64_t late_max_frame; /* frame of the worst lateness */

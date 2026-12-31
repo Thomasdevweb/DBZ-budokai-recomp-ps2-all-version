@@ -929,6 +929,9 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_MC_DIR", save, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_DISPLAY", disp, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TEXTURE_USAGE", usage, true);
+    static char vkc[LC_PATH];
+    data_path(p, vkc, sizeof vkc, "vulkan-cache.bin"); /* DEC-169 */
+    SDL_SetEnvironmentVariable(env, "PS2_VK_CACHE", vkc, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TITLE", TITLE, false);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_THREADS", "1", false);
     SDL_SetEnvironmentVariable(env, "PS2_VK_HARDWARE", "1", false);
@@ -1223,8 +1226,11 @@ static void play(Ui* u) {
     if (!u->set.iso[0] || !is_file(u->set.iso)) { u->screen = S_PICK; open_folder(u, u->set.folder[0] ? u->set.folder : home_folder()); return; }
     if (!build_is_current(&u->paths, u->set.iso)) { start_build(u, 1); return; }
     char err[512];
+    fprintf(stderr, "ps2-launcher: step game start after %llu ms\n", (unsigned long long)SDL_GetTicks());
     if (!game_launch(&u->paths, &u->set, &u->game, err, sizeof err)) { message(u, S_HOME, "Le jeu n'a pas pu demarrer.", err, NULL); return; }
 #if defined(__ANDROID__)
+    u->screen = S_HOME; /* not S_BUILD: the finished build would start the game again at each return (DEC-162) */
+    u->sel = 0;
     return; /* DEC-109: GameActivity is in front; this screen comes back when it ends */
 #endif
     SDL_HideWindow(u->win);
@@ -1903,7 +1909,11 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
             }
         }
         if (u.screen == S_BUILD) {
+            const int was = u.b.state;
             build_tick(&u.paths, &u.b);
+            if (u.b.state != was) /* DEC-168: each step with its time */
+                fprintf(stderr, "ps2-launcher: step build %d -> %d after %llu ms: %s\n", was, u.b.state, (unsigned long long)(SDL_GetTicks() - u.b.started),
+                        u.b.state == B_FAILED ? u.b.error : u.b.status);
             if (u.b.state == B_DONE) {
                 build_end(&u.b);
                 if (u.play_after_build) play(&u);

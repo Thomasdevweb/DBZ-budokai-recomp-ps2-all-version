@@ -79,6 +79,30 @@ static int test_ecc_iso(void) {
     return 1;
 }
 
+/* a damaged or crafted card: sizes and chains that point to themselves must
+ * end the search, not run for minutes (before: up to 2^32 turns) */
+static void test_damaged(void) {
+    Ps2McCard c;
+    Ps2McInfo info;
+    CHECK(ps2_mcard_init_blank(&c));
+    ps2_mcard_format(&c, &T);
+    CHECK_EQ(ps2_mcard_probe(&c, &info), PS2_MC_RES_SUCCEED);
+    const uint32_t root = info.alloc_offset + info.rootdir_cluster, fat = 17; /* the first FAT cluster: after its list (16) */
+    /* the root directory: 2^31 - 1 entries, its chain back to itself */
+    uint8_t* e0 = c.raw + (size_t)root * PS2_MCARD_CLUSTER_PAGES * PS2_MCARD_RAW_PAGE;
+    uint8_t* f0 = c.raw + (size_t)fat * PS2_MCARD_CLUSTER_PAGES * PS2_MCARD_RAW_PAGE;
+    CHECK_EQ(f0[0] | f0[1] << 8 | f0[2] << 16, 0xffffff); /* the chain of the root: its end */
+    w32(e0 + 4, 0x7fffffffu);
+    w32(f0, 0x80000000u);
+    CHECK_EQ(ps2_mcard_entspace(&c, &info, "/none"), PS2_MC_RES_BROKEN);
+    /* the superblock: sizes far past the card */
+    w32(c.raw + 0x30, 0x7fffffffu);
+    w32(c.raw + 0x38, 0xf0000000u);
+    CHECK_EQ(ps2_mcard_probe(&c, &info), PS2_MC_RES_SUCCEED);
+    CHECK(info.max_allocatable <= PS2_MCARD_CLUSTERS);
+    ps2_mcard_free(&c);
+}
+
 static void test_format(void) {
     Ps2McCard c;
     Ps2McInfo info;
@@ -776,6 +800,7 @@ int main(void) {
     test_ecc();
     int iso = test_ecc_iso();
     test_format();
+    test_damaged();
     test_store();
     test_store_safety();
     printf("mcard: %d checks, %d failures%s\n", checks, failures, iso ? "" : " (ISO check skipped)");

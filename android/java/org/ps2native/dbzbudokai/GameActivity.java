@@ -1,6 +1,7 @@
 // FR : Activité du jeu Android (DEC-109) : libps2game.so dans son propre processus.
 package org.ps2native.dbzbudokai;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.system.Os;
 import android.util.Log;
@@ -64,6 +65,13 @@ public class GameActivity extends SDLActivity {
             mLayout.addView(diagnostics, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             diagnostics.start();
         }
+    }
+
+    /** DEC-167: the launcher closed itself when the game started: back to it (still in front here, so allowed to). */
+    @Override
+    public void finish() {
+        if (!isFinishing()) startActivity(new Intent(this, LauncherActivity.class));
+        super.finish();
     }
 
     @Override

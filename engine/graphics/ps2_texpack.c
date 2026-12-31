@@ -10,6 +10,7 @@
 #include "formats/ps2_zip.h"
 
 #define MAX_PNG ((size_t)256 << 20)      /* one PNG entry */
+#define MAX_TEXELS (4096u * 4096u) /* of one picture */
 #define MAX_LIST ((size_t)4 << 20)       /* textures.txt */
 #define MAX_SOURCES 128
 
@@ -208,7 +209,7 @@ static uint32_t read_list(Ps2TexPack* p, uint32_t si, const char* label) {
         while (l && (a[l - 1] == ' ' || a[l - 1] == '\t' || a[l - 1] == '\r')) a[--l] = 0;
         if (!l) continue;
         uint64_t h;
-        char* f = a + 16;
+        char* f = l > 16 ? a + 16 : a + l; /* never past the line */
         while (*f == ' ' || *f == '\t') ++f;
         int ok = l > 16 && hex16(a, &h) && (a[16] == ' ' || a[16] == '\t' || a[16] == '=') && *f == '=';
         uint32_t idx = cnt;
@@ -425,9 +426,18 @@ uint8_t* ps2_texpack_load(Ps2TexPack* p, uint64_t hash, uint32_t* w, uint32_t* h
     size_t size = 0;
     uint8_t* file = src_read(s, e->index, MAX_PNG, &size);
     uint8_t* rgba = NULL;
+    /* the size written in the file, before anything is allocated for it: a
+     * few KB of PNG may announce 8192 x 8192 (512 MiB while it is decoded,
+     * by several threads), more than the renderer has room to draw. A GS
+     * texture is at most 1024 x 1024: 4096 x 4096 is four times that. */
+    if (file && size >= 24) {
+        const uint64_t iw = (uint32_t)file[16] << 24 | (uint32_t)file[17] << 16 | (uint32_t)file[18] << 8 | file[19];
+        const uint64_t ih = (uint32_t)file[20] << 24 | (uint32_t)file[21] << 16 | (uint32_t)file[22] << 8 | file[23];
+        if (iw * ih > MAX_TEXELS) { free(file); file = NULL; }
+    }
     if (!file || !ps2_png_read(file, size, &rgba, w, h)) {
         const char* nm = src_name(s, e->index);
-        if (__atomic_fetch_add(&p->bad, 1u, __ATOMIC_RELAXED) < 8) fprintf(stderr, "texture pack: %s unreadable (kept the original)\n", nm ? nm : "?");
+        if (__atomic_fetch_add(&p->bad, 1u, __ATOMIC_RELAXED) < 8) fprintf(stderr, "texture pack: %s unreadable or too large (kept the original)\n", nm ? nm : "?");
         free(file);
         return NULL;
     }

@@ -96,6 +96,7 @@ int ps2_gpu_hd_blend(const Ps2Gpu* g);
 /* DEC-155: 1 when the native pass of the larger image reads textures decoded
  * once into textures of the device (light shader; Vulkan, PS2_LIGHT=0: off) */
 int ps2_gpu_light(const Ps2Gpu* g);
+int ps2_gpu_hw(const Ps2Gpu* g); /* DEC-172: 1 when the device's own depth and blending may draw the larger images */
 Ps2RenderStats ps2_gpu_stats(const Ps2Gpu* g);
 /* Total ns spent running work on the device and waiting for it (DEC-115);
  * safe to read from any thread. FR : temps total d'attente du GPU (DEC-115). */

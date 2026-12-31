@@ -63,6 +63,11 @@ void ps2_pipe_gif(Ps2Pipe* p, const uint8_t* q, size_t n);
 void ps2_pipe_gs_priv(Ps2Pipe* p, uint32_t off, uint64_t v);
 void ps2_pipe_gif_reset(Ps2Pipe* p);
 void ps2_pipe_mark(Ps2Pipe* p, uint64_t arg);
+/* GS local memory read (ps2_gs_trx_read) by the GS worker at this point of
+ * the stream (DEC-165): up to `qwords` into `out`, which must stay valid
+ * until ps2_pipe_read_wait returns the quadwords written. One at a time. */
+void ps2_pipe_read(Ps2Pipe* p, uint8_t* out, uint32_t qwords);
+size_t ps2_pipe_read_wait(Ps2Pipe* p);
 /* Hands the queued records to the workers (end of a DMA transfer). */
 void ps2_pipe_flush(Ps2Pipe* p);
 
@@ -84,6 +89,8 @@ void ps2_pipe_keep(Ps2Pipe* p, uint64_t pos);
 
 typedef struct Ps2PipeStats {
     uint64_t records, syncs, sync_vif, waits_full, bytes;
+    uint64_t sync_ns; /* EE thread waiting in ps2_pipe_sync and
+                       * ps2_pipe_read_wait (the game reads GS memory) */
 } Ps2PipeStats;
 Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p);
 /* Work of the GS thread by where the GS data came from (diagnostics, to

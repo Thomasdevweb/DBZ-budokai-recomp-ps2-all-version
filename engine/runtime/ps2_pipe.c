@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { OP_PAD = 0, OP_VIF_QW, OP_VIF_TAG, OP_VIF_REG, OP_VU_FBRST, OP_GIF, OP_PRIV, OP_GIF_RESET, OP_MARK };
+enum { OP_PAD = 0, OP_VIF_QW, OP_VIF_TAG, OP_VIF_REG, OP_VU_FBRST, OP_GIF, OP_PRIV, OP_GIF_RESET, OP_MARK, OP_READ };
 
 typedef struct Rec {
     uint32_t op, size; /* size: payload bytes (padded to 16 in the ring) */
@@ -199,7 +199,10 @@ struct Ps2Pipe {
     _Atomic uint64_t keep;
     void (*mark_fn)(void* user, Ps2Gs* gs, uint64_t arg);
     void* mark_user;
-    uint64_t syncs, sync_vifs;
+    uint64_t syncs, sync_vifs, sync_ns;
+    uint8_t* read_out; /* OP_READ: set by the EE before the record, read by the GS worker */
+    size_t read_got;
+    atomic_int read_done;
     Ps2PipeSource src[PS2_PIPE_SOURCES]; /* GS worker */
 };
 
@@ -304,6 +307,10 @@ static void gs_worker(void* arg) {
             else ps2_gs_priv_write(gs, (uint32_t)r->a, r->b);
             break;
         case OP_GIF_RESET: gs->tag_active = 0; break;
+        case OP_READ:
+            p->read_got = ps2_gs_trx_read(gs, p->read_out, (size_t)r->a);
+            atomic_store(&p->read_done, 1); /* ring_done below wakes the EE */
+            break;
         case OP_MARK:
             if (p->mark_fn) p->mark_fn(p->mark_user, gs, r->a);
             break;
@@ -419,6 +426,28 @@ void ps2_pipe_mark(Ps2Pipe* p, uint64_t arg) {
     ring_publish(&p->a);
 }
 
+void ps2_pipe_read(Ps2Pipe* p, uint8_t* out, uint32_t qwords) {
+    p->read_out = out;
+    atomic_store(&p->read_done, 0);
+    small(p, OP_READ, qwords, 0, NULL, 0);
+    ring_publish(&p->a);
+}
+
+size_t ps2_pipe_read_wait(Ps2Pipe* p) {
+    if (!atomic_load(&p->read_done)) {
+        const uint64_t t0 = ps2_now_ns();
+        ring_publish(&p->a);
+        Ring* b = &p->b;
+        ps2_mutex_lock(&b->m);
+        atomic_fetch_add(&b->waiters, 1);
+        while (!atomic_load(&p->read_done)) ps2_cond_wait(&b->c, &b->m);
+        atomic_fetch_sub(&b->waiters, 1);
+        ps2_mutex_unlock(&b->m);
+        p->sync_ns += ps2_now_ns() - t0;
+    }
+    return p->read_got;
+}
+
 void ps2_pipe_flush(Ps2Pipe* p) { ring_publish(&p->a); }
 
 void ps2_pipe_sync_vif(Ps2Pipe* p) {
@@ -430,8 +459,10 @@ void ps2_pipe_sync_vif(Ps2Pipe* p) {
 void ps2_pipe_sync(Ps2Pipe* p) {
     ring_publish(&p->a);
     ++p->syncs;
+    const uint64_t t0 = ps2_now_ns();
     ring_drain(&p->a);
     ring_drain(&p->b);
+    p->sync_ns += ps2_now_ns() - t0;
 }
 
 uint64_t ps2_pipe_position(Ps2Pipe* p) {
@@ -460,6 +491,7 @@ Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p) {
     Ps2PipeStats s;
     s.records = p->a.records;
     s.syncs = p->syncs;
+    s.sync_ns = p->sync_ns;
     s.sync_vif = p->sync_vifs;
     s.waits_full = p->a.waits_full;
     s.bytes = p->a.bytes;

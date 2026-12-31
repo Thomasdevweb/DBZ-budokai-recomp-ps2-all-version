@@ -158,9 +158,27 @@ static void chain(Ps2Ctx* c, Ps2Hw* hw, Ps2DmaChan* ch, uint64_t* budget, uint32
  * the worker threads (DEC-046) both workers are drained first, so the GS has
  * seen every packet sent before (the TRXDIR write among them). If the GS has
  * fewer quadwords than QWC, the transfer stops there (counted). */
+void ps2_hw_read_finish(Ps2Hw* hw) {
+    if (!hw->read_dst) return;
+    const size_t got = ps2_pipe_read_wait(hw->pipe);
+    memcpy(hw->read_dst, hw->read_buf, 16u * got);
+    if (got < hw->read_qwc) ++hw->unsupported[PS2_HWU_DMA_READ];
+    hw->read_qwords += got;
+    hw->read_dst = NULL;
+}
+
 static void read_gs(Ps2Ctx* c, Ps2Hw* hw, Ps2DmaChan* ch, uint32_t pc) {
-    if (hw->pipe) ps2_pipe_sync(hw->pipe);
+    ps2_hw_read_finish(hw);
     ++hw->read_transfers;
+    if (hw->pipe && hw->read_late && ch->madr == hw->read_late && ch->qwc && 16u * ch->qwc <= sizeof hw->read_buf &&
+        ch->madr <= PS2_RAM_SIZE - 16u * ch->qwc) {
+        hw->read_dst = c->ram + ch->madr;
+        hw->read_qwc = ch->qwc;
+        ps2_pipe_read(hw->pipe, hw->read_buf, ch->qwc);
+        ch->madr += 16u * ch->qwc;
+        return;
+    }
+    if (hw->pipe) ps2_pipe_sync(hw->pipe);
     uint32_t i = 0;
     for (; i < ch->qwc; ++i) {
         uint32_t p = (ch->madr + 16u * i) & 0x7ffffff0u;
@@ -471,6 +489,7 @@ void ps2_hw_pipe_sync(Ps2Hw* hw) {
 
 void ps2_hw_pipe_stop(Ps2Hw* hw) {
     if (!hw->pipe) return;
+    ps2_hw_read_finish(hw);
     ps2_pipe_sync(hw->pipe);
     if (hw->gs_sig_by_pos && hw->gs_sig) /* the synchronous path keeps the bits themselves */
         *hw->gs_sig = (*hw->gs_sig & ~3u) | ps2_pipe_stream_at(hw->pipe, hw->gs_sig_pos);

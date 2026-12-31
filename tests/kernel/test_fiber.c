@@ -151,6 +151,25 @@ static void worker_deep(void* arg) {
     abort();
 }
 
+/* ps2_fiber_on_main: the call runs outside the fiber's stack (but on Windows,
+ * a plain call), several times, and the fiber goes on where it was */
+static int on_main_calls, on_main_outside;
+static uintptr_t fiber_sp;
+static void on_main_fn(void* arg) {
+    volatile char here = 0;
+    const uintptr_t sp = (uintptr_t)&here;
+    on_main_calls += *(int*)arg;
+    on_main_outside += sp > fiber_sp + 64 * 1024 || sp + 64 * 1024 < fiber_sp;
+}
+static void worker_on_main(void* arg) {
+    volatile char here = 0;
+    (void)arg;
+    fiber_sp = (uintptr_t)&here;
+    for (int i = 1; i <= 3; ++i) { int v = i; ps2_fiber_on_main(on_main_fn, &v); note(300 + i); }
+    ps2_fiber_switch(fa, main_f, 1);
+    abort();
+}
+
 int main(void) {
     main_f = ps2_fiber_self_main();
     fa = ps2_fiber_create(64 * 1024, worker_a, NULL);
@@ -176,6 +195,15 @@ int main(void) {
     ps2_fiber_switch(main_f, fa, 0);
     CHECK(deep_result == 3);
     test_registers();
+    ntrace = 0;
+    ps2_fiber_reset(fa, worker_on_main, NULL);
+    ps2_fiber_switch(main_f, fa, 0);
+    CHECK(on_main_calls == 6 && ntrace == 3 && trace[2] == 303);
+#ifndef _WIN32
+    CHECK(on_main_outside == 3);
+#endif
+    { int v = 10; ps2_fiber_on_main(on_main_fn, &v); } /* from the main fiber */
+    CHECK(on_main_calls == 16);
     ps2_fiber_destroy(fa);
     ps2_fiber_destroy(fb);
     if (failures) { fprintf(stderr, "fiber: %d failure(s)\n", failures); return 1; }

@@ -80,6 +80,13 @@ typedef struct Ps2Hw {
     /* channel 1 "to memory" (VIF1 FIFO VIF1 -> EE, FDR = 1): GS local->host
      * data copied to RAM (DEC-050) */
     uint64_t read_transfers, read_qwords;
+    /* DEC-165: a read to this address (0: none) of at most 8 quadwords may
+     * land later, with worker threads: the program is known not to look at
+     * it before a point that calls ps2_hw_read_finish. */
+    uint32_t read_late;
+    uint8_t* read_dst; /* RAM of the read under way, or NULL */
+    uint32_t read_qwc;
+    uint8_t read_buf[16 * 8];
     /* DMA channels 8 (fromSPR) and 9 (toSPR) */
     Ps2SprChan d8, d9;
     uint64_t spr_transfers[2], spr_qwords[2]; /* [0] channel 8, [1] channel 9 */
@@ -141,6 +148,8 @@ void ps2_hw_pipe_sync(Ps2Hw* hw);
 
 /* GS privileged register read as the EE sees it (waits for the queued
  * work when the value depends on it). */
+/* The data of a late read (read_late) are in RAM when it returns. */
+void ps2_hw_read_finish(Ps2Hw* hw);
 uint64_t ps2_hw_gs_priv_read(Ps2Hw* hw, uint32_t off);
 /* GS interrupt edge: non-zero when a CSR event not masked by IMR was not
  * set at the previous call; *signalled holds the events of that call. */

@@ -166,6 +166,8 @@ typedef struct Ps2Gs {
      * are then the next source pixel, relative to (SSAX, SSAY) */
     int trx_read;
     uint64_t trx_read_pixels; /* pixels handed to the host (diagnostic) */
+    int trx_peeked;           /* DEC-166: the pixels of this read are in trx_peek (read_rect) */
+    uint32_t trx_peek[64];
     uint64_t gpu_copies;      /* DEC-160: local copies made by the renderer */
 
     uint32_t packed_q;      /* Q of the last PACKED ST, used by PACKED RGBAQ */
@@ -234,6 +236,12 @@ typedef struct Ps2Gs {
      * (it takes them from local memory again); the GS neither flushes nor
      * notifies. Zero: the usual path (flush_blocks, changed). */
     int (*host_pages)(void* user, uint32_t block_lo, uint32_t block_hi, const uint32_t* full, uint32_t n);
+    /* optional (DEC-166): a local -> host read of a small rectangle (w * h
+     * <= 64 pixels, PSMCT32 or PSMZ32, no wrap at 2048) from the renderer's
+     * own copy of the buffer, pending primitives drawn first. Non-zero: out
+     * holds the pixels, row by row, the values local memory would have
+     * after a flush. Zero: the usual path (flush_blocks, local memory). */
+    int (*read_rect)(void* user, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t* out);
     void* user;
 
     /* counters */

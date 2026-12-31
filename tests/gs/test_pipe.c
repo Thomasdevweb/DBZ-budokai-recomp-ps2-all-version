@@ -326,8 +326,9 @@ static void equivalence(void) {
 static void readback(void) {
     for (int k = 0; k < 2; ++k) sys_init(&sys[k]);
     CHECK(ps2_hw_pipe_start(&sys[1].hw));
-    int same = 1, data_ok = 1;
-    for (int round = 0; round < 40; ++round) {
+    sys[1].hw.read_late = 0x160000; /* DEC-165: the small reads land late */
+    int same = 1, data_ok = 1, late = 0;
+    for (int round = 0; round < 400; ++round) {
         for (int i = 0; i < 4; ++i) gif_dma();
         uint32_t bp = (uint32_t)(next() % 8000), bw = 1 + (uint32_t)(next() % 10), x = (uint32_t)(next() % 200), y = (uint32_t)(next() % 200);
         uint32_t w = 4 * (1 + (uint32_t)(next() % 16)), h = 1 + (uint32_t)(next() % 16), nq = w * h / 4;
@@ -354,12 +355,20 @@ static void readback(void) {
         for (int k = 0; k < 2; ++k) memset(sys[k].ctx.ram + 0x160000, 0xee, 16 * nq + 16);
         st(0xb0009010u, 4, 0x160000); st(0xb0009020u, 4, nq); st(0xb0009000u, 4, 0x100);
         st(0xb0003c00u, 4, 0);
+        static uint8_t sent[16 * 1024];
+        memcpy(sent, sys[0].ctx.ram + a + 16 * 6, 16 * nq); /* the drawing below reuses that memory */
+        if (sys[1].hw.read_dst) {
+            ++late;
+            for (int i = 0; i < 3; ++i) gif_dma(); /* drawn after the read: must not show in it */
+            ps2_hw_read_finish(&sys[1].hw);
+        }
         if (memcmp(sys[0].ctx.ram + 0x160000, sys[1].ctx.ram + 0x160000, 16 * nq + 16) != 0) same = 0;
-        if (!drawn && memcmp(sys[0].ctx.ram + 0x160000, sys[0].ctx.ram + a + 16 * 6, 16 * nq) != 0) data_ok = 0;
+        if (!drawn && memcmp(sys[0].ctx.ram + 0x160000, sent, 16 * nq) != 0) data_ok = 0;
         if (sys[0].ctx.ram[0x160000 + 16 * nq] != 0xee) data_ok = 0;
     }
     CHECK(same);
     CHECK(data_ok);
+    CHECK(late > 0);
     CHECK_EQ(sys[0].hw.read_qwords, sys[1].hw.read_qwords);
     CHECK(sys[0].hw.read_qwords > 0);
     CHECK_EQ(sys[0].hw.unsupported[PS2_HWU_DMA_READ], 0);

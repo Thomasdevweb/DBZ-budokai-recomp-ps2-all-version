@@ -35,6 +35,12 @@ void ps2_fiber_reset(Ps2Fiber* f, void (*fn)(void*), void* arg);
  * `from`. final != 0: `from` will never be resumed (only reset). */
 void ps2_fiber_switch(Ps2Fiber* from, Ps2Fiber* to, int final);
 void ps2_fiber_destroy(Ps2Fiber* f);
+/* Runs fn(arg) on the host thread's own stack, then comes back to the
+ * running fiber (called from the main fiber: a plain call). For host code
+ * that must see the thread's real stack: Android's Java VM takes any other
+ * stack for an overflow (StackOverflowError on each JNI call, DEC-162).
+ * fn must return normally and must not switch fibers. Windows: a plain call. */
+void ps2_fiber_on_main(void (*fn)(void*), void* arg);
 
 #ifdef __cplusplus
 }

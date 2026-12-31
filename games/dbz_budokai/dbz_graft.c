@@ -24,6 +24,7 @@
  * sprites are created; their pixels and palette are put back when the menu
  * is left. */
 #include "dbz_graft.h"
+#include "runtime/ps2_hw.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1570,6 +1571,34 @@ static int build_matches(Ps2Ctx* c, const Build* b) {
     for (size_t i = 0; i < b->nranges; ++i)
         if (fnv(c->ram + b->ranges[i].lo, b->ranges[i].hi - b->ranges[i].lo) != b->ranges[i].fnv) return 0;
     return 1;
+}
+
+/* DEC-165: the lens flare (task "LensFlare", 0x168d30). Its first function
+ * (0x16df00) reads the depth where the sun is on the screen (4 x 8 pixels to
+ * FLARE_DEPTH); only its second one (0x16e0d0) looks at them, to know
+ * whether something hides the sun. The console drew at the same time as it
+ * computed; here the first function would wait until everything queued is
+ * drawn, once per picture. The read is left to the drawing thread, at the
+ * same point of the drawing, and waited for where the game uses it. */
+#define FLARE_DEPTH 0x0056cb20u
+#define F_FLARE_DRAW 0x0016e0d0u
+static const Range flare_code[] = {{0x0013cad0u, 0x0013ce10u, 0x781f533aab808a8dull}, {0x0016df00u, 0x0016e9bcu, 0x4bca29fc9c639624ull}};
+static Ps2Fn flare_draw_orig;
+static void flare_draw(Ps2Ctx* c) {
+    ps2_hw_read_finish((Ps2Hw*)c->hw);
+    flare_draw_orig(c);
+}
+uint32_t dbz_graft_late_read(Ps2Ctx* c) {
+    if (!table || B->region != DBZ_REGION_JAP || flare_draw_orig) return 0;
+    for (size_t i = 0; i < sizeof flare_code / sizeof flare_code[0]; ++i)
+        if (fnv(c->ram + flare_code[i].lo, flare_code[i].hi - flare_code[i].lo) != flare_code[i].fnv) return 0;
+    const Ps2Override ov = {F_FLARE_DRAW, flare_draw};
+    Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, &ov, 1, &flare_draw_orig);
+    if (!t || !flare_draw_orig) { free(t); return 0; }
+    free(table);
+    table = t;
+    c->funcs = t;
+    return FLARE_DEPTH;
 }
 
 int dbz_graft_region(void) { return table && B ? B->region : -1; }

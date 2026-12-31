@@ -61,6 +61,8 @@ void ps2_fiber_switch(Ps2Fiber* from, Ps2Fiber* to, int final) {
     SwitchToFiber(to->h);
 }
 
+void ps2_fiber_on_main(void (*fn)(void*), void* arg) { fn(arg); } /* no Java VM here */
+
 void ps2_fiber_destroy(Ps2Fiber* f) {
     if (!f || f == &main_fiber) return;
     DeleteFiber(f->h);
@@ -247,7 +249,12 @@ void ps2_fiber_reset(Ps2Fiber* f, void (*fn)(void*), void* arg) {
     arm(f);
 }
 
-void ps2_fiber_switch(Ps2Fiber* from, Ps2Fiber* to, int final) {
+static Ps2Fiber* running;           /* NULL: the main fiber (nothing switched yet) */
+static void (*main_fn)(void*);      /* ps2_fiber_on_main: call asked by main_caller */
+static void* main_arg;
+static Ps2Fiber* main_caller;
+
+static void switch_stacks(Ps2Fiber* from, Ps2Fiber* to, int final) {
 #ifdef PS2_FIBER_ASAN
     void* fake = NULL;
     __sanitizer_start_switch_fiber(final ? NULL : &fake, to->bottom, to->size);
@@ -256,12 +263,31 @@ void ps2_fiber_switch(Ps2Fiber* from, Ps2Fiber* to, int final) {
     (void)final;
 #endif
     came_from = from;
+    running = to;
 #ifdef PS2_FIBER_ASM
     ps2_fiber_asm_switch(&from->sp, to->sp);
 #else
     swapcontext(&from->uc, &to->uc);
 #endif
     after_switch(fake);
+}
+
+void ps2_fiber_switch(Ps2Fiber* from, Ps2Fiber* to, int final) {
+    switch_stacks(from, to, final);
+    while (from == &main_fiber && main_fn) { /* woken only to make a call for another fiber */
+        void (*fn)(void*) = main_fn;
+        main_fn = NULL;
+        fn(main_arg);
+        switch_stacks(&main_fiber, main_caller, 0);
+    }
+}
+
+void ps2_fiber_on_main(void (*fn)(void*), void* arg) {
+    if (!running || running == &main_fiber) { fn(arg); return; }
+    main_fn = fn;
+    main_arg = arg;
+    main_caller = running;
+    switch_stacks(running, &main_fiber, 0);
 }
 
 void ps2_fiber_destroy(Ps2Fiber* f) {

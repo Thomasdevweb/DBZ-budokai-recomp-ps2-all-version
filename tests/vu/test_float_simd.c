@@ -1,23 +1,30 @@
-/* FR : Test du chemin AVX des calculs flottants VU (module compilé pour le processeur, DEC-090). */
+/* FR : Test des chemins AVX (DEC-090) et NEON (DEC-164) des calculs flottants VU. */
 /* DEC-090: the game module is built with -march=native, so ps2fi_op4 takes
  * its AVX path there, which the ordinary build (baseline x86-64) never
  * compiles. This file is built with -mavx2 and checks that path against the
  * integer reference model (ps2fi_*_ref), lane by lane, bits and flags.
- * Skipped (exit 0, "skipped") on a processor without AVX2. */
+ * Skipped (exit 0, "skipped") on a processor without AVX2.
+ * DEC-164: on ARM64 the same check for the NEON path, the ordinary one there. */
 #include "runtime/ps2_float.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#ifndef __AVX__
-#error "built without AVX: the test would not check the AVX path"
+#if defined(PS2FI_NEON)
+#define FAST ps2fi_op4_neon
+#define NAME "neon"
+#elif defined(__AVX__)
+#define FAST ps2fi_op4_sse2
+#define NAME "avx"
+#else
+#error "built without AVX or NEON: the test would not check these paths"
 #endif
 
 static uint64_t st = 0x2545f4914f6cdd1dull;
 static uint32_t rnd(void) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; return (uint32_t)st; }
 
 int main(void) {
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__AVX__) && (defined(__GNUC__) || defined(__clang__))
     __builtin_cpu_init();
     if (!__builtin_cpu_supports("avx2")) { printf("float-avx: skipped (no AVX2)\n"); return 0; }
 #endif
@@ -36,7 +43,7 @@ int main(void) {
         }
         for (int op = 0; op < 3; ++op) {
             uint32_t f1 = 0, f2 = 0;
-            fast += (unsigned)ps2fi_op4_sse2(r, a, b, op);
+            fast += (unsigned)FAST(r, a, b, op);
             ps2fi_op4(r, a, b, op, &f1);
             for (unsigned k = 0; k < 4; ++k) e[k] = op == 2 ? ps2fi_mul_ref(a[k], b[k], &f2) : ps2fi_addsub_ref(a[k], b[k], op, &f2);
             if (memcmp(r, e, sizeof r) != 0 || f1 != f2) {
@@ -52,6 +59,6 @@ int main(void) {
     uint32_t a[4] = {0x3f800000u, 0x40000000u, 0u, 0x80000000u}, b[4] = {0x3f800000u, 0x3f800000u, 0x3f800000u, 0x80000000u}, fl = 0;
     ps2fi_op4(a, a, b, 0, &fl);
     if (a[0] != 0x40000000u || a[1] != 0x40400000u || a[2] != 0x3f800000u || a[3] != 0x80000000u || fl) ++bad;
-    printf("float-avx: %llu four-lane operations (%llu on the AVX path), %llu failures\n", n, fast, bad);
+    printf("float-" NAME ": %llu four-lane operations (%llu on the fast path), %llu failures\n", n, fast, bad);
     return bad != 0;
 }

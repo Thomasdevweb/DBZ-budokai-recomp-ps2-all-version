@@ -3,6 +3,7 @@ package org.ps2native.dbzbudokai;
 
 import android.Manifest;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -35,13 +36,34 @@ public class LauncherActivity extends SDLActivity {
     // from the arm64 code)
     @Override
     protected String[] getArguments() {
-        return new String[] {"--env=PS2_ANDROID_LIBDIR=" + getApplicationInfo().nativeLibraryDir,
-                             "--env=PS2_ANDROID_APK=" + getApplicationInfo().sourceDir,
-                             "--env=PS2_ANDROID_STORAGE=" + Environment.getExternalStorageDirectory().getAbsolutePath()};
+        String[] own = {"--env=PS2_ANDROID_LIBDIR=" + getApplicationInfo().nativeLibraryDir,
+                        "--env=PS2_ANDROID_APK=" + getApplicationInfo().sourceDir,
+                        "--env=PS2_ANDROID_STORAGE=" + Environment.getExternalStorageDirectory().getAbsolutePath()};
+        String[] test = testArguments();
+        String[] all = new String[own.length + test.length];
+        System.arraycopy(own, 0, all, 0, own.length);
+        System.arraycopy(test, 0, all, own.length, test.length);
+        return all;
+    }
+
+    /**
+     * DEC-162: debuggable builds only (package_android_windows.py --debuggable):
+     * "am start ... --esa test a,b" gives the launcher more arguments
+     * (--env=NAME=value first, then --iso / --build). Always empty in a release.
+     */
+    private String[] testArguments() {
+        if ((getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) return new String[0];
+        String[] t = getIntent().getStringArrayExtra("test");
+        if (t == null) return new String[0];
+        for (int i = 0; i < t.length; ++i) t[i] = t[i].replace("\\,", ","); // am keeps the backslash of an escaped comma
+        return t;
     }
 
     @Override
     protected void onCreate(Bundle state) {
+        // SDL opens the file an intent names as if the player had chosen it:
+        // another app must not pick the ISO
+        if (getIntent() != null && getIntent().getData() != null) setIntent(new Intent(getIntent()).setData(null));
         try {
             Os.setenv("PS2_ANDROID_LIBDIR", getApplicationInfo().nativeLibraryDir, true);
             Os.setenv("PS2_ANDROID_APK", getApplicationInfo().sourceDir, true);
@@ -50,7 +72,7 @@ public class LauncherActivity extends SDLActivity {
             Log.e(TAG, "setenv: " + e);
         }
         super.onCreate(state);
-        askForFiles();
+        if (testArguments().length == 0) askForFiles();
     }
 
     private void askForFiles() {
@@ -71,11 +93,29 @@ public class LauncherActivity extends SDLActivity {
     /**
      * Called by the launcher's native code (SDL thread): starts the game in
      * GameActivity with its arguments and its PS2_* variables ("NAME=value").
+     * DEC-167: the launcher then ends, process included: all the memory is for
+     * the game, which opens the launcher again when the player leaves it.
+     * FR : le lanceur se ferme pendant la partie, le jeu le rouvre a la fin.
      */
     public void startGame(String[] args, String[] env) {
-        Intent i = new Intent(this, GameActivity.class);
+        final Intent i = new Intent(this, GameActivity.class);
         i.putExtra("args", args);
         i.putExtra("env", env);
-        startActivity(i);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                startActivity(i);
+                closedForGame = true;
+                finish();
+            }
+        });
+    }
+
+    private boolean closedForGame;
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy(); // ends the native main and waits for it
+        if (closedForGame) System.exit(0);
     }
 }

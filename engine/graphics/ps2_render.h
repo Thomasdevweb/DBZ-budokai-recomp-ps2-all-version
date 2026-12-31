@@ -27,6 +27,10 @@ enum {
     PS2_RU_COUNT
 };
 
+/* DEC-172: a draw of the larger image: by the device alone (its depth test and
+ * blending), or why not: a state it does not have, a texture read from a
+ * larger image, replaced by a pack, not decoded, a program still compiling */
+enum { PS2_DD_DEVICE, PS2_DD_STATE, PS2_DD_LARGER_TEXTURE, PS2_DD_PACK_TEXTURE, PS2_DD_TEXTURE, PS2_DD_PROGRAM, PS2_DD_APART, PS2_DD_COUNT }; /* APART: drawn between the others, which the device draws */
 typedef struct Ps2RenderStats {
     uint64_t prims_drawn;  /* primitives that could cover at least one pixel (a line counts as its two triangles) */
     uint64_t lines;        /* line primitives drawn as two triangles (DEC-089) */
@@ -34,9 +38,12 @@ typedef struct Ps2RenderStats {
     uint64_t flushes;      /* Vulkan: submissions; CPU: 0 (drawn at once) */
     uint64_t resolves;     /* DEC-124: buffers read back from the GPU into local memory (each waits for the GPU) */
     uint64_t readback_kib; /* DEC-124: their size */
+    uint64_t peeks;        /* DEC-166: small rectangles read by the game straight from the GPU */
     uint64_t direct_pictures; /* DEC-125: shown pictures read straight from the GPU (local memory not used) */
     uint64_t native_prims; /* DEC-146: primitives drawn by the native pass (device depth test, one draw) */
     uint64_t native_draws; /* DEC-146: its draws */
+    uint64_t hw_why[8];    /* DEC-172: primitives by what the device's own depth and blending can do with them (ps2_gpu.cpp HW_*) */
+    uint64_t dd_flushes[8], dd_prims[8]; /* DEC-172: draws of the larger image, their primitives, by PS2_DD_* */
     uint64_t hd_blend_prims; /* DEC-154: primitives of the larger image drawn by the device's blending */
     uint64_t hd_blend_draws; /* DEC-154: its renderings */
     uint64_t light_prims;   /* DEC-155: primitives of the larger image read from a decoded texture */

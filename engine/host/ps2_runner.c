@@ -39,7 +39,7 @@
  * with barriers, as on GPUs without the pixel interlock (AMD), for tests.
  * PS2_RUNNER_RAM_DUMP=file: EE main memory written at exit (diagnostics).
  * PS2_RUNNER_SAMPLE=file: sampling profile of the process (DEC-124,
- * tools/profile/sample_report.py).
+ * tools/profile/sample_report.py); PS2_RUNNER_SAMPLE_FROM=n: from VBLANK n.
  * PS2_RUNNER_POKE=addr=value,...: words written into EE memory at every
  * VBLANK (diagnostics: trying a value the game keeps in memory).
  * PS2_RUNNER_TEXTURE_PACK=file.zip: textures replaced by a community pack,
@@ -74,6 +74,7 @@
  * Exit status: the program's Exit() status, or 100 + fault kind. */
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_pipe.h"
+#include "platform/ps2_fiber.h"
 #include "platform/ps2_thread.h"
 
 #include <stdatomic.h>
@@ -368,6 +369,22 @@ static void runner_audio_out(void* user, const int16_t* lr, uint32_t n) {
     if (r->host) ps2_audio_push(r->host, lr, n);
 #endif
 }
+/* DEC-162: the game's code runs on fibers; on Android the SDL calls that go
+ * through Java (gamepad detection of the event pump, rumble, full screen)
+ * must run on the thread's own stack, or the Java VM refuses them
+ * (StackOverflowError left pending: no gamepad plugged in while playing,
+ * abort in a debuggable build). Elsewhere: plain calls.
+ * FR : sous Android, les appels SDL qui passent par Java quittent la fibre. */
+#if defined(__ANDROID__)
+#define RUNNER_ON_MAIN(fn, arg) ps2_fiber_on_main(fn, arg)
+#else
+#define RUNNER_ON_MAIN(fn, arg) fn(arg)
+#endif
+#ifdef PS2_RUNNER_WINDOW
+typedef struct PresentCall { Ps2Live* l; uint8_t** swap; size_t* cap; const uint8_t* rgba; uint32_t w, h; int pal, ok; } PresentCall;
+static void present_swap_fn(void* p) { PresentCall* a = (PresentCall*)p; a->ok = ps2_live_present_swap(a->l, a->swap, a->cap, a->w, a->h, a->pal); }
+static void present_fn(void* p) { PresentCall* a = (PresentCall*)p; a->ok = ps2_live_present(a->l, a->rgba, a->w, a->h, a->pal); }
+#endif
 #ifdef PS2_RUNNER_INPUT
 typedef struct RunnerInput {
     Ps2HostInput* host; /* NULL: no SDL gamepad subsystem (keyboard state still read) */
@@ -375,9 +392,10 @@ typedef struct RunnerInput {
     uint64_t samples;
 } RunnerInput;
 /* pad driver VBLANK: motors of the previous poll to the rumble, then a new sample */
-static void runner_pad_input(void* user, int port, struct Ps2Ds2* d) {
-    RunnerInput* r = (RunnerInput*)user;
-    if (port != 0 || !r->host) return;
+typedef struct PadCall { RunnerInput* r; struct Ps2Ds2* d; } PadCall;
+static void pad_input_fn(void* p) {
+    RunnerInput* r = ((PadCall*)p)->r;
+    struct Ps2Ds2* d = ((PadCall*)p)->d;
     uint16_t low, high;
     ps2_input_rumble(d, &low, &high);
     ps2_host_input_rumble(r->host, low, high);
@@ -390,6 +408,11 @@ static void runner_pad_input(void* user, int port, struct Ps2Ds2* d) {
 #endif
     ps2_input_apply(&r->map, &h, &d->in);
     ++r->samples;
+}
+static void runner_pad_input(void* user, int port, struct Ps2Ds2* d) {
+    PadCall a = {(RunnerInput*)user, d};
+    if (port != 0 || !a.r->host) return;
+    RUNNER_ON_MAIN(pad_input_fn, &a);
 }
 #endif
 /* Picture of each VBLANK: read out where the GS is (EE thread, or the GS
@@ -608,7 +631,21 @@ static void frame_sum(RunnerFrames* f, uint64_t n) {
 }
 
 /* GS worker, at the mark of VBLANK n */
+/* DEC-168: the steps of a start with their time, in the journal: which one is
+ * slow, or the last one reached when the game does not come up.
+ * FR : chaque etape du demarrage avec sa duree. */
+static void runner_step(const char* name) {
+    static double t0, last;
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    const double t = (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
+    if (t0 == 0) t0 = last = t;
+    fprintf(stderr, "runner: step %-18s total_ms=%.0f step_ms=%.0f\n", name, t - t0, t - last);
+    last = t;
+}
+
 static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
+    if (n == 1) runner_step("first picture");
     RunnerFrames* f = (RunnerFrames*)user;
     {   /* PS2_RUNNER_CRASH_TEST=n: a fault on this thread (GS) at VBLANK n,
          * to check the crash report (crash.log, crash.dmp; ISSUE-148) */
@@ -732,6 +769,10 @@ static void graft_get(void* user, DbzSettings* s) {
     }
 }
 
+#ifdef PS2_RUNNER_WINDOW
+typedef struct DisplayCall { Ps2Live* l; const void* o; } DisplayCall;
+static void display_fn(void* p) { ps2_live_display(((DisplayCall*)p)->l, ((DisplayCall*)p)->o); }
+#endif
 static void graft_set(void* user, const DbzSettings* s) {
     (void)user;
 #ifdef PS2_RUNNER_WINDOW
@@ -761,7 +802,8 @@ static void graft_set(void* user, const DbzSettings* s) {
         o.width = dbz_window_sizes[s->size][0];
         o.height = dbz_window_sizes[s->size][1];
     }
-    ps2_live_display(frames.live, &o);
+    DisplayCall dc = {frames.live, &o};
+    RUNNER_ON_MAIN(display_fn, &dc);
 #else
     (void)s;
 #endif
@@ -810,6 +852,9 @@ static uint64_t ee_wait_ns; /* DEC-115: game thread waiting for the GS thread */
  * vblanks_per_s = vitesse du jeu (59,94 en NTSC = pleine vitesse), fps =
  * images montrees par seconde, refresh = frequence de l'ecran. */
 static uint64_t stats_every;
+#ifdef PS2_RUNNER_WINDOW
+static uint64_t sample_from; /* PS2_RUNNER_SAMPLE_FROM */
+#endif
 /* DEC-116: Android: copy of the journal in shared storage (PS2_ANDROID_LOG
  * -> PS2_ANDROID_LOG_EXPORT), refreshed with each report: the launcher,
  * paused while the game runs, cannot do it / FR : copie du journal dans
@@ -926,8 +971,21 @@ static void report_gs_sources(const Ps2Pipe* p) {
 #ifdef PS2_RUNNER_AUDIO
 static Ps2Audio* report_audio; /* DEC-117: sound gaps per period */
 #endif
+/* DEC-168: which part of the chain holds the game back, from the time each
+ * thread worked (ms per second): "none" while the game waits for its next
+ * picture's time. The GS thread's time spent waiting for the GPU counts as
+ * the GPU's. An indication: a thread held up by the next one looks busy. */
+static const char* live_limit(double paced, double ee, double vif, double gs, double gpu) {
+    if (paced > 30) return "none";
+    if (vif < 0 || gs < 0) return "unknown";
+    if (gs >= ee && gs >= vif) return gpu * 2 > gs ? "gpu" : "gs-thread";
+    return vif > ee ? "vu1-thread" : "game-code";
+}
 static void live_report(RunnerFrames* f, uint64_t n) {
     static Ps2LiveStats prev;
+    static Ps2PipeStats prev_ps;
+    Ps2PipeStats ps = {0};
+    if (f->hw->pipe) ps = ps2_pipe_stats(f->hw->pipe);
     static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under, prev_disc, prev_sect;
     uint64_t under = 0;
 #ifdef PS2_RUNNER_AUDIO
@@ -942,14 +1000,21 @@ static void live_report(RunnerFrames* f, uint64_t n) {
 #endif
     if (prev_ns && now > prev_ns) {
     const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
+    const double paced = (double)(s.waited_ns - prev.waited_ns) / ms;
+    const char* limit = live_limit(paced,
+                                   1000 - paced - (double)(ee_wait_ns - prev_ee + (s.show_ns - prev.show_ns) + (ps.sync_ns - prev_ps.sync_ns)) / ms,
+                                   f->hw->pipe ? 1000 - (double)(vif - prev_vif) / ms : -1, f->hw->pipe ? 1000 - (double)(gs - prev_gs) / ms : -1,
+                                   (double)(gpu - prev_gpu) / ms);
     fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f refresh=%.2f late=%llu stalls=%llu black=%llu scale=%d"
-                    " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu\n",
+                    " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu | show=%.0f paced=%.0f gs_read_wait=%.0f gs_reads=%llu | limit=%s\n",
             (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.shown - prev.shown) / sec, s.refresh_mhz / 1000.0,
             (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
             (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
             f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0, f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0,
             (double)(gpu - prev_gpu) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
-            (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under));
+            (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under),
+            (double)(s.show_ns - prev.show_ns) / ms, (double)(s.waited_ns - prev.waited_ns) / ms,
+            (double)(ps.sync_ns - prev_ps.sync_ns) / ms, (unsigned long long)(ps.syncs - prev_ps.syncs), limit);
     fflush(stderr);
     if (ps2_debug_mode_) { /* DEC-147 */
         const double fps = (double)(s.shown - prev.shown) / sec;
@@ -957,11 +1022,11 @@ static void live_report(RunnerFrames* f, uint64_t n) {
                        gaps = under - prev_under;
         ps2_debug_period(fps, late, stalls, black, gaps);
         PS2_LOG(PS2_LOG_PERF, PS2_LOG_INFO,
-                "vblank=%llu fps=%.1f late=%llu stalls=%llu | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f",
+                "vblank=%llu fps=%.1f late=%llu stalls=%llu | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f limit=%s",
                 (unsigned long long)n, fps, (unsigned long long)late, (unsigned long long)stalls,
                 (double)(ee_wait_ns - prev_ee) / ms, f->hw->pipe ? (double)(vif - prev_vif) / ms : -1.0,
                 f->hw->pipe ? (double)(gs - prev_gs) / ms : -1.0, (double)(gpu - prev_gpu) / ms,
-                (double)(disc_ns - prev_disc) / ms);
+                (double)(disc_ns - prev_disc) / ms, limit);
         /* a period is 10 s: more than 1 % of the frames late, or any black
          * picture / sound gap, is worth a warning */
         if (stalls || late * 100 > (uint64_t)(n - prev_n))
@@ -977,10 +1042,10 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     }
     if (f->hw->pipe && gs_sources_live) report_gs_sources(f->hw->pipe);
 #ifdef PS2_RUNNER_VK
-    if (report_gpu && gs_sources_live) { /* GPU work of the period (read while the GS thread runs: approximate) */
+    if (report_gpu) { /* GPU work of the period (read while the GS thread runs: approximate) */
         static Ps2RenderStats pr;
         const Ps2RenderStats r = ps2_gpu_stats(report_gpu);
-        fprintf(stderr, "runner: gpu period prims=%llu groups=%llu flushes=%llu resolves=%llu readback_kib=%llu direct_pictures=%llu"
+        if (gs_sources_live) fprintf(stderr, "runner: gpu period prims=%llu groups=%llu flushes=%llu resolves=%llu readback_kib=%llu direct_pictures=%llu"
                 " native_prims=%llu native_draws=%llu\n",
                 (unsigned long long)(r.prims_drawn - pr.prims_drawn), (unsigned long long)(r.groups - pr.groups),
                 (unsigned long long)(r.flushes - pr.flushes), (unsigned long long)(r.resolves - pr.resolves),
@@ -990,6 +1055,18 @@ static void live_report(RunnerFrames* f, uint64_t n) {
                 (unsigned long long)(r.prims_drawn - pr.prims_drawn), (unsigned long long)(r.groups - pr.groups),
                 (unsigned long long)(r.flushes - pr.flushes), (unsigned long long)(r.native_prims - pr.native_prims),
                 (unsigned long long)(r.native_draws - pr.native_draws));
+        uint64_t dd = 0;
+        for (int i = 0; i < PS2_DD_COUNT; ++i) dd += r.dd_prims[i] - pr.dd_prims[i];
+        if (dd) { /* DEC-172: how much the GPU draws by itself, and what stops the rest */
+            char line[320];
+            int at = snprintf(line, sizeof line, "device drawing: %.1f%% of the primitives", 100.0 * (double)(r.dd_prims[0] - pr.dd_prims[0]) / (double)dd);
+            static const char* const names[PS2_DD_COUNT] = {"", "state", "larger_texture", "pack_texture", "texture_not_decoded", "program_compiling", "drawn_apart"};
+            for (int i = 1; i < PS2_DD_COUNT && at > 0 && at < (int)sizeof line; ++i)
+                at += snprintf(line + at, sizeof line - (size_t)at, "%s %s=%llu/%llu", i == 1 ? " | not (draws/primitives):" : "", names[i],
+                               (unsigned long long)(r.dd_flushes[i] - pr.dd_flushes[i]), (unsigned long long)(r.dd_prims[i] - pr.dd_prims[i]));
+            fprintf(stderr, "runner: %s\n", line);
+            PS2_LOG(PS2_LOG_GRAPHICS, PS2_LOG_INFO, "%s", line);
+        }
         pr = r;
     }
 #endif
@@ -997,6 +1074,7 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     prev = s;
     prev_ns = now;
     prev_n = n;
+    prev_ps = ps;
     prev_ee = ee_wait_ns;
     prev_vif = vif;
     prev_gs = gs;
@@ -1063,6 +1141,12 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
 #endif
 #ifdef PS2_RUNNER_WINDOW
     if (f->live && stats_every && n % stats_every == 0) live_report(f, n);
+#ifdef PS2_RUNNER_WINDOW
+    if (sample_from && n == sample_from) {
+        const char* sp = getenv("PS2_RUNNER_SAMPLE");
+        fprintf(stderr, "runner: sampler from VBLANK %llu: %s\n", (unsigned long long)n, sp && ps2_sampler_start(sp) ? sp : "unavailable");
+    }
+#endif
     if (f->live && ps2_debug_mode_ && n % 60 == 0) live_sample(f, n); /* DEC-148 */
 #endif
     if (!f->want) return;
@@ -1099,9 +1183,10 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
             f->taken = f->captured;
         }
         ps2_mutex_unlock(&f->m);
-        if (f->live && !ps2_live_present_swap(f->live, fresh ? &f->pres : NULL, &f->pres_cap, pw, ph, f->k->pal)) {
-            f->closed = 1;
-            ps2_fault(c, PS2_FAULT_STOP, 0, 0);
+        if (f->live) {
+            PresentCall a = {.l = f->live, .swap = fresh ? &f->pres : NULL, .cap = &f->pres_cap, .w = pw, .h = ph, .pal = f->k->pal};
+            RUNNER_ON_MAIN(present_swap_fn, &a);
+            if (!a.ok) { f->closed = 1; ps2_fault(c, PS2_FAULT_STOP, 0, 0); }
         }
 #else
         ps2_mutex_unlock(&f->m);
@@ -1111,7 +1196,11 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
     capture(f->gs, &f->buf, &f->cap, &f->w, &f->h, f->gs->csr_field);
     frame_sum(f, n);
 #ifdef PS2_RUNNER_WINDOW
-    if (f->live && !ps2_live_present(f->live, f->buf, f->w, f->h, f->k->pal)) { f->closed = 1; ps2_fault(c, PS2_FAULT_STOP, 0, 0); }
+    if (f->live) {
+        PresentCall a = {.l = f->live, .rgba = f->buf, .w = f->w, .h = f->h, .pal = f->k->pal};
+        RUNNER_ON_MAIN(present_fn, &a);
+        if (!a.ok) { f->closed = 1; ps2_fault(c, PS2_FAULT_STOP, 0, 0); }
+    }
 #else
     (void)c;
 #endif
@@ -1306,6 +1395,7 @@ static int runner_main(int argc, char** argv) {
      * nobody reads its stdout / stderr. DEC-109: same need on Android, where
      * an app's output goes nowhere (PS2_ANDROID_LOG, kept). */
     runner_open_log();
+    runner_step("start");
     ps2_thread_name("ps2 ee-main"); /* EE code, presentation, events */
     {   /* DEC-147: diagnostic log, off unless PS2_DEBUG=light|full (the
          * launcher's setting); files in PS2_DEBUG_DIR (default ./logs) */
@@ -1346,7 +1436,8 @@ static int runner_main(int argc, char** argv) {
 #ifdef PS2_RUNNER_WINDOW
     /* DEC-124: sampling profiler, development tool (tools/profile/sample_report.py) */
     const char* sample_path = getenv("PS2_RUNNER_SAMPLE");
-    if (sample_path && *sample_path)
+    if (getenv("PS2_RUNNER_SAMPLE_FROM")) sample_from = strtoull(getenv("PS2_RUNNER_SAMPLE_FROM"), NULL, 10);
+    if (sample_path && *sample_path && !getenv("PS2_RUNNER_SAMPLE_FROM"))
         fprintf(stderr, "runner: sampler %s\n", ps2_sampler_start(sample_path) ? sample_path : "unavailable");
 #endif
     static Ps2Ctx c;
@@ -1484,6 +1575,7 @@ static int runner_main(int argc, char** argv) {
                 char d[256];
                 ps2_audio_describe(raud.host, d, sizeof d);
                 fprintf(stderr, "runner: audio output %s\n", d); /* which real output plays the game */
+                runner_step("audio");
             }
         }
         if (raud.host || raud.wav) {
@@ -1546,6 +1638,11 @@ static int runner_main(int argc, char** argv) {
     }
     ps2_vif1_init(&vif, &vu, &gs);
     ps2_hw_attach_vif1(&c, &hw, &vif);
+    if (grafts) { /* DEC-165; PS2_LATE_READ=0: the read waited for at once, for comparison */
+        const char* lr = getenv("PS2_LATE_READ");
+        if (!lr || strcmp(lr, "0") != 0) hw.read_late = dbz_graft_late_read(&c);
+        fprintf(stderr, "runner: lens flare depth read %s\n", hw.read_late ? "late (DEC-165)" : "at once");
+    }
 #endif
 #ifdef PS2_RUNNER_VK
     Ps2Gpu* vk = NULL;
@@ -1603,6 +1700,7 @@ static int runner_main(int argc, char** argv) {
                 rn = ps2_gpu_api_name(ps2_gpu_api(vk));
                 runner_api = rn;
                 fprintf(stderr, "runner: renderer %s %s%s\n", rn, ps2_gpu_device_name(vk), ps2_gpu_interlock(vk) ? "" : " (no pixel interlock)");
+                runner_step("renderer");
                 ps2_debug_set_info("renderer", rn); /* DEC-147 */
                 ps2_debug_set_info("gpu", ps2_gpu_device_name(vk));
                 ps2_debug_set_info("pixel_interlock", ps2_gpu_interlock(vk) ? "yes" : "no");
@@ -1755,6 +1853,7 @@ static int runner_main(int argc, char** argv) {
             frames.want = 1;
             ps2_live_set_pal60(frames.live, k.pal60); /* DEC-130 */
             fprintf(stderr, "runner: presentation %s\n", ps2_live_driver(frames.live));
+            runner_step("window");
             /* DEC-114; DEC-134: on every system by default (the player's
              * game.log then tells a GPU-bound from a CPU-bound machine; one
              * line per 10 s); PS2_RUNNER_STATS_EVERY=n changes it, 0 = off
@@ -2387,11 +2486,14 @@ static int runner_main(int argc, char** argv) {
         if (rlabel) {
             uint64_t ru = 0;
             for (int i = 0; i < PS2_RU_COUNT; ++i) ru += rs.unsupported[i];
-            fprintf(stderr, "runner: render %s drawn=%llu lines=%llu groups=%llu flushes=%llu resolves=%llu readback_mib=%llu direct_pictures=%llu native_prims=%llu hd_blend_prims=%llu hd_blend_draws=%llu light_prims=%llu light_decodes=%llu render_unsupported=%llu api_errors=%llu validation=%llu\n",
+            fprintf(stderr, "runner: render %s drawn=%llu lines=%llu groups=%llu flushes=%llu resolves=%llu peeks=%llu readback_mib=%llu direct_pictures=%llu native_prims=%llu hd_blend_prims=%llu hd_blend_draws=%llu light_prims=%llu light_decodes=%llu render_unsupported=%llu api_errors=%llu validation=%llu\n",
                     rlabel, (unsigned long long)rs.prims_drawn, (unsigned long long)rs.lines, (unsigned long long)rs.groups, (unsigned long long)rs.flushes,
-                    (unsigned long long)rs.resolves, (unsigned long long)(rs.readback_kib / 1024u), (unsigned long long)rs.direct_pictures,
+                    (unsigned long long)rs.resolves, (unsigned long long)rs.peeks, (unsigned long long)(rs.readback_kib / 1024u), (unsigned long long)rs.direct_pictures,
                     (unsigned long long)rs.native_prims, (unsigned long long)rs.hd_blend_prims, (unsigned long long)rs.hd_blend_draws,
                     (unsigned long long)rs.light_prims, (unsigned long long)rs.light_decodes, (unsigned long long)ru, (unsigned long long)rs.api_errors, (unsigned long long)rs.validation_messages);
+            fprintf(stderr, "runner: device depth and blending (DEC-172): yes=%llu frame=%llu date=%llu z=%llu alpha_test=%llu blend=%llu factor=%llu draws=%llu\n",
+                    (unsigned long long)rs.hw_why[1], (unsigned long long)rs.hw_why[2], (unsigned long long)rs.hw_why[3], (unsigned long long)rs.hw_why[4],
+                    (unsigned long long)rs.hw_why[5], (unsigned long long)rs.hw_why[6], (unsigned long long)rs.hw_why[7], (unsigned long long)rs.native_draws);
             if (ru) {
                 fprintf(stderr, "runner: render unsupported by reason:");
                 for (int i = 0; i < PS2_RU_COUNT; ++i)

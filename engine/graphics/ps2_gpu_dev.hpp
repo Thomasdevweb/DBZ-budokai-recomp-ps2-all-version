@@ -75,13 +75,54 @@ struct Image {
 };
 
 // host memory the backend can copy from / to (mapped staging memory)
-enum Stage { ST_FB, ST_ZB, ST_REFRESH, ST_READ, ST_COUNT };
+enum Stage { ST_FB, ST_ZB, ST_REFRESH, ST_READ, ST_PEEK, ST_COUNT }; // ST_PEEK (DEC-166): only written by the GPU and read after run()
 // buffers read by the shaders: vertices, then bindings 2, 3, 4, 6
 // DEC-126: B_TILES (tile headers, binding 8) and B_TLIST (their triangles,
 // binding 9) for draw_tiles; B_VERT is then also read as binding 7
 enum Buf { B_VERT, B_PRIM, B_VRAM, B_CLUT, B_REP, B_TILES, B_TLIST, B_COUNT };
 
-struct Group { uint32_t first, count; }; // vertices of one draw
+// vertices of one draw. DEC-171: a layer may be several draws, by kind of
+// primitive: join is set on those after the first (nothing to order between
+// them); key: the kind (variant_key() of ps2_gpu.cpp), 0: any primitive.
+struct Group {
+    uint32_t first, count;
+    uint64_t key = 0;
+    bool join = false;
+};
+// DEC-154, DEC-172: the GS blend (A - B) * C >> 7 + D (ALPHA bits 0..7) by
+// the device's own blending, as Cs * s (op) Cd * k with k one of 0, 1, C,
+// 1 - C: op * 4 + k's index (0 zero, 1 one, 2 C, 3 1 - C), op 0 add, 1
+// subtract, 2 reverse subtract. kBrighten: Cd * C + Cd (the source is C,
+// multiplied by the destination). -1: not possible.
+constexpr int kBrighten = 12;
+inline int blend_terms(uint32_t alpha) {
+    const uint32_t a = alpha & 3u, b = alpha >> 2 & 3u, c = alpha >> 4 & 3u, d = alpha >> 6 & 3u;
+    if (a == 3 || b == 3 || d == 3 || c == 1 || c == 3) return -1; // reserved selectors, C = Ad
+    // coefficients of Cs and Cd: C * ([A = x] - [B = x]) + [D = x]
+    const int ks = int(a == 0) - int(b == 0), ds = int(d == 0), kd = int(a == 1) - int(b == 1), dd = int(d == 1);
+    int fd;
+    bool dneg = false;
+    if (kd == 0) fd = dd;                                               // zero or one
+    else if (kd == 1) { if (dd) return ks == 0 ? kBrighten : -1; fd = 2; } // C (1 + C)
+    else if (dd) fd = 3;                                                // 1 - C
+    else { fd = 2; dneg = true; }                                       // - C
+    const bool sneg = ks == -1 && ds == 0;
+    if (dneg && ks == 1 && ds == 1) return -1; // (1 + C) Cs - C Cd: the source term above 1
+    return (dneg ? 1 : sneg ? 2 : 0) * 4 + fd;
+}
+// DEC-171: the constants of gs_draw.frag (PS2_SPEC) packed in a key
+struct VariantKey {
+    uint32_t flags, test, alpha, t1, wrap, filter, scissor, mask, hd;
+    uint64_t pack() const {
+        return uint64_t{1} << 63 | uint64_t{flags & 0x3fffu} | uint64_t{test & 15u} << 14 | uint64_t{test >> 12 & 127u} << 18 | uint64_t{alpha & 255u} << 25 |
+               uint64_t{t1 >> 4 & 7u} << 33 | uint64_t{t1 >> 16 & 127u} << 36 | uint64_t{wrap & 15u} << 43 | uint64_t{filter & 3u} << 47 |
+               uint64_t{scissor & 1u} << 49 | uint64_t{mask & 1u} << 50 | uint64_t{hd & 1u} << 51;
+    }
+    static VariantKey unpack(uint64_t k) {
+        auto f = [k](int at, uint32_t m) { return static_cast<uint32_t>(k >> at) & m; };
+        return {f(0, 0x3fffu), f(14, 15u) | f(18, 127u) << 12, f(25, 255u), f(33, 7u) << 4 | f(36, 127u) << 16, f(43, 15u), f(47, 3u), f(49, 1u), f(50, 1u), f(51, 1u)};
+    }
+};
 struct BlendRun { uint32_t first, count, mode; }; // DEC-154: vertices of one blend mode
 
 struct Pass {
@@ -92,6 +133,7 @@ struct Pass {
     uint32_t vw, vh; // viewport, a power of two: in_pos * ndc - 1 then the viewport give in_pos * scale exactly
     int sc_x, sc_y;  // scissor (pixels of the target image)
     uint32_t sc_w, sc_h;
+    bool uses_z;     // DEC-170: some primitive has a Z buffer (zb is this frame's)
 };
 
 class Dev {
@@ -156,6 +198,22 @@ public:
     // the groups in order (vertices of B_VERT); without interlock, each group
     // sees the writes of the previous ones
     virtual void draw(const Pass& p, const Group* groups, size_t n) = 0;
+    // DEC-170: draw() makes one pass of all its groups, the frame and Z words
+    // kept by the device in the pass (tile GPUs: their own memory): the other
+    // ways to save passes (draw_native, draw_blend) are not used then, and
+    // the scissor is the pending area, that alone is loaded and stored.
+    virtual bool one_pass() const { return false; }
+    // DEC-171: draw() has a program for each kind of primitive (Group::key)
+    virtual bool variants() const { return false; }
+    // DEC-172: the larger image drawn by the device's own depth test and
+    // blending, every group in one rendering, in order, without a barrier.
+    // hw_ready(): the programs of all these groups exist (those missing are
+    // being compiled: draw() meanwhile). z: the groups use a Z buffer; lo:
+    // GS resolution.
+    // FR : profondeur et transparence faites par la puce graphique elle-meme.
+    virtual bool hw() const { return false; }
+    virtual bool hw_ready(const Group* groups, size_t n, bool z, bool lo) { (void)groups; (void)n; (void)z; (void)lo; return false; }
+    virtual void draw_hw(const Pass& p, const Group* groups, size_t n) { (void)p; (void)groups; (void)n; }
     // DEC-126: GS-resolution pass as tiles (compute): ntiles headers of
     // B_TILES, each pixel walking its tile's triangles of B_TLIST in order
     // (no interlock needed). Backends without it: tiles() false.

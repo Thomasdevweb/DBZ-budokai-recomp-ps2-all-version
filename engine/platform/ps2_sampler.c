@@ -16,6 +16,7 @@
 #define TAB_SIZE (1u << TAB_BITS)
 typedef struct {
     uint64_t pc;
+    uint64_t from; /* caller of a C library function (ARM64), or 0 */
     uint32_t tid;
     uint32_t count;
 } Slot;
@@ -23,12 +24,13 @@ static Slot* tab;
 static uint64_t lost, taken;
 static char out_path[1024];
 
-static void count(uint32_t tid, uint64_t pc) {
-    uint64_t h = (pc ^ ((uint64_t)tid << 40)) * 0x9e3779b97f4a7c15ull;
+static void count(uint32_t tid, uint64_t pc, uint64_t from) {
+    uint64_t h = (pc ^ from << 20 ^ ((uint64_t)tid << 40)) * 0x9e3779b97f4a7c15ull;
     for (uint32_t i = 0, k = (uint32_t)(h >> (64 - TAB_BITS)); i < 64; ++i, k = (k + 1u) & (TAB_SIZE - 1u)) {
         Slot* s = &tab[k];
-        if (s->count && (s->pc != pc || s->tid != tid)) continue;
+        if (s->count && (s->pc != pc || s->from != from || s->tid != tid)) continue;
         s->pc = pc;
+        s->from = from;
         s->tid = tid;
         ++s->count;
         ++taken;
@@ -54,7 +56,7 @@ static void dump(void) {
     write_modules(f);
     write_threads(f);
     for (uint32_t i = 0; i < TAB_SIZE; ++i)
-        if (tab[i].count) fprintf(f, "s %u %llx %u\n", tab[i].tid, (unsigned long long)tab[i].pc, tab[i].count);
+        if (tab[i].count) fprintf(f, "s %u %llx %u %llx\n", tab[i].tid, (unsigned long long)tab[i].pc, tab[i].count, (unsigned long long)tab[i].from);
     fclose(f);
     remove(out_path); /* Windows: rename does not replace */
     rename(tmp, out_path);
@@ -65,6 +67,7 @@ static void dump(void) {
  * running time) sends it SIGPROF: a waiting thread is never woken, its
  * waits are not cut short. The handler only stores the address. */
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
@@ -79,7 +82,8 @@ static void dump(void) {
 #endif
 
 #define RING 65536u
-static uint64_t ring_pc[RING];
+static uint64_t ring_pc[RING], ring_from[RING];
+static uint64_t libc_lo, libc_hi; /* its functions are mostly leaves: the link register is the caller */
 static uint32_t ring_tid[RING];
 static _Atomic uint32_t ring_head;
 static uint32_t ring_tail;
@@ -97,16 +101,18 @@ static void on_prof(int sig, siginfo_t* si, void* ucv) {
     (void)si;
     const int saved = errno;
     ucontext_t* uc = (ucontext_t*)ucv;
-    uint64_t pc = 0;
+    uint64_t pc = 0, from = 0;
 #if defined(__x86_64__)
     pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
 #elif defined(__aarch64__)
     pc = (uint64_t)uc->uc_mcontext.pc;
+    if (pc >= libc_lo && pc < libc_hi) from = (uint64_t)uc->uc_mcontext.regs[30];
 #else
     (void)uc;
 #endif
     const uint32_t i = atomic_fetch_add(&ring_head, 1u) & (RING - 1u);
     ring_pc[i] = pc;
+    ring_from[i] = from;
     ring_tid[i] = (uint32_t)syscall(SYS_gettid);
     errno = saved;
 }
@@ -114,7 +120,7 @@ static void on_prof(int sig, siginfo_t* si, void* ucv) {
 static void drain(void) {
     const uint32_t h = atomic_load(&ring_head);
     if (h - ring_tail > RING) { lost += h - ring_tail - RING; ring_tail = h - RING; }
-    for (; ring_tail != h; ++ring_tail) count(ring_tid[ring_tail & (RING - 1u)], ring_pc[ring_tail & (RING - 1u)]);
+    for (; ring_tail != h; ++ring_tail) count(ring_tid[ring_tail & (RING - 1u)], ring_pc[ring_tail & (RING - 1u)], ring_from[ring_tail & (RING - 1u)]);
 }
 
 /* a timer on each thread not seen yet */
@@ -188,6 +194,11 @@ int ps2_sampler_start(const char* path) {
     tab = (Slot*)calloc(TAB_SIZE, sizeof *tab);
     if (!tab) return 0;
     snprintf(out_path, sizeof out_path, "%s", path);
+    Dl_info li;
+    if (dladdr((void*)(uintptr_t)&memcpy, &li) && li.dli_fbase) { /* code within 2 MiB of its base */
+        libc_lo = (uint64_t)(uintptr_t)li.dli_fbase;
+        libc_hi = libc_lo + 0x200000u;
+    }
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = on_prof;
@@ -276,7 +287,7 @@ static void sample_all(void) {
         }
         ResumeThread(threads[i].h);
         QueryThreadCycleTime(threads[i].h, &threads[i].cycles); /* the look itself not counted */
-        if (pc) count((uint32_t)threads[i].tid, pc);
+        if (pc) count((uint32_t)threads[i].tid, pc, 0);
     }
 }
 

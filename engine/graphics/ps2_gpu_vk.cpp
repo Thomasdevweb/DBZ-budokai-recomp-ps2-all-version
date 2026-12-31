@@ -1,19 +1,24 @@
-// FR : Rendu Vulkan 1.3.
-// Vulkan 1.3 backend of the GPU renderer (ps2_gpu_dev.hpp). Storage images
+// FR : Rendu Vulkan 1.3, ou 1.1 (telephones plus anciens, DEC-162).
+// Vulkan backend of the GPU renderer (ps2_gpu_dev.hpp). Storage images
 // in the GENERAL layout, one command buffer recorded between begin() and
 // submit(), a memory barrier between two operations, dynamic rendering
-// without attachments.
+// without attachments. DEC-162: a Vulkan 1.1 device (or one without dynamic
+// rendering) draws in render pass objects with cached framebuffers instead.
 #include "graphics/ps2_gpu_dev.hpp"
 
 #include <vulkan/vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "gs_draw_frag.h"
@@ -26,6 +31,17 @@
 #include "gs_draw_frag_il_dtex.h"
 #include "gs_draw_frag_native_dtex.h"
 #include "gs_draw_frag_blend_dtex.h"
+#include "gs_draw_frag_one.h"
+#include "gs_draw_frag_one_dtex.h"
+#include "gs_draw_frag_onez.h"
+#include "gs_draw_frag_onez_dtex.h"
+#include "gs_draw_frag_spec.h"
+#include "gs_draw_frag_spec_one.h"
+#include "gs_draw_frag_spec_onez.h"
+#include "gs_draw_vert_spec.h"
+#include "gs_draw_vert_hw.h"
+#include "gs_draw_frag_hw.h"
+#include "gs_draw_frag_hwz.h"
 #include "gs_tex_decode.h"
 #include "gs_to_vram.h"
 #include "gs_draw_vert_native.h"
@@ -46,6 +62,8 @@ struct VImage final : Image {
     VkImage depth = VK_NULL_HANDLE;
     VkDeviceMemory depth_mem = VK_NULL_HANDLE;
     VkImageView depth_view = VK_NULL_HANDLE;
+    // DEC-172: where the Z words are now
+    enum { Z_WORDS, Z_BOTH, Z_DEPTH } zat = Z_WORDS; // the image, both, the depth buffer only (bits 0..23)
     VkImageView cview = VK_NULL_HANDLE; // DEC-154: RGBA8 view, the colour attachment of draw_blend()
 };
 VImage* V(Image* i) { return static_cast<VImage*>(i); }
@@ -70,10 +88,14 @@ constexpr VkDeviceSize kUpStageSmall = VkDeviceSize{4} << 20; // without replace
 
 constexpr uint32_t kTmpW = kDim, kTmpH = 1024; // scratch of the enlargements: 32 x 32 pages of 64 x 32
 
+// DEC-172: the fixed state of a kind of primitive
+struct HwState { bool blended, ztest, zwrite; VkCompareOp op; };
+
 class VkDev final : public Dev {
 public:
     ~VkDev() override;
     bool init(const DevOptions& o, char* err, size_t err_size);
+    void save_cache(); // DEC-169
 
     const char* name() const override { return name_.c_str(); }
     bool interlock() const override { return interlock_; }
@@ -105,6 +127,11 @@ public:
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
     bool native() const override { return pipeline_n_ != VK_NULL_HANDLE; } // DEC-146
     bool blend() const override { return pipeline_b_[0] != VK_NULL_HANDLE; } // DEC-154
+    bool one_pass() const override { return pipeline_f_[0] != VK_NULL_HANDLE; } // DEC-170
+    bool variants() const override { return variants_on_; }                     // DEC-171
+    bool hw() const override { return hw_on_; }                                 // DEC-172
+    bool hw_ready(const Group* groups, size_t n, bool z, bool lo) override;
+    void draw_hw(const Pass& p, const Group* groups, size_t n) override;
     void draw_blend(const Pass& p, const BlendRun* runs, size_t n) override;
     void draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t aw, uint32_t ah) override;
     // DEC-155: decoded textures, read by every draw shader (PS2_DTEX variants)
@@ -143,15 +170,22 @@ private:
     bool make_tile_pipeline(); // DEC-126
     bool make_native_pipelines(); // DEC-146
     bool make_blend_pipelines();  // DEC-154
+    bool make_one_pass();         // DEC-170
+    void draw_one(const Pass& p, const Group* groups, size_t n);
     VkPipeline graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, const uint32_t* fs_code, size_t fs_bytes, VkPipelineLayout layout,
-                                 bool verts, bool color, int depth, int blend = -1); // depth: 0 none, 1 written always, 2 GEQUAL test and write;
+                                 bool verts, bool color, int depth, int blend = -1, int one = 0,
+                                 const VkSpecializationInfo* spec = nullptr, const HwState* hw = nullptr); // depth: 0 none, 1 written always, 2 GEQUAL test and write;
                                                                       // blend >= 0 (DEC-154): RGBA8 attachment, BlendRun mode
     VkDescriptorSet draw_set(const Pass& p); // the set of draw() / draw_native()
+    void write_draw_set(VkDescriptorSet set, Image* fb, Image* zb, Image* src, VkDescriptorType target);
     bool make_depth(Image* im);              // DEC-146
-    void use(Image* im);  // first use: layout GENERAL
+    void use(Image* im, bool write = true); // first use: layout GENERAL; DEC-172: its Z words, if in its depth buffer
     void sync();          // the previous operation's writes before the next one
     void end_scaled();    // records the pending enlargements
-    void wait_gpu();      // DEC-124: the work of submit_async() finished
+    void wait_gpu();      // DEC-124: the work of every submit_async() finished
+    void wait_frame();    // DEC-163: the work last recorded in the current frame finished
+    void next_frame();    // DEC-163: the next one becomes the current one
+    static bool per_frame(Buf b) { return b != B_VRAM && b != B_REP; }
     // DEC-151
     bool make_rgba(uint32_t w, uint32_t h, VkImageUsageFlags usage, VkImage& img, VkDeviceMemory& mem);
     void free_rgba(VkImage& img, VkDeviceMemory& mem);
@@ -179,6 +213,33 @@ private:
     // distributions); the device itself must still offer Vulkan 1.3.
     PFN_vkCmdBeginRendering begin_rendering_ = nullptr;
     PFN_vkCmdEndRendering end_rendering_ = nullptr;
+    PFN_vkWaitSemaphores wait_semaphores_ = nullptr; // core 1.2 or VK_KHR_timeline_semaphore
+    // DEC-162: Vulkan 1.1 devices: render passes, one framebuffer per
+    // attachments and size (dropped with their images, free_image())
+    // no attachment; R32UI + depth; RGBA8; DEC-170 (render passes on every
+    // device: dynamic rendering has no attachment to read back): the frame,
+    // the frame and Z
+    enum PassKind { P_NONE, P_NATIVE, P_BLEND, P_HW, P_DEPTH, P_ONE, P_ONEZ, P_COUNT };
+    struct FrameBuf {
+        PassKind kind;
+        VkImageView color, depth; // (P_ONEZ: depth is the Z words' view)
+        uint32_t w, h;
+        VkFramebuffer fb;
+    };
+    bool legacy_ = false;
+    VkRenderPass rpass_[P_COUNT]{};
+    std::vector<FrameBuf> fbufs_;
+    void load_cache(); // DEC-169
+    VkPipelineCache pcache_ = VK_NULL_HANDLE;
+    std::string cache_path_;
+    uint64_t cache_sum_ = 0; // of the file read, 0: none
+    bool make_render_passes(int first, int end);
+    bool rp_open_ = false; // the pass begun is a render pass object
+    bool begin_pass(PassKind kind, const VkRect2D& area, uint32_t w, uint32_t h, VkImageView color, VkImageView depth);
+    void end_pass() {
+        if (rp_open_) vkCmdEndRenderPass(cmd_);
+        else end_rendering_(cmd_);
+    }
     uint32_t family_ = 0;
     VkPhysicalDeviceMemoryProperties memprops_{};
     std::string name_;
@@ -208,6 +269,41 @@ private:
     // draws one buffer pair many times: the same set again)
     VkDescriptorSet last_set_ = VK_NULL_HANDLE;
     const Image* last_img_[3]{};
+    // DEC-170: one pass per draw: its layout (the frame and Z words as input
+    // attachments), sets, and pipelines without and with Z
+    bool one_wanted_ = false;
+    VkDescriptorSetLayout dsl_f_ = VK_NULL_HANDLE;
+    VkDescriptorPool dpool_f_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> sets_f_;
+    size_t sets_f_used_ = 0;
+    VkPipelineLayout layout_f_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_f_[2]{};
+    // DEC-171: one pipeline per kind of primitive (Group::key, scale and
+    // target), compiled by a thread while the pipeline for any primitive
+    // draws in its place: the first picture that needs one never waits.
+    // variants_ belongs to the drawing thread (null: not ready); the rest is
+    // under vlock_. PS2_VK_VARIANTS=0 off, 1 on, sync: waits (tests, benches).
+    // FR : programmes compiles en arriere-plan, sans jamais arreter l'image.
+    bool variants_on_ = false, variants_sync_ = false;
+    std::unordered_map<uint64_t, VkPipeline> variants_;
+    std::vector<uint64_t> vqueue_;
+    std::vector<std::pair<uint64_t, VkPipeline>> vdone_;
+    std::atomic<bool> vfresh_{false}; // vdone_ holds something
+    bool vstop_ = false;
+    std::mutex vlock_;
+    std::condition_variable vwake_;
+    std::thread vthread_;
+    // DEC-172: PS2_VK_HW=0 off. The Z of an image drawn that way stays in its
+    // depth buffer until something else needs the words (use()).
+    bool hw_on_ = false;
+    VkPipeline pipeline_zo_ = VK_NULL_HANDLE; // Z image -> depth, alone in its rendering
+    VkDescriptorSet z_set(Image* im);
+    bool to_depth(Image* im);
+    void from_depth(Image* im);
+    VkPipeline make_variant(uint64_t key);
+    VkPipeline variant(uint64_t key, bool one_scale, int target);
+    void variant_loop();
+    static constexpr size_t kVariants = 512;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
     // DEC-126: the tile pass (compute), its own layout, pool and sets
@@ -237,7 +333,7 @@ private:
         VkImageView view = VK_NULL_HANDLE;
         uint32_t w = 0, h = 0;
         bool fresh = true; // layout UNDEFINED
-        VkDescriptorSet dset = VK_NULL_HANDLE;
+        VkDescriptorSet dset[8]{}; // one per frame (DEC-163: kFrames)
     };
     static constexpr uint32_t kLSlots = 1024; // gs_draw.frag: dtexs[1024]
     bool dtex_ = false; // descriptor indexing offered (device creation)
@@ -266,7 +362,7 @@ private:
     static constexpr uint32_t kTimes = 4096;
     VkQueryPool tq_ = VK_NULL_HANDLE;
     uint32_t tq_n_ = 0;
-    uint8_t tq_cat_[kTimes]{};
+    std::vector<uint8_t> tq_cat_ = std::vector<uint8_t>(kTimes);
     double tq_ns_[T_COUNT]{}, tq_period_ = 1.0;
     uint64_t tq_cnt_[T_COUNT]{}, tq_subs_ = 0;
     void tq_mark(int cat) {
@@ -278,6 +374,36 @@ private:
     void tq_print();
     bool recording_ = false, dirty_ = false;
     bool in_flight_ = false; // DEC-124: submit_async() not waited for yet
+    // DEC-163: submissions in flight. What one submission records in and what
+    // the host writes for it (command buffer, sets, vertices, uploads...) is
+    // a frame; submit_async() goes on to the next one, waited for only when
+    // it is still running. The members above are the current frame's; the
+    // others rest in frames_ (its own entry there is empty). Local memory and
+    // the replacements are shared: written by copies recorded in order. The
+    // read back stages are shared too: stage() waits for everything.
+    // PS2_VK_FRAMES=1..8; 1: as before (one submission at a time).
+    // FR : plusieurs envois en vol ; chacun a ses propres tampons
+    static constexpr uint32_t kFrames = 8; // LTex::dset too
+    // sets of a kind of pass in one submission. DEC-172 is the most: 12 runs
+    // (ps2_gpu.cpp kSegments), each with its own, and the Z image to and from
+    // its depth buffer around each
+    static constexpr uint32_t kPassSets = 40;
+    struct Frame {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        std::vector<VkDescriptorSet> sets, sets_c, sets_z, sets_f;
+        VkDescriptorSet sets_v[kVSets]{};
+        Buffer bufs[B_COUNT], refresh, up_stage;
+        VkDeviceSize up_used = 0;
+        VkQueryPool tq = VK_NULL_HANDLE;
+        uint32_t tq_n = 0;
+        std::vector<uint8_t> tq_cat = std::vector<uint8_t>(kTimes);
+        bool in_flight = false, waited = false; // waited: finished, its fence not reset yet
+    };
+    std::array<Frame, kFrames> frames_;
+    uint32_t nframes_ = 1, cur_ = 0;
+    VkDeviceSize up_want_ = 0, refresh_want_ = 0; // sizes of each frame's up_stage_ and refresh stage
+    void swap_frame(Frame& f);
 
     // enlargements recorded together: page k staged at (k % 32, k / 32) of tmp_
     Image* tmp_ = nullptr;
@@ -357,6 +483,100 @@ constexpr VkPipelineStageFlags kWork = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPEL
 constexpr VkAccessFlags kAccess = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT |
                                   VK_ACCESS_SHADER_WRITE_BIT;
 
+// DEC-162: the render passes of the three kinds of drawing, layouts GENERAL
+// throughout (the barriers around them are recorded by the callers)
+bool VkDev::make_render_passes(int first, int end) {
+    for (int k = first; k < end; ++k) {
+        VkAttachmentDescription at[2]{};
+        at[0].format = k == P_BLEND || k == P_HW ? VK_FORMAT_R8G8B8A8_UNORM : k == P_DEPTH ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R32_UINT;
+        at[0].loadOp = k == P_DEPTH ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+        at[1].format = k == P_ONEZ ? VK_FORMAT_R32_UINT : VK_FORMAT_D32_SFLOAT;
+        at[1].loadOp = k == P_ONEZ || k == P_HW ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE; // (depth: written over the area before use)
+        for (auto& a : at) {
+            a.samples = VK_SAMPLE_COUNT_1_BIT;
+            a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            a.initialLayout = a.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+        }
+        const VkAttachmentReference cr[2] = {{0, VK_IMAGE_LAYOUT_GENERAL}, {1, VK_IMAGE_LAYOUT_GENERAL}},
+                                    dr{k == P_DEPTH ? 0u : 1u, VK_IMAGE_LAYOUT_GENERAL};
+        VkSubpassDescription sp{};
+        sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        if (k != P_NONE && k != P_DEPTH) {
+            sp.colorAttachmentCount = k == P_ONEZ ? 2u : 1u;
+            sp.pColorAttachments = cr;
+        }
+        // DEC-170: a group reads the words the previous ones wrote, pixel by pixel
+        VkSubpassDependency self{0, 0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT, VK_DEPENDENCY_BY_REGION_BIT};
+        if (k == P_NATIVE || k == P_HW || k == P_DEPTH) sp.pDepthStencilAttachment = &dr;
+        VkRenderPassCreateInfo ri{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        if (k >= P_ONE) {
+            sp.inputAttachmentCount = sp.colorAttachmentCount;
+            sp.pInputAttachments = cr;
+            ri.dependencyCount = 1;
+            ri.pDependencies = &self;
+        }
+        ri.attachmentCount = k == P_NONE ? 0u : k == P_NATIVE || k == P_HW || k == P_ONEZ ? 2u : 1u;
+        ri.pAttachments = at;
+        ri.subpassCount = 1;
+        ri.pSubpasses = &sp;
+        if (!VKCHECK(vkCreateRenderPass(dev_, &ri, nullptr, &rpass_[k]))) return false;
+    }
+    return true;
+}
+
+// starts drawing over `area` of a w x h target; false: nothing was started
+bool VkDev::begin_pass(PassKind kind, const VkRect2D& area, uint32_t w, uint32_t h, VkImageView color, VkImageView depth) {
+    rp_open_ = legacy_ || kind >= P_ONE;
+    if (!rp_open_) {
+        VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        ca.imageView = color;
+        ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        da.imageView = depth;
+        da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        da.loadOp = kind == P_HW ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE; // (not P_HW: written over the area before use)
+        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        ri.renderArea = area;
+        ri.layerCount = 1;
+        ri.colorAttachmentCount = color ? 1u : 0u;
+        ri.pColorAttachments = color ? &ca : nullptr;
+        ri.pDepthAttachment = depth ? &da : nullptr;
+        begin_rendering_(cmd_, &ri);
+        return true;
+    }
+    if (kind == P_NONE) { // no attachment to match: at least the area
+        w = std::max(w, static_cast<uint32_t>(area.offset.x) + area.extent.width);
+        h = std::max(h, static_cast<uint32_t>(area.offset.y) + area.extent.height);
+    }
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    for (const FrameBuf& f : fbufs_)
+        if (f.kind == kind && f.color == color && f.depth == depth && f.w == w && f.h == h) { fb = f.fb; break; }
+    if (!fb) {
+        const VkImageView views[2] = {kind == P_DEPTH ? depth : color, depth};
+        VkFramebufferCreateInfo fi{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        fi.renderPass = rpass_[kind];
+        fi.attachmentCount = kind == P_NONE ? 0u : kind == P_NATIVE || kind == P_HW || kind == P_ONEZ ? 2u : 1u;
+        fi.pAttachments = views;
+        fi.width = w;
+        fi.height = h;
+        fi.layers = 1;
+        if (!VKCHECK(vkCreateFramebuffer(dev_, &fi, nullptr, &fb))) return false;
+        fbufs_.push_back({kind, color, depth, w, h, fb});
+    }
+    VkRenderPassBeginInfo bi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    bi.renderPass = rpass_[kind];
+    bi.framebuffer = fb;
+    bi.renderArea = area;
+    vkCmdBeginRenderPass(cmd_, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    return true;
+}
+
 uint32_t VkDev::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
     for (uint32_t i = 0; i < memprops_.memoryTypeCount; ++i)
         if ((bits >> i & 1u) && (memprops_.memoryTypes[i].propertyFlags & want) == want) return i;
@@ -394,7 +614,7 @@ bool VkDev::make_buffer(Buffer& b, VkDeviceSize size, VkBufferUsageFlags usage, 
     if (!VKCHECK(vkBindBufferMemory(dev_, b.buf, b.mem, 0))) return false;
     // (PS2_VK_STAGED_UPLOADS=1, tests: device-local buffers go through
     // up_stage_ even when host-visible, so lavapipe runs that path too)
-    if ((memprops_.memoryTypes[ai.memoryTypeIndex].propertyFlags & host) == host && !(device_local && staged_uploads_)) {
+    if ((memprops_.memoryTypes[ai.memoryTypeIndex].propertyFlags & host) == host && !(device_local && (staged_uploads_ || nframes_ > 1u))) {
         if (!VKCHECK(vkMapMemory(dev_, b.mem, 0, size, 0, &b.map))) return false;
     }
     b.size = size;
@@ -421,6 +641,7 @@ Image* VkDev::make_image(uint32_t w, uint32_t h) {
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     ii.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT; // DEC-146: native drawing writes it as a colour attachment
+    if (one_wanted_) ii.usage |= VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT; // DEC-170
     if (dual_src_) ii.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT; // DEC-154: also seen as RGBA8 (same 32-bit texel)
     bool ok = VKCHECK(vkCreateImage(dev_, &ii, nullptr, &V(im)->img));
     if (ok) {
@@ -456,6 +677,13 @@ void VkDev::free_image(Image* im) {
     wait_gpu();
     device_idle();
     last_set_ = VK_NULL_HANDLE; // DEC-154: its views may go
+    for (size_t i = 0; i < fbufs_.size();) { // DEC-162
+        const FrameBuf& f = fbufs_[i];
+        const bool uses = (f.color && (f.color == V(im)->view || f.color == V(im)->cview)) || (f.depth && (f.depth == V(im)->depth_view || f.depth == V(im)->view));
+        if (!uses) { ++i; continue; }
+        vkDestroyFramebuffer(dev_, f.fb, nullptr);
+        fbufs_.erase(fbufs_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
     if (V(im)->view) vkDestroyImageView(dev_, V(im)->view, nullptr);
     if (V(im)->cview) vkDestroyImageView(dev_, V(im)->cview, nullptr);
     if (V(im)->img) vkDestroyImage(dev_, V(im)->img, nullptr);
@@ -467,7 +695,12 @@ void VkDev::free_image(Image* im) {
 }
 
 uint32_t* VkDev::stage(Stage s, size_t words) {
-    wait_gpu(); // the caller writes or reads it
+    if (s == ST_REFRESH) { // DEC-163: the frame's own
+        refresh_want_ = std::max<VkDeviceSize>(refresh_want_, words * 4u);
+        wait_frame();
+    }
+    else if (s == ST_PEEK) wait_frame(); // DEC-166: the work in flight never uses it (run() waited for the last that did)
+    else wait_gpu(); // the caller writes or reads it
     Buffer& b = stages_[s];
     if (b.size < words * 4) {
         if (recording_) return nullptr;
@@ -502,10 +735,12 @@ void VkDev::info(Ps2GpuInfo* out) const {
 }
 
 bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
-    wait_gpu();
+    wait_frame();
     Buffer& b = bufs_[which];
     if (b.size >= bytes) return true;
+    if (!per_frame(which)) wait_gpu();
     VkDeviceSize size = std::max<VkDeviceSize>(bytes, b.size * 2);
+    if (nframes_ > 1u && per_frame(which)) size = std::max<VkDeviceSize>(size, VkDeviceSize{64} << 10);
     // DEC-132: copies not recorded yet into the old buffer are dropped with
     // its contents (the caller uploads again after a growth). While recording
     // (not reached by ps2_gpu.cpp: it grows buffers before begin()), the work
@@ -528,8 +763,9 @@ bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
     // pack or upscaling on: ps2_gpu.cpp make_rep_room)
     // FR : petite zone de transfert sans pack, 64 Mio avec
     if (b.map) return true;
-    VkDeviceSize want = which == B_REP && size > kUpStageSmall ? kUpStage : kUpStageSmall;
+    VkDeviceSize want = which == B_REP && size > kUpStageSmall ? (nframes_ > 1u ? kUpStage / 4u : kUpStage) : kUpStageSmall;
     if (staged_uploads_) want = VkDeviceSize{64} << 10; // tests: uploads go in parts too
+    up_want_ = std::max(up_want_, want); // the other frames': wait_frame()
     if (up_stage_.size >= want) return true;
     if (!pending_.empty()) { // the queued copies read the old stage: run them first
         if (recording_) {
@@ -550,9 +786,13 @@ bool VkDev::ensure(Buf which, size_t bytes, bool* grown) {
 }
 
 void VkDev::upload(Buf b, size_t offset, const void* data, size_t bytes) {
-    wait_gpu();
+    wait_frame();
     Buffer& d = bufs_[b];
-    if (!bytes || offset + bytes > d.size) return;
+    if (!bytes) return;
+    if (offset + bytes > d.size) { // the caller did not size this frame's buffer: a fault, never silent
+        if (!api_errors++) std::fprintf(stderr, "ps2_gpu (Vulkan): upload of %zu bytes into buffer %d of %llu\n", offset + bytes, static_cast<int>(b), static_cast<unsigned long long>(d.size));
+        return;
+    }
     if (d.map) {
         std::memcpy(static_cast<uint8_t*>(d.map) + offset, data, bytes);
         return;
@@ -615,7 +855,7 @@ void VkDev::record_copies() {
 }
 
 void VkDev::begin() {
-    wait_gpu(); // one command buffer, descriptor sets rewritten
+    wait_frame(); // its command buffer, its descriptor sets rewritten
     vkResetCommandBuffer(cmd_, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -626,16 +866,25 @@ void VkDev::begin() {
     last_set_ = VK_NULL_HANDLE;
     sets_c_used_ = 0;
     sets_z_used_ = 0;
+    sets_f_used_ = 0;
     sets_v_used_ = 0;
     if (tq_) {
         vkCmdResetQueryPool(cmd_, tq_, 0, kTimes);
         tq_n_ = 0;
         tq_mark(T_START);
     }
+    // DEC-163: after the submissions still running
+    if (nframes_ > 1u) {
+        constexpr VkPipelineStageFlags att = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        barrier(cmd_, kWork | att, kAccess | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, kWork, kAccess);
+    }
     record_copies(); // DEC-132: the uploads made before this work
 }
 
-void VkDev::use(Image* im) {
+void VkDev::use(Image* im, bool write) {
+    if (V(im)->zat == VImage::Z_DEPTH) from_depth(im);
+    if (write) V(im)->zat = VImage::Z_WORDS;
     if (V(im)->init) return;
     VkImageMemoryBarrier ib{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -669,7 +918,7 @@ void VkDev::stage_to_image(Stage s, size_t off, uint32_t row_len, Image* im, int
 
 void VkDev::image_to_stage(Image* im, int x, int y, uint32_t w, uint32_t h, Stage s, size_t off, uint32_t row_len) {
     sync();
-    use(im);
+    use(im, false);
     VkBufferImageCopy c{};
     c.bufferOffset = VkDeviceSize{off} * 4u;
     c.bufferRowLength = row_len;
@@ -728,7 +977,7 @@ void VkDev::end_scaled() {
 
 void VkDev::copy_image(Image* src, Image* dst, int x, int y, uint32_t w, uint32_t h) {
     sync();
-    use(src);
+    use(src, false);
     use(dst);
     VkImageCopy c{};
     c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -750,9 +999,9 @@ bool VkDev::make_to_vram() {
     dl.bindingCount = 2;
     dl.pBindings = b;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_v_))) return false;
-    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kVSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kVSets}};
+    VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kVSets * nframes_}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kVSets * nframes_}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = kVSets;
+    dp.maxSets = kVSets * nframes_;
     dp.poolSizeCount = 2;
     dp.pPoolSizes = ps;
     if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_v_))) return false;
@@ -762,6 +1011,8 @@ bool VkDev::make_to_vram() {
         da.descriptorSetCount = 1;
         da.pSetLayouts = &dsl_v_;
         if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &sets_v_[i]))) return false;
+        for (uint32_t f = 1; f < nframes_; ++f)
+            if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &frames_[f].sets_v[i]))) return false;
     }
     VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 24};
     VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
@@ -782,7 +1033,7 @@ bool VkDev::make_to_vram() {
     cp.stage.pName = "main";
     cp.layout = layout_v_;
     VkPipeline v = VK_NULL_HANDLE;
-    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cp, nullptr, &v));
+    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, pcache_, 1, &cp, nullptr, &v));
     vkDestroyShaderModule(dev_, m, nullptr);
     if (ok) pipeline_v_ = v; // last: to_vram() true only with all of it
     return ok;
@@ -795,7 +1046,7 @@ void VkDev::image_to_vram(Image* im, const VramPage* p, size_t n) {
         return;
     }
     sync(); // the uploads (record_copies) and the draws into im first
-    use(im);
+    use(im, false);
     VkDescriptorSet set = sets_v_[sets_v_used_++];
     VkDescriptorImageInfo ii{VK_NULL_HANDLE, V(im)->view, VK_IMAGE_LAYOUT_GENERAL};
     VkDescriptorBufferInfo bi{bufs_[B_VRAM].buf, 0, VK_WHOLE_SIZE};
@@ -825,7 +1076,7 @@ void VkDev::image_to_vram(Image* im, const VramPage* p, size_t n) {
 void VkDev::copy_rects(Image* src, Image* dst, const CopyRect* r, size_t n) {
     if (!n) return;
     sync();
-    use(src);
+    use(src, false);
     use(dst);
     std::vector<VkImageCopy> c(n);
     for (size_t i = 0; i < n; ++i) {
@@ -855,11 +1106,21 @@ VkDescriptorSet VkDev::draw_set(const Pass& p) {
         sets_.push_back(set);
     }
     VkDescriptorSet set = sets_[sets_used_++];
+    write_draw_set(set, p.fb, p.zb, src, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    last_set_ = set;
+    last_img_[0] = p.fb;
+    last_img_[1] = p.zb;
+    last_img_[2] = src;
+    return set;
+}
+
+// target: how the shader reads the frame and Z words (bindings 0 and 1)
+void VkDev::write_draw_set(VkDescriptorSet set, Image* fb, Image* zb, Image* src, VkDescriptorType target) {
     // binding 5: the larger texture source (DEC-069); any storage image where
     // it is not read (GS-resolution pass). Binding 6: texture pack
     // replacements (DEC-073).
-    VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, V(p.fb)->view, VK_IMAGE_LAYOUT_GENERAL},
-                                   {VK_NULL_HANDLE, V(p.zb)->view, VK_IMAGE_LAYOUT_GENERAL},
+    VkDescriptorImageInfo ii[3] = {{VK_NULL_HANDLE, V(fb)->view, VK_IMAGE_LAYOUT_GENERAL},
+                                   {VK_NULL_HANDLE, V(zb)->view, VK_IMAGE_LAYOUT_GENERAL},
                                    {VK_NULL_HANDLE, V(src)->view, VK_IMAGE_LAYOUT_GENERAL}};
     VkDescriptorBufferInfo bi[4] = {{bufs_[B_PRIM].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_VRAM].buf, 0, VK_WHOLE_SIZE},
                                     {bufs_[B_CLUT].buf, 0, VK_WHOLE_SIZE}, {bufs_[B_REP].buf, 0, VK_WHOLE_SIZE}};
@@ -870,23 +1131,283 @@ VkDescriptorSet VkDev::draw_set(const Pass& p) {
         w[i].dstBinding = i;
         w[i].descriptorCount = 1;
         bool img = i < 2 || i == 5;
-        w[i].descriptorType = img ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[i].descriptorType = i < 2 ? target : img ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         if (img) w[i].pImageInfo = &ii[i == 5 ? 2 : i];
         else w[i].pBufferInfo = &bi[i == 6 ? 3 : i - 2];
     }
     vkUpdateDescriptorSets(dev_, 7, w, 0, nullptr);
-    last_set_ = set;
-    last_img_[0] = p.fb;
-    last_img_[1] = p.zb;
-    last_img_[2] = src;
-    return set;
+}
+
+// key: Group::key | GS resolution << 52 | target << 53 (0 storage images,
+// 1 one pass, 2 one pass with Z; DEC-172: 3 the device's blending, 4 and its depth)
+VkPipeline VkDev::make_variant(uint64_t key) {
+    const VariantKey k = VariantKey::unpack(key);
+    const uint32_t v[10] = {k.flags, k.test, k.alpha, k.t1, k.wrap, k.filter, k.scissor, static_cast<uint32_t>(key >> 52 & 1u), k.mask, k.hd};
+    VkSpecializationMapEntry e[10];
+    for (uint32_t i = 0; i < 10; ++i) e[i] = {i, i * 4u, 4u};
+    const VkSpecializationInfo si{10, e, sizeof v, v};
+    const int target = static_cast<int>(key >> 53 & 7u);
+    if (target >= 3) {
+        HwState h{};
+        h.blended = (k.flags & F_ABE) != 0;
+        h.ztest = target == 4 && (k.test >> 16 & 1u);
+        h.zwrite = h.ztest && !(k.flags & F_ZMSK);
+        h.op = (k.test >> 17 & 3u) == 1u ? VK_COMPARE_OP_ALWAYS : (k.test >> 17 & 3u) == 2u ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER;
+        const int m = h.blended ? blend_terms(k.alpha) : 0;
+        if (m < 0) return VK_NULL_HANDLE;
+        const bool zi = h.ztest && (k.flags & F_ZINTERP);
+        return graphics_pipeline(gs_draw_vert_hw, sizeof gs_draw_vert_hw, zi ? gs_draw_frag_hwz : gs_draw_frag_hw, zi ? sizeof gs_draw_frag_hwz : sizeof gs_draw_frag_hw,
+                                 layout_, true, true, target == 4 ? 2 : 0, m, 0, &si, &h);
+    }
+    switch (target) {
+    case 0: return graphics_pipeline(gs_draw_vert_spec, sizeof gs_draw_vert_spec, gs_draw_frag_spec, sizeof gs_draw_frag_spec, layout_, true, false, 0, -1, 0, &si);
+    case 1: return graphics_pipeline(gs_draw_vert_spec, sizeof gs_draw_vert_spec, gs_draw_frag_spec_one, sizeof gs_draw_frag_spec_one, layout_f_, true, true, 0, -1, 1, &si);
+    default: return graphics_pipeline(gs_draw_vert_spec, sizeof gs_draw_vert_spec, gs_draw_frag_spec_onez, sizeof gs_draw_frag_spec_onez, layout_f_, true, true, 0, -1, 2, &si);
+    }
+}
+
+// the program of a kind, or null: draw with the one for any primitive
+VkPipeline VkDev::variant(uint64_t key, bool one_scale, int target) {
+    if (!key || !variants_on_ || (one_scale && VariantKey::unpack(key).hd)) return VK_NULL_HANDLE; // (GS resolution: local memory is read)
+    key = (key & ~(uint64_t{15} << 52)) | uint64_t{one_scale} << 52 | static_cast<uint64_t>(target) << 53;
+    if (vfresh_.exchange(false, std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> g(vlock_);
+        for (const auto& d : vdone_) variants_[d.first] = d.second;
+        vdone_.clear();
+    }
+    const auto it = variants_.find(key);
+    if (it != variants_.end()) return it->second;
+    if (variants_.size() >= kVariants) return VK_NULL_HANDLE;
+    if (variants_sync_) return variants_[key] = make_variant(key);
+    variants_[key] = VK_NULL_HANDLE;
+    {
+        std::lock_guard<std::mutex> g(vlock_);
+        if (target >= 3) vqueue_.insert(vqueue_.begin(), key); // DEC-172: its whole flush waits for it
+        else vqueue_.push_back(key);
+    }
+    vwake_.notify_one();
+    return VK_NULL_HANDLE;
+}
+
+void VkDev::variant_loop() {
+    std::unique_lock<std::mutex> g(vlock_);
+    bool unsaved = false;
+    for (;;) {
+        if (vqueue_.empty() && !vstop_) {
+            // DEC-169: on disk once the game has not asked for two seconds
+            // (Android ends the process without a word)
+            if (!unsaved) vwake_.wait(g);
+            else if (vwake_.wait_for(g, std::chrono::seconds(2)) == std::cv_status::timeout && vqueue_.empty()) {
+                g.unlock();
+                save_cache();
+                g.lock();
+                unsaved = false;
+            }
+            continue;
+        }
+        if (vstop_) return;
+        const uint64_t key = vqueue_.front();
+        vqueue_.erase(vqueue_.begin());
+        g.unlock();
+        const auto t0 = std::chrono::steady_clock::now();
+        VkPipeline p = make_variant(key);
+        std::fprintf(stderr, "ps2_gpu (Vulkan): program %016llx %s in %.1f ms\n", static_cast<unsigned long long>(key), p ? "ready" : "failed",
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        g.lock();
+        unsaved = true;
+        if (p) {
+            vdone_.push_back({key, p});
+            vfresh_.store(true, std::memory_order_release);
+        }
+    }
+}
+
+// ---- DEC-172: the device's own depth test and blending -----------------------
+bool VkDev::hw_ready(const Group* groups, size_t n, bool z, bool lo) {
+    bool all = true;
+    uint64_t last = 0;
+    for (size_t g = 0; g < n; ++g) {
+        if (groups[g].key == last) continue;
+        last = groups[g].key;
+        all = variant(last, lo, z ? 4 : 3) != VK_NULL_HANDLE && all; // every missing one asked for
+    }
+    return all;
+}
+
+VkDescriptorSet VkDev::z_set(Image* im) {
+    if (sets_z_used_ + 1u > sets_z_.size()) {
+        VkDescriptorSet z = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = dpool_z_;
+        da.descriptorSetCount = 1;
+        da.pSetLayouts = &dsl_z_;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &z))) return VK_NULL_HANDLE;
+        sets_z_.push_back(z);
+    }
+    VkDescriptorSet zset = sets_z_[sets_z_used_++];
+    VkDescriptorImageInfo zi[2] = {{sampler_, V(im)->depth_view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, V(im)->view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet zw[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        zw[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        zw[i].dstSet = zset;
+        zw[i].dstBinding = i;
+        zw[i].descriptorCount = 1;
+        zw[i].descriptorType = i == 1 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        zw[i].pImageInfo = &zi[i];
+    }
+    vkUpdateDescriptorSets(dev_, 2, zw, 0, nullptr);
+    return zset;
+}
+
+constexpr VkPipelineStageFlags kHwStages = kWork | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+constexpr VkAccessFlags kHwAccess = kAccess | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+
+// the whole Z image into its depth buffer, unless that already has it
+bool VkDev::to_depth(Image* im) {
+    if (V(im)->zat != VImage::Z_WORDS) return true;
+    use(im, false);
+    if (!make_depth(im)) return false;
+    const VkDescriptorSet zset = z_set(im);
+    if (!zset) return false;
+    barrier(cmd_, kHwStages, kHwAccess, kHwStages, kHwAccess);
+    const VkRect2D all{{0, 0}, {im->w, im->h}};
+    const VkViewport vp{0, 0, static_cast<float>(im->w), static_cast<float>(im->h), 0, 1};
+    if (!begin_pass(P_DEPTH, all, im->w, im->h, VK_NULL_HANDLE, V(im)->depth_view)) return false;
+    vkCmdSetViewport(cmd_, 0, 1, &vp);
+    vkCmdSetScissor(cmd_, 0, 1, &all);
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_zo_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_z_, 0, 1, &zset, 0, nullptr);
+    vkCmdDraw(cmd_, 3, 1, 0, 0);
+    end_pass();
+    V(im)->zat = VImage::Z_BOTH;
+    tq_mark(T_ZBACK_LO);
+    return true;
+}
+
+// back into the words (bits 24..31 kept)
+void VkDev::from_depth(Image* im) {
+    V(im)->zat = VImage::Z_BOTH; // first: nothing below asks for them again
+    const VkDescriptorSet zset = z_set(im);
+    if (!zset) return;
+    barrier(cmd_, kHwStages, kHwAccess, kHwStages, kHwAccess);
+    const VkRect2D all{{0, 0}, {im->w, im->h}};
+    const VkViewport vp{0, 0, static_cast<float>(im->w), static_cast<float>(im->h), 0, 1};
+    if (!begin_pass(P_NONE, all, im->w, im->h, VK_NULL_HANDLE, VK_NULL_HANDLE)) return;
+    vkCmdSetViewport(cmd_, 0, 1, &vp);
+    vkCmdSetScissor(cmd_, 0, 1, &all);
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_zb_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_z_, 0, 1, &zset, 0, nullptr);
+    vkCmdDraw(cmd_, 3, 1, 0, 0);
+    end_pass();
+    barrier(cmd_, kHwStages, kHwAccess, kHwStages, kHwAccess);
+    tq_mark(T_ZBACK_HD);
+}
+
+// The runs in the game's order in one rendering: the device orders what
+// overlaps, tests the depth and blends. The programs exist (hw_ready()).
+void VkDev::draw_hw(const Pass& p, const Group* groups, size_t n) {
+    end_scaled();
+    use(p.fb);
+    if (!n || !V(p.fb)->cview || (p.uses_z && !to_depth(p.zb))) return;
+    Pass q = p; // the storage images of the set: only the larger texture is read by these programs
+    q.zb = q.fb;
+    const VkDescriptorSet set = draw_set(q);
+    if (!set) return;
+    const uint32_t w = p.uses_z ? std::min(p.fb->w, p.zb->w) : p.fb->w, h = p.uses_z ? std::min(p.fb->h, p.zb->h) : p.fb->h;
+    const int x1 = std::min(p.sc_x + static_cast<int>(p.sc_w), static_cast<int>(w)), y1 = std::min(p.sc_y + static_cast<int>(p.sc_h), static_cast<int>(h));
+    if (x1 <= p.sc_x || y1 <= p.sc_y) return;
+    barrier(cmd_, kHwStages, kHwAccess, kHwStages, kHwAccess);
+    const VkRect2D area{{p.sc_x, p.sc_y}, {static_cast<uint32_t>(x1 - p.sc_x), static_cast<uint32_t>(y1 - p.sc_y)}};
+    const VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
+    if (!begin_pass(p.uses_z ? P_HW : P_BLEND, area, w, h, V(p.fb)->cview, p.uses_z ? V(p.zb)->depth_view : VK_NULL_HANDLE)) return;
+    vkCmdSetViewport(cmd_, 0, 1, &vp);
+    vkCmdSetScissor(cmd_, 0, 1, &area);
+    VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
+    bind_draw_sets(set);
+    vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
+    VkPipeline bound = VK_NULL_HANDLE;
+    const bool lo = p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1];
+    for (size_t g = 0; g < n; ++g) {
+        const VkPipeline pipe = variant(groups[g].key, lo, p.uses_z ? 4 : 3);
+        if (!pipe) continue; // (not reached: hw_ready())
+        if (pipe != bound) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipe);
+        vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
+    }
+    end_pass();
+    if (p.uses_z) V(p.zb)->zat = VImage::Z_DEPTH;
+    barrier(cmd_, kHwStages, kHwAccess, kHwStages, kHwAccess);
+    dirty_ = false; // the barrier above orders the next operation
+    tq_mark(lo ? T_NAT_LO : T_NAT_HD);
+}
+
+// DEC-170: the groups in one pass. A group overlaps itself nowhere; the
+// barrier between two groups orders the reads of the frame and Z words after
+// the previous group's writes, pixel by pixel (BY_REGION): a tile GPU keeps
+// them in its own memory, loaded once before the first group and stored once
+// after the last, where draw() below made a pass (and a trip to RAM) of each.
+// FR : tous les groupes dans une seule passe, image et Z gardes par la puce.
+void VkDev::draw_one(const Pass& p, const Group* groups, size_t n) {
+    constexpr VkPipelineStageFlags kAll = kWork | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    constexpr VkAccessFlags kAllAccess = kAccess | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                         VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+    end_scaled();
+    Image* src = p.src ? p.src : p.zb;
+    use(p.fb);
+    use(p.zb);
+    use(src);
+    const uint32_t w = p.uses_z ? std::min(p.fb->w, p.zb->w) : p.fb->w, h = p.uses_z ? std::min(p.fb->h, p.zb->h) : p.fb->h;
+    const int x1 = std::min(p.sc_x + static_cast<int>(p.sc_w), static_cast<int>(w)), y1 = std::min(p.sc_y + static_cast<int>(p.sc_h), static_cast<int>(h));
+    if (!n || x1 <= p.sc_x || y1 <= p.sc_y) return;
+    if (sets_f_used_ == sets_f_.size()) {
+        VkDescriptorSet s = VK_NULL_HANDLE;
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = dpool_f_;
+        da.descriptorSetCount = 1;
+        da.pSetLayouts = &dsl_f_;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &s))) return;
+        sets_f_.push_back(s);
+    }
+    const VkDescriptorSet set = sets_f_[sets_f_used_++];
+    write_draw_set(set, p.fb, p.zb, src, VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT);
+    barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
+    const VkRect2D area{{p.sc_x, p.sc_y}, {static_cast<uint32_t>(x1 - p.sc_x), static_cast<uint32_t>(y1 - p.sc_y)}};
+    const VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
+    if (!begin_pass(p.uses_z ? P_ONEZ : P_ONE, area, w, h, V(p.fb)->view, p.uses_z ? V(p.zb)->view : VK_NULL_HANDLE)) return;
+    vkCmdSetViewport(cmd_, 0, 1, &vp);
+    vkCmdSetScissor(cmd_, 0, 1, &area);
+    VkPipeline bound = VK_NULL_HANDLE;
+    const bool lo = p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1];
+    VkDeviceSize zero = 0;
+    vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
+    const VkDescriptorSet both[2] = {set, lset_};
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_f_, 0, lset_ ? 2u : 1u, both, 0, nullptr);
+    vkCmdPushConstants(cmd_, layout_f_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
+    const VkMemoryBarrier own{VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_INPUT_ATTACHMENT_READ_BIT};
+    for (size_t g = 0; g < n; ++g) {
+        VkPipeline pipe = variant(groups[g].key, lo, p.uses_z ? 2 : 1);
+        if (!pipe) pipe = pipeline_f_[p.uses_z ? 1 : 0];
+        if (pipe != bound) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipe);
+        if (g && !groups[g].join) vkCmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_DEPENDENCY_BY_REGION_BIT,
+                                    1, &own, 0, nullptr, 0, nullptr);
+        vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
+    }
+    end_pass();
+    barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
+    dirty_ = false; // the barrier above orders the next operation
+    tq_mark(lo ? T_DRAW_LO : T_DRAW_HD);
 }
 
 void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
+    if (one_pass()) { draw_one(p, groups, n); return; }
     sync();
     VkDescriptorSet set = draw_set(p);
     if (!set) return;
-    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+    VkPipeline bound = VK_NULL_HANDLE;
+    const bool lo = p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1];
+    bool open = false;
     VkDeviceSize zero = 0;
     vkCmdBindVertexBuffers(cmd_, 0, 1, &bufs_[B_VERT].buf, &zero);
     bind_draw_sets(set);
@@ -894,18 +1415,23 @@ void VkDev::draw(const Pass& p, const Group* groups, size_t n) {
     VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
     VkRect2D sc{{p.sc_x, p.sc_y}, {p.sc_w, p.sc_h}};
     for (size_t g = 0; g < n; ++g) {
-        if (g) barrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                       VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-        VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        ri.renderArea = sc;
-        ri.layerCount = 1;
-        begin_rendering_(cmd_, &ri);
-        vkCmdSetViewport(cmd_, 0, 1, &vp);
-        vkCmdSetScissor(cmd_, 0, 1, &sc);
+        VkPipeline pipe = variant(groups[g].key, lo, 0);
+        if (!pipe) pipe = pipeline_;
+        if (pipe != bound) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = pipe);
+        if (!open || !groups[g].join) {
+            if (open) end_pass();
+            open = false;
+            if (g) barrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+            if (!begin_pass(P_NONE, sc, p.vw, p.vh, VK_NULL_HANDLE, VK_NULL_HANDLE)) return;
+            open = true;
+            vkCmdSetViewport(cmd_, 0, 1, &vp);
+            vkCmdSetScissor(cmd_, 0, 1, &sc);
+        }
         vkCmdDraw(cmd_, groups[g].count, 1, groups[g].first, 0);
-        end_rendering_(cmd_);
     }
-    tq_mark(p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1] ? T_DRAW_LO : T_DRAW_HD);
+    if (open) end_pass();
+    tq_mark(lo ? T_DRAW_LO : T_DRAW_HD);
 }
 
 // DEC-146: depth buffer of a Z image, D32_SFLOAT (Z / 2^24 exact), layout GENERAL
@@ -997,23 +1523,7 @@ void VkDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t
     const VkRect2D conv{{ax, ay}, {static_cast<uint32_t>(cx1 - ax), static_cast<uint32_t>(cy1 - ay)}};
     const VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
 
-    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    ca.imageView = V(p.fb)->view;
-    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    da.imageView = V(p.zb)->depth_view;
-    da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    da.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; // written over the area before use
-    da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea = conv;
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &ca;
-    ri.pDepthAttachment = &da;
-    begin_rendering_(cmd_, &ri);
+    if (!begin_pass(P_NATIVE, conv, std::min(p.fb->w, p.zb->w), std::min(p.fb->h, p.zb->h), V(p.fb)->view, V(p.zb)->depth_view)) return;
     vkCmdSetViewport(cmd_, 0, 1, &vp);
     vkCmdSetScissor(cmd_, 0, 1, &conv);
     // Z image -> depth over the area
@@ -1027,22 +1537,19 @@ void VkDev::draw_native(const Pass& p, uint32_t nverts, int ax, int ay, uint32_t
     bind_draw_sets(set);
     vkCmdPushConstants(cmd_, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof p.pc, &p.pc);
     vkCmdDraw(cmd_, nverts, 1, 0, 0);
-    end_rendering_(cmd_);
+    end_pass();
     const bool lo = p.pc.scale[0] == p.pc.den[0] && p.pc.scale[1] == p.pc.den[1];
     tq_mark(lo ? T_NAT_LO : T_NAT_HD);
 
     // depth -> Z image over the area
     barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
-    VkRenderingInfo rz{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    rz.renderArea = conv;
-    rz.layerCount = 1;
-    begin_rendering_(cmd_, &rz);
+    if (!begin_pass(P_NONE, conv, p.vw, p.vh, VK_NULL_HANDLE, VK_NULL_HANDLE)) return;
     vkCmdSetViewport(cmd_, 0, 1, &vp);
     vkCmdSetScissor(cmd_, 0, 1, &conv);
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_zb_);
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_z_, 0, 1, &zset, 0, nullptr);
     vkCmdDraw(cmd_, 3, 1, 0, 0);
-    end_rendering_(cmd_);
+    end_pass();
     barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
     dirty_ = false; // the barrier above orders the next operation
     tq_mark(lo ? T_ZBACK_LO : T_ZBACK_HD);
@@ -1106,7 +1613,7 @@ bool VkDev::make_tile_pipeline() {
     dl.bindingCount = 10;
     dl.pBindings = b;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_c_))) return false;
-    constexpr uint32_t kSets = 8;
+    const uint32_t kSets = 8u * nframes_; // DEC-163
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * kSets}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = kSets;
@@ -1132,7 +1639,7 @@ bool VkDev::make_tile_pipeline() {
     cp.stage.pName = "main";
     cp.layout = layout_c_;
     VkPipeline pipe = VK_NULL_HANDLE;
-    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cp, nullptr, &pipe));
+    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, pcache_, 1, &cp, nullptr, &pipe));
     vkDestroyShaderModule(dev_, m, nullptr);
     if (ok) pipeline_c_ = pipe;
     return ok;
@@ -1188,9 +1695,9 @@ bool VkDev::make_dtex_layout() {
     dl.pBindings = db;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_d_))) return false;
     VkDescriptorPoolSize ps[4] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kLSlots}, {VK_DESCRIPTOR_TYPE_SAMPLER, 2},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLSlots}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kLSlots}};
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLSlots * nframes_}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kLSlots * nframes_}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dp.maxSets = kLSlots + 1u;
+    dp.maxSets = kLSlots * nframes_ + 1u;
     dp.poolSizeCount = 4;
     dp.pPoolSizes = ps;
     if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_l_))) return false;
@@ -1221,7 +1728,7 @@ bool VkDev::make_dtex_decode() {
     cp.stage.pName = "main";
     cp.layout = layout_d_;
     VkPipeline d = VK_NULL_HANDLE;
-    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &cp, nullptr, &d));
+    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, pcache_, 1, &cp, nullptr, &d));
     vkDestroyShaderModule(dev_, m, nullptr);
     if (ok) pipeline_d_ = d; // last: light() true only with all of it
     return ok;
@@ -1265,12 +1772,13 @@ bool VkDev::tex_make(uint32_t slot, uint32_t w, uint32_t h) {
     vi.format = VK_FORMAT_R32_UINT;
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     if (!VKCHECK(vkCreateImageView(dev_, &vi, nullptr, &t.view))) return false;
-    if (!t.dset) {
+    for (uint32_t i = 0; i < nframes_; ++i) {
+        if (t.dset[i]) continue;
         VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
         da.descriptorPool = dpool_l_;
         da.descriptorSetCount = 1;
         da.pSetLayouts = &dsl_d_;
-        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &t.dset))) return false;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &t.dset[i]))) return false;
     }
     VkDescriptorImageInfo ti{VK_NULL_HANDLE, t.view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet wr{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
@@ -1297,7 +1805,7 @@ void VkDev::tex_decode(uint32_t slot, uint32_t t0, uint32_t t1, uint32_t texa, u
     const uint32_t bind[3] = {3, 4, 10};
     for (uint32_t i = 0; i < 3; ++i) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[i].dstSet = t.dset;
+        w[i].dstSet = t.dset[cur_];
         w[i].dstBinding = bind[i];
         w[i].descriptorCount = 1;
         w[i].descriptorType = i == 2 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1317,16 +1825,67 @@ void VkDev::tex_decode(uint32_t slot, uint32_t t0, uint32_t t1, uint32_t texa, u
     pc.src[0] = texa;
     pc.src[1] = clut;
     vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_d_);
-    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_d_, 0, 1, &t.dset, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_d_, 0, 1, &t.dset[cur_], 0, nullptr);
     vkCmdPushConstants(cmd_, layout_d_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd_, (t.w + 7u) / 8u, (t.h + 7u) / 8u, 1);
     barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     tq_mark(T_TEXDEC);
 }
 
+void VkDev::swap_frame(Frame& f) {
+    std::swap(cmd_, f.cmd);
+    std::swap(fence_, f.fence);
+    sets_.swap(f.sets);
+    sets_c_.swap(f.sets_c);
+    sets_z_.swap(f.sets_z);
+    sets_f_.swap(f.sets_f);
+    std::swap(sets_v_, f.sets_v);
+    for (int b = 0; b < B_COUNT; ++b)
+        if (per_frame(static_cast<Buf>(b))) std::swap(bufs_[b], f.bufs[b]);
+    std::swap(stages_[ST_REFRESH], f.refresh);
+    std::swap(up_stage_, f.up_stage);
+    std::swap(up_used_, f.up_used);
+    std::swap(tq_, f.tq);
+    std::swap(tq_n_, f.tq_n);
+    tq_cat_.swap(f.tq_cat);
+    std::swap(in_flight_, f.in_flight);
+}
+
+void VkDev::next_frame() {
+    if (nframes_ < 2u) return;
+    swap_frame(frames_[cur_]); // at rest there
+    cur_ = (cur_ + 1u) % nframes_;
+    swap_frame(frames_[cur_]);
+    last_set_ = VK_NULL_HANDLE;
+}
+
 void VkDev::wait_gpu() {
-    if (!in_flight_) return;
+    if (nframes_ > 1u) {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (Frame& f : frames_) {
+            if (!f.in_flight || f.waited) continue;
+            VKCHECK(vkWaitForFences(dev_, 1, &f.fence, VK_TRUE, UINT64_MAX));
+            f.waited = true; // its times are read and its fence reset when it comes back (wait_frame)
+        }
+        submit_ns.fetch_add(static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+                            std::memory_order_relaxed);
+    }
+    wait_frame();
+}
+
+void VkDev::wait_frame() {
+    if (!in_flight_) { // DEC-163: this frame's first use
+        if (nframes_ < 2u || recording_ || !pending_.empty()) return;
+        if (!up_stage_.buf && up_want_) {
+            up_used_ = 0;
+            if (!make_buffer(up_stage_, up_want_, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false)) free_buffer(up_stage_);
+        }
+        Buffer& r = stages_[ST_REFRESH];
+        if (!r.buf && refresh_want_ && !make_buffer(r, refresh_want_, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)) free_buffer(r);
+        return;
+    }
     in_flight_ = false;
+    frames_[cur_].waited = false;
     const auto t0 = std::chrono::steady_clock::now();
     VKCHECK(vkWaitForFences(dev_, 1, &fence_, VK_TRUE, UINT64_MAX));
     vkResetFences(dev_, 1, &fence_);
@@ -1345,8 +1904,10 @@ bool VkDev::submit_async() {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd_;
-    in_flight_ = queue_submit(si, fence_);
-    return in_flight_;
+    const bool ok = queue_submit(si, fence_);
+    in_flight_ = ok;
+    if (ok) next_frame();
+    return ok;
 }
 
 bool VkDev::submit() {
@@ -1435,7 +1996,7 @@ void VkDev::wait_read(uint64_t value) {
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline_;
     wi.pValues = &value;
-    vkWaitSemaphores(dev_, &wi, UINT64_C(2000000000)); // a lost present must not block the game for ever
+    wait_semaphores_(dev_, &wi, UINT64_C(2000000000)); // a lost present must not block the game for ever
 }
 
 namespace {
@@ -1459,6 +2020,7 @@ bool VkDev::picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const Pic
     Slot& s = slots_[slot];
     if (!s.img || s.w != w || s.h != h) {
         wait_read(s.read.load(std::memory_order_acquire)); // a present may still read the old image
+        if (s.img) wait_gpu(); // DEC-163: and an earlier submission still write it
         free_rgba(s.img, s.mem);
         s.w = s.h = 0;
         if (!make_rgba(w, h, kRgbaUse, s.img, s.mem)) return false;
@@ -1599,6 +2161,11 @@ bool VkDev::make_swapchain(uint32_t w, uint32_t h, int vsync) {
     ci.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | static_cast<VkImageUsageFlags>(swap_src_ ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ci.preTransform = caps.currentTransform;
+#if defined(__ANDROID__)
+    // DEC-162: a blit cannot turn the picture: on a phone held sideways the
+    // compositor does it (identity), or the picture would lie on its side
+    if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ci.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#endif
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     if (!(caps.supportedCompositeAlpha & ci.compositeAlpha))
         for (uint32_t b = 1; b <= VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR; b <<= 1)
@@ -1812,6 +2379,9 @@ int VkDev::present(const PresentView& v) {
         r = vkQueuePresentKHR(queue_, &pi);
     }
     pframe_ = f ^ 1u;
+#if defined(__ANDROID__)
+    if (r == VK_SUBOPTIMAL_KHR) r = VK_SUCCESS; // DEC-162: said of every picture the compositor turns; a new size comes as v.ow / v.oh
+#endif
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swap_vsync_ = -1; // made again at the next present
     else if (r != VK_SUCCESS) {
         fail("vkQueuePresentKHR", r);
@@ -1846,13 +2416,14 @@ bool VkDev::make_pipeline() {
         b[i].descriptorType = i < 2 || i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        if (i == 2) b[i].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT; // DEC-171: gs_draw.vert reads the primitives' records
     }
     VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dl.bindingCount = 7;
     dl.pBindings = b;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_))) return false;
-    // sets: one per draw of a submission (two: GS resolution, internal resolution)
-    constexpr uint32_t kSets = 8;
+    // sets: one per draw of a submission
+    const uint32_t kSets = kPassSets * nframes_; // DEC-163
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * kSets}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = kSets;
@@ -1882,7 +2453,7 @@ bool VkDev::make_pipeline() {
 }
 
 VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, const uint32_t* fs_code, size_t fs_bytes, VkPipelineLayout layout,
-                                    bool verts, bool color, int depth, int blend) {
+                                    bool verts, bool color, int depth, int blend, int one, const VkSpecializationInfo* spec, const HwState* hw) {
     auto shader = [&](const uint32_t* code, size_t bytes) {
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize = bytes;
@@ -1905,6 +2476,7 @@ VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, co
     st[0].pName = "main";
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     st[1].module = fs;
+    st[1].pSpecializationInfo = spec; // DEC-171
     st[1].pName = "main";
     VkVertexInputBindingDescription vb{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
     VkVertexInputAttributeDescription va[5] = {{0, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, x)},
@@ -1948,15 +2520,34 @@ VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, co
         cba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
         cba.alphaBlendOp = VK_BLEND_OP_ADD;
     }
+    if (blend == kBrighten) { // DEC-172: Cd * source + Cd
+        cba.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR;
+        cba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        cba.colorBlendOp = VK_BLEND_OP_ADD;
+    }
+    if (hw && !hw->blended) cba.blendEnable = VK_FALSE;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     if (color) {
         cb.attachmentCount = 1;
         cb.pAttachments = &cba;
     }
+    // DEC-170: the frame (and Z) words, whole
+    const VkPipelineColorBlendAttachmentState word{VK_FALSE, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO,
+                                                   VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_R_BIT};
+    const VkPipelineColorBlendAttachmentState words[2] = {word, word};
+    if (one) {
+        cb.attachmentCount = static_cast<uint32_t>(one);
+        cb.pAttachments = words;
+    }
     VkPipelineDepthStencilStateCreateInfo dss{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     dss.depthTestEnable = depth ? VK_TRUE : VK_FALSE;
     dss.depthWriteEnable = depth ? VK_TRUE : VK_FALSE;
     dss.depthCompareOp = depth == 2 ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_ALWAYS;
+    if (hw) {
+        dss.depthTestEnable = hw->ztest ? VK_TRUE : VK_FALSE;
+        dss.depthWriteEnable = hw->zwrite ? VK_TRUE : VK_FALSE;
+        dss.depthCompareOp = hw->op;
+    }
     VkDynamicState dyn[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = 2;
@@ -1969,7 +2560,9 @@ VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, co
     }
     if (depth) ri.depthAttachmentFormat = VK_FORMAT_D32_SFLOAT;
     VkGraphicsPipelineCreateInfo gp{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    gp.pNext = &ri;
+    if (one) gp.renderPass = rpass_[one == 2 ? P_ONEZ : P_ONE]; // DEC-170
+    else if (legacy_) gp.renderPass = rpass_[blend >= 0 ? (depth ? P_HW : P_BLEND) : color ? P_NATIVE : depth ? P_DEPTH : P_NONE]; // DEC-162
+    else gp.pNext = &ri;
     gp.stageCount = 2;
     gp.pStages = st;
     gp.pVertexInputState = &vi;
@@ -1982,7 +2575,7 @@ VkPipeline VkDev::graphics_pipeline(const uint32_t* vs_code, size_t vs_bytes, co
     gp.pDynamicState = &ds;
     gp.layout = layout;
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (!VKCHECK(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &gp, nullptr, &pipe))) pipe = VK_NULL_HANDLE;
+    if (!VKCHECK(vkCreateGraphicsPipelines(dev_, pcache_, 1, &gp, nullptr, &pipe))) pipe = VK_NULL_HANDLE;
     vkDestroyShaderModule(dev_, vs, nullptr);
     vkDestroyShaderModule(dev_, fs, nullptr);
     return pipe;
@@ -2006,7 +2599,7 @@ bool VkDev::make_native_pipelines() {
     dl.bindingCount = 2;
     dl.pBindings = b;
     if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_z_))) return false;
-    constexpr uint32_t kSets = 8;
+    const uint32_t kSets = kPassSets * nframes_; // DEC-163
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSets}};
     VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dp.maxSets = kSets;
@@ -2050,6 +2643,46 @@ bool VkDev::make_blend_pipelines() {
     return ok;
 }
 
+// DEC-170: the draw shaders with the frame and Z words as attachments they
+// read back (input attachments, core Vulkan)
+bool VkDev::make_one_pass() {
+    if (!make_render_passes(P_ONE, P_COUNT)) return false;
+    VkDescriptorSetLayoutBinding b[7]{};
+    for (uint32_t i = 0; i < 7; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT : i == 5 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        if (i == 2) b[i].stageFlags |= VK_SHADER_STAGE_VERTEX_BIT; // DEC-171: gs_draw.vert reads the primitives' records
+    }
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 7;
+    dl.pBindings = b;
+    if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_f_))) return false;
+    const uint32_t kSets = kPassSets * nframes_;
+    const VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 2 * kSets}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSets},
+                                        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * kSets}};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = kSets;
+    dp.poolSizeCount = 3;
+    dp.pPoolSizes = ps;
+    if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_f_))) return false;
+    const VkPushConstantRange pcr{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConstants)};
+    const VkDescriptorSetLayout sl[2] = {dsl_f_, dsl_l_};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = lset_ ? 2u : 1u;
+    pl.pSetLayouts = sl;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_f_))) return false;
+    pipeline_f_[1] = lset_ ? graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_onez_dtex, sizeof gs_draw_frag_onez_dtex, layout_f_, true, true, 0, -1, 2)
+                           : graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_onez, sizeof gs_draw_frag_onez, layout_f_, true, true, 0, -1, 2);
+    if (!pipeline_f_[1]) return false;
+    pipeline_f_[0] = lset_ ? graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_one_dtex, sizeof gs_draw_frag_one_dtex, layout_f_, true, true, 0, -1, 1)
+                           : graphics_pipeline(gs_draw_vert, sizeof gs_draw_vert, gs_draw_frag_one, sizeof gs_draw_frag_one, layout_f_, true, true, 0, -1, 1);
+    return pipeline_f_[0] != VK_NULL_HANDLE; // last: one_pass() true only with both
+}
+
 void VkDev::draw_blend(const Pass& p, const BlendRun* runs, size_t n) {
     constexpr VkPipelineStageFlags kAll = kWork | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     constexpr VkAccessFlags kAllAccess = kAccess | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -2058,19 +2691,9 @@ void VkDev::draw_blend(const Pass& p, const BlendRun* runs, size_t n) {
     VkDescriptorSet set = draw_set(p);
     if (!set) return;
     barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
-    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    ca.imageView = V(p.fb)->cview;
-    ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     const VkRect2D sc{{p.sc_x, p.sc_y}, {p.sc_w, p.sc_h}};
     const VkViewport vp{0, 0, static_cast<float>(p.vw), static_cast<float>(p.vh), 0, 1};
-    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea = sc;
-    ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &ca;
-    begin_rendering_(cmd_, &ri);
+    if (!begin_pass(P_BLEND, sc, p.fb->w, p.fb->h, V(p.fb)->cview, VK_NULL_HANDLE)) return;
     vkCmdSetViewport(cmd_, 0, 1, &vp);
     vkCmdSetScissor(cmd_, 0, 1, &sc);
     VkDeviceSize zero = 0;
@@ -2083,10 +2706,55 @@ void VkDev::draw_blend(const Pass& p, const BlendRun* runs, size_t n) {
         if (runs[i].mode != bound) vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_b_[bound = runs[i].mode]);
         vkCmdDraw(cmd_, runs[i].count, 1, runs[i].first, 0);
     }
-    end_rendering_(cmd_);
+    end_pass();
     barrier(cmd_, kAll, kAllAccess, kAll, kAllAccess);
     dirty_ = false; // the barrier above orders the next operation
     tq_mark(T_BLEND_HD);
+}
+
+// ---- DEC-169: compiled shaders kept between runs ---------------------------
+// PS2_VK_CACHE names the file (not set: no file). The driver checks that the
+// data is its own (device, driver version); ours says that the file is whole.
+// FR : programmes graphiques deja compiles gardes entre deux lancements.
+struct CacheHead { char magic[8]; uint64_t size, sum; };
+static uint64_t cache_sum(const uint8_t* p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 0x100000001b3ull;
+    return h;
+}
+void VkDev::load_cache() {
+    const char* path = std::getenv("PS2_VK_CACHE");
+    if (path && *path) cache_path_ = path;
+    std::vector<uint8_t> data;
+    if (std::FILE* f = cache_path_.empty() ? nullptr : std::fopen(cache_path_.c_str(), "rb")) {
+        CacheHead h{};
+        if (std::fread(&h, sizeof h, 1, f) == 1 && std::memcmp(h.magic, "PS2VKPC1", 8) == 0 && h.size && h.size <= (uint64_t{64} << 20)) {
+            data.resize(static_cast<size_t>(h.size));
+            if (std::fread(data.data(), 1, data.size(), f) != data.size() || cache_sum(data.data(), data.size()) != h.sum) data.clear();
+            else cache_sum_ = h.sum;
+        }
+        std::fclose(f);
+    }
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    ci.initialDataSize = data.size();
+    ci.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(dev_, &ci, nullptr, &pcache_) != VK_SUCCESS) pcache_ = VK_NULL_HANDLE; // compiled as before
+    if (!cache_path_.empty()) std::fprintf(stderr, "ps2_gpu (Vulkan): shader cache %zu KiB read\n", data.size() / 1024u);
+}
+void VkDev::save_cache() {
+    size_t n = 0;
+    if (cache_path_.empty() || !pcache_ || vkGetPipelineCacheData(dev_, pcache_, &n, nullptr) != VK_SUCCESS || !n) return;
+    std::vector<uint8_t> data(n);
+    if (vkGetPipelineCacheData(dev_, pcache_, &n, data.data()) != VK_SUCCESS || !n) return;
+    CacheHead h{{'P', 'S', '2', 'V', 'K', 'P', 'C', '1'}, n, cache_sum(data.data(), n)};
+    if (h.sum == cache_sum_) return;
+    const std::string tmp = cache_path_ + ".tmp";
+    std::FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return;
+    bool ok = std::fwrite(&h, sizeof h, 1, f) == 1 && std::fwrite(data.data(), 1, n, f) == n;
+    ok = std::fclose(f) == 0 && ok;
+    std::remove(ok ? cache_path_.c_str() : tmp.c_str()); // (Windows: rename does not replace)
+    if (ok) std::rename(tmp.c_str(), cache_path_.c_str());
 }
 
 bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
@@ -2149,22 +2817,31 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     std::vector<VkPhysicalDevice> devs(n);
     vkEnumeratePhysicalDevices(instance_, &n, devs.data());
     int best = -1;
+    // DEC-162: PS2_VK_RENDER_PASS=1 (tests): the Vulkan 1.1 path on any device
+    const char* rpv = std::getenv("PS2_VK_RENDER_PASS");
+    const bool force_legacy = rpv && rpv[0] == '1';
     for (auto d : devs) {
         VkPhysicalDeviceProperties pr;
         vkGetPhysicalDeviceProperties(d, &pr);
-        if (pr.apiVersion < VK_API_VERSION_1_3) continue;
+        if (pr.apiVersion < VK_API_VERSION_1_1) continue;
         VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
         VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        f.pNext = &f13;
+        const bool v13 = pr.apiVersion >= VK_API_VERSION_1_3;
+        if (v13) f.pNext = &f13;
         vkGetPhysicalDeviceFeatures2(d, &f);
-        if (!f13.dynamicRendering || !f.features.fragmentStoresAndAtomics) continue;
+        if (!f.features.fragmentStoresAndAtomics) continue;
         int score;
         bool cpu = pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
         if (opt.prefer_software) score = cpu ? 3 : 1;
         else score = pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3 : (cpu ? 1 : 2);
-        if (score > best) { best = score; phys_ = d; name_ = pr.deviceName; }
+        if (score > best) {
+            best = score;
+            phys_ = d;
+            name_ = pr.deviceName;
+            legacy_ = !f13.dynamicRendering || force_legacy;
+        }
     }
-    if (!phys_) return set_err("no Vulkan 1.3 device with dynamic rendering and fragment stores");
+    if (!phys_) return set_err("no Vulkan 1.1 device with fragment stores");
     vkGetPhysicalDeviceMemoryProperties(phys_, &memprops_);
     if (const char* su = std::getenv("PS2_VK_STAGED_UPLOADS")) staged_uploads_ = std::strcmp(su, "1") == 0; // DEC-132 (test)
     {
@@ -2210,18 +2887,20 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     qi.pQueuePriorities = &prio;
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
     f13.dynamicRendering = VK_TRUE;
+    bool v12 = false; // the device takes the Vulkan 1.2 structures
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-    f.pNext = &f13;
+    if (!legacy_) f.pNext = &f13;
     f.features.fragmentStoresAndAtomics = VK_TRUE;
     // DEC-155: an array of decoded textures indexed per primitive (non-uniform
     // index, entries not yet written); PS2_LIGHT=0 leaves it off
     {
-        VkPhysicalDeviceVulkan12Features have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        q.pNext = &have;
-        vkGetPhysicalDeviceFeatures2(phys_, &q);
         VkPhysicalDeviceProperties pr{};
         vkGetPhysicalDeviceProperties(phys_, &pr);
+        v12 = pr.apiVersion >= VK_API_VERSION_1_2;
+        VkPhysicalDeviceVulkan12Features have{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+        VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        if (v12) q.pNext = &have;
+        vkGetPhysicalDeviceFeatures2(phys_, &q);
         const char* lv = std::getenv("PS2_LIGHT");
         dtex_ = have.shaderSampledImageArrayNonUniformIndexing && have.descriptorBindingPartiallyBound &&
                 pr.limits.maxPerStageDescriptorSampledImages >= kLSlots + 16u && pr.limits.maxDescriptorSetSampledImages >= kLSlots + 16u &&
@@ -2273,15 +2952,39 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     }
     il = VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT};
     il.fragmentShaderPixelInterlock = VK_TRUE;
-    if (interlock_) f13.pNext = &il;
+    if (interlock_) {
+        il.pNext = f.pNext;
+        f.pNext = &il;
+    }
     // DEC-151: timeline semaphores (core in Vulkan 1.2) and the swapchain
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     f12.timelineSemaphore = VK_TRUE;
     f12.shaderSampledImageArrayNonUniformIndexing = dtex_ ? VK_TRUE : VK_FALSE; // DEC-155
     f12.descriptorBindingPartiallyBound = dtex_ ? VK_TRUE : VK_FALSE;
-    f12.pNext = f.pNext;
-    f.pNext = &f12;
     std::vector<const char*> dexts;
+    VkPhysicalDeviceTimelineSemaphoreFeatures tsf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES};
+    bool timeline = v12;
+    if (v12) {
+        f12.pNext = f.pNext;
+        f.pNext = &f12;
+    } else { // DEC-162: the extension, where the driver has it (no picture slots otherwise)
+        uint32_t m = 0;
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, nullptr);
+        std::vector<VkExtensionProperties> all(m);
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &m, all.data());
+        for (auto& e : all) timeline |= std::strcmp(e.extensionName, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0;
+        if (timeline) {
+            VkPhysicalDeviceFeatures2 q{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+            q.pNext = &tsf;
+            vkGetPhysicalDeviceFeatures2(phys_, &q);
+            timeline = tsf.timelineSemaphore == VK_TRUE;
+        }
+        if (timeline) {
+            dexts.push_back(VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+            tsf.pNext = f.pNext;
+            f.pNext = &tsf;
+        }
+    }
     if (interlock_) dexts.push_back(il_ext);
     if (surface_ext && platform_ext) {
         uint32_t m = 0;
@@ -2298,7 +3001,8 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     dci.enabledExtensionCount = static_cast<uint32_t>(dexts.size());
     dci.ppEnabledExtensionNames = dexts.empty() ? nullptr : dexts.data();
     if (vkCreateDevice(phys_, &dci, nullptr, &dev_) != VK_SUCCESS) return set_err("vkCreateDevice failed");
-    {
+    wait_semaphores_ = reinterpret_cast<PFN_vkWaitSemaphores>(vkGetDeviceProcAddr(dev_, v12 ? "vkWaitSemaphores" : "vkWaitSemaphoresKHR"));
+    if (timeline && wait_semaphores_) {
         VkSemaphoreTypeCreateInfo st{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
         st.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
         VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -2306,9 +3010,11 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
         if (vkCreateSemaphore(dev_, &sci, nullptr, &timeline_) != VK_SUCCESS) timeline_ = VK_NULL_HANDLE; // no slots then
     }
     vkGetDeviceQueue(dev_, family_, 0, &queue_);
+    std::fprintf(stderr, "ps2_gpu (Vulkan): %s, picture slots %s\n", legacy_ ? "render passes (Vulkan 1.1 path)" : "dynamic rendering", timeline_ ? "on" : "off");
+    if (legacy_ && !make_render_passes(0, P_ONE)) return set_err("render passes not available");
     begin_rendering_ = reinterpret_cast<PFN_vkCmdBeginRendering>(vkGetDeviceProcAddr(dev_, "vkCmdBeginRendering"));
     end_rendering_ = reinterpret_cast<PFN_vkCmdEndRendering>(vkGetDeviceProcAddr(dev_, "vkCmdEndRendering"));
-    if (!begin_rendering_ || !end_rendering_) return set_err("vkCmdBeginRendering not available");
+    if (!legacy_ && (!begin_rendering_ || !end_rendering_)) return set_err("vkCmdBeginRendering not available");
 
     VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -2320,7 +3026,24 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     bool ok = VKCHECK(vkCreateCommandPool(dev_, &cp, nullptr, &cpool_));
     ca.commandPool = cpool_;
     ok = ok && VKCHECK(vkAllocateCommandBuffers(dev_, &ca, &cmd_)) && VKCHECK(vkCreateFence(dev_, &fi, nullptr, &fence_));
+    if (const char* nf = std::getenv("PS2_VK_FRAMES"); nf && *nf) nframes_ = static_cast<uint32_t>(std::clamp(std::atoi(nf), 1, static_cast<int>(kFrames)));
+#ifdef __ANDROID__
+    else nframes_ = 4;
+#endif
+    for (uint32_t i = 1; i < nframes_ && ok; ++i)
+        ok = VKCHECK(vkAllocateCommandBuffers(dev_, &ca, &frames_[i].cmd)) && VKCHECK(vkCreateFence(dev_, &fi, nullptr, &frames_[i].fence));
+    std::fprintf(stderr, "ps2_gpu (Vulkan): %u submission(s) in flight\n", nframes_);
+    load_cache();
+    // DEC-170: PS2_VK_ONE_PASS=1 / 0 imposes it (tests, comparisons)
+    if (!interlock_) {
+        const char* op = std::getenv("PS2_VK_ONE_PASS");
+        one_wanted_ = op && *op ? op[0] == '1' : false;
+    }
     ok = ok && make_pipeline();
+    if (ok && one_wanted_) {
+        make_one_pass();
+        std::fprintf(stderr, "ps2_gpu (Vulkan): one pass per draw %s\n", one_pass() ? "on" : "unavailable");
+    }
     if (const char* gt = std::getenv("PS2_VK_GPU_TIMES"); ok && gt && gt[0] == '1') {
         VkPhysicalDeviceProperties pr;
         vkGetPhysicalDeviceProperties(phys_, &pr);
@@ -2329,6 +3052,8 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
         tqi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         tqi.queryCount = kTimes;
         if (!pr.limits.timestampComputeAndGraphics || !VKCHECK(vkCreateQueryPool(dev_, &tqi, nullptr, &tq_))) tq_ = VK_NULL_HANDLE;
+        for (uint32_t i = 1; i < nframes_ && tq_; ++i)
+            if (!VKCHECK(vkCreateQueryPool(dev_, &tqi, nullptr, &frames_[i].tq))) frames_[i].tq = VK_NULL_HANDLE;
         std::fprintf(stderr, "ps2_gpu (Vulkan): gpu times %s\n", tq_ ? "on" : "unavailable");
     }
     // DEC-126: only without the interlock; its absence is not an error (layers then)
@@ -2341,10 +3066,32 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     if (ok && lset_ && !make_dtex_decode()) std::fprintf(stderr, "ps2_gpu (Vulkan): decoded textures unavailable\n"); // DEC-155
     if (ok && !make_to_vram()) std::fprintf(stderr, "ps2_gpu (Vulkan): buffers into local memory on the GPU unavailable\n"); // DEC-160
     if (!ok) return set_err("Vulkan resource creation failed");
+    if (!interlock_ && lset_ && pipeline_d_) { // DEC-171 (their textures: the decoded ones)
+        const char* pv = std::getenv("PS2_VK_VARIANTS");
+        variants_sync_ = pv && std::strcmp(pv, "sync") == 0;
+        variants_on_ = variants_sync_ || (pv && pv[0] == '1');
+        const char* ph = std::getenv("PS2_VK_HW"); // DEC-172
+        if (variants_on_ && dual_src_ && pipeline_n_ && blend() && !(ph && ph[0] == '0')) {
+            pipeline_zo_ = graphics_pipeline(gs_zconv_vert, sizeof gs_zconv_vert, gs_zconv_frag_depth, sizeof gs_zconv_frag_depth, layout_z_, false, false, 1);
+            hw_on_ = pipeline_zo_ != VK_NULL_HANDLE;
+        }
+        std::fprintf(stderr, "ps2_gpu (Vulkan): the device's own depth and blending %s\n", hw_on_ ? "on" : "off");
+        if (variants_on_ && !variants_sync_) vthread_ = std::thread([this] { variant_loop(); });
+        if (variants_on_) std::fprintf(stderr, "ps2_gpu (Vulkan): a program per kind of primitive%s\n", variants_sync_ ? " (waited for)" : "");
+    }
     return true;
 }
 
 VkDev::~VkDev() {
+    if (vthread_.joinable()) { // DEC-171
+        {
+            std::lock_guard<std::mutex> g(vlock_);
+            vstop_ = true;
+        }
+        vwake_.notify_one();
+        vthread_.join();
+        save_cache();
+    }
     if (dev_) {
         present_stop();
         vkDeviceWaitIdle(dev_);
@@ -2352,9 +3099,19 @@ VkDev::~VkDev() {
             tq_print();
             vkDestroyQueryPool(dev_, tq_, nullptr);
         }
+        for (Frame& f : frames_) { // DEC-163 (the current one's entry is empty)
+            if (f.tq) vkDestroyQueryPool(dev_, f.tq, nullptr);
+            if (f.fence) vkDestroyFence(dev_, f.fence, nullptr);
+            for (auto& b : f.bufs) free_buffer(b);
+            free_buffer(f.refresh);
+            free_buffer(f.up_stage);
+        }
         for (Slot& s : slots_) free_rgba(s.img, s.mem);
         if (timeline_) vkDestroySemaphore(dev_, timeline_, nullptr);
         free_image(tmp_);
+        for (FrameBuf& q : fbufs_) vkDestroyFramebuffer(dev_, q.fb, nullptr); // DEC-162
+        for (VkRenderPass q : rpass_)
+            if (q) vkDestroyRenderPass(dev_, q, nullptr);
         if (pipeline_) vkDestroyPipeline(dev_, pipeline_, nullptr);
         if (pipeline_c_) vkDestroyPipeline(dev_, pipeline_c_, nullptr);
         for (LTex& t : ltex_) { // DEC-155
@@ -2377,6 +3134,16 @@ VkDev::~VkDev() {
             if (q) vkDestroyPipeline(dev_, q, nullptr);
         for (VkPipeline q : pipeline_b_)
             if (q) vkDestroyPipeline(dev_, q, nullptr);
+        if (pipeline_zo_) vkDestroyPipeline(dev_, pipeline_zo_, nullptr); // DEC-172
+        for (const auto& q : variants_) // DEC-171
+            if (q.second) vkDestroyPipeline(dev_, q.second, nullptr);
+        for (const auto& q : vdone_) vkDestroyPipeline(dev_, q.second, nullptr);
+        for (VkPipeline q : pipeline_f_) // DEC-170
+            if (q) vkDestroyPipeline(dev_, q, nullptr);
+        if (layout_f_) vkDestroyPipelineLayout(dev_, layout_f_, nullptr);
+        if (dpool_f_) vkDestroyDescriptorPool(dev_, dpool_f_, nullptr);
+        if (dsl_f_) vkDestroyDescriptorSetLayout(dev_, dsl_f_, nullptr);
+        if (pcache_) vkDestroyPipelineCache(dev_, pcache_, nullptr);
         if (layout_z_) vkDestroyPipelineLayout(dev_, layout_z_, nullptr);
         if (dpool_z_) vkDestroyDescriptorPool(dev_, dpool_z_, nullptr);
         if (dsl_z_) vkDestroyDescriptorSetLayout(dev_, dsl_z_, nullptr);
@@ -2406,6 +3173,7 @@ VkDev::~VkDev() {
 Dev* make_vulkan(const DevOptions& o, char* err, size_t err_size) {
     auto* d = new VkDev();
     if (!d->init(o, err, err_size)) { delete d; return nullptr; }
+    d->save_cache();
     return d;
 }
 

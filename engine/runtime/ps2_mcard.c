@@ -200,7 +200,7 @@ int ps2_mcard_probe(const Ps2McCard* c, Ps2McInfo* info) {
     uint32_t n = info->alloc_offset, cpb = PS2_MCARD_BLOCK_PAGES / PS2_MCARD_CLUSTER_PAGES;
     int good = 1; /* the block's state is checked at a block boundary (or at alloc_offset) and kept for its clusters */
     if (target > 0)
-        for (; n < info->alloc_offset + info->alloc_end && found < target; ++n) {
+        for (; n < info->alloc_offset + info->alloc_end && n < PS2_MCARD_CLUSTERS && found < target; ++n) { /* (a damaged card: no further than its data) */
             if (n % cpb == 0 || n == info->alloc_offset) {
                 good = 1;
                 for (int i = 0; i < 16; ++i) if (info->bad_block_list[i] == (int32_t)(n / cpb)) good = 0;
@@ -243,6 +243,7 @@ static const int kShowHidden = 0;
 
 const uint8_t* ps2_mcard_dir_entry(const Ps2McCard* c, const Ps2McInfo* info, uint32_t dir_cluster, uint32_t index) {
     uint32_t cl = dir_cluster, per = PS2_MCARD_CLUSTER_PAGES * PS2_MCARD_PAGE / PS2_MCARD_DIRENT_SIZE;
+    if (index / per > PS2_MCARD_CLUSTERS) return NULL; /* a chain that loops */
     for (uint32_t k = index / per; k; --k) { /* follow the chain: bit 31 = in use, 0x7fffffff = end */
         uint32_t v;
         if (!fat_entry(c, info, cl, &v) || !(v & 0x80000000u) || (v & 0x7fffffffu) == 0x7fffffffu) return NULL;

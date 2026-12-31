@@ -2399,3 +2399,63 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 - **Image :** 9 captures du combat identiques au pixel près à celles de DEC-160 (fond net).
 - **Limites ⚠ :** chaque envoi qui lit ces blocs les réécrit (la copie de la mémoire locale est remplie à nouveau depuis le processeur) : quelques blocs, coût négligeable mesuré. Il reste 7 relectures sur tout le combat. 60 images/s restent loin : la carte passe son temps dans le dessin agrandi (couches 75 s, dessin 61 s, natif 38 s, Z 17 s).
+
+## DEC-162 — Rendu Vulkan 1.1 (téléphones modestes) et APK de test fabriqué sous Windows
+
+- **Date :** 2026-12-30. **Statut :** Testé pour les tests de rendu ; le jeu lui-même n'a pas encore tourné par ce chemin sur un appareil Vulkan 1.1 ⚠.
+- **Demande de l'utilisateur :** optimiser Android, d'abord sur un Galaxy A20e (Mali-G71, Vulkan 1.1.131, 2,8 Go de RAM).
+- **Analyse :** le moteur exigeait Vulkan 1.3 (`dynamicRendering`) : sur cet appareil il se serait replié sur le rendu par le processeur (déduit du code, non mesuré).
+- **Décision :**
+  - appareils à partir de Vulkan 1.1 avec écritures dans les fragments : passes de rendu et framebuffers gardés en cache à la place de `dynamicRendering` ; sémaphores de chronologie par l'extension KHR avant Vulkan 1.2 ; `PS2_VK_RENDER_PASS=1` force ce chemin sur tout appareil (tests) ;
+  - présentation Android : `preTransform` IDENTITY si possible, `VK_SUBOPTIMAL_KHR` accepté ; non vérifié à l'écran ⚠ ;
+  - `ps2_gpu.cpp` : un commentaire de DEC-161 avait avalé la création de deux tampons (`B_CLUT`, `B_REP`), d'où un plantage du pilote Mali ; corrigé ;
+  - `scripts/package_android_windows.py` : APK de test sans WSL ; `--beside` : autre identifiant (`.test`), installé à côté de la version du joueur ; `--debuggable` : `LauncherActivity` accepte des arguments de test (`am start --esa test …`), toujours ignorés dans une version publiée.
+- **Tests :** Mali-G71 : 465 vérifications, 0 échec (premier passage ; fin du second non vue ⚠). RTX 5060 : 934 vérifications, 7 échecs, les mêmes avec HEAD (67177c5) et avec le chemin 1.1 forcé ; mode tuiles 918 / 10, idem HEAD. Rendu processeur : 130 / 0 (A20e et PC).
+- **Limites ⚠ :** sans mélange HD (DEC-154) ni textures décodées (DEC-155) sur ce Mali ; le mode tuiles (`PS2_GPU_TILES=1`, désactivé par défaut) y donne des images fausses (ISSUE-149).
+
+## DEC-163 à DEC-169 — Android sur Galaxy S24 Ultra : moins d'attentes, calculs NEON, démarrage, diagnostics
+
+- **Date :** 2026-12-31. **Statut :** Testé (tests PC, jeu lancé sur le S24 en Wi-Fi) ; mesures de vitesse faites sur le S24 seulement.
+- **Demande de l'utilisateur :** optimiser Android, trouver d'où vient chaque problème, fermer le lanceur pendant le jeu.
+- **Décisions :**
+  - **DEC-163** : plusieurs envois en vol sur le GPU, chacun avec ses tampons (`PS2_VK_FRAMES`, 4 sous Android, 1 ailleurs) ; les tampons sont agrandis après tout ce qui peut changer d'envoi (défaut reproduit puis corrigé : 80 000 sprites, `large_batch_test`) ;
+  - **DEC-164** : calculs flottants VU en NEON sur ARM64, mêmes résultats que le chemin scalaire (`test_float_simd.c`) ;
+  - **DEC-165** : la lecture de profondeur du reflet de lentille arrive plus tard au lieu d'arrêter le jeu (`PS2_LATE_READ=0` : comme avant) ; 36 → 47 images/s en combat chargé. Adresse connue pour la version japonaise seulement ⚠ ;
+  - **DEC-166** : les petits rectangles relus par le jeu viennent directement du GPU ; 347 Mio relus au lieu de 3 356. Gain en images/s non prouvé ⚠ ;
+  - **DEC-167** : le lanceur Android se ferme, processus compris, quand le jeu démarre, et revient à la fin ;
+  - **DEC-168** : journal des étapes du démarrage avec leur durée, `limit=` (quelle partie retient le jeu) et `device drawing` (part dessinée par le GPU seul, raison pour le reste) à chaque période ;
+  - **DEC-169** : programmes GPU compilés gardés sur disque (`PS2_VK_CACHE`) ; préparation du rendu 5,1 s → 43 ms.
+- **Relecture de sécurité (ECC) :** 9 corrections : débordements possibles (carte mémoire abîmée, PNG de pack trop grand, relecture GS), mémoire du GPU bornée ou rendue (textures décodées, changement d'échelle, images présentées), arguments reçus par `LauncherActivity`. Non relus ⚠ : chargeur ELF, réglages du lanceur, import du lanceur Qt.
+
+## DEC-170 — Une seule passe par envoi (attachements relus)
+
+- **Date :** 2026-12-31. **Statut :** Testé, désactivé par défaut (`PS2_VK_ONE_PASS=1`).
+- **Demande de l'utilisateur :** vérifier si la lenteur vient des tâches séparées.
+- **Décision :** les groupes d'un envoi dans une seule passe, l'image et le Z relus comme attachements d'entrée (Vulkan sans extension).
+- **Résultat :** image identique (24 scènes, 0 différence), mais **plus lent** sur le S24 : 22,7 images/s au lieu de 27,1 (1440p, 2 400 images). La séparation n'était pas la cause : c'est le calcul de chaque pixel. Mesure par pixel : `ps2-vk-tests fill [l h]`.
+
+## DEC-171 — Un programme GPU par sorte de dessin
+
+- **Date :** 2026-12-31. **Statut :** Testé, désactivé par défaut (`PS2_VK_VARIANTS=1` ; `sync` : attend la compilation, pour les tests).
+- **Analyse (S24, dessin plein écran 1920 × 1440) :** 0,5 ms pour lire et écrire l'image, 2,0 ms avec la lecture de la fiche de la primitive à chaque pixel, 4,6 ms avec le programme complet.
+- **Décision :** l'état commun à une sorte de dessin devient des constantes de spécialisation, le reste arrive par les sommets ; compilation dans un fil à part, le programme général dessine en attendant. Le combat japonais utilise 65 sortes.
+- **Résultat :** 4,3 → 1,4 ms par dessin plein écran (0,9 ms avec DEC-170), images identiques sur PC ; peu de gain en jeu seul (les attentes entre groupes restent).
+
+## DEC-172 — Profondeur et transparence faites par le GPU lui-même
+
+- **Date :** 2026-12-31. **Statut :** Testé (tests PC ; vitesse mesurée sur le S24). **Image du combat non regardée sur le S24 ⚠.** Actif seulement avec `PS2_VK_VARIANTS=1` (`PS2_VK_HW=0` le coupe) ; sans effet sur les GPU qui ont l'interlock de pixels.
+- **Demande de l'utilisateur :** laisser le GPU calculer par lui-même.
+- **Décision :**
+  - dessin agrandi en une passe, dans l'ordre du jeu, sans barrière : test de profondeur et mélange du GPU (termes de DEC-154, plus `Cd × C + Cd`) ;
+  - le Z reste dans le tampon de profondeur et ne revient en mots GS que si quelque chose le lit ;
+  - les rares dessins impossibles ainsi (mélange par l'alpha de destination : 2 par image de combat) sont faits à part, entre les autres (64 au plus, 12 tronçons) ;
+  - les textures lues dans une image agrandie ont leur propre programme ; les textures qui changent à chaque image sont toujours décodées.
+- **Tests :** 3 808 vérifications, 0 échec, 0 message de validation ; `hw_test` : Z identique, couleurs à 4 niveaux près au plus (355 valeurs sur 720 000 à plus de 1).
+- **Mesures (S24, 1440p, 4 300 images, temps GPU relevés) :**
+
+| | Moyenne | Passage chargé | Combat | Temps GPU |
+|---|---|---|---|---|
+| DEC-170 + 171 | 23,7 | 22,6 | 11,0 | 120 s |
+| + DEC-172 | 41,4 | 48,3 | 22,5 | 49 s |
+
+- **Limites ⚠ :** le combat reste loin de 60 images/s ; restent les copies d'image (9 s de GPU) et les personnages (32 s). Vulkan seulement ; Linux non essayé.

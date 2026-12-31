@@ -73,6 +73,11 @@ typedef struct DbzHost {
  * nothing outside the game). */
 int dbz_graft_install(Ps2Ctx* c, const DbzHost* host);
 
+/* DEC-165: address for Ps2Hw.read_late (the lens flare's depth test), 0 when
+ * the code is not the analysed one. After dbz_graft_install, before the game
+ * starts; c->hw must be the Ps2Hw while it runs. */
+uint32_t dbz_graft_late_read(Ps2Ctx* c);
+
 /* DEC-129: the build the grafts were installed for (-1: none) */
 #define DBZ_REGION_JAP 0 /* SLPS-25174 */
 #define DBZ_REGION_US 1  /* SLUS-20591 */
