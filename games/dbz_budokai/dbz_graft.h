@@ -63,6 +63,9 @@ typedef struct DbzHost {
     /* DEC-158: the size NATIVE draws at res_pct (0: AUTO) for the window
      * as it is now (NULL, or 0 x 0: only the percentage is shown) */
     void (*render_size)(void* user, int res_pct, int* w, int* h);
+    /* DEC-174: the renderer in use (index of the renderers offered, 1..), shown
+     * next to AUTO (NULL, or 0: unknown) */
+    int (*renderer_used)(void* user);
 } DbzHost;
 
 /* Checks the program in c->ram and, when it is one of the analysed builds

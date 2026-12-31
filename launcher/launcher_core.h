@@ -44,8 +44,6 @@ extern "C" {
 /* Boot executable named by SYSTEM.CNF ("BOOT2 = cdrom0:\SLPS_251.74;1"):
  * writes "SLPS_251.74" to out. 1 if found. */
 int lc_boot_name(const char* cnf, size_t cnf_size, char* out, size_t out_size);
-/* 1 if the boot name is the one game this engine reconstructs (SLPS-25174). */
-int lc_is_supported(const char* boot_name);
 
 /* What a build depends on; the build is reused only if all are equal. */
 typedef struct LcStamp {
@@ -110,6 +108,23 @@ int lc_ini_set(const char* text, const char* key, const char* value, char* out, 
 
 /* "entry": "00100008" from ps2-recomp's report. 1 if found (8 hex digits). */
 int lc_report_entry(const char* json, char* out9);
+
+/* DEC-174: what the last game drew with, from the line "runner: status" of
+ * its journal (the last one of the text). */
+enum {
+    LC_RUN_OK = 0,
+    LC_RUN_SOFTWARE, /* no graphics card used: drawn by the processor, slow */
+    LC_RUN_FALLBACK, /* another renderer than the one the player chose */
+};
+typedef struct LcRunStatus {
+    char renderer[16]; /* shown name: "Vulkan", "OpenGL", "Direct3D 11", "processeur" */
+    char asked[16];    /* the same for the renderer chosen, "" for auto */
+    char profile[16];  /* "modeste", "moyen", "performant" */
+    char device[128];  /* "" if none */
+    int warning;       /* LC_RUN_* */
+} LcRunStatus;
+/* 1 if the journal has the line (else *s is empty). */
+int lc_run_status(const char* log, LcRunStatus* s);
 
 /* Compiler command: the bundled Zig ("zig cc") if zig_path is non-empty,
  * else cc_env (the CC variable) if set, else "cc". Fills prefix[] (pointers

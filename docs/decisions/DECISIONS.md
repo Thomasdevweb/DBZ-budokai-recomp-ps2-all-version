@@ -2459,3 +2459,72 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 | + DEC-172 | 41,4 | 48,3 | 22,5 | 49 s |
 
 - **Limites ⚠ :** le combat reste loin de 60 images/s ; restent les copies d'image (9 s de GPU) et les personnages (32 s). Vulkan seulement ; Linux non essayé.
+
+## DEC-173 — Premier cran d'échelle : image reprise en une passe, taille console sous 640 × 448
+
+- **Date :** 2026-12-31. **Statut :** Testé (PC Windows, Vulkan ; ci-dessous). ⚠ Portable, Steam Deck, Linux et Android non mesurés.
+- **Constat (audit, `docs/technical/AUDIT_MOTEUR_PC.md`) :** dès la première échelle au-dessus de la console, `catch_up_gpu` (DEC-159) reprenait l'image agrandie par une région de copie par ligne puis une par colonne : 1 810 fois dans le banc de combat, 2 s de GPU, presque autant à toutes les échelles.
+- **Décision :**
+  - `gs_pick.comp` : une passe de calcul, même pixel choisi (`ceil(x × n / d)`). `PS2_GPU_PICK=0` : anciennes copies (comparaisons, et repli si la passe manque) ;
+  - une taille demandée plus petite que 640 × 448 (512 lignes en PAL) sur un côté est dessinée à la taille de la console sur les deux. Avant, chaque côté était relevé séparément : en 16:9 dans 1 600 × 900, 45 % donnait 720 × 448, avec tout le coût du rendu agrandi. On perd ces quelques colonnes de détail. Garder les proportions aurait donné 796 × 448, plus coûteux ;
+  - journal : `vif_wait`, `room_wait` (attentes du jeu non chronométrées avant), `audio_low_ms` (plus petite réserve de son), `audio_dropped`, `audio_errors`. Le son refusé par SDL est signalé et le démarrage de la lecture réessayé ;
+  - `ps2_runner.c` : `#include <time.h>` manquant depuis `2e351df` (échec de compilation Windows avec Zig).
+- **Tests :** `pick_pass_test` (6 échelles, 30 reprises : pixels identiques aux copies) ; Vulkan sur RTX 5060 : 3 échecs déjà connus (ISSUE-150), 0 message de validation ; `live` 292, `pipe`, `audio`, `hwprofile`, `kernel`, `gs`, `sw` : 0 échec. Jeu réel à 50 % : 26 captures jusqu'au VBLANK 7 800 identiques octet pour octet entre les deux méthodes.
+- **Mesures (combat, sans interlock, jeu limité à 2 fils, un essai à la fois ; période finissant au VBLANK 6 600) :**
+
+| Échelle | Reprises | GPU, essai entier | Attente du GPU | Fil GS occupé |
+|---|---|---|---|---|
+| 50 % (800 × 450) | par copies | 6,00 s | 126 ms/s | 585 ms/s |
+| 50 % | en une passe | 4,06 s (−32 %) | 41 ms/s | 453 ms/s |
+| 100 % (1 600 × 900) | par copies | 9,99 s | 153 ms/s | 594 ms/s |
+| 100 % | en une passe | 7,76 s (−22 %) | 72 ms/s | 480 ms/s |
+| 45 % | taille console | 3,62 s (5,87 s avant) | 35 ms/s | 416 ms/s |
+
+  La reprise seule : 10 à 12 ms de GPU au lieu d'environ 2 s.
+- **Problèmes antérieurs trouvés en testant :** ISSUE-151 (`window`, HDR) et ISSUE-152 (OpenGL), identiques sur le commit `2e351df`.
+- **Limites ⚠ :** toutes ces mesures tiennent 60 images/s avant comme après : le gain est une marge, pas encore une cadence prouvée sur un PC modeste. Banc compilé avec Zig, son factice.
+
+## DEC-174 — Vraie carte graphique avant tout rendu logiciel, OpenGL réparé, rendu montré au joueur
+
+- **Date :** 2026-12-31. **Statut :** Testé (PC Windows, RTX 5060). ⚠ Direct3D 11 modifié sans être compilé ici ; lanceur Qt modifié sans être compilé ici ; aucun vrai pilote logiciel (lavapipe, WARP) essayé.
+- **Constat :** un PC sans pilote Vulkan matériel, mais avec un Vulkan logiciel installé, jouait sur le processeur alors qu'OpenGL aurait utilisé sa carte. Et ce repli OpenGL ne marchait pas (ISSUE-152).
+- **Décision, choix du rendu (`ps2_runner.c`) :** en automatique, deux tours : d'abord toutes les API en refusant les pilotes logiciels (`Ps2GpuOptions.no_software`), puis les pilotes logiciels. Le rendu choisi par le joueur est essayé en premier. `PS2_GPU_AS_SOFTWARE=<api>` fait passer une carte pour un pilote logiciel (tests).
+- **Décision, OpenGL :** `targets_forget` (appelé par les transferts GS) lisait l'image sans le contexte OpenGL : erreurs sans fin et contenu perdu. Le contexte est maintenant pris. Corrigé aussi, pour toutes les API : la première ligne ou colonne d'une image agrandie pouvait être coupée, et une primitive très fine entre deux pixels du GS était perdue.
+- **Décision, affichage :**
+  - ligne stable `runner: status renderer= asked= software= profile= device=` dans le journal du jeu, lue par `lc_run_status` (commune aux deux lanceurs) ;
+  - accueil des deux lanceurs : rendu, carte et profil de la dernière partie, avec un avertissement si la carte graphique n'est pas utilisée ou si le rendu choisi a été remplacé ;
+  - dans le jeu, AUTO montre le rendu trouvé (« AUTO VULKAN ») ; titre de la fenêtre « RENDU LOGICIEL (LENT) » le cas échéant.
+- **Tests :** OpenGL 3 784 vérifications, 0 échec (sans fin avant) ; Vulkan : les 3 échecs connus d'ISSUE-150 seulement. Combat de 6 600 VBLANK à 59,9 images/s en OpenGL et en Vulkan : 17 captures sur 22 identiques octet pour octet, les 5 du combat différentes par le flou du décor, plus fin en Vulkan (ISSUE-153). Choix automatique essayé avec Vulkan puis OpenGL déclarés logiciels.
+
+## DEC-175 — Son légèrement étiré quand la réserve baisse
+
+- **Date :** 2026-12-31. **Statut :** Testé (calcul). ⚠ Jamais écouté.
+- **Constat :** sous 60 images/s, le jeu produit moins de son que la carte n'en joue : la réserve de 80 ms se vide et le son est coupé.
+- **Décision (`ps2_stretch.c`, `ps2_audio.c`) :** sous 45 ms de réserve, un court morceau du son déjà joué (4 à 16 ms, choisi pour continuer l'onde) est répété avec un fondu, jusqu'au retour à 60 ms ; 40 % de son ajouté au plus. Au-dessus de 130 ms, des morceaux sont retirés de la même façon (8 % au plus). Entre les deux, le son passe sans changement. La hauteur ne change pas et **la vitesse du jeu n'est pas touchée**. `PS2_AUDIO_STRETCH=0` le coupe.
+- **Écarté :** changer la fréquence de lecture, plus simple, mais la musique baisserait de ton.
+- **Tests (son de 220 Hz, 20 s simulées) :**
+
+| Cadence du jeu | Coupures avant | Coupures après | Son ajouté | Hauteur |
+|---|---|---|---|---|
+| 55 images/s | 20 | 0 | 8,9 % | 220,0 Hz |
+| 50 | 37 | 0 | 19,7 % | 220,0 Hz |
+| 45 | 49 | 0 | 33,0 % | 220,0 Hz |
+
+- **Jeu réel ralenti (rendu par le processeur, 2 puis 4 fils ; environ 30 images/s sur le passage chargé, donc sous la plage prévue) :** 16 → 6 puis 13 → 8 coupures audibles.
+- **Limites ⚠ :** sous 43 images/s environ, les coupures reviennent. Un arrêt brusque de plus de 45 ms n'est pas rattrapé. Voix et bruitages étirés à juger à l'oreille.
+
+## DEC-176 — Une seule liste de jeux pour les deux lanceurs
+
+- **Date :** 2026-12-31. **Statut :** Testé pour le lanceur SDL (PC Windows).
+- **Décision :** `launcher-qt/resources/games.json` devient un tableau C à la configuration (`launcher/games_table.cmake`, `launcher_games.c`). Le lanceur SDL accepte donc aussi SLES-51233 et SLUS-20591, et nomme les jeux reconnus mais non pris en charge.
+- **Dossiers :** la version japonaise garde `game/`, `save/` et `display.ini` (rien à refaire). Les autres ont `game-<serial>/`, et partagent `save/<dossier>` et `config/<dossier>` avec le lanceur Qt (DEC-128).
+- **Tests :** `launcher` 268 vérifications ; versions Europe et États-Unis compilées par le lanceur (150 s et 127 s) ; version Europe démarrée depuis le lanceur, 1 500 VBLANK, sauvegarde et réglages dans leurs dossiers.
+
+## DEC-177 — Empreintes SHA-256 vérifiées, autres ISO refusées
+
+- **Date :** 2026-12-31. **Statut :** Testé pour le lanceur SDL ; lanceur Qt écrit avec ses tests, non compilé ici ⚠.
+- **Demande de l'utilisateur :** « Base SHA-256 et refus des ISO inconnues ». Remplace le choix de DEC-093 (empreinte informative).
+- **Décision :** une version jouable n'est acceptée que si l'empreinte complète de son ISO est dans `games.json`. Sinon : refus avant toute traduction, avec l'empreinte affichée. Lanceur SDL : lecture dans un fil à part au début de la préparation, résultat gardé (`iso-sha256.txt`, par chemin, taille et date).
+- **Base :** 8 copies de l'utilisateur : Budokai 1 Japon, Europe, États-Unis (jouables) ; Budokai 2 Japon et Europe, Budokai 3 Japon, Europe et Europe Collector (reconnues). ⚠ Non comparées à une base publique (RISK-008).
+- **Limites ⚠ :** une copie légitime différente (autre pressage, autre outil) est refusée tant que son empreinte n'est pas ajoutée. Un jeu déjà préparé par le lanceur Qt reste jouable.
+- **Tests :** copie américaine avec un seul octet changé : refusée ; Budokai 2 : « reconnu, mais non pris en charge » ; les trois versions jouables : au moins une empreinte (test).

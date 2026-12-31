@@ -1251,6 +1251,62 @@ static void lazy_lo_test(void) {
     ps2_gpu_set_native(vk, 0, 0);
     ps2_gpu_set_lazy_lo(vk, 0);
 }
+/* ---- DEC-173: larger image taken back in one pass or by copies ------------
+ * The same drawing at scales whole or not, by axis, taken back both ways when
+ * the shown buffer is read as a texture: the same pixels, all of them. */
+static void pick_pass_test(void) {
+    static const uint32_t size[][2] = {{65, 33}, {72, 32}, {100, 50}, {113, 61}, {128, 64}, {251, 97}};
+    static uint32_t lo[2][64 * 32];
+    static uint8_t img[251 * 97 * 4];
+    if (!ps2_gpu_set_lazy_lo(vk, 1)) return;
+    const uint64_t e0 = stats().api_errors;
+    uint64_t ups[2] = {0, 0};
+    for (size_t s = 0; s < sizeof size / sizeof size[0]; ++s) {
+        for (int pass = 0; pass < 2; ++pass) {
+            clear();
+            env();
+            ps2_gpu_set_pick_pass(vk, pass);
+            ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 1);
+            ps2_gs_priv_write(&gs, PS2_GSP_DISPFB1, FBW << 9);
+            ps2_gs_priv_write(&gs, PS2_GSP_DISPLAY1, (uint64_t)63 << 32 | (uint64_t)31 << 44);
+            uint32_t w = 0, h = 0;
+            ps2_gpu_set_native(vk, (int)size[s][0], (int)size[s][1]);
+            ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0);
+            sprite(0, 0, 0, 8, 8, 0x000000ffu, 0);
+            ps2_gs_display_field(&gs, img, 251 * 97, &w, &h, 0);
+            rng = 0x51ed270b3a7c9d11ull + s;
+            const uint64_t u = ps2_gpu_hd_stats(vk).lo_catch_ups;
+            for (int k = 0; k < 4; ++k) { /* several reductions, areas not at the origin too */
+                tex_env();
+                ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16);
+                for (uint32_t i = 0; i < 60; ++i) {
+                    const uint32_t x = rnd() % 62, y = rnd() % 30;
+                    sprite(0, x, y, x + 1 + rnd() % (63 - x), y + 1 + rnd() % (31 - y), rnd(), 0);
+                }
+                ps2_gs_write(&gs, PS2_GS_FRAME_1, 128u | (uint64_t)FBW << 16);
+                ps2_gs_write(&gs, PS2_GS_TEX0_1, (uint64_t)FBW << 14 | (uint64_t)PS2_PSMCT32 << 20 | (uint64_t)6 << 26 | (uint64_t)5 << 30 |
+                                                     (uint64_t)1 << 34 | (uint64_t)1 << 35);
+                tsprite(0, 0, 64, 32, 0, 0, 64 << 4, 32 << 4, 0x80808080u);
+                flush();
+            }
+            ups[pass] += ps2_gpu_hd_stats(vk).lo_catch_ups - u;
+            for (uint32_t y = 0; y < 32; ++y)
+                for (uint32_t x = 0; x < 64; ++x) lo[pass][y * 64 + x] = *pix(x, y);
+        }
+        int filled = 0;
+        for (uint32_t i = 0; i < 64 * 32; ++i) filled += lo[1][i] != 0;
+        CHECK(filled > 1500);
+        CHECK(memcmp(lo[0], lo[1], sizeof lo[0]) == 0);
+    }
+    CHECK(ups[0] >= 6);
+    CHECK_EQ(ups[0], ups[1]);
+    CHECK_EQ(stats().api_errors - e0, 0);
+    printf("  larger image taken back in one pass: %llu reductions, the same pixels as by copies\n", (unsigned long long)ups[1]);
+    ps2_gpu_set_pick_pass(vk, 1);
+    ps2_gpu_set_scale(vk, 1);
+    ps2_gpu_set_native(vk, 0, 0);
+    ps2_gpu_set_lazy_lo(vk, 0);
+}
 /* ---- DEC-163: a large batch after a catch-up -------------------------------
  * The shown buffer is only in its larger image (DEC-159); a batch much larger
  * than any before reads it as a texture. Bringing the buffer up to date
@@ -2204,6 +2260,28 @@ static void hd_sliver(void) {
     for (uint32_t x = 0; x < 128; ++x) hd_green += is_rgb(hd_px(hd_img, 128, x, 9), 0, 255, 0);
     CHECK(gs_none);
     CHECK(hd_green > 20);
+    /* DEC-174: in the middle between two (Y 4.4375 to 4.5625, scale 2: the
+     * sample at 4.5), then a sprite from Y 8.5: its first larger row (17)
+     * is before GS row 9 */
+    clear();
+    CHECK_EQ(ps2_gs_display_field(&gs, NULL, 0, &w, &h, 0), 1);
+    ps2_gs_write(&gs, PS2_GS_PRIM, 6);
+    rgba(0x0000ff00u);
+    xyz(10 << 4, 71, 0, 1);
+    xyz(40 << 4, 73, 0, 1);
+    flush();
+    ps2_gs_write(&gs, PS2_GS_PRIM, 6);
+    xyz(10 << 4, 136, 0, 1);
+    xyz(40 << 4, 192, 0, 1);
+    flush();
+    CHECK_EQ(ps2_gs_display_field(&gs, hd_img, 128 * 64, &w, &h, 0), 1);
+    int mid = 0, top = 0;
+    for (uint32_t x = 0; x < 128; ++x) {
+        mid += is_rgb(hd_px(hd_img, 128, x, 9), 0, 255, 0);
+        top += is_rgb(hd_px(hd_img, 128, x, 17), 0, 255, 0);
+    }
+    CHECK_EQ(mid, 60);
+    CHECK_EQ(top, 60);
     CHECK_EQ(ps2_gpu_set_scale(vk, 1), 1);
     ps2_gs_priv_write(&gs, PS2_GSP_PMODE, 0);
 }
@@ -2928,6 +3006,7 @@ int main(int argc, char** argv) {
         hd_scale();
         hd_native();
         lazy_lo_test();
+        pick_pass_test();
         large_batch_test();
         read_rect_test();
         gpu_copy_test();

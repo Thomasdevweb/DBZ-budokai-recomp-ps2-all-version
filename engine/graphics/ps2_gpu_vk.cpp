@@ -44,6 +44,7 @@
 #include "gs_draw_frag_hwz.h"
 #include "gs_tex_decode.h"
 #include "gs_to_vram.h"
+#include "gs_pick.h"
 #include "gs_draw_vert_native.h"
 #include "gs_zconv_frag_depth.h"
 #include "gs_zconv_frag_zb.h"
@@ -122,6 +123,8 @@ public:
     bool to_vram() const override { return pipeline_v_ != VK_NULL_HANDLE; } // DEC-160
     void image_to_vram(Image* im, const VramPage* p, size_t n) override;
     bool make_to_vram();
+    bool pick_image(Image* src, Image* dst, const Pick& p) override; // DEC-173
+    bool make_pick();
     void draw(const Pass& p, const Group* groups, size_t n) override;
     bool tiles() const override { return pipeline_c_ != VK_NULL_HANDLE; } // DEC-126
     void draw_tiles(const Pass& p, uint32_t ntiles) override;
@@ -352,13 +355,21 @@ private:
     uint32_t sets_v_used_ = 0;
     VkPipelineLayout layout_v_ = VK_NULL_HANDLE;
     VkPipeline pipeline_v_ = VK_NULL_HANDLE;
+    // DEC-173: buffer images taken back from their larger image (gs_pick.comp)
+    static constexpr uint32_t kKSets = 4; // per command buffer (the core asks for one)
+    VkDescriptorSetLayout dsl_k_ = VK_NULL_HANDLE;
+    VkDescriptorPool dpool_k_ = VK_NULL_HANDLE;
+    VkDescriptorSet sets_k_[kKSets]{};
+    uint32_t sets_k_used_ = 0;
+    VkPipelineLayout layout_k_ = VK_NULL_HANDLE;
+    VkPipeline pipeline_k_ = VK_NULL_HANDLE;
     VkCommandPool cpool_ = VK_NULL_HANDLE;
     VkCommandBuffer cmd_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
     // PS2_VK_GPU_TIMES=1 (development): GPU time of each kind of operation,
     // from a timestamp after each one (the operations are ordered by barriers)
     enum TimeCat { T_START, T_UPLOAD, T_STAGE_IN, T_READBACK, T_SCALED, T_COPY, T_DRAW_LO, T_DRAW_HD, T_NAT_LO, T_NAT_HD,
-                   T_ZBACK_LO, T_ZBACK_HD, T_TILES, T_BLEND_HD, T_TEXDEC, T_END, T_COUNT };
+                   T_ZBACK_LO, T_ZBACK_HD, T_TILES, T_BLEND_HD, T_TEXDEC, T_PICK, T_END, T_COUNT };
     static constexpr uint32_t kTimes = 4096;
     VkQueryPool tq_ = VK_NULL_HANDLE;
     uint32_t tq_n_ = 0;
@@ -393,6 +404,7 @@ private:
         VkFence fence = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> sets, sets_c, sets_z, sets_f;
         VkDescriptorSet sets_v[kVSets]{};
+        VkDescriptorSet sets_k[kKSets]{};
         Buffer bufs[B_COUNT], refresh, up_stage;
         VkDeviceSize up_used = 0;
         VkQueryPool tq = VK_NULL_HANDLE;
@@ -868,6 +880,7 @@ void VkDev::begin() {
     sets_z_used_ = 0;
     sets_f_used_ = 0;
     sets_v_used_ = 0;
+    sets_k_used_ = 0;
     if (tq_) {
         vkCmdResetQueryPool(cmd_, tq_, 0, kTimes);
         tq_n_ = 0;
@@ -1071,6 +1084,81 @@ void VkDev::image_to_vram(Image* im, const VramPage* p, size_t n) {
     // read by the draws and the texture decoding (compute) that follow
     barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, kWork, kAccess);
     tq_mark(T_COPY);
+}
+
+bool VkDev::make_pick() {
+    VkDescriptorSetLayoutBinding b[2]{};
+    for (uint32_t i = 0; i < 2; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dl.bindingCount = 2;
+    dl.pBindings = b;
+    if (!VKCHECK(vkCreateDescriptorSetLayout(dev_, &dl, nullptr, &dsl_k_))) return false;
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2u * kKSets * nframes_};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dp.maxSets = kKSets * nframes_;
+    dp.poolSizeCount = 1;
+    dp.pPoolSizes = &ps;
+    if (!VKCHECK(vkCreateDescriptorPool(dev_, &dp, nullptr, &dpool_k_))) return false;
+    for (uint32_t i = 0; i < kKSets; ++i) {
+        VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        da.descriptorPool = dpool_k_;
+        da.descriptorSetCount = 1;
+        da.pSetLayouts = &dsl_k_;
+        if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &sets_k_[i]))) return false;
+        for (uint32_t f = 1; f < nframes_; ++f)
+            if (!VKCHECK(vkAllocateDescriptorSets(dev_, &da, &frames_[f].sets_k[i]))) return false;
+    }
+    VkPushConstantRange pcr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(Pick)};
+    VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &dsl_k_;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &pcr;
+    if (!VKCHECK(vkCreatePipelineLayout(dev_, &pl, nullptr, &layout_k_))) return false;
+    VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    si.codeSize = sizeof gs_pick;
+    si.pCode = gs_pick;
+    VkShaderModule m = VK_NULL_HANDLE;
+    if (!VKCHECK(vkCreateShaderModule(dev_, &si, nullptr, &m))) return false;
+    VkComputePipelineCreateInfo cp{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cp.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    cp.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    cp.stage.module = m;
+    cp.stage.pName = "main";
+    cp.layout = layout_k_;
+    VkPipeline v = VK_NULL_HANDLE;
+    const bool ok = VKCHECK(vkCreateComputePipelines(dev_, pcache_, 1, &cp, nullptr, &v));
+    vkDestroyShaderModule(dev_, m, nullptr);
+    if (ok) pipeline_k_ = v;
+    return ok;
+}
+
+bool VkDev::pick_image(Image* src, Image* dst, const Pick& p) {
+    static_assert(sizeof(Pick) == 32, "push constants of gs_pick.comp");
+    if (!pipeline_k_ || sets_k_used_ == kKSets) return false;
+    sync(); // the draws into src first
+    use(src, false);
+    use(dst);
+    VkDescriptorSet set = sets_k_[sets_k_used_++];
+    const VkDescriptorImageInfo ii[2] = {{VK_NULL_HANDLE, V(src)->view, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, V(dst)->view, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = set;
+    w.descriptorCount = 2; // bindings 0 and 1 (consecutive, same type)
+    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    w.pImageInfo = ii;
+    vkUpdateDescriptorSets(dev_, 1, &w, 0, nullptr);
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_k_);
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_k_, 0, 1, &set, 0, nullptr);
+    vkCmdPushConstants(cmd_, layout_k_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof p, &p);
+    vkCmdDispatch(cmd_, (p.w + 7u) / 8u, (p.h + 7u) / 8u, 1);
+    barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, kWork, kAccess);
+    tq_mark(T_PICK);
+    return true;
 }
 
 void VkDev::copy_rects(Image* src, Image* dst, const CopyRect* r, size_t n) {
@@ -1840,6 +1928,7 @@ void VkDev::swap_frame(Frame& f) {
     sets_z_.swap(f.sets_z);
     sets_f_.swap(f.sets_f);
     std::swap(sets_v_, f.sets_v);
+    std::swap(sets_k_, f.sets_k);
     for (int b = 0; b < B_COUNT; ++b)
         if (per_frame(static_cast<Buf>(b))) std::swap(bufs_[b], f.bufs[b]);
     std::swap(stages_[ST_REFRESH], f.refresh);
@@ -1940,7 +2029,7 @@ void VkDev::tq_collect() {
 
 void VkDev::tq_print() {
     static const char* const names[T_COUNT] = {"start", "upload", "stage_in", "readback", "scaled", "copy", "draw_lo", "draw_hd",
-                                               "native_lo", "native_hd", "zback_lo", "zback_hd", "tiles", "blend_hd", "texdec", "end"};
+                                               "native_lo", "native_hd", "zback_lo", "zback_hd", "tiles", "blend_hd", "texdec", "catch_up", "end"};
     double total = 0;
     for (double v : tq_ns_) total += v;
     std::fprintf(stderr, "ps2_gpu (Vulkan): gpu times after %llu submissions, %.0f ms:", static_cast<unsigned long long>(tq_subs_), total / 1e6);
@@ -3065,6 +3154,7 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     if (ok && dual_src_ && !make_blend_pipelines()) std::fprintf(stderr, "ps2_gpu (Vulkan): blending of the larger image unavailable\n");
     if (ok && lset_ && !make_dtex_decode()) std::fprintf(stderr, "ps2_gpu (Vulkan): decoded textures unavailable\n"); // DEC-155
     if (ok && !make_to_vram()) std::fprintf(stderr, "ps2_gpu (Vulkan): buffers into local memory on the GPU unavailable\n"); // DEC-160
+    if (ok && !make_pick()) std::fprintf(stderr, "ps2_gpu (Vulkan): larger images taken back by copies\n"); // DEC-173
     if (!ok) return set_err("Vulkan resource creation failed");
     if (!interlock_ && lset_ && pipeline_d_) { // DEC-171 (their textures: the decoded ones)
         const char* pv = std::getenv("PS2_VK_VARIANTS");
@@ -3119,6 +3209,10 @@ VkDev::~VkDev() {
             if (t.img) vkDestroyImage(dev_, t.img, nullptr);
             if (t.mem) vkFreeMemory(dev_, t.mem, nullptr);
         }
+        if (pipeline_k_) vkDestroyPipeline(dev_, pipeline_k_, nullptr); // DEC-173
+        if (layout_k_) vkDestroyPipelineLayout(dev_, layout_k_, nullptr);
+        if (dpool_k_) vkDestroyDescriptorPool(dev_, dpool_k_, nullptr);
+        if (dsl_k_) vkDestroyDescriptorSetLayout(dev_, dsl_k_, nullptr);
         if (pipeline_v_) vkDestroyPipeline(dev_, pipeline_v_, nullptr); // DEC-160
         if (layout_v_) vkDestroyPipelineLayout(dev_, layout_v_, nullptr);
         if (dpool_v_) vkDestroyDescriptorPool(dev_, dpool_v_, nullptr);

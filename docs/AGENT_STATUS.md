@@ -1,3 +1,7 @@
 # Agents
 
 Mis à jour : 2026-12-17. Aucun agent actif. Les tâches de cette étape ont été faites par la session principale : elles touchent peu de fichiers liés entre eux, et un agent aurait dû relire le même contexte. Un agent n'est lancé que pour un travail indépendant et assez gros (règles : max 3 actifs, Haiku pour lire des journaux, Sonnet pour du code), et son rapport est résumé ici.
+
+## Audit du moteur PC (2026-12-31)
+
+Rapport et plan priorisé : `docs/technical/AUDIT_MOTEUR_PC.md`. État : étapes 1.1 à 1.3, 2.1, 2.2 (DEC-173), 2.5 et 3.1 à 3.4 (DEC-174 à DEC-177) faites ; la suite attend le choix de l'utilisateur. Aucun agent actif.

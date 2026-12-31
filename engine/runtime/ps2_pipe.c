@@ -38,6 +38,7 @@ typedef struct Ring {
     Ps2Cond c;
     atomic_int cons_sleep, waiters, stop;
     uint64_t waits_full, records, bytes;
+    uint64_t full_ns; /* producer: time waiting for room (DEC-173) */
     _Atomic uint64_t idle_ns; /* consumer: time waiting for records (DEC-115) */
 } Ring;
 
@@ -96,7 +97,9 @@ static void ring_room(Ring* r, size_t bytes) {
     if (r->wpos + bytes - atomic_load(&r->head) <= r->cap) return;
     ++r->waits_full;
     ring_publish(r); /* the consumer must be able to make progress */
+    const uint64_t t0 = ps2_now_ns();
     ring_wait_head(r, r->wpos + bytes - r->cap);
+    r->full_ns += ps2_now_ns() - t0;
 }
 
 /* Producer: a new record with `bytes` of payload; returns its payload. */
@@ -199,7 +202,7 @@ struct Ps2Pipe {
     _Atomic uint64_t keep;
     void (*mark_fn)(void* user, Ps2Gs* gs, uint64_t arg);
     void* mark_user;
-    uint64_t syncs, sync_vifs, sync_ns;
+    uint64_t syncs, sync_vifs, sync_ns, sync_vif_ns;
     uint8_t* read_out; /* OP_READ: set by the EE before the record, read by the GS worker */
     size_t read_got;
     atomic_int read_done;
@@ -453,7 +456,9 @@ void ps2_pipe_flush(Ps2Pipe* p) { ring_publish(&p->a); }
 void ps2_pipe_sync_vif(Ps2Pipe* p) {
     ring_publish(&p->a);
     ++p->sync_vifs;
+    const uint64_t t0 = ps2_now_ns();
     ring_drain(&p->a);
+    p->sync_vif_ns += ps2_now_ns() - t0;
 }
 
 void ps2_pipe_sync(Ps2Pipe* p) {
@@ -493,6 +498,8 @@ Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p) {
     s.syncs = p->syncs;
     s.sync_ns = p->sync_ns;
     s.sync_vif = p->sync_vifs;
+    s.sync_vif_ns = p->sync_vif_ns;
+    s.full_ns = p->a.full_ns;
     s.waits_full = p->a.waits_full;
     s.bytes = p->a.bytes;
     return s;

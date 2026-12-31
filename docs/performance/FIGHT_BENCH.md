@@ -14,7 +14,7 @@ Un combat réel rejoué à l'identique, sans joueur, pour mesurer le jeu là où
 | 2 400 | rond | « いいえ » : pas de données sur la carte mémoire (le banc ne dépend pas de la sauvegarde) |
 | 3 050, 3 150 | droite, rond | menu principal → « 対戦 » (versus) |
 | 3 700 … 3 900 | bas ×3, rond | « COM vs COM » |
-| 4 200 … 4 720 | rond, droite ×2, rond, rond, rond | Son Goku (Normal) contre Krillin (Normal) |
+| 4 200 … 4 720 | rond ×4 (le second curseur est déjà sur Krillin ; « droite ×2 », retiré le 2026-12-31, menait à un personnage verrouillé) | Son Goku (Normal) contre Krillin (Normal) |
 | 5 000 | rond | premier terrain (牧草地, prairie au moulin) |
 
 Le combat commence à « READY? » vers 5 760, Krillin gagne vers 10 500. Les deux personnages sont joués par le jeu. Plage mesurée : périodes de 10 s finissant entre 6 000 et 10 200 (`tools/profile/live_periods.py LOG --from 6000 --to 10200`).

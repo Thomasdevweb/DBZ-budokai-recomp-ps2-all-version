@@ -129,6 +129,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h> /* timespec_get (runner_step, DEC-168) */
 #if !defined(_WIN32)
 #include <sys/resource.h> /* getrusage (DEC-117) */
 #include <unistd.h>       /* dup2 (runner_open_log, DEC-143) */
@@ -820,6 +821,19 @@ static void graft_render_size(void* user, int res_pct, int* w, int* h) {
 #endif
 }
 
+/* DEC-174: the renderer in use, as the G_API row of the game's screen counts
+ * them (PS2_RENDERER_*: auto, vulkan, opengl, direct3d11, cpu) */
+static const char* runner_used = "none";
+static const char* runner_asked = "auto"; /* display.ini or PS2_RUNNER_RENDERER */
+static int graft_renderer_used(void* user) {
+    (void)user;
+#ifdef PS2_RUNNER_WINDOW
+    for (int i = PS2_RENDERER_AUTO + 1; i <= PS2_RENDERER_CPU; ++i)
+        if (strcmp(runner_used, ps2_renderer_name(i)) == 0) return i;
+#endif
+    return 0;
+}
+
 /* DEC-097: EXIT on the game's title menu: the game stops as when the window
  * is closed, with exit status 0 */
 static int menu_quit;
@@ -986,10 +1000,17 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     static Ps2PipeStats prev_ps;
     Ps2PipeStats ps = {0};
     if (f->hw->pipe) ps = ps2_pipe_stats(f->hw->pipe);
-    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under, prev_disc, prev_sect;
-    uint64_t under = 0;
+    static uint64_t prev_ns, prev_n, prev_ee, prev_vif, prev_gs, prev_gpu, prev_under, prev_disc, prev_sect, prev_drop, prev_aerr;
+    uint64_t under = 0, drop = 0, aerr = 0;
+    int alow = -1;
 #ifdef PS2_RUNNER_AUDIO
-    if (report_audio) under = ps2_audio_stats(report_audio).underruns;
+    if (report_audio) {
+        const Ps2AudioStats as = ps2_audio_stats(report_audio);
+        under = as.underruns;
+        drop = as.frames_dropped;
+        aerr = as.errors;
+        alow = ps2_audio_take_low_ms(report_audio);
+    }
 #endif
     const Ps2LiveStats s = ps2_live_stats(f->live);
     const uint64_t now = ps2_live_now_ns();
@@ -1002,11 +1023,13 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     const double sec = (double)(now - prev_ns) / 1e9, ms = 1e6 * sec; /* ns -> ms per second */
     const double paced = (double)(s.waited_ns - prev.waited_ns) / ms;
     const char* limit = live_limit(paced,
-                                   1000 - paced - (double)(ee_wait_ns - prev_ee + (s.show_ns - prev.show_ns) + (ps.sync_ns - prev_ps.sync_ns)) / ms,
+                                   1000 - paced - (double)(ee_wait_ns - prev_ee + (s.show_ns - prev.show_ns) + (ps.sync_ns - prev_ps.sync_ns) +
+                                                          (ps.sync_vif_ns - prev_ps.sync_vif_ns) + (ps.full_ns - prev_ps.full_ns)) / ms,
                                    f->hw->pipe ? 1000 - (double)(vif - prev_vif) / ms : -1, f->hw->pipe ? 1000 - (double)(gs - prev_gs) / ms : -1,
                                    (double)(gpu - prev_gpu) / ms);
     fprintf(stderr, "runner: live period vblank=%llu seconds=%.1f vblanks_per_s=%.1f fps=%.1f refresh=%.2f late=%llu stalls=%llu black=%llu scale=%d"
-                    " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu | show=%.0f paced=%.0f gs_read_wait=%.0f gs_reads=%llu | limit=%s\n",
+                    " | ms_per_s ee_wait=%.0f vif_idle=%.0f gs_idle=%.0f gpu=%.0f disc=%.1f | disc_worst_ms=%.1f disc_mib=%.1f | sound_gaps=%llu | show=%.0f paced=%.0f gs_read_wait=%.0f gs_reads=%llu"
+                    " vif_wait=%.0f room_wait=%.0f | audio_low_ms=%d audio_dropped=%llu audio_errors=%llu | limit=%s\n",
             (unsigned long long)n, sec, (double)(n - prev_n) / sec, (double)(s.shown - prev.shown) / sec, s.refresh_mhz / 1000.0,
             (unsigned long long)(s.late - prev.late), (unsigned long long)(s.late_big - prev.late_big),
             (unsigned long long)(s.black - prev.black), s.scale, (double)(ee_wait_ns - prev_ee) / ms,
@@ -1014,7 +1037,9 @@ static void live_report(RunnerFrames* f, uint64_t n) {
             (double)(gpu - prev_gpu) / ms, (double)(disc_ns - prev_disc) / ms, (double)atomic_exchange(&disc_max_ns, 0) / 1e6,
             (double)(disc_sectors - prev_sect) * 2048.0 / 1048576.0, (unsigned long long)(under - prev_under),
             (double)(s.show_ns - prev.show_ns) / ms, (double)(s.waited_ns - prev.waited_ns) / ms,
-            (double)(ps.sync_ns - prev_ps.sync_ns) / ms, (unsigned long long)(ps.syncs - prev_ps.syncs), limit);
+            (double)(ps.sync_ns - prev_ps.sync_ns) / ms, (unsigned long long)(ps.syncs - prev_ps.syncs),
+            (double)(ps.sync_vif_ns - prev_ps.sync_vif_ns) / ms, (double)(ps.full_ns - prev_ps.full_ns) / ms, alow,
+            (unsigned long long)(drop - prev_drop), (unsigned long long)(aerr - prev_aerr), limit);
     fflush(stderr);
     if (ps2_debug_mode_) { /* DEC-147 */
         const double fps = (double)(s.shown - prev.shown) / sec;
@@ -1075,6 +1100,8 @@ static void live_report(RunnerFrames* f, uint64_t n) {
     prev_ns = now;
     prev_n = n;
     prev_ps = ps;
+    prev_drop = drop;
+    prev_aerr = aerr;
     prev_ee = ee_wait_ns;
     prev_vif = vif;
     prev_gs = gs;
@@ -1454,7 +1481,7 @@ static int runner_main(int argc, char** argv) {
 #ifdef PS2_RUNNER_GRAFTS
     /* DEC-076: native grafts of a known game (checked against its code) */
     if (!getenv("PS2_RUNNER_NO_GRAFTS")) {
-        static const DbzHost host = {&c, graft_get, graft_set, graft_quit, graft_render_size};
+        static const DbzHost host = {&c, graft_get, graft_set, graft_quit, graft_render_size, graft_renderer_used};
         grafts = dbz_graft_install(&c, &host);
     }
 #endif
@@ -1656,6 +1683,7 @@ static int runner_main(int argc, char** argv) {
         const char* rn = getenv("PS2_RUNNER_RENDERER");
         int chosen = rn && *rn; /* by the environment */
         if (!chosen) rn = runner_renderer_setting();
+        runner_asked = rn;
 #ifdef PS2_RUNNER_VK
         Ps2GpuApi order[3] = {PS2_GPU_VULKAN, PS2_GPU_OPENGL, PS2_GPU_D3D11};
         int want_gpu = strcmp(rn, "auto") == 0, first = -1;
@@ -1674,12 +1702,19 @@ static int runner_main(int argc, char** argv) {
             /* DEC-124: API validation only when asked (it slowed the GS thread
              * by about 6 % where the Vulkan SDK is installed) */
             const char* valid = getenv("PS2_RUNNER_VALIDATE");
-            for (int a = 0; a < (chosen && first >= 0 ? 1 : 3) && !vk; ++a) {
+            /* DEC-174: a GPU through any of the APIs before a software device
+             * (lavapipe, llvmpipe, WARP) of the first one; the software ones
+             * in a second round. Not when the environment names the renderer.
+             * FR : une vraie carte graphique avant un rendu logiciel. */
+            const int strict = chosen && first >= 0;
+            for (int t = 0; t < (strict ? 1 : 6) && !vk; ++t) {
+                const int a = t % 3, hw_only = !strict && t < 3 && vkhw && vkhw[0] == '1';
+                if (t >= 3 && !(vkhw && vkhw[0] == '1')) break; /* tests ask for a software device: one round */
                 if (!ps2_gpu_api_built(order[a])) {
                     snprintf(vkerr, sizeof vkerr, "%s: not built in this version", ps2_gpu_api_name(order[a]));
                     continue;
                 }
-                Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), valid && valid[0] == '1', noil && noil[0] == '1', order[a], 0};
+                Ps2GpuOptions vkopt = {!(vkhw && vkhw[0] == '1'), valid && valid[0] == '1', noil && noil[0] == '1', order[a], 0, hw_only};
                 char e[200];
                 vk = ps2_gpu_create(&vkopt, e, sizeof e);
 #ifdef PS2_RUNNER_WINDOW
@@ -1791,8 +1826,10 @@ static int runner_main(int argc, char** argv) {
             fprintf(stderr, "runner: unknown PS2_RUNNER_RENDERER '%s' (auto, vulkan, opengl, direct3d11, cpu, none)\n", rn);
             return 2;
         }
+        runner_used = sw ? "cpu" : runner_api ? runner_api : "none";
     }
 #ifdef PS2_RUNNER_WINDOW
+    int slow_renderer = 0; /* DEC-174: drawn by the processor (window title) */
     /* DEC-122: the machine measured, a profile for the settings left on
      * auto. PS2_RUNNER_PROFILE=off: none (tests, comparisons).
      * FR : mesure de la machine, profil pour les reglages laisses sur auto. */
@@ -1825,6 +1862,16 @@ static int runner_main(int argc, char** argv) {
             fprintf(stderr, "runner: hardware profile %s: %s; ram %llu MiB\n",
                     prof.tier == PS2_TIER_LOW ? "low" : prof.tier == PS2_TIER_MEDIUM ? "medium" : "high", prof.why,
                     (unsigned long long)hi.ram_mib);
+            /* DEC-174: read by the launchers (launcher_core.c, lc_run_status):
+             * keep the keys; the device goes last, to the end of the line
+             * FR : rendu et profil, lus par les lanceurs pour le joueur */
+            const char* dev = "";
+#ifdef PS2_RUNNER_VK
+            if (vk) dev = ps2_gpu_device_name(vk);
+#endif
+            slow_renderer = sw || hi.gpu_kind == PS2_GPU_KIND_SOFTWARE;
+            fprintf(stderr, "runner: status renderer=%s asked=%s software=%d profile=%s device=%s\n", runner_used, runner_asked, slow_renderer,
+                    prof.tier == PS2_TIER_LOW ? "low" : prof.tier == PS2_TIER_MEDIUM ? "medium" : "high", dev);
         }
     }
 #endif
@@ -1837,6 +1884,11 @@ static int runner_main(int argc, char** argv) {
     {
         char werr[256];
         const char* title = getenv("PS2_RUNNER_TITLE");  // window title, e.g. the game's name
+        char slow_title[256];
+        if (slow_renderer) { /* no graphics card in use: the player sees why it is slow */
+            snprintf(slow_title, sizeof slow_title, "%s - RENDU LOGICIEL (LENT)", title && *title ? title : "PS2 native");
+            title = slow_title;
+        }
         ps2_window_set_driver(runner_api);
 #ifdef PS2_RUNNER_VK
         /* DEC-151: not while diagnostics read the captured pixels */
@@ -2177,6 +2229,7 @@ static int runner_main(int argc, char** argv) {
 #ifdef PS2_RUNNER_AUDIO
             if (raud.host) {
                 Ps2AudioStats as = ps2_audio_stats(raud.host);
+                fprintf(stderr, " stretched=%llu shortened=%llu", (unsigned long long)as.stretched, (unsigned long long)as.shortened);
                 fprintf(stderr, " played=%llu dropped=%llu underruns=%llu gaps=%llu", (unsigned long long)(as.frames_in - as.frames_dropped),
                         (unsigned long long)as.frames_dropped, (unsigned long long)as.underruns, (unsigned long long)as.gaps);
                 ps2_audio_close(raud.host);

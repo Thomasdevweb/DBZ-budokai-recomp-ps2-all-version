@@ -91,6 +91,8 @@ typedef struct Ps2PipeStats {
     uint64_t records, syncs, sync_vif, waits_full, bytes;
     uint64_t sync_ns; /* EE thread waiting in ps2_pipe_sync and
                        * ps2_pipe_read_wait (the game reads GS memory) */
+    uint64_t sync_vif_ns; /* DEC-173: EE thread waiting in ps2_pipe_sync_vif */
+    uint64_t full_ns;     /* and for room in the first ring */
 } Ps2PipeStats;
 Ps2PipeStats ps2_pipe_stats(const Ps2Pipe* p);
 /* Work of the GS thread by where the GS data came from (diagnostics, to

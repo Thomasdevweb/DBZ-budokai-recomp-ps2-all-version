@@ -103,6 +103,7 @@ public:
     bool slots() const override { return cs_slot_ != nullptr; }
     bool picture_slot(int slot, Image* src, uint32_t w, uint32_t h, const PicCopy* c, size_t n) override;
     int present_kind() const override { return cs_slot_ ? 3 : 0; }
+    int kind() const override { return software_ ? 1 : 0; } // DEC-174
     bool present_start(uint64_t surface) override;
     void present_stop() override;
     int present(const PresentView& v) override;
@@ -132,6 +133,7 @@ private:
     ID3D11DeviceContext* ctx_ = nullptr;
     ID3D11InfoQueue* info_ = nullptr;
     std::string name_;
+    bool software_ = false; // DEC-174: WARP
     bool interlock_ = false;
     ID3D11VertexShader* vs_ = nullptr;
     ID3D11PixelShader* ps_ = nullptr;
@@ -535,6 +537,8 @@ bool DxDev::init(const DevOptions& opt, char* err, size_t err_size) {
             char utf8[256];
             int n = WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, utf8, sizeof utf8, nullptr, nullptr);
             name_ = n > 0 ? utf8 : "Direct3D 11";
+            // WARP, also given as "hardware" where no GPU has a driver (Microsoft Basic Render Driver)
+            software_ = desc.VendorId == 0x1414 && desc.DeviceId == 0x8c;
         } else {
             name_ = "Direct3D 11";
         }

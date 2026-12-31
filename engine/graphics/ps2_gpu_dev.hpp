@@ -183,6 +183,11 @@ public:
     struct CopyRect { int sx, sy, dx, dy; uint32_t w, h; };
     virtual bool lazy_lo() const { return false; }
     virtual void copy_rects(Image* src, Image* dst, const CopyRect* r, size_t n) { (void)src; (void)dst; (void)r; (void)n; }
+    // DEC-173: GS pixels (x, y) .. (x + w, y + h) of dst, each from the larger
+    // pixel (ceil(x * xn / xd), ceil(y * yn / yd)) of src, in one pass.
+    // false: not available, nothing recorded (copy_rects then)
+    struct Pick { uint32_t x, y, w, h, xn, yn, xd, yd; };
+    virtual bool pick_image(Image* src, Image* dst, const Pick& p) { (void)src; (void)dst; (void)p; return false; }
     // DEC-160: blocks of a 32-bit buffer image (PSMCT32) written into B_VRAM
     // as the GS stores them: for each page, the blocks of mask of the 64 x 32
     // pixels at (x, y) of im, the page starting at local memory word `word`.

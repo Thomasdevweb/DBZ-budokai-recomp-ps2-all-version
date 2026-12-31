@@ -34,6 +34,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "launcher_core.h"
+#include "launcher_games.h"
 #include "iso/ps2_disc.h"
 #include "formats/ps2_zip.h"
 #include "platform/ps2_mods_scan.h" /* mods (DEC-101) */
@@ -290,6 +291,13 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     /* DEC-092: ~/.local/share/dbz-budokai-recomp (Linux, Steam Deck),
      * %APPDATA%\dbz-budokai-recomp (Windows); empty organisation = no
      * intermediate folder */
+    const char* td = getenv("PS2_LAUNCHER_DATA"); /* tests: another data folder, the player's is not touched */
+    if (td && *td) {
+        snprintf(p->data, sizeof p->data, "%s", td);
+        strip_slash(p->data);
+        if (!SDL_CreateDirectory(p->data)) { snprintf(err, err_size, "dossier de donnees: %s", SDL_GetError()); return 0; }
+        return 1;
+    }
     char* d = SDL_GetPrefPath("", "dbz-budokai-recomp");
     if (!d) { snprintf(err, err_size, "dossier de donnees: %s", SDL_GetError()); return 0; }
     snprintf(p->data, sizeof p->data, "%s", d);
@@ -589,9 +597,55 @@ static int android_start_game(const char* const* args, SDL_Environment* env, cha
 }
 #endif
 
+/* ---------------------------------------------------------------- games -- */
+
+/* DEC-176: which game of the list an ISO is; NULL + message in err if it is
+ * not a PS2 disc or is not in the list */
+static const LcGame* read_game(const char* iso, char* err, size_t err_size) {
+    char e[256];
+    Ps2Disc* d = ps2_disc_open(iso, e, sizeof e);
+    if (!d) { snprintf(err, err_size, "ISO illisible: %s", e); return NULL; }
+    uint32_t lsn = 0, size = 0;
+    const LcGame* g = NULL;
+    if (!ps2_disc_find(d, "/SYSTEM.CNF", &lsn, &size) || size == 0 || size > 16384) {
+        snprintf(err, err_size, "pas de SYSTEM.CNF: ce n'est pas un disque PS2");
+    } else {
+        uint8_t buf[16384];
+        uint32_t secs = (size + 2047u) / 2048u;
+        char boot[64];
+        if (!ps2_disc_read(d, lsn, secs, buf)) snprintf(err, err_size, "lecture de SYSTEM.CNF impossible");
+        else if (!lc_boot_name((const char*)buf, size, boot, sizeof boot)) snprintf(err, err_size, "SYSTEM.CNF sans ligne BOOT2");
+        else if (!(g = lc_game_by_boot(boot))) snprintf(err, err_size, "jeu %s inconnu : non pris en charge", boot);
+    }
+    ps2_disc_close(d);
+    return g;
+}
+
+/* the same for the ISO of the settings, asked at each picture: read once */
+static const LcGame* game_of(const char* iso) {
+    static char last[LC_PATH];
+    static const LcGame* g;
+    char err[300];
+    if (!iso[0]) return NULL;
+    if (!g || strcmp(last, iso) != 0) {
+        if (!is_file(iso)) return NULL;
+        g = read_game(iso, err, sizeof err);
+        snprintf(last, sizeof last, "%s", g ? iso : "");
+    }
+    return g;
+}
+
+/* the build of a game: <data>/game for the version that was the only one
+ * before DEC-176 (nothing to rebuild), <data>/game-SLES-51233 for the others */
+static void game_dir(const Paths* p, const LcGame* g, char* out, size_t n) {
+    char d[64];
+    snprintf(d, sizeof d, "%s%s", g && !g->legacy ? "game-" : "game", g && !g->legacy ? g->serial : "");
+    data_path(p, out, n, d);
+}
+
 /* ---------------------------------------------------------------- build -- */
 
-enum { B_IDLE, B_RECOMP, B_COMPILE, B_LINK, B_CHECK, B_DONE, B_FAILED };
+enum { B_IDLE, B_HASH, B_RECOMP, B_COMPILE, B_LINK, B_CHECK, B_DONE, B_FAILED };
 
 typedef struct Build {
     int state;
@@ -611,6 +665,12 @@ typedef struct Build {
     char error[512];
     char status[160];
     LcStamp stamp;
+    /* DEC-177: the ISO's SHA-256, read by a thread */
+    const LcGame* game;
+    SDL_Thread* hasher;
+    SDL_AtomicInt hash_stop, hash_end; /* hash_end: 1 read, 2 failed */
+    SDL_AtomicInt hash_mib;
+    char sha[65];
 } Build;
 
 static void tools_stamp(const Paths* p, LcStamp* s) {
@@ -656,11 +716,13 @@ static int build_is_current(const Paths* p, const char* iso) {
     LcStamp want, have;
     make_stamp(p, iso, tmp.cc_text, &want);
     char f[LC_PATH];
-    data_path(p, f, sizeof f, "game/build.stamp");
+    char dir[LC_PATH];
+    game_dir(p, game_of(iso), dir, sizeof dir);
+    lc_join(f, sizeof f, dir, "build.stamp");
     char* t = load_text(f);
     int ok = t && lc_stamp_read(&have, t) && lc_stamp_equal(&want, &have);
     SDL_free(t);
-    data_path(p, f, sizeof f, "game/" LC_GAMELIB);
+    lc_join(f, sizeof f, dir, LC_GAMELIB);
     return ok && is_file(f);
 }
 
@@ -672,14 +734,56 @@ static void fail(Build* b, const char* fmt, const char* a, const char* c) {
 
 static void stop_all(Build* b) {
     for (int i = 0; i < MAX_JOBS; ++i) proc_kill(&b->run[i]);
+    if (b->hasher) {
+        SDL_SetAtomicInt(&b->hash_stop, 1);
+        SDL_WaitThread(b->hasher, NULL);
+        b->hasher = NULL;
+    }
     b->running = 0;
 }
 
+/* DEC-177: is this ISO one of the verified dumps? Its SHA-256 is read once
+ * per file (path, size and date kept in iso-sha256.txt). */
+static int hash_step(void* user, unsigned long long done) {
+    Build* b = user;
+    SDL_SetAtomicInt(&b->hash_mib, (int)(done >> 20));
+    return !SDL_GetAtomicInt(&b->hash_stop);
+}
+static int SDLCALL hash_main(void* user) {
+    Build* b = user;
+    const int ok = lc_sha256_file(b->iso, b->sha, hash_step, b);
+    SDL_SetAtomicInt(&b->hash_end, ok ? 1 : 2);
+    return 0;
+}
+static void hash_line(const Build* b, char* out, size_t n) {
+    snprintf(out, n, "%s|%llu|%lld|", b->iso, (unsigned long long)b->stamp.iso_size, (long long)b->stamp.iso_mtime);
+}
+static int hash_kept(const Paths* p, Build* b) {
+    char f[LC_PATH], want[LC_PATH + 64];
+    data_path(p, f, sizeof f, "iso-sha256.txt");
+    hash_line(b, want, sizeof want);
+    char* t = load_text(f);
+    const size_t n = strlen(want);
+    const int ok = t && strncmp(t, want, n) == 0 && strlen(t + n) >= 64;
+    if (ok) snprintf(b->sha, sizeof b->sha, "%s", t + n);
+    SDL_free(t);
+    return ok;
+}
+/* 1 if the ISO may be translated; else the build stops with the reason */
+static int hash_accepted(Build* b) {
+    if (lc_game_dump_known(b->game, b->sha)) return 1;
+    fail(b, "ISO refusee : son contenu n'est pas une copie verifiee de %s.%s", b->game ? b->game->serial : "?", "");
+    snprintf(b->status, sizeof b->status, "SHA-256 %s", b->sha);
+    return 0;
+}
+
+static void start_recomp(const Paths* p, Build* b);
 static void build_start(const Paths* p, Build* b, const char* iso) {
     memset(b, 0, sizeof *b);
+    b->game = game_of(iso);
     snprintf(b->iso, sizeof b->iso, "%s", iso);
     data_path(p, b->work, sizeof b->work, "build-new");
-    data_path(p, b->final_dir, sizeof b->final_dir, "game");
+    game_dir(p, b->game, b->final_dir, sizeof b->final_dir);
     compiler_of(p, b);
     make_stamp(p, iso, b->cc_text, &b->stamp);
     b->started = SDL_GetTicks();
@@ -699,7 +803,18 @@ static void build_start(const Paths* p, Build* b, const char* iso) {
     SDL_SetEnvironmentVariable(b->env, "ZIG_GLOBAL_CACHE_DIR", zc, true);
     SDL_SetEnvironmentVariable(b->env, "ZIG_LOCAL_CACHE_DIR", zc, true);
     if (p->zig_lib[0]) SDL_SetEnvironmentVariable(b->env, "ZIG_LIB_DIR", p->zig_lib, true); /* DEC-109 */
-    /* 1. both recompilers at once */
+    if (hash_kept(p, b)) {
+        if (hash_accepted(b)) start_recomp(p, b);
+        return;
+    }
+    b->hasher = SDL_CreateThread(hash_main, "iso-sha256", b);
+    if (!b->hasher) { fail(b, "verification de l'ISO impossible: %s%s", SDL_GetError(), ""); return; }
+    b->state = B_HASH;
+    snprintf(b->status, sizeof b->status, "Verification de l'ISO (empreinte SHA-256)...");
+}
+
+/* 1. both recompilers at once */
+static void start_recomp(const Paths* p, Build* b) {
     static char recomp[LC_PATH], vurecomp[LC_PATH], out_m[LC_PATH], out_v[LC_PATH], img[LC_PATH], rep[LC_PATH], vrep[LC_PATH];
     static char sp_m[8], sp_v[8];
     lc_join(recomp, sizeof recomp, p->tools, LC_TOOL_RECOMP);
@@ -779,6 +894,20 @@ static void build_tick(const Paths* p, Build* b) {
         if (b->state == B_COMPILE) ++b->units_done;
         b->unit_of[i] = -1;
     }
+    if (b->state == B_HASH) {
+        const int end = SDL_GetAtomicInt(&b->hash_end);
+        if (!end) return;
+        SDL_WaitThread(b->hasher, NULL);
+        b->hasher = NULL;
+        if (end != 1) { fail(b, "lecture complete de l'ISO impossible%s%s", "", ""); return; }
+        char f[LC_PATH], l[LC_PATH + 160];
+        data_path(p, f, sizeof f, "iso-sha256.txt");
+        hash_line(b, l, sizeof l);
+        snprintf(l + strlen(l), sizeof l - strlen(l), "%s\n", b->sha);
+        save_text(f, l);
+        if (hash_accepted(b)) start_recomp(p, b);
+        return;
+    }
     if (b->state == B_RECOMP && b->running == 0) {
         /* parts written by --split */
         b->units = 0;
@@ -850,6 +979,7 @@ static void build_end(Build* b) {
 /* 0..1 */
 static float build_progress(const Build* b) {
     switch (b->state) {
+    case B_HASH: return b->stamp.iso_size ? 0.05f * (float)SDL_GetAtomicInt((SDL_AtomicInt*)&b->hash_mib) / (float)(b->stamp.iso_size / 1048576u + 1u) : 0.0f;
     case B_RECOMP: return 0.05f;
     case B_COMPILE: return 0.10f + 0.85f * (float)b->units_done / (float)(b->units ? b->units : 1);
     case B_LINK: return 0.96f;
@@ -861,35 +991,30 @@ static float build_progress(const Build* b) {
 
 /* ------------------------------------------------------------- ISO check -- */
 
-/* 1 if the ISO opens and boots SLPS_251.74; else a message in err */
+/* 1 if the ISO is a version this engine rebuilds; else a message in err */
 static int check_iso(const char* iso, char* err, size_t err_size) {
-    char e[256];
-    Ps2Disc* d = ps2_disc_open(iso, e, sizeof e);
-    if (!d) { snprintf(err, err_size, "ISO illisible: %s", e); return 0; }
-    uint32_t lsn = 0, size = 0;
-    int ok = 0;
-    if (!ps2_disc_find(d, "/SYSTEM.CNF", &lsn, &size) || size == 0 || size > 16384) {
-        snprintf(err, err_size, "pas de SYSTEM.CNF: ce n'est pas un disque PS2");
-    } else {
-        uint8_t buf[16384];
-        uint32_t secs = (size + 2047u) / 2048u;
-        char boot[64];
-        if (!ps2_disc_read(d, lsn, secs, buf)) snprintf(err, err_size, "lecture de SYSTEM.CNF impossible");
-        else if (!lc_boot_name((const char*)buf, size, boot, sizeof boot)) snprintf(err, err_size, "SYSTEM.CNF sans ligne BOOT2");
-        else if (!lc_is_supported(boot))
-            snprintf(err, err_size, "jeu %s non pris en charge (attendu: SLPS_251.74, Dragon Ball Z Budokai JP)", boot);
-        else ok = 1;
+    const LcGame* g = read_game(iso, err, err_size);
+    if (!g) return 0;
+    if (g->playable) return 1;
+    snprintf(err, err_size, "%s (%s) reconnu, mais non pris en charge.", g->title, g->serial);
+    return 0;
+}
+/* "Versions jouables : SLPS-25174, SLES-51233, ..." */
+static const char* playable_list(void) {
+    static char l[200];
+    snprintf(l, sizeof l, "Versions jouables :");
+    int k = 0;
+    for (size_t i = 0; i < lc_game_count(); ++i) {
+        const LcGame* g = lc_game_at(i);
+        if (g->playable) snprintf(l + strlen(l), sizeof l - strlen(l), "%s %s", k++ ? "," : "", g->serial);
     }
-    ps2_disc_close(d);
-    return ok;
+    return l;
 }
 
 /* ----------------------------------------------------------------- game -- */
 
 /* display.ini with the launcher's first settings, if the game has none yet */
-static void display_defaults(const Paths* p) {
-    char disp[LC_PATH];
-    data_path(p, disp, sizeof disp, "display.ini");
+static void display_defaults(const char* disp) {
     if (is_file(disp)) return;
     /* Steam sets SteamDeck=1 in Game Mode: fullscreen at the panel size */
 #if defined(__ANDROID__)
@@ -906,8 +1031,11 @@ static void display_defaults(const Paths* p) {
 static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* err, size_t err_size) {
     const char* iso = set->iso;
     const char* set_pad = set->pad;
-    char f[LC_PATH];
-    data_path(p, f, sizeof f, "game/recomp.json");
+    const LcGame* g = game_of(iso);
+    if (!g || !g->playable) { snprintf(err, err_size, "ISO non prise en charge: %s", iso); return 0; }
+    char f[LC_PATH], gdir[LC_PATH];
+    game_dir(p, g, gdir, sizeof gdir);
+    lc_join(f, sizeof f, gdir, "recomp.json");
     char* rep = load_text(f);
     char entry[9];
     int ok = rep && lc_report_entry(rep, entry);
@@ -915,14 +1043,25 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     if (!ok) { snprintf(err, err_size, "rapport de recompilation illisible: %s", f); return 0; }
     static char exe[LC_PATH], img[LC_PATH], ppm[LC_PATH], so[LC_PATH], save[LC_PATH], disp[LC_PATH], usage[LC_PATH];
     lc_join(exe, sizeof exe, p->tools, LC_TOOL_GAME);
-    data_path(p, img, sizeof img, "game/image.bin");
+    lc_join(img, sizeof img, gdir, "image.bin");
     data_path(p, ppm, sizeof ppm, "last.ppm");
-    data_path(p, so, sizeof so, "game/" LC_GAMELIB);
-    data_path(p, save, sizeof save, "save");
-    data_path(p, disp, sizeof disp, "display.ini");
-    data_path(p, usage, sizeof usage, "texture-usage.txt"); /* DEC-132: next to the display settings */
+    lc_join(so, sizeof so, gdir, LC_GAMELIB);
+    if (g->legacy || !g->folder[0]) {
+        data_path(p, save, sizeof save, "save");
+        data_path(p, disp, sizeof disp, "display.ini");
+        data_path(p, usage, sizeof usage, "texture-usage.txt"); /* DEC-132: next to the display settings */
+    } else { /* DEC-176: the version's own save and settings, those of the Qt launcher (DEC-128) */
+        char n[LC_PATH];
+        snprintf(n, sizeof n, "save/%s", g->folder);
+        data_path(p, save, sizeof save, n);
+        snprintf(n, sizeof n, "config/%s", g->folder);
+        data_path(p, f, sizeof f, n);
+        SDL_CreateDirectory(f);
+        lc_join(disp, sizeof disp, f, "display.ini");
+        lc_join(usage, sizeof usage, f, "texture-usage.txt");
+    }
     SDL_CreateDirectory(save);
-    display_defaults(p);
+    display_defaults(disp);
     SDL_Environment* env = SDL_CreateEnvironment(true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_ISO", iso, true);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAMELIB", so, true);
@@ -932,7 +1071,7 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
     static char vkc[LC_PATH];
     data_path(p, vkc, sizeof vkc, "vulkan-cache.bin"); /* DEC-169 */
     SDL_SetEnvironmentVariable(env, "PS2_VK_CACHE", vkc, true);
-    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TITLE", TITLE, false);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_TITLE", g->window_title[0] ? g->window_title : TITLE, false);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_THREADS", "1", false);
     SDL_SetEnvironmentVariable(env, "PS2_VK_HARDWARE", "1", false);
     SDL_SetEnvironmentVariable(env, "PS2_RUNNER_HOLD", "0", false);
@@ -952,7 +1091,7 @@ static int game_launch(const Paths* p, const LcSettings* set, Proc* game, char* 
         SDL_SetEnvironmentVariable(env, "PS2_RUNNER_MODS_DIR", modsd, true);
         SDL_SetEnvironmentVariable(env, "PS2_RUNNER_MODS_STATE", modst, true);
     }
-    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAME_ID", "SLPS-25174", true);
+    SDL_SetEnvironmentVariable(env, "PS2_RUNNER_GAME_ID", g->serial, true);
     if (set->export_textures) {
         data_path(p, texdir, sizeof texdir, "textures");
         SDL_CreateDirectory(texdir);
@@ -1103,6 +1242,8 @@ typedef struct Ui {
     Build b;
     Proc game;
     int play_after_build;
+    int ran;                 /* DEC-174: `run` holds the last game's renderer and profile */
+    LcRunStatus run;
     Uint32 dialog_event;
     /* gamepad screen (DEC-072): controllers connected, last button seen on each */
     SDL_JoystickID pads[16];
@@ -1121,6 +1262,19 @@ typedef struct Ui {
     void (*snap_next)(void* user, SDL_Renderer* r); /* scripted test drive only */
     void* snap_user;
 } Ui;
+
+/* DEC-174: renderer and profile of the last game, from the start of its journal
+ * FR : rendu et profil de la derniere partie, montres sur l'accueil */
+static void read_run_status(Ui* u) {
+    char f[LC_PATH];
+    data_path(&u->paths, f, sizeof f, "game.log");
+    static char t[65536];
+    size_t n = 0;
+    SDL_IOStream* s = SDL_IOFromFile(f, "rb");
+    if (s) { n = SDL_ReadIO(s, t, sizeof t - 1); SDL_CloseIO(s); }
+    t[n] = 0;
+    u->ran = lc_run_status(t, &u->run);
+}
 
 static void save_settings(Ui* u) {
     char t[3 * LC_PATH], f[LC_PATH];
@@ -1197,7 +1351,7 @@ static void next_place(Ui* u) {
 
 static void choose_iso(Ui* u, const char* path) {
     char err[512];
-    if (!check_iso(path, err, sizeof err)) { message(u, S_PICK, "Cette ISO ne convient pas.", err, path); return; }
+    if (!check_iso(path, err, sizeof err)) { message(u, S_PICK, "Cette ISO ne convient pas.", err, playable_list()); return; }
     snprintf(u->set.iso, sizeof u->set.iso, "%s", path);
     snprintf(u->set.folder, sizeof u->set.folder, "%s", u->folder);
     save_settings(u);
@@ -1547,6 +1701,10 @@ static void draw(Ui* u) {
         text_fit(&p, 8, 4, u->set.iso[0] ? u->set.iso : "(aucune, choisis-la)", cols - 6);
         int cur = u->set.iso[0] && build_is_current(&u->paths, u->set.iso);
         text(&p, 2, 5, cur ? "Jeu compile : pret" : "Jeu compile : a faire (1 a 5 minutes, une seule fois)");
+        const LcGame* g = game_of(u->set.iso);
+        char gl[200];
+        snprintf(gl, sizeof gl, "Jeu : %s (%s, %s)", g ? g->title : "", g ? g->region : "", g ? g->serial : "");
+        if (g) text_fit(&p, 2, 7, gl, cols);
         text(&p, 2, 6, u->paths.zig[0] ? "Compilateur : Zig embarque" : "Compilateur : celui du systeme (cc)");
         char padline[200];
         snprintf(padline, sizeof padline, "Manette : %s", u->set.pad[0] ? u->set.pad_name : "automatique");
@@ -1561,6 +1719,19 @@ static void draw(Ui* u) {
             hit(u, 9.0f + 1.5f * (float)i, 1.5f, i);
         }
         color(&p, 120, 130, 150);
+        if (u->ran) {
+            char l[300];
+            snprintf(l, sizeof l, "Derniere partie : %s%s%s, profil %s", u->run.renderer, u->run.device[0] ? " - " : "", u->run.device, u->run.profile);
+            text_fit(&p, 2, 18.5f, l, cols);
+            if (u->run.warning) color(&p, 255, 120, 90);
+            if (u->run.warning == LC_RUN_SOFTWARE)
+                text_fit(&p, 2, 20, "Carte graphique non utilisee : jeu lent. Mets a jour son pilote.", cols);
+            else if (u->run.warning == LC_RUN_FALLBACK) {
+                snprintf(l, sizeof l, "%s ne marche pas sur ce PC : %s utilise a la place.", u->run.asked, u->run.renderer);
+                text_fit(&p, 2, 20, l, cols);
+            }
+            color(&p, 120, 130, 150);
+        }
         text_fit(&p, 2, (float)rows - 3, "Donnees et sauvegardes :", cols);
         text_fit(&p, 2, (float)rows - 2, u->paths.data, cols);
         break;
@@ -1822,6 +1993,7 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
     data_path(paths, f, sizeof f, "launcher.ini");
     char* t = load_text(f);
     if (t) lc_settings_read(&u.set, t);
+    read_run_status(&u);
     SDL_free(t);
     migrate_pack(&u); /* DEC-101 */
     u.mods_on_count = mods_on(&u);
@@ -1843,7 +2015,7 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
     u.dialog_event = SDL_RegisterEvents(1);
     if (iso_arg) {
         char err[512];
-        if (!check_iso(iso_arg, err, sizeof err)) message(&u, S_HOME, "Cette ISO ne convient pas.", err, iso_arg);
+        if (!check_iso(iso_arg, err, sizeof err)) message(&u, S_HOME, "Cette ISO ne convient pas.", err, playable_list());
         else save_settings(&u);
     }
     int quit = 0;
@@ -1926,7 +2098,8 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
 #else
                 data_path(&u.paths, lf, sizeof lf, "build.log");
 #endif
-                message(&u, S_HOME, "La compilation a echoue.", u.b.error, lf);
+                if (u.b.sha[0] && !lc_game_dump_known(u.b.game, u.b.sha)) message(&u, S_HOME, "Cette ISO est refusee.", u.b.error, u.b.status); /* DEC-177 */
+                else message(&u, S_HOME, "La compilation a echoue.", u.b.error, lf);
             }
         }
         if (u.screen == S_GAME) {
@@ -1936,6 +2109,7 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
                 g_log = NULL;
                 SDL_ShowWindow(u.win);
                 SDL_RaiseWindow(u.win);
+                read_run_status(&u);
                 u.screen = S_HOME;
                 u.sel = 0;
                 if (code == 7) /* DEC-070: the card folder is in use */

@@ -1,0 +1,21 @@
+#version 450
+// DEC-173: a buffer image taken back from its larger image (DEC-159): each
+// GS pixel gets the first larger pixel at its position, up(x) = ceil(x * n
+// / d), as Scale::up of ps2_gpu.cpp. One dispatch instead of one copy region
+// per line and per column.
+// FR : image a la taille de la console reprise de l'image agrandie.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform PC {
+    uvec2 xy;   // first GS pixel
+    uvec2 size; // GS pixels
+    uvec2 n;    // larger pixels ...
+    uvec2 d;    // ... per d GS pixels, by axis
+} pc;
+layout(set = 0, binding = 0, r32ui) uniform readonly uimage2D src;
+layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D dst;
+
+void main() {
+    if (any(greaterThanEqual(gl_GlobalInvocationID.xy, pc.size))) return;
+    uvec2 p = pc.xy + gl_GlobalInvocationID.xy;
+    imageStore(dst, ivec2(p), imageLoad(src, ivec2((p * pc.n + pc.d - 1u) / pc.d)));
+}

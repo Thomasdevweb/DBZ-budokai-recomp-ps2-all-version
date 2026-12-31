@@ -10,7 +10,7 @@
 namespace dbzl {
 
 enum class SupportLevel {
-    Playable,   // rebuilt by this engine and tested (today only SLPS-25174)
+    Playable,   // rebuilt by this engine and tested (Budokai 1: JAP, EUR, USA)
     Recognized, // identified, not rebuilt: shown as "non pris en charge"
     Unknown     // serial not in the catalogue
 };
@@ -25,7 +25,7 @@ struct CatalogVersion {
     QString edition;    // may be empty
     SupportLevel support = SupportLevel::Unknown;
     bool verified = false;     // serial checked on a real disc by this project
-    QStringList knownSha256;   // known good dumps (information only)
+    QStringList knownSha256;   // verified dumps: a playable version is accepted only if its ISO is one of them (DEC-177)
     // multi-version install: folder below the data root ("DBZ1/JAP"), used for
     // the installed game, save/<folder> and config/<folder>; empty: the old
     // shared layout. FR : dossier de la version (installation, sauvegardes, réglages).
@@ -43,6 +43,8 @@ public:
 
     std::optional<CatalogVersion> find(const QString& serial) const;
     const QList<CatalogVersion>& versions() const { return versions_; }
+    // One more verified dump of a version (tests: images made on the fly); false if the serial is unknown.
+    bool addKnownDump(const QString& serial, const QString& sha256);
 
     // Region from the product code prefix when the serial is not catalogued
     // (SLPS/SLPM/SCPS… Japon, SLUS/SCUS États-Unis, SLES/SCES Europe, SLKA/SCKA

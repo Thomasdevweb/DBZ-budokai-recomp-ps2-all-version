@@ -214,6 +214,7 @@ struct Ps2Gpu {
     bool hd_textures = false; // Ps2GpuOptions.hd_textures (DEC-069, off since DEC-084)
     bool lazy_lo = false;     // DEC-159: shown buffers drawn only at the larger size
     uint64_t hd_only_flushes = 0, lo_catch_ups = 0; // DEC-159 statistics
+    bool pick_pass = true;    // DEC-173: catch_up_gpu in one pass (off: by copies)
     bool gpu_copies = true;                         // DEC-160: local copies on the GPU (PS2_GPU_COPY=0: off)
     uint64_t gpu_copy_count = 0, hd_copies = 0, host_pages = 0, gone_regained = 0, partial_blocks = 0;
     // DEC-160: buffers whose blocks textures read go into the GPU copy of
@@ -1699,22 +1700,22 @@ void on_prim(void* user, const Ps2GsPrim* p) {
              std::min({static_cast<int>(std::ceil(maxy)) - 1, sc.y1, static_cast<int>(kDim) - 1})};
     // DEC-105: a primitive thinner than a GS pixel can cover no GS pixel but
     // still cover samples of the larger pass (DEC-064), which lie at
-    // k - 1/2 + (i + 1/2) / s for GS pixel k: it is kept for that pass
+    // i * d / n (DEC-108), between two GS pixels: it is kept for that pass
     // (the native pass draws nothing of it). Dropping it left a row or
     // column without colour inside the shapes the game draws as fans of
-    // triangles (the line across the dragon ball's highlight). Bounds
-    // taken for s = 2 * scale (field pictures double Y), the frame buffer's
-    // width at most.
+    // triangles (the line across the dragon ball's highlight). Its box
+    // starts at the GS pixel before it (DEC-174: one in the middle between
+    // two was still dropped), the frame buffer's width at most.
     // FR : une primitive plus fine qu'un pixel de la console ne couvre aucun
     // de ses pixels mais couvre des points du dessin agrandi : elle est
     // gardée pour lui (sinon une ligne sans couleur dans les formes faites
     // de triangles en éventail, comme le reflet de la boule de cristal).
     if (box.empty()) {
         if (!gp->hd_on()) return; // nothing can be covered
-        const float h = 0.5f - 0.25f / std::max(gp->scx.f(), gp->scy.f());
-        box = Rect{std::max({static_cast<int>(std::ceil(minx - h)), sc.x0, 0}), std::max({static_cast<int>(std::ceil(miny - h)), sc.y0, 0}),
-                   std::min({static_cast<int>(std::ceil(maxx + h)) - 1, sc.x1, static_cast<int>(fbw * 64u) - 1, static_cast<int>(kDim) - 1}),
-                   std::min({static_cast<int>(std::ceil(maxy + h)) - 1, sc.y1, static_cast<int>(kDim) - 1})};
+        const int bx = static_cast<int>(std::floor(minx)), by = static_cast<int>(std::floor(miny));
+        box = Rect{std::max({bx, sc.x0, 0}), std::max({by, sc.y0, 0}),
+                   std::min({std::max(static_cast<int>(std::ceil(maxx)) - 1, bx), sc.x1, static_cast<int>(fbw * 64u) - 1, static_cast<int>(kDim) - 1}),
+                   std::min({std::max(static_cast<int>(std::ceil(maxy)) - 1, by), sc.y1, static_cast<int>(kDim) - 1})};
         if (box.empty()) return;
     }
 
@@ -2226,6 +2227,19 @@ bool catch_up_gpu(Ps2Gpu* gp, Target& t) {
     t.behind = Rect{};
     HdTarget* h = hd_find(gp, t.bp, t.bw, t.z);
     Dev* d = gp->dev;
+    if (h && gp->pick_pass) { // DEC-173
+        d->begin();
+        if (d->pick_image(h->img, t.img, {static_cast<uint32_t>(b.x0), static_cast<uint32_t>(b.y0), b.w(), b.h(), h->sx.n, h->sy.n, h->sx.d, h->sy.d})) {
+            if (!d->run_async()) {
+                t.valid = t.dirty = t.caught = Rect{};
+                return false;
+            }
+            t.caught.add(b);
+            ++gp->lo_catch_ups;
+            return true;
+        }
+        if (!d->run()) return false; // (nothing recorded) by copies, below
+    }
     const uint32_t hx0 = h ? h->sx.up(static_cast<uint32_t>(b.x0)) : 0u;
     const uint32_t hw = h ? h->sx.up(static_cast<uint32_t>(b.x1)) + 1u - hx0 : 0u;
     if (h && (gp->pick_w < hw || gp->pick_h < b.h())) { // the work image: one larger row per GS row
@@ -2335,6 +2349,7 @@ bool targets_dirty_in(const Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
 void targets_forget(Ps2Gpu* gp, uint32_t lo, uint32_t hi) {
     for (auto& t : gp->targets)
         if (!t->valid.empty() && overlaps(target_range(*t, t->valid), {lo, hi})) {
+            Ctx ctx(gp); // ISSUE-152: called from GS transfers, outside any entry point (OpenGL)
             resolve(gp, *t);
             t->valid = Rect{};
         }
@@ -3047,6 +3062,16 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     default: break;
     }
     if (!d) return nullptr;
+    if (opt && opt->no_software) { // DEC-174
+        // PS2_GPU_AS_SOFTWARE=<renderer>: its device counted as a software one (tests of the order)
+        const char* as = std::getenv("PS2_GPU_AS_SOFTWARE");
+        if (d->kind() == 1 || (as && std::strcmp(as, ps2_gpu_api_name(api)) == 0)) {
+            const std::string m = std::string(d->name()) + " is a software device";
+            set_err(m.c_str());
+            delete d;
+            return nullptr;
+        }
+    }
     auto* gp = new Ps2Gpu();
     gp->dev = d;
     gp->api = api;
@@ -3060,6 +3085,8 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     if (d->one_pass() || gp->variants) gp->native_ok = gp->blend_ok = false; // DEC-170, DEC-171: no batch cut for them
     // DEC-159: PS2_GPU_LAZY_LO=0 draws the shown buffers at the console's resolution too (comparisons)
     gp->lazy_lo = d->lazy_lo() && !(std::getenv("PS2_GPU_LAZY_LO") && std::strcmp(std::getenv("PS2_GPU_LAZY_LO"), "0") == 0);
+    // DEC-173: PS2_GPU_PICK=0: larger images taken back by copies (comparisons)
+    gp->pick_pass = !(std::getenv("PS2_GPU_PICK") && std::strcmp(std::getenv("PS2_GPU_PICK"), "0") == 0);
     // DEC-160: PS2_GPU_COPY=0 leaves local copies to the GS (local memory, after a read back)
     gp->gpu_copies = d->lazy_lo() && !(std::getenv("PS2_GPU_COPY") && std::strcmp(std::getenv("PS2_GPU_COPY"), "0") == 0);
     gp->gpu_vram = !(std::getenv("PS2_GPU_VRAM") && std::strcmp(std::getenv("PS2_GPU_VRAM"), "0") == 0);
@@ -3594,6 +3621,12 @@ void draw_pending(Ps2Gpu* gp) {
     if (!fg.empty()) d->stage_to_image(ST_FB, 0, fg.w(), ft->img, fg.x0, fg.y0, fg.w(), fg.h());
     if (!zg.empty()) d->stage_to_image(ST_ZB, 0, zg.w(), zt->img, zg.x0, zg.y0, zg.w(), zg.h());
     Image* zimg = zt ? zt->img : gp->zb;
+    // DEC-174: first pixel of the larger image past GS pixel x - 1: a
+    // primitive that starts between two GS pixels covers larger pixels
+    // before the one of GS pixel x (the area is in whole GS pixels), cut off
+    // at the edge of the area before. Scale 1: x itself.
+    // FR : premiere colonne ou ligne agrandie d'une forme, coupee auparavant.
+    auto from = [](Scale s, int x) { return x > 0 ? static_cast<uint32_t>((static_cast<uint64_t>(x) - 1u) * s.n / s.d) + 1u : 0u; };
     // vertices are in GS pixels + 0.5; the viewport is a power of two in
     // pixels of the target image, so in_pos * ndc - 1 then the viewport
     // transform give in_pos * scale exactly
@@ -3610,14 +3643,14 @@ void draw_pending(Ps2Gpu* gp) {
         p.uses_z = gp->uses_z;
         if (sx.one() && sy.one() && !d->one_pass()) { p.sc_x = 0; p.sc_y = 0; p.sc_w = img_w; p.sc_h = img_h; }
         else {
-            const uint32_t x0 = sx.up(static_cast<uint32_t>(r.x0)), y0 = sy.up(static_cast<uint32_t>(r.y0));
+            const uint32_t x0 = from(sx, r.x0), y0 = from(sy, r.y0);
             p.sc_x = static_cast<int>(x0);
             p.sc_y = static_cast<int>(y0);
             p.sc_w = sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0;
             p.sc_h = sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0;
         }
         if (native) { // DEC-146: the Z over the pending area goes to the device's depth and back
-            const uint32_t x0 = sx.up(static_cast<uint32_t>(r.x0)), y0 = sy.up(static_cast<uint32_t>(r.y0));
+            const uint32_t x0 = from(sx, r.x0), y0 = from(sy, r.y0);
             d->draw_native(p, static_cast<uint32_t>(gp->verts.size()), static_cast<int>(x0), static_cast<int>(y0),
                            sx.up(static_cast<uint32_t>(r.x1) + 1u) - x0, sy.up(static_cast<uint32_t>(r.y1) + 1u) - y0);
             ++gp->stats.native_draws;
@@ -3742,6 +3775,11 @@ int ps2_gpu_set_lazy_lo(Ps2Gpu* gp, int on) {
             if (!t->behind.empty()) resolve(gp, *t);
     gp->lazy_lo = on && gp->dev->lazy_lo();
     return gp->lazy_lo ? 1 : 0;
+}
+
+void ps2_gpu_set_pick_pass(Ps2Gpu* gp, int on) {
+    Ctx ctx(gp);
+    gp->pick_pass = on != 0;
 }
 
 int ps2_gpu_set_gpu_vram(Ps2Gpu* gp, int on) {

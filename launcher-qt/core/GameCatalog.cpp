@@ -94,6 +94,15 @@ std::optional<CatalogVersion> GameCatalog::find(const QString& serial) const {
     return std::nullopt;
 }
 
+bool GameCatalog::addKnownDump(const QString& serial, const QString& sha256) {
+    for (CatalogVersion& v : versions_)
+        if (v.serial.compare(serial, Qt::CaseInsensitive) == 0) {
+            v.knownSha256 << sha256;
+            return true;
+        }
+    return false;
+}
+
 bool GameCatalog::validFolder(const QString& folder) {
     static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+){0,3}$"));
     return re.match(folder).hasMatch();

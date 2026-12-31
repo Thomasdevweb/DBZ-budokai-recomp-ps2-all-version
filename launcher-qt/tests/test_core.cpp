@@ -47,6 +47,13 @@ std::vector<std::uint8_t> ps2Image(const std::string& bootName = "SLPS_251.74", 
     return testiso::build(files).image;
 }
 
+// DEC-177: the built-in catalogue, these images being verified dumps of SLPS-25174
+GameCatalog catalogKnowing(std::initializer_list<std::vector<std::uint8_t>> images) {
+    GameCatalog c = GameCatalog::builtin();
+    for (const auto& img : images) c.addKnownDump(QStringLiteral("SLPS-25174"), QString::fromStdString(ps2::sha256_hex(img)));
+    return c;
+}
+
 std::vector<std::uint8_t> toRaw2352(const std::vector<std::uint8_t>& iso) {
     const std::size_t sectors = iso.size() / 2048;
     std::vector<std::uint8_t> raw(sectors * 2352, 0);
@@ -416,7 +423,7 @@ private Q_SLOTS:
         QTemporaryDir dir;
         const auto img = ps2Image();
         const QString path = writeFile(dir.path(), QStringLiteral("Dragon Ball Z.iso"), img);
-        IsoManager m(GameCatalog::builtin(), dir.filePath(QStringLiteral("hashes.json")));
+        IsoManager m(catalogKnowing({img}), dir.filePath(QStringLiteral("hashes.json")));
         qint64 last = -1;
         const DiscReport r = m.inspect(path, [&](qint64 done, qint64 total) {
             QVERIFY(done <= total);
@@ -426,7 +433,7 @@ private Q_SLOTS:
         QVERIFY(r.canDecompile());
         QCOMPARE(last, qint64(img.size()));
         QCOMPARE(r.sha256, QString::fromStdString(ps2::sha256_hex(img))); // independent SHA-256
-        QVERIFY(!r.sha256Known); // a synthetic image is not the reference dump
+        QVERIFY(r.sha256Known);
         QCOMPARE(r.serial, QStringLiteral("SLPS-25174"));
         QCOMPARE(r.region, QStringLiteral("Japon"));
         QCOMPARE(r.platformId, QStringLiteral("ps2"));
@@ -440,6 +447,21 @@ private Q_SLOTS:
         const DiscReport again = m.inspect(path);
         QVERIFY(again.sha256FromCache);
         QCOMPARE(again.sha256, r.sha256);
+    }
+    void inspectUnknownDumpRefused() { // DEC-177
+        QTemporaryDir dir;
+        const QString path = writeFile(dir.path(), QStringLiteral("g.iso"), ps2Image("SLPS_251.74", true, 8, "one byte changed"));
+        IsoManager m(catalogKnowing({ps2Image()}), {});
+        const DiscReport r = m.inspect(path);
+        QCOMPARE(r.verdict, Verdict::Unsupported);
+        QVERIFY(!r.canDecompile());
+        QCOMPARE(r.support, SupportLevel::Playable); // the right game, the wrong copy
+        QVERIFY(!r.sha256Known);
+        QVERIFY(r.verdictMessage.contains(r.sha256));
+        QCOMPARE(r.check(QStringLiteral("support"))->state, CheckState::Failed);
+        // a playable version has at least one verified dump, or nobody could play it
+        for (const CatalogVersion& v : GameCatalog::builtin().versions())
+            if (v.support == SupportLevel::Playable) QVERIFY2(!v.knownSha256.isEmpty(), qPrintable(v.serial));
     }
     void inspectCacheInvalidatedByChange() {
         QTemporaryDir dir;
@@ -508,7 +530,7 @@ private Q_SLOTS:
     void registerCreatesWorkspace() {
         QTemporaryDir isoDir, dataDir;
         const QString path = writeFile(isoDir.path(), QStringLiteral("game.iso"), ps2Image());
-        const DiscReport rep = IsoManager(GameCatalog::builtin(), {}).inspect(path);
+        const DiscReport rep = IsoManager(catalogKnowing({ps2Image()}), {}).inspect(path);
         GameManager gm{DataLayout(dataDir.path())};
         QVERIFY(gm.load());
         const RegisterResult r = gm.registerDisc(rep);
@@ -540,7 +562,7 @@ private Q_SLOTS:
         QTemporaryDir a, b, dataDir;
         const QString p1 = writeFile(a.path(), QStringLiteral("Budokai.iso"), ps2Image());
         const QString p2 = writeFile(b.path(), QStringLiteral("Budokai.iso"), ps2Image("SLPS_251.74", true, 8, "other dump"));
-        IsoManager m(GameCatalog::builtin(), {});
+        IsoManager m(catalogKnowing({ps2Image(), ps2Image("SLPS_251.74", true, 8, "other dump")}), {});
         GameManager gm{DataLayout(dataDir.path())};
         QVERIFY(gm.load());
         const RegisterResult r1 = gm.registerDisc(m.inspect(p1));
@@ -662,6 +684,19 @@ private Q_SLOTS:
         SettingsManager s(QStringLiteral("unused.json"));
         QCOMPARE(s.stringValue(QStringLiteral("advanced/gameDiagnostics")), QStringLiteral("off"));
     }
+    void lastRunOfTheJournal() { // DEC-174
+        QTemporaryDir dir;
+        QString warn;
+        QCOMPARE(GameRunner::lastRun(dir.path(), &warn), QString()); // never started
+        writeFile(dir.filePath(QStringLiteral("logs")), QStringLiteral("game.log"),
+                  "runner: status renderer=vulkan asked=auto software=0 profile=high device=RTX 5060\n");
+        QCOMPARE(GameRunner::lastRun(dir.path(), &warn), QStringLiteral("Vulkan · RTX 5060, profil performant"));
+        QVERIFY(warn.isEmpty());
+        writeFile(dir.filePath(QStringLiteral("logs")), QStringLiteral("game.log"),
+                  "runner: status renderer=cpu asked=auto software=1 profile=low device=\n");
+        QCOMPARE(GameRunner::lastRun(dir.path(), &warn), QStringLiteral("processeur, profil modeste"));
+        QVERIFY(warn.contains(QStringLiteral("carte graphique")));
+    }
     void launchPlanPerVersion() {
         QTemporaryDir dir;
         const DataLayout layout(dir.path());
@@ -698,7 +733,7 @@ private Q_SLOTS:
     void foreignFolderNeverOverwritten() {
         QTemporaryDir isoDir, dataDir;
         const QString path = writeFile(isoDir.path(), QStringLiteral("g.iso"), ps2Image());
-        const DiscReport rep = IsoManager(GameCatalog::builtin(), {}).inspect(path);
+        const DiscReport rep = IsoManager(catalogKnowing({ps2Image()}), {}).inspect(path);
         const DataLayout layout(dataDir.path());
         QVERIFY(layout.ensure(nullptr));
         const QString ws = layout.games() + QLatin1Char('/') + GameManager::workspaceId(rep.serial, rep.sha256);
@@ -720,7 +755,7 @@ private Q_SLOTS:
         {
             GameManager gm{DataLayout(dataDir.path())};
             QVERIFY(gm.load());
-            id = gm.registerDisc(IsoManager(GameCatalog::builtin(), {}).inspect(path)).project->id;
+            id = gm.registerDisc(IsoManager(catalogKnowing({ps2Image()}), {}).inspect(path)).project->id;
         }
         const QString index = dataDir.filePath(QStringLiteral("Library/library.json"));
         QFile f(index);
@@ -738,7 +773,7 @@ private Q_SLOTS:
         const QString path = writeFile(isoDir.path(), QStringLiteral("g.iso"), ps2Image());
         GameManager gm{DataLayout(dataDir.path())};
         QVERIFY(gm.load());
-        const Project p = *gm.registerDisc(IsoManager(GameCatalog::builtin(), {}).inspect(path)).project;
+        const Project p = *gm.registerDisc(IsoManager(catalogKnowing({ps2Image()}), {}).inspect(path)).project;
         writeFile(p.dir + QStringLiteral("/source"), QStringLiteral("edited.c"), testiso::bytes("int x;"));
         QVERIFY(gm.removeProject(p.id));
         QVERIFY(!QFileInfo::exists(p.dir));

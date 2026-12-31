@@ -323,6 +323,13 @@ int main(void) {
         CHECK_EQ(sw, 800); CHECK_EQ(sh, 450);
         ps2_live_render_size(l, PS2_RENDER_SCALE_AUTO, 0, &sw, &sh);
         CHECK_EQ(sw, 640); CHECK_EQ(sh, 448);
+        /* DEC-173: smaller than the console on one side: its size on both */
+        ps2_live_render_size(l, 45, 0, &sw, &sh);
+        CHECK_EQ(sw, 640); CHECK_EQ(sh, 448);
+        ps2_live_render_size(l, 25, 0, &sw, &sh);
+        CHECK_EQ(sw, 640); CHECK_EQ(sh, 448);
+        ps2_live_render_size(l, 50, 1, &sw, &sh); /* 450 < 512 lines */
+        CHECK_EQ(sw, 640); CHECK_EQ(sh, 512);
         ps2_live_render_size(l, 400, 0, &sw, &sh);
         CHECK_EQ(sw, 6400); CHECK_EQ(sh, 3600);
         CHECK_EQ(ps2_live_present(l, pic, 640, 448, 0), 1);

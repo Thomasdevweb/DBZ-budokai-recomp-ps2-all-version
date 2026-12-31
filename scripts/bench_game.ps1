@@ -9,10 +9,15 @@ settings are copied, never written.
            new game without memory card, Versus, COM vs COM, Son Goku against
            Krillin, first stage; the fight runs on its own from VBLANK 5 760
            to Krillin's win near 10 500. Stops at VBLANK 10 300 unless -VBlanks.
+  -RenderScale  render_scale of display.ini for this run (auto or 25..400).
   default  the intro without input, 5 400 VBLANK (90 s of the game).
 
 Example:
   scripts\bench_game.ps1 -Iso "D:\iso\Dragon Ball Z (Japan).iso" -Name fight1 -Fight -DisplayIni my.ini -Extra @{PS2_NATIVE_VU='0'}
+Measure one run at a time (another running game is refused): two at once share
+the GPU and the memory and slow each other down. Pictures asked for with
+PS2_RUNNER_SNAP_DIR are read back through the CPU (DEC-151): compare pictures
+in one run, measure times in another.
 Results: <Out>\<Name>.log (the game's log, "runner: live period" lines every
 10 s) and one "run=" line printed at the end.
 #>
@@ -25,15 +30,17 @@ param(
     [switch]$Fight,
     [hashtable]$Extra = @{},
     [string]$DisplayIni = "",
+    [string]$RenderScale = "",
     [string]$Out = (Join-Path $env:TEMP "dbz-bench")
 )
 $ErrorActionPreference = 'Stop'
+if (Get-Process ps2-game -ErrorAction SilentlyContinue) { throw "ps2-game is already running: close it first (the measures would be wrong)" }
 $root = "$env:APPDATA\dbz-budokai-recomp"
 if (-not $Game) { $Game = Join-Path (Split-Path $Install -Parent | Split-Path -Parent) "bin\ps2-game.exe" }
 if (-not (Test-Path $Game)) { throw "ps2-game.exe not found: $Game (use -Game)" }
 if (-not (Test-Path "$Install\image.bin")) { throw "no installed game in $Install (use -Install)" }
 $fightPresses = "start@1300,start@1900,up@2200,circle@2260,circle@2400,right@3050,circle@3150," +
-                "down@3700,down@3760,down@3820,circle@3900,circle@4200,right@4320,right@4380," +
+                "down@3700,down@3760,down@3820,circle@3900,circle@4200," +
                 "circle@4460,circle@4600,circle@4720,circle@5000"
 if ($VBlanks -le 0) { $VBlanks = if ($Fight) { 10300 } else { 5400 } }
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -44,6 +51,10 @@ $card = "$root\save\DBZ1\JAP\card0.ps2"
 if (Test-Path $card) { Copy-Item $card $save }
 $ini = if ($DisplayIni) { $DisplayIni } else { "$root\config\DBZ1\JAP\display.ini" }
 if (Test-Path $ini) { Copy-Item $ini "$cfg\display.ini" }
+if ($RenderScale) {
+    $lines = @(if (Test-Path "$cfg\display.ini") { Get-Content "$cfg\display.ini" | Where-Object { $_ -notmatch '^\s*render_scale\s*=' } })
+    $lines + "render_scale = $RenderScale" | Set-Content -Encoding ascii "$cfg\display.ini"
+}
 $log = Join-Path $out "$Name.log"
 $psi = New-Object Diagnostics.ProcessStartInfo $Game
 $psi.Arguments = "`"$Install\image.bin`" 00100008 `"$Out\$Name.ppm`""

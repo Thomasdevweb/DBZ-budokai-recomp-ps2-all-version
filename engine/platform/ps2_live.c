@@ -235,9 +235,15 @@ void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h) {
     if (capped >= 1 && pw > capped * 640) pw = capped * 640;
     /* never below the console's 640 x 448 (512 lines in PAL): the renderer
      * draws at least the picture's own size (native_scale), the window
-     * then reduces it; the size shown is the one drawn */
-    if (pw < 640) pw = 640;
-    if (ph < lines) ph = lines;
+     * then reduces it; the size shown is the one drawn. DEC-173: smaller
+     * than it on one side is the console's size on both: the larger image
+     * (every draw into other images, taken back when read) cost 1.6 times
+     * the GPU for a few columns or lines (4:3 at 50 % of 1200 x 900: 640 x
+     * 450) */
+    if (pw < 640 || ph < lines) {
+        pw = 640;
+        ph = lines;
+    }
     *w = pw;
     *h = ph;
 }

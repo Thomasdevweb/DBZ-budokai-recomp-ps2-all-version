@@ -172,10 +172,13 @@ private:
 
 bool GlDev::check(const char* what) {
     bool ok = true;
-    for (GLenum e; (e = gl_.GetError()) != GL_NO_ERROR;) {
+    // bounded: without a current context glGetError answers an error for ever
+    // (ISSUE-152)
+    int left = 16;
+    for (GLenum e; left > 0 && (e = gl_.GetError()) != GL_NO_ERROR; --left) {
         ++api_errors;
         ok = false;
-        std::fprintf(stderr, "ps2_gpu (OpenGL): error 0x%x %s\n", e, what);
+        std::fprintf(stderr, "ps2_gpu (OpenGL): error 0x%x %s%s\n", e, what, SDL_GL_GetCurrentContext() == ctx_ ? "" : " (context not current)");
     }
     ok_ = ok_ && ok;
     return ok;
@@ -183,7 +186,10 @@ bool GlDev::check(const char* what) {
 
 void GlDev::acquire() {
     ctx_m_.lock(); // DEC-152: the presenting thread takes it once (present_start)
-    if (depth_++ == 0 && SDL_GL_GetCurrentContext() != ctx_) SDL_GL_MakeCurrent(win_, ctx_);
+    if (depth_++ == 0 && SDL_GL_GetCurrentContext() != ctx_ && !SDL_GL_MakeCurrent(win_, ctx_)) {
+        ++api_errors;
+        std::fprintf(stderr, "ps2_gpu (OpenGL): context not made current: %s\n", SDL_GetError());
+    }
 }
 
 // A context is current on one thread at a time: free it after each entry

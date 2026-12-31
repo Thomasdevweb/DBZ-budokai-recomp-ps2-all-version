@@ -167,6 +167,9 @@ void GamePage::setProject(const Project& p, const QString& coverPath, const Game
     if (!info.modifiedSources.isEmpty())
         notice += QStringLiteral("✎ %1 fichier(s) source modifié(s) depuis la traduction : seuls ceux-là seront recompilés au lancement.<br>")
                       .arg(info.modifiedSources.size());
+    if (!info.lastRun.isEmpty()) notice += QStringLiteral("Dernière partie : %1<br>").arg(info.lastRun.toHtmlEscaped());
+    if (!info.lastRunWarning.isEmpty())
+        notice += (QStringLiteral("<span style='color:") + hex("warning") + QStringLiteral("'>%1</span><br>")).arg(info.lastRunWarning.toHtmlEscaped());
     if (!info.isoPresent) {
         notice += QStringLiteral("<span style='color:") + hex("danger") + QStringLiteral("'>ISO introuvable à son emplacement : rebranchez son disque ou "
                                  "ajoutez-la à nouveau (le projet sera retrouvé grâce à son empreinte).</span><br>");

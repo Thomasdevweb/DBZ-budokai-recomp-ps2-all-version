@@ -1,6 +1,7 @@
 /* Launcher logic (DEC-063): SYSTEM.CNF boot name, build stamp, settings,
  * report entry, compiler and command lines, picker entries and paths. */
 #include "launcher_core.h"
+#include "launcher_games.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -14,14 +15,16 @@ static void boot_names(void) {
     const char cnf[] = "BOOT2 = cdrom0:\\SLPS_251.74;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n";
     CHECK(lc_boot_name(cnf, sizeof cnf - 1, b, sizeof b));
     CHECK_STR(b, "SLPS_251.74");
-    CHECK(lc_is_supported(b));
+    CHECK(lc_game_by_boot(b) && lc_game_by_boot(b)->playable);
     const char tight[] = "VER=1.00\nBOOT2=cdrom0:\\SLUS_123.45;1";
     CHECK(lc_boot_name(tight, sizeof tight - 1, b, sizeof b));
     CHECK_STR(b, "SLUS_123.45");
-    CHECK(!lc_is_supported(b));
-    CHECK(lc_is_supported("slps_251.74"));
-    CHECK(!lc_is_supported("SLPS_251.7"));
-    CHECK(!lc_is_supported("SLPS_251.745"));
+    CHECK(!lc_game_by_boot(b));
+    CHECK(lc_game_by_boot("slps_251.74"));
+    CHECK(!lc_game_by_boot("SLPS_251.7"));
+    CHECK(!lc_game_by_boot("SLPS_251.745"));
+    CHECK(!lc_game_by_boot("SLPS-251.74"));
+    CHECK(!lc_game_by_boot(""));
     const char none[] = "BOOT = cdrom:\\PSX.EXE;1\n";
     CHECK(!lc_boot_name(none, sizeof none - 1, b, sizeof b));
     const char empty_name[] = "BOOT2 = cdrom0:\\;1\n";
@@ -342,8 +345,83 @@ static void memory_jobs(void) {
     CHECK(lc_ram_avail_mib() > 0);                      /* Windows / Linux: always readable */
 }
 
+/* DEC-174: what the last game drew with, for the player */
+static void run_status(void) {
+    LcRunStatus s;
+    CHECK(!lc_run_status("", &s));
+    CHECK(!lc_run_status("runner: renderer vulkan\n", &s));
+    CHECK(!lc_run_status("x runner: status renderer=vulkan\n", &s)); /* not at the start of a line */
+    CHECK(!lc_run_status("runner: status renderer=bogus asked=auto software=0 profile=high device=X\n", &s));
+    CHECK_STR(s.device, "");
+    CHECK(lc_run_status("a\nrunner: status renderer=vulkan asked=auto software=0 profile=high device=NVIDIA GeForce RTX 5060\r\nb\n", &s));
+    CHECK_STR(s.renderer, "Vulkan");
+    CHECK_STR(s.asked, "");
+    CHECK_STR(s.profile, "performant");
+    CHECK_STR(s.device, "NVIDIA GeForce RTX 5060");
+    CHECK(s.warning == LC_RUN_OK);
+    CHECK(lc_run_status("runner: status renderer=opengl asked=vulkan software=0 profile=low device=Intel renderer=x", &s));
+    CHECK_STR(s.renderer, "OpenGL");
+    CHECK_STR(s.asked, "Vulkan");
+    CHECK_STR(s.profile, "modeste");
+    CHECK_STR(s.device, "Intel renderer=x");
+    CHECK(s.warning == LC_RUN_FALLBACK);
+    CHECK(lc_run_status("runner: status renderer=vulkan asked=vulkan software=1 profile=low device=llvmpipe\n", &s));
+    CHECK(s.warning == LC_RUN_SOFTWARE);
+    /* the last start counts; the processor chosen by the player: no warning */
+    CHECK(lc_run_status("runner: status renderer=vulkan asked=auto software=1 profile=low device=llvmpipe\n"
+                        "runner: status renderer=cpu asked=cpu software=1 profile=low device=\n", &s));
+    CHECK_STR(s.renderer, "processeur");
+    CHECK_STR(s.device, "");
+    CHECK(s.warning == LC_RUN_OK);
+}
+
+/* DEC-176: the list of games.json; DEC-177: verified dumps */
+static int stop_at_once(void* user, unsigned long long done) { ++*(int*)user; (void)done; return 0; }
+static void games(void) {
+    CHECK(lc_game_count() >= 19);
+    CHECK(!lc_game_at(lc_game_count()));
+    int playable = 0, legacy = 0;
+    for (size_t i = 0; i < lc_game_count(); ++i) {
+        const LcGame* g = lc_game_at(i);
+        CHECK(g->serial[0] && g->title[0] && g->region[0]);
+        CHECK(strlen(g->sha256) % 65 == 0);
+        if (g->playable) { ++playable; CHECK(g->sha256[0] && g->folder[0] && g->window_title[0]); } /* a playable version has a verified dump */
+        legacy += g->legacy;
+    }
+    CHECK(playable == 3 && legacy == 1);
+    const LcGame *jp = lc_game_by_boot("SLPS_251.74"), *eu = lc_game_by_boot("SLES_512.33"), *us = lc_game_by_boot("SLUS_205.91");
+    CHECK(jp && eu && us && jp->legacy && !eu->legacy && !us->legacy);
+    if (!jp || !eu || !us) return;
+    CHECK_STR(eu->folder, "DBZ1/EUR");
+    CHECK_STR(us->serial, "SLUS-20591");
+    const LcGame* b3 = lc_game_by_boot("SLPS_254.60");
+    CHECK(b3 && !b3->playable);
+    static const char ok[] = "9ca06c05b30f98e9d97ead5c77b1ec85cc9e43b82aa44197a886b36ff5a8c025";
+    CHECK(lc_game_dump_known(jp, ok));
+    CHECK(!lc_game_dump_known(eu, ok)); /* the dump of another version */
+    CHECK(!lc_game_dump_known(NULL, ok));
+    CHECK(!lc_game_dump_known(jp, ""));
+    CHECK(!lc_game_dump_known(jp, "9ca06c05"));
+    CHECK(!lc_game_dump_known(jp, "0ca06c05b30f98e9d97ead5c77b1ec85cc9e43b82aa44197a886b36ff5a8c025"));
+    char hex[65];
+    FILE* f = fopen("launcher-sha.tmp", "wb");
+    CHECK(f != NULL);
+    if (!f) return;
+    fputs("abc", f);
+    fclose(f);
+    CHECK(lc_sha256_file("launcher-sha.tmp", hex, NULL, NULL));
+    CHECK_STR(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    int calls = 0;
+    CHECK(!lc_sha256_file("launcher-sha.tmp", hex, stop_at_once, &calls));
+    CHECK(calls == 1 && !hex[0]);
+    remove("launcher-sha.tmp");
+    CHECK(!lc_sha256_file("launcher-sha.tmp", hex, NULL, NULL));
+}
+
 int main(void) {
     display_ini();
+    games();
+    run_status();
     boot_names();
     stamps();
     settings();

@@ -60,6 +60,8 @@ typedef struct Ps2GpuOptions {
                           * buffer as a texture read its larger image. 0 (players,
                           * DEC-084): textures always come from local memory, at the
                           * console's resolution; only the 3D is drawn finer */
+    int no_software;     /* DEC-174: 1: fails when the API's device is a software one
+                          * (lavapipe, llvmpipe, WARP): the caller tries another API first */
 } Ps2GpuOptions;
 
 typedef struct Ps2Gpu Ps2Gpu;
@@ -126,6 +128,9 @@ void ps2_gpu_set_native(Ps2Gpu* g, uint32_t out_w, uint32_t out_h);
  * memory holds the exact console-resolution result (PS2_GPU_LAZY_LO=0).
  * Returns the state in effect. */
 int ps2_gpu_set_lazy_lo(Ps2Gpu* g, int on);
+/* DEC-173: on (default): that is done in one pass; off: by copies, line by
+ * line then column by column (the same pixels; PS2_GPU_PICK=0). */
+void ps2_gpu_set_pick_pass(Ps2Gpu* g, int on);
 /* DEC-160: on (default where the backend allows it: Vulkan), a GS local ->
  * local copy of 32-bit pixels is done on the GPU (and on the larger images
  * of a shown buffer), and a host -> local transfer over buffers kept on the

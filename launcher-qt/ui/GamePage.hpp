@@ -21,6 +21,8 @@ struct GamePageInfo {
     bool busy = false;          // a decompile / build job is running
     QString toolsError;         // tools missing: actions disabled, reason shown
     QStringList modifiedSources;
+    QString lastRun;            // DEC-174: renderer and profile of the last game, "" before the first
+    QString lastRunWarning;
     bool showTechnical = false;
     bool developer = false;     // Settings > Avancé > mode développeur: "Reconstruire seulement"
 };

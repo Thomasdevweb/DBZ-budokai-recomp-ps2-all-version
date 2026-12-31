@@ -906,7 +906,12 @@ static const char* value_text(int row, int v, char* s, size_t n) {
         return s;
     }
     case G_FILTER: return filters[v];
-    default: return renderers[v];
+    default: { /* DEC-174: AUTO with the one it found */
+        const int used = v == 0 && have_host && host.renderer_used ? host.renderer_used(host.user) : 0;
+        if (used <= 0 || used >= DBZ_RENDERER_COUNT) return renderers[v];
+        snprintf(s, n, "AUTO %s", renderers[used]);
+        return s;
+    }
     }
 }
 

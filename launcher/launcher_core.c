@@ -49,14 +49,6 @@ int lc_boot_name(const char* cnf, size_t cnf_size, char* out, size_t out_size) {
     return 0;
 }
 
-int lc_is_supported(const char* boot_name) {
-    const char* want = "SLPS_251.74";
-    for (size_t i = 0;; ++i) {
-        if (toupper((unsigned char)boot_name[i]) != want[i]) return 0;
-        if (!want[i]) return 1;
-    }
-}
-
 void lc_stamp_write(const LcStamp* s, char* out, size_t out_size) {
     snprintf(out, out_size,
              "version=%s\niso=%s\niso_size=%" PRIu64 "\niso_mtime=%" PRId64 "\ntools_size=%" PRIu64 "\ntools_mtime=%" PRId64
@@ -191,6 +183,50 @@ int lc_report_entry(const char* json, char* out9) {
     if (p[8] != '"') return 0;
     memcpy(out9, p, 8);
     out9[8] = 0;
+    return 1;
+}
+
+/* the word after key in a line ending at end; "" if absent */
+static void line_word(const char* line, const char* end, const char* key, int to_end, char* out, size_t n) {
+    const size_t k = strlen(key);
+    out[0] = 0;
+    for (const char* p = line; p + k <= end; ++p) {
+        if (strncmp(p, key, k) != 0 || (p > line && p[-1] != ' ')) continue;
+        size_t i = 0;
+        for (p += k; p < end && i + 1 < n && (to_end || *p != ' '); ++p)
+            if ((unsigned char)*p >= 0x20) out[i++] = *p;
+        out[i] = 0;
+        return;
+    }
+}
+static const char* shown_renderer(const char* s) {
+    return !strcmp(s, "vulkan") ? "Vulkan" : !strcmp(s, "opengl") ? "OpenGL" : !strcmp(s, "direct3d11") ? "Direct3D 11" : !strcmp(s, "cpu") ? "processeur" : "";
+}
+int lc_run_status(const char* log, LcRunStatus* s) {
+    memset(s, 0, sizeof *s);
+    const char *line = NULL, *q = log;
+    static const char tag[] = "runner: status ";
+    while (q && (q = strstr(q, tag)) != NULL) {
+        if (q == log || q[-1] == '\n') line = q;
+        q += sizeof tag - 1;
+    }
+    if (!line) return 0;
+    line += sizeof tag - 1;
+    const char* end = line + strcspn(line, "\r\n");
+    const char* dev = strstr(line, " device=");
+    const char* keys_end = dev && dev < end ? dev : end;
+    char r[16], a[16], p[16], soft[4];
+    line_word(line, keys_end, "renderer=", 0, r, sizeof r);
+    line_word(line, keys_end, "asked=", 0, a, sizeof a);
+    line_word(line, keys_end, "profile=", 0, p, sizeof p);
+    line_word(line, keys_end, "software=", 0, soft, sizeof soft);
+    if (keys_end < end) line_word(keys_end + 1, end, "device=", 1, s->device, sizeof s->device);
+    if (!*shown_renderer(r)) { s->device[0] = 0; return 0; }
+    snprintf(s->renderer, sizeof s->renderer, "%s", shown_renderer(r));
+    snprintf(s->asked, sizeof s->asked, "%s", shown_renderer(a));
+    snprintf(s->profile, sizeof s->profile, "%s", !strcmp(p, "low") ? "modeste" : !strcmp(p, "medium") ? "moyen" : !strcmp(p, "high") ? "performant" : "");
+    if (soft[0] == '1' && strcmp(a, "cpu") != 0) s->warning = LC_RUN_SOFTWARE; /* (the processor chosen by the player: no warning) */
+    else if (s->asked[0] && strcmp(r, a) != 0) s->warning = LC_RUN_FALLBACK;
     return 1;
 }
 

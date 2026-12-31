@@ -25,6 +25,12 @@ extern "C" {
  * game may fall behind real time without a gap (DEC-059: 80 ms covers the
  * heaviest passage of SLPS-25174's introduction on the reference PC) */
 #define PS2_AUDIO_LEAD_MS 80
+/* DEC-175: below LOW ms queued the sound is made a little longer (up to
+ * PS2_STRETCH_ADD_PCT, same pitch) until BACK ms; above HIGH ms (the game
+ * caught up) a little shorter until the lead. In between: untouched. */
+#define PS2_AUDIO_STRETCH_LOW_MS 45
+#define PS2_AUDIO_STRETCH_BACK_MS 60
+#define PS2_AUDIO_STRETCH_HIGH_MS 130
 
 typedef struct Ps2Audio Ps2Audio;
 
@@ -34,12 +40,20 @@ typedef struct Ps2AudioStats {
     uint64_t gaps;      /* of which audible: the game kept sending sound (last push
                          * under 40 ms before) but the host fell behind (DEC-070);
                          * the others follow a pause of the game's own output */
+    uint64_t stretched, shortened; /* DEC-175: frames added / left out */
+    uint64_t errors;    /* DEC-173: sound the host refused (SDL) */
 } Ps2AudioStats;
 
 /* Opens the default playback device; NULL (and *why set) if there is none. */
 Ps2Audio* ps2_audio_open(const char** why);
 /* Ps2Iop.audio_out hook: user is the Ps2Audio. */
 void ps2_audio_push(void* user, const int16_t* lr, uint32_t frames);
+/* DEC-175: 1 longer, -1 shorter, 0 as it is, from what it was and the frames
+ * queued (pure: tests) */
+int ps2_audio_stretch_for(int now, uint32_t queued);
+/* DEC-173: smallest queue a push found while playing since the last call, in
+ * ms; -1 if none. Same thread as ps2_audio_push. */
+int ps2_audio_take_low_ms(Ps2Audio* a);
 /* Frames currently queued (not yet played). */
 uint32_t ps2_audio_queued(const Ps2Audio* a);
 Ps2AudioStats ps2_audio_stats(const Ps2Audio* a);

@@ -144,4 +144,20 @@ void GameRunner::applyDiagnostics(LaunchPlan& plan, const QString& mode) {
     plan.environment.insert(QStringLiteral("PS2_DEBUG_DIR"), QFileInfo(plan.logFile).absolutePath() + QStringLiteral("/diagnostic"));
 }
 
+QString GameRunner::lastRun(const QString& projectDir, QString* warning) {
+    warning->clear();
+    QFile f(projectDir + QStringLiteral("/logs/game.log"));
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    LcRunStatus s;
+    const QByteArray head = f.read(64 * 1024); // written at the start of the game
+    if (!lc_run_status(head.constData(), &s)) return {};
+    if (s.warning == LC_RUN_SOFTWARE)
+        *warning = QStringLiteral("La carte graphique n'est pas utilisée : le jeu sera lent. Mettez à jour son pilote.");
+    else if (s.warning == LC_RUN_FALLBACK)
+        *warning = QStringLiteral("%1 ne fonctionne pas sur ce PC : %2 est utilisé à la place.").arg(QString::fromUtf8(s.asked), QString::fromUtf8(s.renderer));
+    const QString device = QString::fromUtf8(s.device);
+    return QStringLiteral("%1%2, profil %3").arg(QString::fromUtf8(s.renderer), device.isEmpty() ? QString() : QStringLiteral(" · ") + device,
+                                                 QString::fromUtf8(s.profile));
+}
+
 } // namespace dbzl

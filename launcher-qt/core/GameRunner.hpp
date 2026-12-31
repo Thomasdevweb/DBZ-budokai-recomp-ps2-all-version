@@ -38,6 +38,9 @@ public:
     // else = off), written next to the game's log in logs/diagnostic. A
     // PS2_DEBUG already in the environment (set by hand) is kept.
     static void applyDiagnostics(LaunchPlan& plan, const QString& mode);
+    // DEC-174: what the last game drew with, from its journal: a sentence
+    // for the player ("" before the first game), and a warning ("" if none)
+    static QString lastRun(const QString& projectDir, QString* warning);
 
 private:
     DataLayout layout_;

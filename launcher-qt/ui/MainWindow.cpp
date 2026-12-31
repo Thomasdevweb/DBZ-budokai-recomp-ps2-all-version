@@ -488,6 +488,7 @@ void MainWindow::refreshAll() {
         gi.busy = busy();
         gi.toolsError = ctx_.toolsError;
         gi.modifiedSources = modified_.value(p->id);
+        gi.lastRun = GameRunner::lastRun(p->dir, &gi.lastRunWarning); // DEC-174
         gi.showTechnical = ctx_.settings.boolValue(QStringLiteral("interface/showTechnicalInfo"));
         gi.developer = ctx_.settings.boolValue(QStringLiteral("advanced/developerMode"));
         game_->setProject(*p, ctx_.assets.coverFor(*p), gi);

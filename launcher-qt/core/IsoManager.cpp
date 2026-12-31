@@ -193,7 +193,7 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
     if (r.region.isEmpty()) r.region = det.best->facts.value(QStringLiteral("region"));
     add("sha256", QStringLiteral("Empreinte SHA-256"), CheckState::Passed,
         r.sha256Known ? QStringLiteral("%1 (copie de référence connue)").arg(r.sha256)
-                      : QStringLiteral("%1 (copie non répertoriée : vérifiée par sa structure)").arg(r.sha256));
+                      : QStringLiteral("%1 (copie non répertoriée)").arg(r.sha256));
     add("platform", QStringLiteral("Plateforme"),
         det.best->confidence == Confidence::Certain ? CheckState::Passed : CheckState::Warning, det.message);
     add("serial", QStringLiteral("Serial et région"), r.serial.isEmpty() ? CheckState::Warning : CheckState::Passed,
@@ -239,6 +239,15 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         const QString m = QStringLiteral("Format %1 reconnu, mais la reconstruction n'accepte pour l'instant que les ISO à "
                                          "secteurs de 2048 octets (le runtime lit ce format seulement).")
                               .arg(containerName(r.container));
+        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
+        return finish(Verdict::Unsupported, m);
+    }
+    // DEC-177: the right game, but not one of the verified dumps (modified, translated, badly copied)
+    // FR : le bon jeu, mais pas une copie vérifiée : refusée, avec son empreinte
+    if (!r.sha256Known) {
+        const QString m = QStringLiteral("%1 (%2, %3) est pris en charge, mais cette ISO n'est pas une copie vérifiée : elle est modifiée, "
+                                         "traduite, abîmée ou jamais répertoriée. Refaites une copie de votre disque original. Empreinte SHA-256 : %4")
+                              .arg(r.title, r.region, r.serial, r.sha256);
         add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }
