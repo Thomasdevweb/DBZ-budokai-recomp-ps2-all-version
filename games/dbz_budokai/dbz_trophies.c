@@ -32,6 +32,7 @@ static const char* const ids3[T3_COUNT] = {
     "b3_dw_goku", "b3_dw_gohan_kid", "b3_dw_gohan_teen", "b3_dw_gohan", "b3_dw_vegeta", "b3_dw_krillin", "b3_dw_piccolo", "b3_dw_tien",
     "b3_dw_yamcha", "b3_dw_uub", "b3_dw_broly", "b3_cup_novice", "b3_cup_adept", "b3_cup_master", "b3_cup_cell",
     "b3_family_goku", "b3_family_vegeta", "b3_team_earth", "b3_team_frieza", "b3_team_cyborg", "b3_team_buu", "b3_fierce", "b3_arena"};
+#include "dbz_budokai/dbz_trophy_names.inc"
 #define MAX_TROPHIES 32
 
 typedef struct Code { uint32_t lo, hi; uint64_t fnv; } Code;
@@ -138,6 +139,12 @@ static void store(void) {
 #endif
     if (!ok || rename(tmp, path) != 0) fprintf(stderr, "trophies: %s not written\n", path);
 }
+static void (*told)(const char* name, int grade);
+void dbz_trophies_tell(void (*fn)(const char* name, int grade)) { told = fn; }
+static void tell(const char* id) {
+    for (size_t i = 0; told && i < sizeof trophy_names / sizeof trophy_names[0]; ++i)
+        if (!strcmp(trophy_names[i].id, id)) told(trophy_names[i].name, trophy_names[i].grade);
+}
 static void give(int i) {
     if (got[i].have) return;
     got[i].have = 1;
@@ -146,6 +153,11 @@ static void give(int i) {
     if (!tm || !strftime(got[i].when, sizeof got[i].when, "%Y-%m-%dT%H:%M:%S", tm)) snprintf(got[i].when, sizeof got[i].when, "-");
     dirty = 1;
     fprintf(stderr, "trophies: %s\n", dbz_trophies_id(F->game, i));
+    tell(dbz_trophies_id(F->game, i));
+    int n, all = 1;
+    (void)list(F->game, &n);
+    for (int k = 0; k < n; ++k) all &= got[k].have;
+    if (all) tell(F->game == 1 ? "b1_platinum" : F->game == 2 ? "b2_platinum" : "b3_platinum");
 }
 static void when(int i, int cond) { if (cond) give(i); }
 

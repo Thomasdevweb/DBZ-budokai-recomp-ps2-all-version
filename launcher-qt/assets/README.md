@@ -12,7 +12,7 @@ Noms reconnus (png, jpg, jpeg, webp) :
 | Logo d'une région | `logo_<jeu>_<région>` | `logo_budokai1_jp.png` |
 | Logo d'un jeu (colonne JEUX, jaquette neutre) | `logo_<jeu>` | `logo_budokai2.png` |
 | Image d'un trophée | `trophies/<identifiant>` (joueur : `<données>/Library/trophies/<identifiant>`) | `trophies/b1_saga_namek.png` |
-| Icône de la fenêtre | `launcher_icon` | `launcher_icon.jpg` |
+| Icône de la fenêtre | `launcher_icon` | `launcher_icon.png` |
 | Icône de la fenêtre après la combinaison secrète | `easter_egg` | `easter_egg.jpg` |
 
 Régions : `jp`, `us`, `eu`, `kr`, `cn`, `asia`. Jeux : `budokai1`, `budokai2`, `budokai3`, `infinite_world`.
@@ -30,8 +30,8 @@ Les 8 `logo_*.png` ont été fournis par l'utilisateur (2027-01-01) : bords vide
 840×420 au plus, enregistrés en PNG. Aucun logo japonais de Budokai 2 n'a été fourni : le logo
 commun `logo_budokai2.png` est utilisé.
 
-`launcher_icon.jpg` est le logo OpenDBZDC fourni par l'utilisateur (2026-12-31), copie de
-`docs/images/opendbzdc_logo.jpg`. L'ancienne icône du dépôt de référence (`launcher_icon.jpg`)
+`launcher_icon.png` est le logo OpenDBZDC fourni par l'utilisateur (2026-12-31,
+`docs/images/opendbzdc_logo.jpg`), fond noir rendu transparent (DEC-197). L'ancienne icône du dépôt de référence (`launcher_icon.jpg`)
 s'appelle maintenant `easter_egg.jpg`.
 
 Une image placée par le joueur dans `<données>/Library/covers/` sous le même nom est prioritaire.

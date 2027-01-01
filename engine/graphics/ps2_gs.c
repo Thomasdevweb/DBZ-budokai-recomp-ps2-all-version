@@ -1247,7 +1247,7 @@ int ps2_gs_display(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width,
     return ps2_gs_display_field(gs, rgba, max_pixels, width, height, gs->csr_field);
 }
 
-int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height, uint32_t field) {
+static int display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height, uint32_t field, int* done) {
     uint64_t pmode = gs->priv[PS2_GSP_PMODE >> 4];
     int en1 = (int)(pmode & 1), en2 = (int)((pmode >> 1) & 1);
     *width = *height = 0;
@@ -1279,7 +1279,7 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
      * FR : l'image vient d'abord du rendu, sans passer par la memoire locale. */
     if (gs->picture && (psm == PS2_PSMCT32 || psm == PS2_PSMCT24)) {
         Ps2GsPicture pic = {psm, bp / 32u, bw, dbx, dby, w, h, halve, low};
-        if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) return 1;
+        if (gs->picture(gs->user, &pic, rgba, max_pixels, width, height)) { *done = 1; return 1; } /* with its panels */
         *width = *height = 0;
     }
     {
@@ -1354,6 +1354,26 @@ int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* 
             o[2] = (uint8_t)(p >> 16);
             o[3] = 255;
         }
+    }
+    return 1;
+}
+
+int ps2_gs_display_field(Ps2Gs* gs, uint8_t* rgba, size_t max_pixels, uint32_t* width, uint32_t* height, uint32_t field) {
+    int done = 0;
+    if (!display_field(gs, rgba, max_pixels, width, height, field, &done)) return 0;
+    /* DEC-199: the panels over a picture read from local memory */
+    for (int i = 0; rgba && gs->overlay && !done && i < PS2_GS_OVERLAYS; ++i) {
+        const uint32_t* px;
+        uint32_t stride, r[4];
+        if (!gs->overlay(gs->overlay_user, i, *width, *height, &px, &stride, r)) continue;
+        for (uint32_t y = 0; y < r[3]; ++y)
+            for (uint32_t x = 0; x < r[2]; ++x) {
+                const uint32_t p = px[(size_t)y * stride + x];
+                uint8_t* o = rgba + 4 * ((size_t)(r[1] + y) * *width + r[0] + x);
+                o[0] = (uint8_t)p;
+                o[1] = (uint8_t)(p >> 8);
+                o[2] = (uint8_t)(p >> 16);
+            }
     }
     return 1;
 }

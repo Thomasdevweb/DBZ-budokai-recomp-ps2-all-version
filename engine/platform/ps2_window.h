@@ -148,6 +148,11 @@ typedef struct Ps2WindowDirect {
 void ps2_window_set_direct(const Ps2WindowDirect* d);
 /* SDL's name of the presentation driver in use */
 const char* ps2_window_driver(const Ps2Window* w);
+
+/* DEC-202: the country set in the system (ISO 3166, two letters, "" when
+ * unknown) and its languages in order of preference ("fr-FR,en-US"). No
+ * window needed. FR : pays et langues du systeme. */
+void ps2_window_locale(char country[3], char* languages, size_t size);
 /* Returns NULL (message in err) if no video device is available. */
 Ps2Window* ps2_window_create(const char* title, int width, int height, char* err, size_t err_size);
 void ps2_window_destroy(Ps2Window* w);

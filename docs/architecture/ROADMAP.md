@@ -123,3 +123,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2027-01-01 : Budokai 2 et 3 japonais vont du démarrage à un combat contre l'ordinateur sur le banc de test (DEC-187) ; pas encore proposés aux joueurs ⚠
 - 2027-01-01 : Budokai 2 et 3 « expérimental » dans les lanceurs Windows (DEC-191) ; lanceur Qt « Opendbzdc » compilé, testé et livré en paquet portable Windows (DEC-192).
 - 2027-01-01 : Budokai 2 et 3 ont la page « Vidéo » de Budokai 1 dans leurs propres options, et la scène 3D large en 16:9 et 16:10 (DEC-193) ; essai par un joueur à faire ⚠
+- 2027-01-01 : retours du joueur : menus recentrés, échelle commune aux trois jeux, message et son des trophées, image stable de Budokai 2, EXIT dans tous les menus, langue du PC dans les versions européennes (DEC-197 à DEC-202) ; testé sur le banc Windows, Android et vraie manette à essayer ⚠

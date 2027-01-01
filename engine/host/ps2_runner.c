@@ -106,6 +106,10 @@
 #ifdef PS2_RUNNER_WINDOW
 #ifdef PS2_RUNNER_GRAFTS
 #include "dbz_budokai/dbz_trophies.h" /* DEC-194 */
+#include "dbz_budokai/dbz_graft_page.h"
+#include "dbz_budokai/dbz_exit.h" /* DEC-201 */
+#include "dbz_budokai/dbz_language.h" /* DEC-202 */
+#include "host/ps2_toast.h" /* DEC-199 */
 #include "dbz_budokai/dbz_graft.h" /* native grafts of SLPS-25174 (DEC-076) */
 #ifdef PS2_RUNNER_DISC
 #include "dbz_budokai/dbz_texplaces.h"
@@ -375,6 +379,17 @@ static void wav_header(FILE* f, uint64_t frames) {
 static void runner_audio_out(void* user, const int16_t* lr, uint32_t n) {
     RunnerAudio* r = (RunnerAudio*)user;
     r->frames += n;
+#ifdef PS2_RUNNER_GRAFTS
+    /* DEC-199: the chime of a trophy, added to a copy of the sound */
+    static int16_t mixed[2 * 4096];
+    if (n <= 4096 && dbz_language_busy()) { /* DEC-202: the unseen screen is not heard */
+        memset(mixed, 0, (size_t)n * 4u);
+        lr = mixed;
+    } else if (n <= 4096 && ps2_toast_sounding()) {
+        memcpy(mixed, lr, (size_t)n * 4u);
+        if (ps2_toast_mix(mixed, n)) lr = mixed;
+    }
+#endif
     if (r->wav)
         for (uint32_t i = 0; i < 2u * n; ++i) { uint8_t b[2] = {(uint8_t)lr[i], (uint8_t)((uint16_t)lr[i] >> 8)}; fwrite(b, 1, 2, r->wav); }
 #ifdef PS2_RUNNER_AUDIO
@@ -673,11 +688,18 @@ static void frame_mark(void* user, Ps2Gs* gs, uint64_t n) {
     for (int i = 0; i < f->scale_n; ++i)
         if (f->scale_at[i] == n) ps2_gpu_set_scale((Ps2Gpu*)f->scale_gpu, f->scale_to[i]);
 #endif
-    capture(gs, &f->buf, &f->cap, &f->w, &f->h, (uint32_t)(n & 1u));
-    frame_sum(f, n);
+#ifdef PS2_RUNNER_GRAFTS
+    const int hidden = dbz_language_busy(); /* DEC-202: the last picture stays (none yet) */
+#else
+    const int hidden = 0;
+#endif
+    if (!hidden) {
+        capture(gs, &f->buf, &f->cap, &f->w, &f->h, (uint32_t)(n & 1u));
+        frame_sum(f, n);
+    }
     ps2_mutex_lock(&f->m);
 #ifdef PS2_RUNNER_WINDOW
-    if (f->live) {
+    if (f->live && !hidden) {
         /* the picture changes hands without a copy (DEC-070): 10 MB at 3x */
         uint8_t* p = f->shown;
         size_t c = f->shown_cap;
@@ -1190,6 +1212,9 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
 #ifdef PS2_RUNNER_GRAFTS
     if (grafts) dbz_graft_vblank(c);
     dbz_trophies_vblank(c);
+    dbz_exit_vblank();
+    dbz_language_vblank(c);
+    ps2_toast_aspect(dbz_page_aspect());
 #endif
 #ifdef PS2_RUNNER_DISC
     card_poll(&rcard, n);
@@ -1335,6 +1360,25 @@ static void runner_pad_confirm(void* user, int port, struct Ps2Ds2* d) {
     if (confirm_was[p]) {
         ps2_input_swap_confirm(&d->in);
         ++confirm_swapped;
+    }
+}
+#endif
+#ifdef PS2_RUNNER_GRAFTS
+/* DEC-202: the language screen answered by dbz_language.c; nothing else of
+ * the pads reaches the game meanwhile */
+static void (*language_inner)(void* user, int port, struct Ps2Ds2* d);
+static void* language_inner_user;
+static void runner_pad_language(void* user, int port, struct Ps2Ds2* d) {
+    (void)user;
+    static int ours;
+    if (language_inner) language_inner(language_inner_user, port, d);
+    if (dbz_language_busy()) {
+        ours = 1;
+        d->in.buttons = port == 0 ? dbz_language_buttons() : 0;
+        d->in.lx = d->in.ly = d->in.rx = d->in.ry = 0x80;
+    } else if (ours && port == 0) {
+        ours = 0;
+        if (!language_inner) d->in.buttons = 0;
     }
 }
 #endif
@@ -1516,6 +1560,8 @@ static int runner_main(int argc, char** argv) {
     if (!getenv("PS2_RUNNER_NO_GRAFTS")) {
         static const DbzHost host = {&c, graft_get, graft_set, graft_quit, graft_render_size, graft_renderer_used, graft_over_profile};
         grafts = dbz_graft_install(&c, &host);
+        static const DbzExitHost out = {&c, graft_quit, ps2_toast_panel};
+        if (grafts) (void)dbz_exit_install(&c, &out);
     }
 #endif
     c.fault = on_fault;
@@ -1614,6 +1660,8 @@ static int runner_main(int argc, char** argv) {
 #ifdef PS2_RUNNER_GRAFTS
         /* the trophies, next to the card (DEC-194). FR : trophées à côté de la carte. */
         if (!getenv("PS2_RUNNER_NO_GRAFTS")) (void)dbz_trophies_install(&c, rcard.attached ? mc_dir : NULL);
+        dbz_trophies_tell(ps2_toast_trophy);
+        gs.overlay = ps2_toast_overlay;
 #endif
     }
 #endif
@@ -2075,6 +2123,18 @@ static int runner_main(int argc, char** argv) {
         }
     }
 #ifdef PS2_RUNNER_GRAFTS
+    if (grafts) { /* DEC-202 */
+        char country[3] = "", languages[256] = "";
+#ifdef PS2_RUNNER_WINDOW
+        ps2_window_locale(country, languages, sizeof languages);
+#endif
+        if (dbz_language_install(dbz_exit_version(), rcard.attached ? rcard.dir : NULL, country, languages)) {
+            language_inner = iop.pad_input;
+            language_inner_user = iop.pad_input_user;
+            iop.pad_input = runner_pad_language;
+            iop.pad_input_user = NULL;
+        }
+    }
     {
         /* DEC-110 (Android for now): cross confirms and circle cancels in
          * the menus, as G (cross) and E (circle) on the game's own button
@@ -2092,6 +2152,7 @@ static int runner_main(int argc, char** argv) {
             confirm_inner_user = iop.pad_input_user;
             iop.pad_input = runner_pad_confirm;
             iop.pad_input_user = NULL;
+            dbz_exit_swapped(1);
             fprintf(stderr, "runner: cross confirms, circle cancels in the menus (DEC-110)\n");
         }
     }

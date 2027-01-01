@@ -91,6 +91,14 @@ struct HdTarget {
     uint32_t shown_rows = 0;  // page rows read by the last picture (DEC-069: the larger texture source)
     bool copy = false;        // DEC-160: holds a local copy of a shown buffer (the larger texture source)
     uint32_t copy_rows = 0;   // page rows from the buffer's start it may be read over
+    // DEC-198: a frame buffer that is not shown but drawn over the whole shown
+    // one as a texture (Budokai 2 and 3 draw every picture there): drawn at the
+    // larger size like a shown buffer, and read there like a larger copy.
+    // FR : image dessinee dans un tampon cache puis recopiee a l'ecran.
+    bool scene = false;
+    uint64_t scene_at = 0;    // picture it was last read at
+    bool drawn_large() const { return display || scene; }
+    bool read_apart() const { return (copy || scene) && !display; } // a texture source of its own image
     Scale sx, sy;
     uint32_t w1 = 0, h1 = 0;  // size in GS pixels
     Image* img = nullptr;
@@ -224,11 +232,20 @@ struct Ps2Gpu {
     std::vector<uint32_t> tiles_touched;
     std::vector<uint32_t> tile_heads; // scratch of the flush: x0, y0, first, count per tile
     std::vector<uint32_t> tile_list;
+    // DEC-199: panels over the picture being captured
+    struct PanelRect { const uint32_t* px = nullptr; uint32_t stride = 0, r[4] = {}; size_t at = 0; };
+    PanelRect panel[PS2_GS_OVERLAYS];
+    size_t panels = 0;
+    Image* panel_save = nullptr; // what was under them (only while there is one)
+    uint32_t panel_w = 0, panel_h = 0;
+    bool scene_on = true;     // DEC-198 (PS2_GPU_SCENE=0: off, comparisons)
     bool hd_textures = false; // Ps2GpuOptions.hd_textures (DEC-069, off since DEC-084)
     bool lazy_lo = false;     // DEC-159: shown buffers drawn only at the larger size
     uint64_t hd_only_flushes = 0, lo_catch_ups = 0; // DEC-159 statistics
     bool pick_pass = true;    // DEC-173: catch_up_gpu in one pass (off: by copies)
     bool gpu_copies = true;                         // DEC-160: local copies on the GPU (PS2_GPU_COPY=0: off)
+    struct { uint32_t bp = 0, bw = 0, rows = 0; Scale sx, sy; bool on = false; } promote; // DEC-198: scene buffer found by this flush
+    uint64_t scenes = 0;      // DEC-198: buffers found so far
     uint64_t gpu_copy_count = 0, hd_copies = 0, host_pages = 0, gone_regained = 0, partial_blocks = 0;
     // DEC-160: buffers whose blocks textures read go into the GPU copy of
     // local memory on the GPU (Dev::image_to_vram) at this flush
@@ -2627,6 +2644,7 @@ int on_local_copy(void* user, const Ps2GsCopy* c) {
     if (c->sx + c->w > c->sbw * 64u || c->dx + c->w > c->dbw * 64u) return 0; // rows wrapping into the next ones
     const BlockRange sblk = target_blocks(c->sbp, c->sbw, sr), dblk = target_blocks(c->dbp, c->dbw, dr);
     if (overlaps(sblk, dblk)) return 0;
+    if (const HdTarget* k = hd_find(gp, c->dbp / 32u, c->dbw, false); k && k->scene) return 0; // DEC-198: its larger image follows local memory
     Ctx ctx(gp);
     draw_pending(gp); // pending primitives may draw the source or read the destination
     Target* st = nullptr;
@@ -2665,7 +2683,7 @@ int on_local_copy(void* user, const Ps2GsCopy* c) {
     // the larger copy: whole pages of a shown source the larger image holds, same scale
     HdTarget* hs = hd_find(gp, st->bp, st->bw, false);
     HdTarget* hd = nullptr;
-    bool hd_ok = hs && hs->display && c->sx % 64u == 0 && c->dx % 64u == 0 && c->w % 64u == 0 && c->sy % 32u == 0 && c->dy % 32u == 0 &&
+    bool hd_ok = hs && hs->drawn_large() && c->sx % 64u == 0 && c->dx % 64u == 0 && c->w % 64u == 0 && c->sy % 32u == 0 && c->dy % 32u == 0 &&
                  c->h % 32u == 0 && static_cast<uint32_t>(sr.y1) < hs->h1 && static_cast<uint32_t>(dr.y1) < kHdLines &&
                  hs->sx.up(c->sx + c->w) - hs->sx.up(c->sx) == hs->sx.up(c->dx + c->w) - hs->sx.up(c->dx) &&
                  hs->sy.up(c->sy + c->h) - hs->sy.up(c->sy) == hs->sy.up(c->dy + c->h) - hs->sy.up(c->dy);
@@ -2676,11 +2694,11 @@ int on_local_copy(void* user, const Ps2GsCopy* c) {
     if (hd_ok) {
         const Scale sx = hs->sx, sy = hs->sy;
         hd = hd_get(gp, dt->bp, dt->bw, false, sx, sy);
-        if (hd && hd->display) hd = nullptr; // (shown itself: drawn there, not a copy)
+        if (hd && hd->drawn_large()) hd = nullptr; // (shown itself: drawn there, not a copy)
         hs = hd_find(gp, st->bp, st->bw, false); // (hd_get may have dropped others)
         if (!hs || !hd || static_cast<uint32_t>(dr.x1) >= hd->w1) hd = nullptr;
     }
-    if (HdTarget* old = hd_find(gp, dt->bp, dt->bw, false); old && !old->display && old != hd) old->copy = false; // stale there
+    if (HdTarget* old = hd_find(gp, dt->bp, dt->bw, false); old && !old->drawn_large() && old != hd) old->copy = false; // stale there
     d->begin();
     if (!g.empty()) d->stage_to_image(ST_FB, 0, g.w(), dt->img, g.x0, g.y0, g.w(), g.h());
     const Dev::CopyRect lo{sr.x0, sr.y0, dr.x0, dr.y0, c->w, c->h};
@@ -2740,7 +2758,7 @@ int on_host_pages(void* user, uint32_t lo, uint32_t hi, const uint32_t* full, ui
     for (auto& t : gp->targets) {
         if (t->valid.empty() || !overlaps(target_range(*t, t->valid), {lo, hi})) continue;
         HdTarget* h = hd_find(gp, t->bp, t->bw, t->z);
-        if (t->z || (h && h->display) || !t->behind.empty()) {
+        if (t->z || (h && h->drawn_large()) || !t->behind.empty()) {
             resolve(gp, *t);
             t->valid = Rect{};
             continue;
@@ -2944,7 +2962,7 @@ HdTarget* pick_hd_source(Ps2Gpu* gp, const HdTarget& hf, Rect& read, uint32_t& s
         HdTarget* t = nullptr;
         uint32_t col = 0, row = 0;
         for (auto& h : gp->hd) {
-            if (!((h->display && gp->hd_textures) || h->copy) || h->z || h->bw != tbw || h->sx != hf.sx || h->sy != hf.sy) continue;
+            if (!((h->display && gp->hd_textures) || h->copy || (h->scene && h.get() != &hf)) || h->z || h->bw != tbw || h->sx != hf.sx || h->sy != hf.sy) continue;
             uint32_t rel = (tbp + kBlocks - h->bp * 32u) % kBlocks;
             if (rel % 32u) continue;
             uint32_t pg = rel / 32u;
@@ -3018,6 +3036,61 @@ void slot_copies(std::vector<Dev::PicCopy>& out, int sx, int sy, uint32_t ow, ui
     }
 }
 
+// ---- DEC-199: panels laid over the picture (Ps2Gs.overlay) ----
+// Put into the image the picture is read from, and that image as it was put
+// back in the same submission: the game's buffer never holds them.
+void overlay_ask(Ps2Gpu* gp, uint32_t w, uint32_t h, uint32_t img_w, uint32_t img_h) {
+    gp->panels = 0;
+    const Ps2Gs* gs = gp->gs;
+    if (!gs || !gs->overlay) return;
+    size_t words = 0;
+    for (int i = 0; i < PS2_GS_OVERLAYS; ++i) {
+        Ps2Gpu::PanelRect& p = gp->panel[gp->panels];
+        if (!gs->overlay(gs->overlay_user, i, w, h, &p.px, &p.stride, p.r) || !p.r[2] || !p.r[3]) continue;
+        p.at = words;
+        words += size_t{p.r[2]} * p.r[3];
+        ++gp->panels;
+    }
+    if (!gp->panels) {
+        if (gp->panel_save) { // the last one is gone: its image too
+            gp->dev->free_image(gp->panel_save);
+            gp->panel_save = nullptr;
+        }
+        return;
+    }
+    if (gp->panel_save && (gp->panel_w != img_w || gp->panel_h != img_h)) {
+        gp->dev->free_image(gp->panel_save);
+        gp->panel_save = nullptr;
+    }
+    if (!gp->panel_save) gp->panel_save = gp->dev->make_image(img_w, img_h);
+    gp->panel_w = img_w;
+    gp->panel_h = img_h;
+    uint32_t* st = gp->panel_save && words <= size_t{kDim} * kDim ? gp->dev->stage(ST_FB, size_t{kDim} * kDim) : nullptr;
+    if (!st) { gp->panels = 0; return; }
+    for (size_t i = 0; i < gp->panels; ++i) {
+        const Ps2Gpu::PanelRect& p = gp->panel[i];
+        for (uint32_t y = 0; y < p.r[3]; ++y) std::memcpy(st + p.at + size_t{y} * p.r[2], p.px + size_t{y} * p.stride, size_t{p.r[2]} * 4u);
+    }
+}
+// recorded between begin and run; (x0, y0): the picture in the image
+void overlay_put(Ps2Gpu* gp, Image* img, uint32_t x0, uint32_t y0) {
+    for (size_t i = 0; i < gp->panels; ++i) {
+        const Ps2Gpu::PanelRect& p = gp->panel[i];
+        const int x = static_cast<int>(x0 + p.r[0]), y = static_cast<int>(y0 + p.r[1]);
+        gp->dev->copy_image(img, gp->panel_save, x, y, p.r[2], p.r[3]);
+    }
+    for (size_t i = 0; i < gp->panels; ++i) {
+        const Ps2Gpu::PanelRect& p = gp->panel[i];
+        gp->dev->stage_to_image(ST_FB, p.at, p.r[2], img, static_cast<int>(x0 + p.r[0]), static_cast<int>(y0 + p.r[1]), p.r[2], p.r[3]);
+    }
+}
+void overlay_take(Ps2Gpu* gp, Image* img, uint32_t x0, uint32_t y0) {
+    for (size_t i = 0; i < gp->panels; ++i) {
+        const Ps2Gpu::PanelRect& p = gp->panel[i];
+        gp->dev->copy_image(gp->panel_save, img, static_cast<int>(x0 + p.r[0]), static_cast<int>(y0 + p.r[1]), p.r[2], p.r[3]);
+    }
+}
+
 int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
     draw_pending(gp);
     if (gp->rep_compact) compact_reps(gp); // DEC-096 (nothing pending now)
@@ -3034,12 +3107,17 @@ int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* 
     if (!rgba) return 1;
     if (size_t{pic->w} * pic->h > max_pixels) return 0;
     Dev* d = gp->dev;
+    const uint32_t px0 = pic->dbx, py0 = pic->dby;
+    overlay_ask(gp, pic->w, rows, kDim, kDim); // DEC-199
     if (use_slots(gp, rgba)) { // DEC-151
         const int slot = slot_for(gp, rgba);
         slot_copies(gp->slot_copies, r.x0, r.y0, pic->w, pic->h, pic->w,
                     [pic](uint32_t y) { return pic->halve ? (y < pic->low ? 0u : (y - pic->low) / 2u) : y; });
         d->begin();
-        if (d->picture_slot(slot, t->img, pic->w, pic->h, gp->slot_copies.data(), gp->slot_copies.size())) {
+        overlay_put(gp, t->img, px0, py0);
+        const bool made = d->picture_slot(slot, t->img, pic->w, pic->h, gp->slot_copies.data(), gp->slot_copies.size());
+        overlay_take(gp, t->img, px0, py0);
+        if (made) {
             if (!d->run_async()) return 0;
             ++gp->stats.direct_pictures;
             mark_slot(rgba, slot);
@@ -3049,7 +3127,9 @@ int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* 
     }
     if (!d->stage(ST_READ, size_t{pic->w} * rows)) return 0;
     d->begin();
+    overlay_put(gp, t->img, px0, py0);
     d->image_to_stage(t->img, r.x0, r.y0, pic->w, rows, ST_READ, 0, pic->w);
+    overlay_take(gp, t->img, px0, py0);
     if (!d->run()) return 0;
     ++gp->stats.direct_pictures;
     const uint32_t* src = d->stage(ST_READ, size_t{pic->w} * rows);
@@ -3071,6 +3151,7 @@ int native_picture(Ps2Gpu* gp, const Ps2GsPicture* pic, uint32_t rows, uint8_t* 
     return 1;
 }
 
+void end_scenes(Ps2Gpu* gp); // DEC-198, below
 int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pixels, uint32_t* w, uint32_t* h) {
     auto* gp = static_cast<Ps2Gpu*>(user);
     Ctx ctx(gp);
@@ -3098,6 +3179,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     if (pic->dbx + pic->w > pic->fbw * 64u || pic->dby + rows > kHdLines) return 0;
     HdTarget* t = hd_get(gp, pic->fbp, pic->fbw, false, sx, sy);
     if (!t) return 0;
+    if (gp->scenes) end_scenes(gp);
     t->display = true;
     t->shown_rows = std::min(t->rows(), (pic->dby + rows + 31u) / 32u);
     const uint32_t ow = gp->scx.up(pic->w), oh = gp->scy.up(pic->h);
@@ -3108,6 +3190,7 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
     const uint32_t ix = sx.up(pic->dbx), iy = sy.up(pic->dby);
     const uint32_t iw = sx.up(pic->dbx + pic->w) - ix, ih = sy.up(pic->dby + rows) - iy; // region of the larger image read
     const bool slots = use_slots(gp, rgba);
+    overlay_ask(gp, ow, ih, sx.up(t->w1), sy.up(t->h1)); // DEC-199 (ih: an image line per picture line, but in rounding)
     if (!slots && !gp->dev->stage(ST_READ, size_t{iw} * ih)) return 0;
     gp->dev->begin();
     uint32_t staged = 0;
@@ -3122,7 +3205,10 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
             const uint32_t line = y < shift ? 0u : y - shift;
             return line < ih ? line : ih - 1u;
         });
-        if (gp->dev->picture_slot(slot, t->img, ow, oh, gp->slot_copies.data(), gp->slot_copies.size())) {
+        overlay_put(gp, t->img, ix, iy);
+        const bool made = gp->dev->picture_slot(slot, t->img, ow, oh, gp->slot_copies.data(), gp->slot_copies.size());
+        overlay_take(gp, t->img, ix, iy);
+        if (made) {
             if (!gp->dev->run_async()) {
                 std::fill(t->valid.begin(), t->valid.end(), 0);
                 return 0;
@@ -3138,7 +3224,9 @@ int on_picture(void* user, const Ps2GsPicture* pic, uint8_t* rgba, size_t max_pi
         if (!gp->dev->stage(ST_READ, size_t{iw} * ih)) return 0;
         gp->dev->begin();
     }
+    overlay_put(gp, t->img, ix, iy);
     gp->dev->image_to_stage(t->img, static_cast<int>(ix), static_cast<int>(iy), iw, ih, ST_READ, 0, iw);
+    overlay_take(gp, t->img, ix, iy);
     if (!gp->dev->run()) {
         std::fill(t->valid.begin(), t->valid.end(), 0);
         return 0;
@@ -3268,6 +3356,7 @@ Ps2Gpu* ps2_gpu_create(const Ps2GpuOptions* opt, char* err, size_t err_size) {
     gp->dev = d;
     gp->api = api;
     gp->hd_textures = opt && opt->hd_textures;
+    gp->scene_on = !(std::getenv("PS2_GPU_SCENE") && std::strcmp(std::getenv("PS2_GPU_SCENE"), "0") == 0);
     Ctx ctx(gp);
     gp->interlock = d->interlock();
     gp->native_ok = d->native(); // DEC-146
@@ -3331,6 +3420,7 @@ void ps2_gpu_destroy(Ps2Gpu* gp) {
         for (auto& h : gp->hd) gp->dev->free_image(h->img);
         gp->dev->free_image(gp->hd_src);
         gp->dev->free_image(gp->pick); // DEC-159
+        if (gp->panel_save) gp->dev->free_image(gp->panel_save); // DEC-199
         for (auto& t : gp->targets) gp->dev->free_image(t->img);
         gp->dev->free_image(gp->zb);
         gp->dev->release();
@@ -3603,6 +3693,54 @@ void light_prepare(Ps2Gpu* gp) {
     gp->stats.light_prims += n;
 }
 
+// DEC-198: this flush covers at least half of the shown picture (hf) with a
+// texture that is another buffer kept on the GPU, as large as the area drawn:
+// the picture was drawn there. That buffer is drawn at the larger size from
+// now on (start_scene, once this flush is submitted). A local copy of a
+// shown buffer (HdTarget.copy, DEC-160) is not one.
+void find_scene(Ps2Gpu* gp, const HdTarget& hf, const Target& ft, const Rect& r) {
+    if (!gp->scene_on || size_t{r.w()} * r.h() * 2u < size_t{hf.w1} * hf.shown_rows * 32u) return;
+    for (const PrimRec& p : gp->prims) {
+        if (!(p.flags & F_TEX)) continue;
+        const uint32_t tbp = p.t0 & 0x3fffu, tbw = (p.t0 >> 14) & 63u, psm = (p.t0 >> 20) & 63u;
+        if ((psm != PS2_PSMCT32 && psm != PS2_PSMCT24) || tbp % 32u) continue;
+        for (const auto& u : gp->targets) {
+            if (u.get() == &ft || u->z || u->bp * 32u != tbp || u->bw != tbw || u->pending().empty()) continue;
+            const Rect have = u->pending();
+            if (have.w() * 4u < r.w() * 3u || have.h() * 4u < r.h() * 3u) continue;
+            const HdTarget* k = hd_find(gp, u->bp, u->bw, false);
+            if (k && (k->copy || k->display)) continue;
+            gp->promote.bp = u->bp;
+            gp->promote.bw = u->bw;
+            gp->promote.rows = static_cast<uint32_t>(have.y1) / 32u + 1u;
+            gp->promote.sx = hf.sx;
+            gp->promote.sy = hf.sy;
+            gp->promote.on = true;
+            return;
+        }
+    }
+}
+void start_scene(Ps2Gpu* gp) {
+    gp->promote.on = false;
+    HdTarget* h = hd_get(gp, gp->promote.bp, gp->promote.bw, false, gp->promote.sx, gp->promote.sy);
+    if (!h || h->display) return;
+    h->scene = true;
+    h->copy = false;
+    h->copy_rows = std::min(h->rows(), gp->promote.rows);
+    h->scene_at = gp->pictures;
+    std::fill(h->valid.begin(), h->valid.end(), 0); // filled from local memory by the next draw there
+    if (gp->scenes++ == 0) std::fprintf(stderr, "ps2_gpu: pictures drawn in buffer %x then copied: drawn at the larger size there too (DEC-198)\n", h->bp);
+}
+// a scene buffer not read any more: back to the console's resolution only
+void end_scenes(Ps2Gpu* gp) {
+    for (auto& h : gp->hd)
+        if (h->scene && gp->pictures - h->scene_at > 120u) {
+            before_hd_drop(gp, *h);
+            h->scene = false;
+            std::fill(h->valid.begin(), h->valid.end(), 0);
+        }
+}
+
 void draw_pending(Ps2Gpu* gp) {
     if (gp->prims.empty() || !gp->gs) { reset_pending(gp); return; }
     const bool tiled = gp->batch_tiled, native = gp->batch_native;
@@ -3664,7 +3802,7 @@ void draw_pending(Ps2Gpu* gp) {
     HdTarget *hf = nullptr, *hz = nullptr;
     if (gp->hd_on()) {
         hf = hd_find(gp, gp->fbp, gp->fbw, false);
-        if (hf && !hf->display) {
+        if (hf && !hf->drawn_large()) {
             hf->copy = false; // DEC-160: drawn at the console's resolution, the larger copy no longer matches
             hf = nullptr;
         }
@@ -3674,7 +3812,7 @@ void draw_pending(Ps2Gpu* gp) {
             fits = hz != nullptr;
         }
         if (hf && !fits) { ++gp->hd_stats.hd_skipped; hf = hz = nullptr; }
-        if (!hd_find(gp, gp->fbp, gp->fbw, false) || !hd_find(gp, gp->fbp, gp->fbw, false)->display) {
+        if (!hd_find(gp, gp->fbp, gp->fbw, false) || !hd_find(gp, gp->fbp, gp->fbw, false)->drawn_large()) {
             ++gp->hd_stats.lo_flushes;
             gp->hd_stats.lo_prims += gp->prims.size();
         }
@@ -3690,10 +3828,11 @@ void draw_pending(Ps2Gpu* gp) {
     bool hs_direct = false;
     Rect hs_read;
     uint32_t hs_h = 0;
-    if (hf && gp->uses_tex && (gp->hd_textures || gp->hd_copies)) { // DEC-160: larger copies even without DEC-069
+    if (hf && gp->uses_tex && (gp->hd_textures || gp->hd_copies || gp->scenes)) { // DEC-160: larger copies even without DEC-069
         hs = pick_hd_source(gp, *hf, hs_read, hs_h);
         // DEC-160: a larger copy is not drawn by this flush: read where it is
-        hs_direct = hs && hs->copy && !hs->display && hs != hf;
+        hs_direct = hs && hs->read_apart() && hs != hf;
+        if (hs && hs->scene) hs->scene_at = gp->pictures;
         const uint32_t need_w = hs ? hs->sx.up(hs->w1) : 0, need_h = hs ? hs->sy.up(hs->h1) : 0;
         if (hs && !hs_direct && (gp->hd_src_w < need_w || gp->hd_src_h < need_h)) {
             d->free_image(gp->hd_src);
@@ -3708,12 +3847,14 @@ void draw_pending(Ps2Gpu* gp) {
         if (hs) ++gp->hd_stats.hd_tex_flushes;
     }
     if (hf) ++gp->hd_stats.hd_flushes;
+    if (hf && hf->scene) hf->copy_rows = std::max(hf->copy_rows, std::min(hf->rows(), static_cast<uint32_t>(r.y1) / 32u + 1u));
+    if (hf && hf->display && gp->uses_tex && !hs) find_scene(gp, *hf, *ft, r);
     // DEC-159: a flush into the shown buffer's larger image (with its Z) is
     // not drawn at the console's resolution: nothing reads that image but
     // the picture, which comes from the larger one. It is reduced from the
     // larger image when something needs it (resolve). A flush drawn at the
     // console's resolution over such an area gets it first.
-    const bool hd_only = gp->lazy_lo && hf && (!hs || (hs->copy && !hs->display)) && (!gp->uses_z || hz); // DEC-160: or reading a larger copy
+    const bool hd_only = gp->lazy_lo && hf && (!hs || hs->read_apart()) && (!gp->uses_z || hz); // DEC-160: or reading a larger copy
     if (hd_only) ++gp->hd_only_flushes;
     else { // DEC-160: the console-resolution image only (no read back)
         catch_up_gpu(gp, *ft);
@@ -3728,7 +3869,7 @@ void draw_pending(Ps2Gpu* gp) {
     if (gp->uses_tex)
         for (auto& u : gp->targets) {
             if (u->pending().empty()) continue;
-            if (hd_only && hs && hs->copy && !hs->display && u->bp == hs->bp && u->bw == hs->bw && !u->z && !lo_reads(gp, *u)) continue;
+            if (hd_only && hs && hs->read_apart() && u->bp == hs->bp && u->bw == hs->bw && !u->z && !lo_reads(gp, *u)) continue;
             for (uint32_t q : gp->tex_pages)
                 if (pending_in(*u, q * 32u, q * 32u + 32u)) { // (DEC-160: by page, then by block of each texture)
                     if ((!u->any_gone || prims_read_stale(gp, *u, true)) && !to_vram(gp, *u)) resolve(gp, *u);
@@ -3905,7 +4046,7 @@ void draw_pending(Ps2Gpu* gp) {
             gp->stats.native_prims += gp->prims.size();
         } else if (tiled && sx.one() && sy.one()) d->draw_tiles(p, static_cast<uint32_t>(gp->tile_heads.size() / 4u)); // DEC-126
         // DEC-154 (layers: not with the interlock); DEC-160: also reading a larger copy (another image)
-        else if (gp->hdmode_count && !gp->interlock && (!hsrc || (hsrc->copy && !hsrc->display)) && !(sx.one() && sy.one())) draw_hd_blend(gp, p);
+        else if (gp->hdmode_count && !gp->interlock && (!hsrc || hsrc->read_apart()) && !(sx.one() && sy.one())) draw_hd_blend(gp, p);
         else d->draw(p, gp->groups.data(), gp->groups.size());
     };
     if (!hd_only) draw_pass(ft->img, zimg, nullptr, Scale{}, Scale{}, kDim, kDim, nullptr);
@@ -3940,6 +4081,7 @@ void draw_pending(Ps2Gpu* gp) {
             if (t) std::fill(t->valid.begin(), t->valid.end(), 0);
     }
     reset_pending(gp);
+    if (gp->promote.on) start_scene(gp); // DEC-198
 }
 
 } // namespace

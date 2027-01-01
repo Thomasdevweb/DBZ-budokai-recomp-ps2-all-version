@@ -115,3 +115,4 @@ Adresses par version : table `follow[]` de `dbz_trophies.c`.
   Budokai 1 Japon, 2 Europe et 3 Europe, 1200 images : aucun trophée dans une partie neuve, le bon
   trophée quand la valeur est écrite dans la mémoire du jeu.
 - **Pas vérifié ⚠ :** un trophée gagné en jouant (épisode, tournoi ou histoire finis à la manette).
+- **Dans la partie (DEC-199) :** un panneau et un petit son annoncent le trophée.

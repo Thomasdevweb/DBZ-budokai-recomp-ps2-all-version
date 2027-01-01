@@ -23,6 +23,12 @@ int dbz_trophies_install(Ps2Ctx* c, const char* dir);
 /* At each VBLANK, from the game's thread. */
 void dbz_trophies_vblank(Ps2Ctx* c);
 
+/* Called at each trophy obtained while playing, from the game's thread: its
+ * name (UTF-8, as in the launcher) and grade (0 bronze, 1 silver, 2 gold, 3
+ * platinum). The platinum, deduced when all the others are there, too.
+ * FR : appele a chaque trophee gagne en partie. */
+void dbz_trophies_tell(void (*fn)(const char* name, int grade));
+
 /* The ids a game can give (tests); NULL past the end. */
 const char* dbz_trophies_id(int game, int i);
 

@@ -73,6 +73,8 @@ enum {
 #define PS2_PSMZ16 0x32u
 #define PS2_PSMZ16S 0x3au
 
+#define PS2_GS_OVERLAYS 2
+
 /* Reasons counted in Ps2Gs.unsupported[] (never silently approximated). */
 enum {
     PS2_GSU_PSM = 0,        /* undefined PSM, local->local with different PSMs, or non-colour display */
@@ -245,6 +247,14 @@ typedef struct Ps2Gs {
      * after a flush. Zero: the usual path (flush_blocks, local memory). */
     int (*read_rect)(void* user, uint32_t psm, uint32_t bp, uint32_t bw, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t* out);
     void* user;
+    /* optional (DEC-199): panels laid over the picture captured (rgba not
+     * NULL), on a grid of w x h pixels (w: the picture's width; h: its height,
+     * or the buffer's lines): panel i (0, 1, ... up to PS2_GS_OVERLAYS - 1)
+     * at rect (x, y, width, height; inside the grid), pixels R G B A bytes,
+     * rows `stride` apart. 0: no panel i. The buffers of the game stay as
+     * they are. FR : panneaux poses sur l'image montree seulement. */
+    int (*overlay)(void* user, int i, uint32_t w, uint32_t h, const uint32_t** px, uint32_t* stride, uint32_t rect[4]);
+    void* overlay_user;
 
     /* counters */
     uint64_t prims, reg_writes, image_qwords, packets;

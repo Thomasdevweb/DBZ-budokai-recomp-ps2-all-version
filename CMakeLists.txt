@@ -596,6 +596,14 @@ add_executable(dbz-trophies-tests tests/formats/test_dbz_trophies.c)
 target_include_directories(dbz-trophies-tests PRIVATE games)
 target_link_libraries(dbz-trophies-tests PRIVATE ps2runtime)
 add_test(NAME dbz-trophies COMMAND dbz-trophies-tests ${CMAKE_SOURCE_DIR}/launcher-qt/resources/trophies.json)
+# language of the European versions (DEC-202), messages over the picture (DEC-199)
+add_executable(dbz-language-tests tests/formats/test_dbz_language.c engine/host/ps2_toast.c)
+target_include_directories(dbz-language-tests PRIVATE games engine engine/host)
+target_link_libraries(dbz-language-tests PRIVATE ps2runtime)
+if(NOT MSVC)
+  target_link_libraries(dbz-language-tests PRIVATE m)
+endif()
+add_test(NAME dbz-language COMMAND dbz-language-tests)
 # DEC-153: the game's model program done natively (synthetic batches)
 add_executable(dbz-draw3d-tests tests/formats/test_dbz_draw3d.c games/dbz_budokai/dbz_draw3d.c)
 target_include_directories(dbz-draw3d-tests PRIVATE games games/dbz_budokai)
@@ -704,8 +712,8 @@ endif()
 # ps2-game.exe exports its symbols and ships the import library
 # ps2-game.dll.a that game.dll is linked against.
 if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
-  set(PS2_GAME_SOURCES engine/host/ps2_runner.c games/dbz_budokai/dbz_graft.c games/dbz_budokai/dbz23_graft.c games/dbz_budokai/dbz_texplaces.c
-      games/dbz_budokai/dbz_draw3d.c games/dbz_budokai/dbz_trophies.c)
+  set(PS2_GAME_SOURCES engine/host/ps2_runner.c engine/host/ps2_toast.c games/dbz_budokai/dbz_graft.c games/dbz_budokai/dbz23_graft.c games/dbz_budokai/dbz_texplaces.c
+      games/dbz_budokai/dbz_draw3d.c games/dbz_budokai/dbz_trophies.c games/dbz_budokai/dbz_exit.c games/dbz_budokai/dbz_language.c)
   if(ANDROID)
     # DEC-109: libps2game.so, its main is SDL_main (GameActivity); game.so
     # needs it by name (DT_NEEDED) and takes the runtime from it

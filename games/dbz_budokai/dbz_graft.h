@@ -102,6 +102,10 @@ void dbz_graft_set_pal60(int on);
 /* At each VBLANK: in 16:9 / 16:10, widens the game's camera (ISSUE-099). */
 void dbz_graft_vblank(Ps2Ctx* c);
 
+/* DEC-201: 1 while Budokai 1 Japan's title menu has its own EXIT entry
+ * (DEC-097) */
+int dbz_graft_title_exit(void);
+
 /* DEC-110: 1 while a fight runs (its input function ran in the last 2
  * VBLANKs), 0 in the menus, the title and the story scenes, or when the
  * grafts are not installed. */

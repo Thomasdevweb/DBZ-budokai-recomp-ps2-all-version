@@ -2761,3 +2761,46 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Droits demandés :** affichage, son, manettes, réseau (mises à jour), lecture seule du dossier personnel et des disques pour trouver l'ISO. Les sauvegardes sont dans `~/.var/app/io.github.thomasdevweb.Opendbzdc/data`, séparées de celles de l'AppImage.
 - **Contrôle dans GitHub :** paquet installé, chaîne de compilation essayée, lanceur démarré sans écran. Aucun jeu n'y est lancé.
 - **Limite :** Budokai 2 et 3 restent proposés sous Windows seulement (DEC-191). Publication sur Flathub : non demandée.
+
+## DEC-197 — Menus recentrés dans Budokai 1 Europe et États-Unis, icône sans fond noir
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (banc Windows, Europe ; code commun aux États-Unis).
+- **Page « Vidéo » et liste « Écran » :** chaque texte ajouté est centré sur sa colonne d'après sa largeur réelle, au lieu d'une position fixe calée sur les textes japonais.
+- **Icône :** le logo Opendbzdc a maintenant un fond transparent (fenêtre, programme Windows, Flatpak).
+
+## DEC-198 — ÉCHELLE identique dans les trois jeux
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (Vulkan et OpenGL, Windows) ; Direct3D 11 ni compilé ni essayé ici (outil `spirv-cross` absent) ⚠.
+- **Cause :** Budokai 2 et 3 dessinent la scène dans une image à part avant de la recopier. Cette image restait à la taille de la console ; le réglage ne changeait donc presque rien.
+- **Décision :** ces images intermédiaires sont aussi dessinées à la taille choisie (`ps2_gpu.cpp`). `PS2_GPU_SCENE=0` revient à l'ancien comportement. Budokai 1 n'est pas concerné.
+
+## DEC-199 — Message et son quand un trophée est obtenu en jouant
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (trophée provoqué en écrivant la mémoire du jeu) ; jamais gagné à la manette ⚠.
+- **Message :** panneau en haut à droite, 4 secondes, nom du trophée et couleur de son niveau ; plusieurs trophées passent l'un après l'autre. Il est posé sur l'image montrée, jamais dans la mémoire du jeu (`Ps2Gs.overlay`, `ps2_toast.c`).
+- **Son :** petit carillon calculé, d'environ 1,3 s, ajouté au son du jeu.
+- **Essais :** trois jeux, 4:3 et 16:9, taille console et agrandie, Vulkan, OpenGL et processeur ; `dbz-language-tests` vérifie panneau, durée et carillon.
+
+## DEC-200 — Budokai 2 : image qui ne saute plus
+
+- **Date :** 2027-01-01, signalé par l'utilisateur. **Statut :** Testé (Europe et Japon).
+- **Cause :** le jeu réduit son image de moitié à chaque trame en partant tour à tour de la ligne 0 et de la ligne 1, pour un téléviseur entrelacé. Sur un écran d'ordinateur, toute l'image bougeait d'une ligne 60 fois par seconde.
+- **Décision :** les deux trames partent de la ligne 0. Mesuré : décalage de ±0,6 ligne avant, 0 après. Budokai 1 et 3 n'avaient pas ce défaut.
+
+## DEC-201 — Quitter depuis les menus des trois jeux
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (banc, appuis scriptés). Prolonge DEC-097.
+- **Ce que voit le joueur :** « L1 : EXIT » en haut à gauche de l'écran titre, du menu de départ et du menu principal. L1 pose la question « Quitter le jeu ? », avec les boutons de chaque édition. Le bouton revient à chaque retour au menu.
+- **Budokai 1 Japon :** garde en plus son entrée EXIT d'origine (DEC-097).
+- **Sécurité :** les fonctions de menu sont reconnues par empreinte ; sur une version inconnue, rien n'est ajouté.
+
+## DEC-202 — Langue du PC dans les versions européennes
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (Windows, Budokai 1, 2, 3 et 3 Collector's).
+- **Choix :** d'abord le pays réglé dans le système, quand une seule des cinq langues du jeu y est courante ; sinon (Belgique, Suisse, Canada, pays inconnu) la première langue du système que le jeu possède ; sinon l'anglais. L'heure n'est pas utilisée : un fuseau horaire ne donne pas une langue.
+- **Écran du démarrage :** il n'est plus montré ni entendu. Le moteur y répond comme une manette, en contrôlant la position du curseur dans la mémoire du jeu. Si l'écran ne répond pas comme prévu en 15 secondes, il est montré au joueur.
+- **Options → Langue :** inchangé. Un autre choix est gardé (`language.txt`, à côté de la carte mémoire) et repris au lancement suivant, avant la langue du PC.
+- **Sauvegardes :** dans Budokai 3, charger une partie remet la langue de cette partie ; c'est le jeu d'origine qui le fait. Budokai 2 garde la langue en cours.
+- **Commun aux lanceurs et au jeu seul :** le choix est fait par le jeu (`dbz_language.c`). `DBZ_LANGUAGE=en|fr|de|it|es` l'impose, `ask` remet l'écran.
+- **Essais :** français, espagnol et allemand au démarrage dans les versions ci-dessus ; changement dans les options puis relance (Budokai 3) ; `dbz-language-tests` : cinq langues, quatre versions, pays et langues inconnus, écran muet.
+- **Non essayé :** Linux, Android, un vrai Windows réglé sur un autre pays. Le lanceur lui-même n'existe qu'en français.

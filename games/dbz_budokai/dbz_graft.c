@@ -618,7 +618,6 @@ typedef struct LatinFont {
 } LatinFont;
 #define LATIN_H 28
 #define LATIN_ROW 2 /* written from row 2: baseline on row 24, as the game's labels */
-#define LATIN_X 4   /* left aligned, as the game's labels */
 #define LATIN_ID_TEX 17
 #include "dbz_latin_labels.inc"
 static const LatinFont* latin; /* US / PAL: the language of the archive; JAP: NULL */
@@ -789,7 +788,10 @@ static int borrow_donors(Ps2Ctx* c) {
             /* labels: rows 5.. like the game's, centred on column 112 of a
              * 224-wide label (so レンダラー, VSYNC, HDR line up with the
              * others); the label palette for those not from that list */
-            if (latin) write_pic(c, &t, &pic[i], LATIN_X + pic[i].w / 2, pic[i].y0);
+            /* DEC-197: on the same column as the Japanese page's, the middle of
+             * a 224-wide label (a narrower texture: as near as it fits) */
+            const int mid = (int)t.w - 1 - pic[i].w / 2 < 112 ? (int)t.w - 1 - pic[i].w / 2 : 112;
+            if (latin) write_pic(c, &t, &pic[i], mid, pic[i].y0);
             else write_pic(c, &t, &pic[i], t.w > 216 ? 112 : (int)t.w / 2, 5);
             if (i == P_API || i >= P_FILTER) memcpy(mem(c, t.clut), grey, 0x40);
         } else {
@@ -1479,6 +1481,8 @@ static void title_setup(Ps2Ctx* c) {
     }
     orig[O_TITLE_SETUP](c);
 }
+
+int dbz_graft_title_exit(void) { return title_exit != 0; }
 
 /* the end of a cursor move: on the fourth entry, the bar and the
  * description of EXIT */

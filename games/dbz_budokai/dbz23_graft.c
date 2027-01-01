@@ -57,6 +57,11 @@ typedef struct Build23 {
     /* Budokai 2 */
     uint32_t b2_items, f_state, f_help, f_bind, f_node;
     int32_t b2_cursor, b2_msg, b2_labels, b2_z, b2_bubble, b2_roshi;
+    /* its picture shown at each VBLANK (DEC-200): the handler, the packet
+       that halves the picture, its flag and the lines drawn and shown */
+    Range23 flip;
+    uint32_t f_flip, flip_packet;
+    int32_t flip_on, flip_lines, flip_shown;
     /* Budokai 3 */
     int32_t b3_state, b3_cur_arc, b3_mode, b3_list, b3_count;
     /* inside its state: the label archive; the objects of the bubble, the
@@ -72,7 +77,7 @@ static const Build23 builds23[] = {
 
 static const Build23* B;
 static Ps2FuncEntry* table;
-enum { O_CTL, O_DRAW, O_BAR, O_BACK, O_COUNT };
+enum { O_CTL, O_DRAW, O_BAR, O_BACK, O_FLIP = O_BAR /* Budokai 2 */, O_COUNT = 4 };
 static Ps2Fn orig[O_COUNT];
 static const Font23* font;
 static int wide_set;
@@ -765,6 +770,28 @@ static void back3(Ps2Ctx* c) {
     shape3(c, s, B->st.bubble, v, 0.0f);
 }
 
+/* DEC-200: Budokai 2 draws its picture with all its lines, then, at each
+ * VBLANK, halves it into the buffer shown: the average of two lines, from
+ * line 0 for a field and from line 1 for the other, which a television
+ * interleaves. Shown progressively, the whole picture went up and down by a
+ * line 60 times a second. Both fields now start at line 0: the packet is
+ * filled as the game does for that field, and the game told not to.
+ * FR : l'image ne monte et ne descend plus d'une ligne a chaque trame. */
+static void flip2(Ps2Ctx* c) {
+    uint8_t* on = mem(c, gp(c, B->flip_on));
+    const uint8_t was = *on;
+    const uint32_t lines = rd32(c, gp(c, B->flip_lines)), p = B->flip_packet;
+    if (was && lines != rd32(c, gp(c, B->flip_shown))) {
+        wr16(c, p + 0xb2u, 0);
+        wr16(c, p + 0xd2u, (uint16_t)(lines << 4));
+        wr16(c, p + 0x102u, 0x10);
+        wr16(c, p + 0x122u, (uint16_t)((lines << 4) + 0x10u));
+    }
+    *on = 0;
+    orig[O_FLIP](c);
+    *on = was;
+}
+
 /* ---- install */
 static void ctl(Ps2Ctx* c) { B->game == 2 ? ctl2(c) : ctl3(c); }
 static void draw(Ps2Ctx* c) { B->game == 2 ? draw2(c) : draw3(c); }
@@ -801,8 +828,9 @@ int dbz23_install(Ps2Ctx* c, const DbzHost* h) {
             if (fnv(c->ram + b->code[k].lo, b->code[k].hi - b->code[k].lo) != b->code[k].fnv) b = NULL;
     }
     if (!b) return 0;
-    const Ps2Override ov[O_COUNT] = {{b->f_ctl, ctl}, {b->f_draw, draw}, {b->f_bar, bar3}, {b->f_back, back3}};
-    const size_t n = b->game == 3 ? O_COUNT : 2;
+    Ps2Override ov[O_COUNT] = {{b->f_ctl, ctl}, {b->f_draw, draw}, {b->f_bar, bar3}, {b->f_back, back3}};
+    size_t n = b->game == 3 ? O_COUNT : 2;
+    if (b->f_flip && fnv(c->ram + b->flip.lo, b->flip.hi - b->flip.lo) == b->flip.fnv) ov[n++] = (Ps2Override){b->f_flip, flip2};
     Ps2Fn got[O_COUNT] = {0};
     Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, n, got);
     int ok = t != NULL;
@@ -814,6 +842,6 @@ int dbz23_install(Ps2Ctx* c, const DbzHost* h) {
     c->funcs = t;
     B = b;
     dbz_page_host(h);
-    fprintf(stderr, "dbz graft: %s: graphics page in Options > Screen, wide 3D scenes (DEC-193)\n", b->name);
+    fprintf(stderr, "dbz graft: %s: graphics page in Options > Screen, wide 3D scenes (DEC-193)%s\n", b->name, b->game == 2 && n > 2 ? ", steady picture (DEC-200)" : "");
     return 1;
 }

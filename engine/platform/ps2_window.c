@@ -34,6 +34,38 @@ struct Ps2Window {
     uint64_t skipped;      /* GPU pictures not shown (SDL's renderer in use) */
 };
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+void ps2_window_locale(char country[3], char* languages, size_t size) {
+    country[0] = 0;
+    languages[0] = 0;
+    int n = 0;
+    SDL_Locale** l = SDL_GetPreferredLocales(&n);
+    size_t at = 0;
+    for (int i = 0; l && i < n; ++i) {
+        const int w = snprintf(languages + at, size - at, "%s%s%s%s", at ? "," : "", l[i]->language, l[i]->country ? "-" : "",
+                               l[i]->country ? l[i]->country : "");
+        if (w < 0 || (size_t)w >= size - at) { languages[at] = 0; break; }
+        at += (size_t)w;
+        if (!country[0] && l[i]->country && strlen(l[i]->country) == 2) memcpy(country, l[i]->country, 3);
+    }
+    SDL_free(l);
+#ifdef _WIN32
+    /* Settings > Region, which can differ from the language's country
+     * (GetUserDefaultGeoName: Windows 10 1709 and later) */
+    typedef int(WINAPI * GeoName)(wchar_t*, int);
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    GeoName f = k ? (GeoName)(void*)GetProcAddress(k, "GetUserDefaultGeoName") : NULL;
+    wchar_t g[8] = {0};
+    if (f && f(g, 8) == 3 && g[0] < 128 && g[1] < 128) {
+        country[0] = (char)g[0];
+        country[1] = (char)g[1];
+        country[2] = 0;
+    }
+#endif
+}
+
 static Ps2WindowDirect direct_api;
 static int direct_set;
 
