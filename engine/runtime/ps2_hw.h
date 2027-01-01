@@ -20,6 +20,7 @@
 
 #include "graphics/ps2_gs.h"
 #include "runtime/ps2_runtime.h"
+#include "runtime/ps2_ipu.h"
 #include "runtime/ps2_vif.h"
 
 #ifdef __cplusplus
@@ -55,6 +56,8 @@ typedef struct Ps2Hw {
     Ps2DmaChan d2, d1;
     /* DMA controller */
     uint32_t d_ctrl, d_stat, d_pcr, d_sqwc;
+    uint32_t d_enable; /* D_ENABLER/W (DEC-187): transfers here finish as they start, so a hold only
+                        * delays the channels started while it lasts */
     /* GIF */
     uint32_t gif_mode;
     uint64_t fifo_lo;      /* low half of a quadword written to the GIF FIFO */
@@ -92,6 +95,8 @@ typedef struct Ps2Hw {
     uint64_t spr_transfers[2], spr_qwords[2]; /* [0] channel 8, [1] channel 9 */
     int (*prev_store)(Ps2Ctx*, uint32_t, uint32_t, uint64_t, uint32_t);
     int (*prev_load)(Ps2Ctx*, uint32_t, uint32_t, uint64_t*, uint32_t);
+    Ps2Ipu ipu;    /* video decoder and DMA channels 3 and 4 (DEC-187) */
+    uint32_t intc; /* INTC causes raised, taken by the kernel */
     /* VIF1/VU1 and GS on host worker threads (ps2_pipe.h), NULL: synchronous */
     struct Ps2Pipe* pipe;
     int gs_sig_by_pos;       /* signalled SIGNAL/FINISH bits: those at gs_sig_pos */
@@ -127,6 +132,8 @@ typedef struct Ps2Hw {
 #define PS2_HW_D_STAT 0x1000e010u
 #define PS2_HW_D_PCR 0x1000e020u
 #define PS2_HW_D_SQWC 0x1000e030u
+#define PS2_HW_D_ENABLER 0x1000f520u /* read side of the DMA hold; bit 16 (CPND) = every channel held */
+#define PS2_HW_D_ENABLEW 0x1000f590u /* write side */
 #define PS2_HW_GIF_CTRL 0x10003000u
 #define PS2_HW_GIF_MODE 0x10003010u
 #define PS2_HW_GIF_STAT 0x10003020u

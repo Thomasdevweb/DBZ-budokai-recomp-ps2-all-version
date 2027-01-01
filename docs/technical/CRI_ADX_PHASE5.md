@@ -153,3 +153,6 @@ Premier test visible (2026-11-25, 6 000 VBLANK, module `-O2`, **sans rendu des p
 - Avec 60 ms d'avance avant de jouer, et de nouveau après chaque trou (`PS2_AUDIO_LEAD_MS`) : `underruns=105`.
 - Les trous restants accompagnent les retards du jeu sur le temps réel (`runner: live … resyncs=159`, phase GS lourde, ISSUE-068). Aucun tampon ne peut les couvrir : ils disparaîtront quand le jeu tiendra le temps réel (ISSUE-071).
 
+## Versions 8.92 (Budokai 2) et 9.19 (Budokai 3), DEC-187
+
+La version est lue dans le `CRI_ADXI.IRX` du disque au chargement. À partir de la 8 : serveur 0x90000200, jusqu'à 16 IOPRNA au lieu de 8, panoramique par canal, enregistrements 9 et 10, fonctions 0x40a et 0x40c. Les fonctions 0x40b, 0x40d, 0x40e et 0x40f donnent une faute : les jeux ne les ont pas appelées. Les règles viennent du module 8.92 ; la 9.19 est traitée de la même façon ⚠. Test `iop-cri` : 758 vérifications.

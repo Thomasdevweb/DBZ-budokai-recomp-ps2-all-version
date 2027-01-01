@@ -26,25 +26,58 @@ static uint32_t value(const Ps2Timer* t, uint64_t T) {
     return (uint32_t)((c0 + T) & 0xffffu);
 }
 
+/* Ticks after count0 of the first compare and of the first overflow
+ * (UINT64_MAX: none, the counter is cleared before it). */
+static uint64_t eq_ticks(const Ps2Timer* t) {
+    uint64_t d = (t->comp - t->count0) & 0xffffu;
+    return d ? d : ((t->mode & PS2_TIM_ZRET) ? (uint64_t)t->comp + 1 : 0x10000u);
+}
+static uint64_t ovf_ticks(const Ps2Timer* t) {
+    return (t->mode & PS2_TIM_ZRET) && t->count0 <= t->comp ? UINT64_MAX : 0x10000u - t->count0;
+}
+
 /* Compare / overflow events within the first T ticks after count0. */
-static void events(Ps2Timer* t, uint64_t T) {
+static void events(Ps2Timers* ts, Ps2Timer* t, uint64_t T) {
     if (!T) return;
-    uint32_t c0 = t->count0;
-    int zret = (t->mode & PS2_TIM_ZRET) != 0;
-    uint64_t d = (t->comp - c0) & 0xffffu;
-    uint64_t reach = d ? d : (zret ? (uint64_t)t->comp + 1 : 0x10000u);
-    if (T >= reach) t->eq_seen = 1;
-    if (zret ? (c0 > t->comp && T >= 0x10000u - c0) : (c0 + T > 0xffffu)) t->ovf_seen = 1;
+    uint32_t old = t->flags;
+    if (T >= eq_ticks(t)) { if (t->mode & PS2_TIM_CMPE) t->flags |= PS2_TIM_EQUF; else t->eq_seen = 1; }
+    if (T >= ovf_ticks(t)) { if (t->mode & PS2_TIM_OVFE) t->flags |= PS2_TIM_OVFF; else t->ovf_seen = 1; }
+    if (t->flags != old) { ts->pending |= 1u << (t - ts->t); ++ts->irqs; }
 }
 
 /* Brings count0 / base up to clock; base keeps the sub-tick phase. */
 static void sync(Ps2Timers* ts, Ps2Timer* t, uint64_t clock) {
     uint64_t T = ticks(ts, t, clock);
     if (!(t->mode & PS2_TIM_CUE) || clock <= t->base) { t->base = clock > t->base ? clock : t->base; return; }
-    events(t, T);
+    events(ts, t, T);
     t->count0 = value(t, T);
     uint32_t clks = t->mode & PS2_TIM_CLKS;
     t->base += clks < 3 ? T * kdiv[clks] : T * ts->line_num / ts->line_den;
+}
+
+uint64_t ps2_timer_next(const Ps2Timers* ts) {
+    uint64_t next = UINT64_MAX;
+    for (int n = 0; n < 4; ++n) {
+        const Ps2Timer* t = &ts->t[n];
+        uint32_t m = t->mode, clks = m & PS2_TIM_CLKS;
+        if (!(m & (PS2_TIM_CMPE | PS2_TIM_OVFE)) || !(m & PS2_TIM_CUE)) continue;
+        uint64_t T = UINT64_MAX;
+        if ((m & PS2_TIM_CMPE) && !(t->flags & PS2_TIM_EQUF)) T = eq_ticks(t);
+        if ((m & PS2_TIM_OVFE) && !(t->flags & PS2_TIM_OVFF) && ovf_ticks(t) < T) T = ovf_ticks(t);
+        if (T == UINT64_MAX || (clks == 3 && (!ts->line_num || !ts->line_den))) continue;
+        /* first clock at which ticks() gives T */
+        uint64_t at = t->base + (clks < 3 ? T * kdiv[clks] : (T * ts->line_num + ts->line_den - 1) / ts->line_den);
+        if (at < next) next = at;
+    }
+    return next;
+}
+
+uint32_t ps2_timer_poll(Ps2Timers* ts, uint64_t clock) {
+    for (int n = 0; n < 4; ++n)
+        if (ts->t[n].mode & (PS2_TIM_CMPE | PS2_TIM_OVFE)) sync(ts, &ts->t[n], clock);
+    uint32_t p = ts->pending;
+    ts->pending = 0;
+    return p;
 }
 
 uint32_t ps2_timer_count(Ps2Timers* ts, int n, uint64_t clock) {
@@ -73,7 +106,7 @@ int ps2_timer_load(Ps2Timers* ts, uint64_t clock, uint32_t phys, uint32_t size, 
     if (reg == 0x20) { *v = t->comp; return 1; }
     sync(ts, t, clock);
     if (t->eq_seen || t->ovf_seen) ++ts->unsupported[PS2_TIMU_FLAG_READ];
-    *v = t->mode;
+    *v = t->mode | t->flags;
     return 1;
 }
 
@@ -81,10 +114,7 @@ int ps2_timer_store(Ps2Timers* ts, uint64_t clock, uint32_t phys, uint32_t size,
     Ps2Timer* t;
     uint32_t reg, x = (uint32_t)v;
     if (!reg_of(ts, phys, size, &t, &reg)) return 0;
-    if (reg == 0x10) {
-        if (x & PS2_TIM_GATE) { ++ts->unsupported[PS2_TIMU_GATE]; return 0; }
-        if (x & (PS2_TIM_CMPE | PS2_TIM_OVFE)) { ++ts->unsupported[PS2_TIMU_IRQ]; return 0; }
-    }
+    if (reg == 0x10 && (x & PS2_TIM_GATE)) { ++ts->unsupported[PS2_TIMU_GATE]; return 0; }
     ++ts->stores;
     sync(ts, t, clock);
     switch (reg) {
@@ -95,6 +125,7 @@ int ps2_timer_store(Ps2Timers* ts, uint64_t clock, uint32_t phys, uint32_t size,
     case 0x10: { /* MODE; whether COUNT is reset is not stated (kept ⚠) */
         uint32_t old = t->mode;
         t->mode = x & 0x3ffu;
+        t->flags &= ~(x & (PS2_TIM_EQUF | PS2_TIM_OVFF));
         if (x & PS2_TIM_EQUF) t->eq_seen = 0;
         if (x & PS2_TIM_OVFF) t->ovf_seen = 0;
         if ((old ^ t->mode) & (PS2_TIM_CUE | PS2_TIM_CLKS)) t->base = clock; /* new rate: phase restarts */

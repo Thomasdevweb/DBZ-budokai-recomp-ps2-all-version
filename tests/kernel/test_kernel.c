@@ -354,6 +354,8 @@ static void f_main_t(Ps2Ctx* cc) {
     sys(0x74, 0x5a, F_COPY, 0, 0);                            /* SetSyscall(0x5a, user function) */
     CHECK_EQ(sys(0x5a, 1, 2, 3, 0), 0x99);
     CHECK_EQ(sys(0x5b, 0x55, 0, 0, 0), 0x80000055u);
+    CHECK_EQ(ld(0x80015000u + 4 * 0x5a), F_COPY);              /* table read by libkernel (DEC-187) */
+    CHECK_EQ(ld(0x80015000u + 4 * 0x5b), 0x8000005bu);        /* others: tokens of GetEntryAddress */
     sys(0x74, 0x55, 0x80000055u, 0, 0);                       /* kernel address: native service */
     sys_exit(0);
 }
@@ -494,6 +496,39 @@ static void f_main_i(Ps2Ctx* cc) {
     sys_exit(0);
 }
 
+/* W: timer 2 interrupts (DEC-187), used as Budokai 2's libkernel does: the
+ * overflow of the bus / 256 clock counts the high part of a system clock.
+ * The handler reads its flag in MODE and clears it by writing it back. */
+#define F_MAIN_TM 0x00101e00u
+#define F_WHANDLER 0x00101f00u
+#define T2 (PS2_TIMER_BASE + 0x1000u)
+static uint64_t t_at[3], t_start;
+static int t_n;
+static void f_whandler(Ps2Ctx* cc) {
+    (void)cc;
+    CHECK_EQ((uint32_t)c.gpr[A0][0], PS2_INTC_TIMER0 + 2);
+    uint32_t mode = ld(T2 + 0x10u);
+    CHECK_EQ(mode, 0x282u | PS2_TIM_OVFF);
+    st(T2 + 0x10u, mode & ~(uint32_t)PS2_TIM_EQUF);
+    CHECK_EQ(ld(T2 + 0x10u), 0x282u);
+    if (t_n < 3) t_at[t_n] = c.clock;
+    ++t_n;
+    c.gpr[V0][0] = 0;
+}
+static void f_main_tm(Ps2Ctx* cc) {
+    (void)cc;
+    t_n = 0;
+    sys(0x10, PS2_INTC_TIMER0 + 2, F_WHANDLER, 0, 0);
+    sys(0x14, PS2_INTC_TIMER0 + 2, 0, 0, 0);
+    st(T2, 0xfff0u);
+    t_start = c.clock;
+    st(T2 + 0x10u, 0x282u | PS2_TIM_EQUF | PS2_TIM_OVFF);
+    while (t_n < 2) block(5);
+    st(T2 + 0x10u, 0); /* stopped: no third one */
+    for (uint64_t e = c.clock + 40000000u; c.clock < e;) block(1000);
+    sys_exit(0);
+}
+
 /* ps2_idle on its own: skip only after two back edges of the same loop with
  * no event point and no clock-dependent read in between, never past the
  * deadline, never after a re-entry. */
@@ -542,7 +577,7 @@ static const Ps2FuncEntry funcs[] = {
     {F_R, f_r}, {F_MAIN_F, f_main_f}, {F_FAULTY, f_faulty}, {F_MAIN_D, f_main_d}, {F_MAIN_T, f_main_t},
     {F_COPY, f_copy}, {F_MAIN_G, f_main_g}, {F_GSHANDLER, f_gshandler}, {F_DMAHANDLER, f_dmahandler},
     {F_MAIN_W, f_main_w}, {F_W, f_w}, {F_MAIN_H, f_main_h}, {F_H1, f_h1}, {F_H2, f_h2}, {F_HE, f_he},
-    {F_MAIN_Q, f_main_q}, {F_Q, f_q}, {F_MAIN_I, f_main_i}, {F_IHANDLER, f_ihandler},
+    {F_MAIN_Q, f_main_q}, {F_Q, f_q}, {F_MAIN_I, f_main_i}, {F_IHANDLER, f_ihandler}, {F_MAIN_TM, f_main_tm}, {F_WHANDLER, f_whandler},
 };
 #define F_MAIN_ALARM 0x00101500u
 static Ps2FuncEntry table[sizeof funcs / sizeof funcs[0] + 1];
@@ -715,6 +750,11 @@ int main(void) {
         CHECK(c.idle_skipped > c.clock / 10u * 9u);
         idle_markers = 0;
     }
+
+    CHECK_EQ(RUN(F_MAIN_TM, 64), PS2_FAULT_EXIT);
+    CHECK_EQ(t_n, 2);
+    CHECK(t_at[0] - t_start >= 16u * 512u && t_at[0] - t_start < 16u * 512u + 40u);
+    CHECK(t_at[1] - t_at[0] >= 65536u * 512u - 40u && t_at[1] - t_at[0] <= 65536u * 512u + 40u);
 
     test_override();
     printf("kernel: %d checks, %d failures\n", checks, failures);

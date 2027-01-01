@@ -35,11 +35,13 @@ extern "C" {
 
 struct Ps2Iop;
 
-#define PS2_CRI_SID 0x7d000000u /* dtx_rpc_id */
+#define PS2_CRI_SID 0x7d000000u /* dtx_rpc_id, driver 7.71 (Budokai 1) */
+#define PS2_CRI_SID8 0x90000200u /* dtx_rpc_id, drivers 8.92 and 9.19 (Budokai 2 and 3, DEC-187) */
 #define PS2_CRI_SVRBUF 0x100u   /* dtx_svrbuf */
 #define PS2_CRI_DTX 8
 #define PS2_CRI_SJX 32
-#define PS2_CRI_RNA 8
+#define PS2_CRI_RNA7 8            /* ioprna_obj of 7.71 */
+#define PS2_CRI_RNA 16            /* ioprna_obj from 8.92 on */
 #define PS2_CRI_RBF 256
 #define PS2_CRI_MEM 32
 #define PS2_CRI_UNI 64
@@ -98,6 +100,7 @@ typedef struct Ps2CriRna {
     int32_t tap[2];             /* mixer input of each channel, -1 none */
     int32_t started, sfreq, numchan;
     int32_t vol[2];             /* as given to PSM_SetVol (+0x38) */
+    int32_t pan[2];             /* from 8.92 on, -15 (left) .. 15 (right), 0 at creation (+0x40) */
     uint64_t in_bytes;          /* PCM taken from the game's SJs */
 } Ps2CriRna;
 
@@ -122,6 +125,8 @@ typedef struct Ps2CriPsm {
 
 typedef struct Ps2IopCri {
     uint32_t base;              /* IOP area whose addresses serve as object handles */
+    int32_t version;            /* major version of the disc's driver: 7, 8 or 9 */
+    int32_t rna_max;            /* IOPRNA objects of that version */
     int32_t thpri, spucore;     /* module arguments "thpri=" and "spucore=" */
     Ps2CriDtx dtx[PS2_CRI_DTX];
     Ps2CriSjx sjx[PS2_CRI_SJX];
@@ -139,6 +144,13 @@ typedef struct Ps2IopCri {
 /* LoadModule of CRI_ADXI.IRX: module start with its arguments
  * ("arg\0arg\0...", nargs bytes). Returns 1. */
 int ps2_iop_cri_start(struct Ps2Iop* p, const char* args, uint32_t nargs);
+/* The same for a driver of another major version (8, 9: the differences used
+ * here are listed in docs/technical/CRI_ADX_PHASE5.md). */
+int ps2_iop_cri_start_version(struct Ps2Iop* p, const char* args, uint32_t nargs, int32_t version);
+/* Major version in the image of CRI_ADXI.IRX ("CRI ADX Driver Ver.N."), 7 if not found. */
+int32_t ps2_iop_cri_version(const uint8_t* irx, uint32_t size);
+/* RPC server number of the driver started. */
+uint32_t ps2_iop_cri_sid(const struct Ps2Iop* p);
 /* RPC call to PS2_CRI_SID; returns the IOP address of the reply (the server buffer). */
 uint32_t ps2_iop_cri_call(struct Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize);
 /* One pass of the driver's main loop (once per VBLANK). */

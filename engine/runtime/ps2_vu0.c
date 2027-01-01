@@ -86,6 +86,12 @@ void ps2_vmove(Ps2Ctx* c, unsigned dest, unsigned ft, unsigned fs) {
     for (unsigned i = 0; i < 4; ++i) r[i] = vget(c, fs, i);
     vput(c, ft, dest, r);
 }
+uint32_t ps2f_ftoi(uint32_t a, unsigned shift); /* ps2_vu1.c: the same conversion */
+void ps2_vftoi0(Ps2Ctx* c, unsigned dest, unsigned ft, unsigned fs) {
+    uint32_t r[4];
+    for (unsigned i = 0; i < 4; ++i) r[i] = ps2f_ftoi(vget(c, fs, i), 0);
+    vput(c, ft, dest, r);
+}
 void ps2_vmr32(Ps2Ctx* c, unsigned dest, unsigned ft, unsigned fs) {
     uint32_t r[4];
     for (unsigned i = 0; i < 4; ++i) r[i] = vget(c, fs, (i + 1) & 3);

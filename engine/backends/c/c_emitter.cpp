@@ -122,7 +122,7 @@ private:
             return fmt("    ps2_%s(c, 0x%xu, %u, %u, %u);\n", ir::vop_name(i.vop), d, s, t, sel);
         case Vop::OPMULA: return fmt("    ps2_vopmula(c, %u, %u);\n", s, t);
         case Vop::OPMSUB: return fmt("    ps2_vopmsub(c, %u, %u, %u);\n", fd, s, t);
-        case Vop::MOVE: case Vop::MR32: return fmt("    ps2_%s(c, 0x%xu, %u, %u);\n", ir::vop_name(i.vop), d, fd, s);
+        case Vop::MOVE: case Vop::MR32: case Vop::FTOI0: return fmt("    ps2_%s(c, 0x%xu, %u, %u);\n", ir::vop_name(i.vop), d, fd, s);
         case Vop::DIV: case Vop::RSQRT: return fmt("    ps2_%s(c, %u, %u, %u, %u);\n", ir::vop_name(i.vop), s, i.vfsf, t, i.vftf);
         case Vop::SQRT: return fmt("    ps2_vsqrt(c, %u, %u);\n", t, i.vftf);
         case Vop::QMTC2: return fmt("    ps2_qmtc2(c, %u, c->gpr[%u]);\n", fd, i.a.index);
@@ -196,6 +196,7 @@ private:
         case Op::Vu: return vu(i);
         case Op::Cop0Read: return set(fmt("ps2_cop0_read(c, %u)", i.addr));
         case Op::IntrEnable: /* ei: pending interrupts are delivered at the next event point */
+            if (!i.a.is_none()) return "    ps2_status_return(c, (uint32_t)" + A() + ", " + pc(i) + fmt(", 0x%08xu);\n", i.word);
             return i.addr ? "    c->intr_disabled = 0;\n    c->deadline = 0;\n" : "    c->intr_disabled = 1;\n";
         case Op::Load: {
             std::string e = "ps2_ld(c, " + addr(i) + fmt(", %u, %d, ", i.size, i.sign ? 1 : 0) + pc(i) + ")";
@@ -232,7 +233,11 @@ private:
         case Op::Mmi: {
             if (i.mmi == ir::Mmi::QFSRV)
                 return fmt("    ps2_qfsrv(c->gpr[%u], c->gpr[%u], c->gpr[%u], c->sa);\n", i.dst.index, i.a.index, i.b.index);
-            static const char* names[] = {"ps2_pand", "ps2_por", "ps2_pxor", "ps2_pnor", "ps2_pcpyld", "ps2_pcpyud", "ps2_psubb", "ps2_paddub", "ps2_psubw", "ps2_pcpyh"};
+            static const char* names[] = {"ps2_pand", "ps2_por", "ps2_pxor", "ps2_pnor", "ps2_pcpyld", "ps2_pcpyud", "ps2_psubb", "ps2_paddub", "ps2_psubw", "ps2_pcpyh", "ps2_qfsrv",
+                                          "ps2_paddh", "ps2_paddsh", "ps2_padduw", "ps2_pcgth", "ps2_pmaxh", "ps2_pminh", "ps2_pextlb", "ps2_pextub", "ps2_ppacb",
+                                          "ps2_psllh", "ps2_psrlh", "ps2_psrah"};
+            if (i.mmi >= ir::Mmi::PSLLH)
+                return std::string("    ") + names[static_cast<int>(i.mmi)] + fmt("(c->gpr[%u], c->gpr[%u], %u);\n", i.dst.index, i.b.index, static_cast<unsigned>(i.offset));
             return std::string("    ") + names[static_cast<int>(i.mmi)] + fmt("(c->gpr[%u], c->gpr[%u], c->gpr[%u]);\n", i.dst.index, i.a.index, i.b.index);
         }
         case Op::Jump: return "    " + go(i.target, 1, 4, edge) + "\n";

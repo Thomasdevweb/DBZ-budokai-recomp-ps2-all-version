@@ -340,6 +340,7 @@ Décrit dans `VU1_PHASE5.md`, avec la décision DEC-017.
 - **Tests** (`gs`, `spr_dma`) : copie vers le scratchpad avec repli de SADR, copie depuis le scratchpad par KSEG1 avec DIR ignoré, source inchangée, octets voisins intacts, relecture et masques des registres, CHCR sans STR, DMAE à 0, modes refusés, faute hors RAM avec son adresse. Mutations : 31/31 détectées (5 survivants corrigés par des tests : sens de copie, STR, masque SADR, relectures QWC et CHCR).
 - **Diagnostic** : ligne `runner: spr dma from_spr=transferts/quadwords to_spr=…`, affichée seulement si un des canaux a servi.
 - **Limites** : pas de durée de transfert ⚠ ; chaîne et entrelacé non écrits faute d'usage observé.
+- **DEC-187, chaîne du canal 9 :** Budokai 2 et 3 y rassemblent les macroblocs de référence de leurs films (CHCR 0x105). QWC d'abord, puis les étiquettes refe, cnt, next, ref, refs, end, données à la suite dans le scratchpad. Toujours refusés : TTE, call, ret, chaîne du canal 8, entrelacé. Registres d'arrêt du DMAC D_ENABLER et D_ENABLEW : un canal lancé pendant l'arrêt part à sa levée.
 
 ## Dépendances du jalon 5.2 (installées le 2026-11-22, Linux)
 | Composant | Version | Usage |

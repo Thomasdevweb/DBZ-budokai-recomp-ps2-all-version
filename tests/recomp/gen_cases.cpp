@@ -89,6 +89,12 @@ std::vector<Case> cases() {
     c.push_back({"cop0_di", {0x42000039u, JR_RA, NOP}, {}});
     c.push_back({"cop0_count_unsupported", {(0x10u << 26) | (v0 << 16) | (9u << 11), JR_RA, NOP}, {}});
     c.push_back({"cop0_status_write_unsupported", {(0x10u << 26) | (4u << 21) | (a0 << 16) | (12u << 11), JR_RA, NOP}, {}});
+    // DEC-187: mtc0 a0,Status ; sync.p ; sd a1,0(a2) ; mtc0 ra,ErrorEPC ; sync.p ; eret = return with a0's interrupt flag
+    const std::uint32_t mtc0 = (0x10u << 26) | (4u << 21), eret = 0x42000018u, syncp = 0x40fu;
+    const std::uint32_t st = mtc0 | (a0 << 16) | (12u << 11), epc = mtc0 | (31u << 16) | (30u << 11);
+    c.push_back({"cop0_eret_return", {st, syncp, I(0x3f, a2, a1, 0), epc, syncp, eret, NOP}, {}});
+    c.push_back({"cop0_eret_other_unsupported", {st, syncp, mtc0 | (a1 << 16) | (30u << 11), syncp, eret, NOP}, {}});
+    c.push_back({"cop0_eret_alone_unsupported", {eret, NOP}, {}});
     // ---- VU0 macro (COP2). fd = vf3, fs = vf1, ft = vf2 unless stated. dest: x=8 y=4 z=2 w=1.
     auto vs1 = [](std::uint32_t funct, std::uint32_t dest, std::uint32_t fd, std::uint32_t fs, std::uint32_t ft) {
         return (0x12u << 26) | (1u << 25) | (dest << 21) | (ft << 16) | (fs << 11) | (fd << 6) | funct;
@@ -133,6 +139,7 @@ std::vector<Case> cases() {
     vcase("vmove_xyzw", vs2(0x30, 0xf, 1, 3));    // vmove vf3, vf1 (ft = dest)
     vcase("vmove_yw", vs2(0x30, 0x5, 1, 3));
     vcase("vmr32_xyzw", vs2(0x31, 0xf, 1, 3));
+    vcase("vftoi0_xyzw", vs2(0x14, 0xf, 1, 3));
     vcase("vmr32_alias", vs2(0x31, 0xf, 1, 1));   // vmr32 vf1, vf1
     vcase("vadd_vf0", vs1(0x28, 0xf, 3, 0, 2));   // vf3 = vf0 + vf2
     vcase("vmove_to_vf0", vs2(0x30, 0xf, 1, 0));  // ignored
@@ -213,6 +220,18 @@ std::vector<Case> cases() {
     mmi("psubb", 0x08, 0x09); mmi("paddub", 0x28, 0x18); mmi("pcpyld", 0x09, 0x0e); mmi("pand", 0x09, 0x12);
     mmi("pxor", 0x09, 0x13); mmi("pcpyud", 0x29, 0x0e); mmi("por", 0x29, 0x12); mmi("pnor", 0x29, 0x13);
     mmi("psubw", 0x08, 0x01);
+    // DEC-187: halfword and byte forms of Budokai 2 and 3
+    mmi("paddh", 0x08, 0x04); mmi("paddsh", 0x08, 0x14); mmi("padduw", 0x28, 0x10); mmi("pcgth", 0x08, 0x06);
+    mmi("pmaxh", 0x08, 0x07); mmi("pminh", 0x28, 0x07); mmi("pextlb", 0x08, 0x1a); mmi("pextub", 0x28, 0x1a);
+    mmi("ppacb", 0x08, 0x1b);
+    for (std::uint32_t n : {0u, 1u, 7u, 15u}) { // rd = v0, rt = a1, immediate count
+        const std::string k = std::to_string(n);
+        c.push_back({"psllh_" + k, {R(0, a1, v0, n, 0x34, 0x1c), JR_RA, NOP}, {}});
+        c.push_back({"psrlh_" + k, {R(0, a1, v0, n, 0x36, 0x1c), JR_RA, NOP}, {}});
+        c.push_back({"psrah_" + k, {R(0, a1, v0, n, 0x37, 0x1c), JR_RA, NOP}, {}});
+    }
+    c.push_back({"ppacb_alias", {R(a0, a1, a1, 0x1b, 0x08, 0x1c), JR_RA, NOP}, {}});   // ppacb a1, a0, a1
+    c.push_back({"pextlb_alias", {R(a0, a1, a0, 0x1a, 0x08, 0x1c), JR_RA, NOP}, {}});  // pextlb a0, a0, a1
     c.push_back({"pcpyh", {R(0, a1, v0, 0x1b, 0x29, 0x1c), JR_RA, NOP}, {}}); // pcpyh v0, a1
     // aliasing: pcpyud a0, a0, a1
     c.push_back({"pcpyud_alias", {R(a0, a1, a0, 0x0e, 0x29, 0x1c), JR_RA, NOP}, {}});
@@ -315,7 +334,11 @@ int main(int argc, char** argv) {
             {"psubb", ee::Op::PSUBB}, {"paddub", ee::Op::PADDUB}, {"pcpyld", ee::Op::PCPYLD}, {"pand", ee::Op::PAND},
             {"pxor", ee::Op::PXOR}, {"pcpyud", ee::Op::PCPYUD}, {"por", ee::Op::POR}, {"pnor", ee::Op::PNOR},
             {"lwc1_swc1", ee::Op::LWC1}, {"ctc1_cfc1", ee::Op::CTC1},
-            {"pcpyud_alias", ee::Op::PCPYUD}, {"psubw", ee::Op::PSUBW}, {"pcpyh", ee::Op::PCPYH}, {"mmi_unsupported", ee::Op::PADDW},
+            {"pcpyud_alias", ee::Op::PCPYUD}, {"psubw", ee::Op::PSUBW}, {"paddh", ee::Op::PADDH},
+            {"paddsh", ee::Op::PADDSH}, {"padduw", ee::Op::PADDUW}, {"pcgth", ee::Op::PCGTH}, {"pmaxh", ee::Op::PMAXH},
+            {"pminh", ee::Op::PMINH}, {"pextlb", ee::Op::PEXTLB}, {"pextub", ee::Op::PEXTUB}, {"ppacb", ee::Op::PPACB},
+            {"psllh_7", ee::Op::PSLLH}, {"psrlh_7", ee::Op::PSRLH}, {"psrah_7", ee::Op::PSRAH}, {"vftoi0_xyzw", ee::Op::VFTOI0},
+            {"pcpyh", ee::Op::PCPYH}, {"mmi_unsupported", ee::Op::PADDW},
             {"mult1", ee::Op::MULT1}, {"multu1", ee::Op::MULTU1}, {"div1", ee::Op::DIV1}, {"divu1", ee::Op::DIVU1},
             {"madd", ee::Op::MADD}, {"maddu", ee::Op::MADDU}, {"madd1", ee::Op::MADD1}, {"maddu1", ee::Op::MADDU1},
             {"mtlohi1", ee::Op::MTLO1}, {"mtsab_qfsrv", ee::Op::MTSAB}, {"mtsah_qfsrv", ee::Op::MTSAH},

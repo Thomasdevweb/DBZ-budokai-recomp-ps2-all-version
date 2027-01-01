@@ -197,6 +197,49 @@ TEST_CASE("analysis: lui/addiu constant recorded as code pointer") {
 
 // SLES-51233: a data word equal to the address of a jr $ra delay slot was
 // taken for a function start, hiding the real callback right after it (DEC-128)
+TEST_CASE("analysis: a callback a neighbour jumps to is an entry of its own (DEC-187)") {
+    // SLPS-25330: 0x160ce8 ends with j 0x160cb8, whose address is also built by code.
+    constexpr std::uint32_t J7 = (0x02u << 26) | ((BASE + 4 * 9) >> 2 & 0x03ffffffu);
+    Prog p;
+    p.words = {
+        /*0*/ (0x03u << 26) | (A(6) >> 2), /*1*/ NOP, // jal the neighbour
+        /*2*/ I(0x0f, 0, a0, static_cast<std::int32_t>(A(9) >> 16)),
+        /*3*/ I(0x09, a0, a0, static_cast<std::int32_t>(A(9) & 0xffff)),
+        /*4*/ JR_RA, /*5*/ NOP,
+        /*6*/ I(0x09, zero, v0, 1), /*7*/ J7, /*8*/ NOP,
+        /*9*/ I(0x09, zero, v0, 2), /*10*/ JR_RA, /*11*/ NOP,
+    };
+    auto img = p.image();
+    auto r = analyze_code(img, BASE);
+    CHECK(r.functions.count(A(9)) == 1);
+    CHECK(r.functions.count(A(6)) == 1);
+    if (r.functions.count(A(6))) {
+        CHECK(r.functions.at(A(6)).blocks.size() == 1);
+        CHECK(r.functions.at(A(6)).blocks[0].kind == BlockEnd::TailCall);
+    }
+}
+
+TEST_CASE("analysis: pointer table entry after a function that ends with jr (DEC-187)") {
+    // SLPS-25330's state table: each function ends by calling a pointer
+    // (jr $v0). Its neighbour in the table is accepted, a lone word is not.
+    constexpr std::uint32_t JR_V0 = (v0 << 21) | 0x08u;
+    Prog p;
+    p.words = {
+        /*0*/ JR_RA, /*1*/ NOP,
+        /*2*/ I(0x09, zero, v0, 5), /*3*/ JR_V0, /*4*/ NOP, // after a jr $ra: accepted alone
+        /*5*/ I(0x09, zero, v0, 6), /*6*/ JR_V0, /*7*/ NOP, // after a jr $v0: accepted beside it
+        /*8*/ I(0x09, zero, v0, 7), /*9*/ JR_V0, /*10*/ NOP, // then beside that one
+        /*11*/ I(0x09, zero, v0, 8), /*12*/ JR_V0, /*13*/ NOP, // only a lone word gives it
+        /*14*/ A(8), /*15*/ A(5), /*16*/ A(2), /*17*/ 0, /*18*/ A(11), /*19*/ 0,
+    };
+    auto img = p.image();
+    auto r = analyze_code(img, BASE);
+    CHECK(r.functions.count(A(2)) == 1);
+    CHECK(r.functions.count(A(5)) == 1);
+    CHECK(r.functions.count(A(8)) == 1);
+    CHECK(r.functions.count(A(11)) == 0);
+}
+
 TEST_CASE("analysis: a delay slot is never a pointer-derived function start") {
     Prog p;
     p.words = {

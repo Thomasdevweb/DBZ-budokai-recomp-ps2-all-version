@@ -2151,7 +2151,7 @@ static int runner_main(int argc, char** argv) {
                 (unsigned long long)k.deci2_refused, (unsigned long long)ku, (unsigned long long)c.idle_skipped);
         const Ps2Timers* ts = &k.timers;
         if (ts->loads || ts->stores) {
-            fprintf(stderr, "runner: timers loads=%llu stores=%llu", (unsigned long long)ts->loads, (unsigned long long)ts->stores);
+            fprintf(stderr, "runner: timers loads=%llu stores=%llu irqs=%llu", (unsigned long long)ts->loads, (unsigned long long)ts->stores, (unsigned long long)ts->irqs);
             for (int n = 0; n < 4; ++n) fprintf(stderr, " | t%d mode=%x comp=%x", n, ts->t[n].mode, ts->t[n].comp);
             fprintf(stderr, "\n");
         }

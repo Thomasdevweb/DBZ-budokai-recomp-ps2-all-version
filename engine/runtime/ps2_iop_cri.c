@@ -18,6 +18,7 @@
 #define H_RBF 0x0800u  /* 256 x 0x30 */
 #define H_MEM 0x3800u  /* 32 x 0x24 */
 #define H_UNI 0x3c80u  /* 64 x 0x30 */
+#define H_RNA8 0x4900u /* 16 x 0x14, drivers 8 and 9 (H_RNA has room for 8) */
 #define H_SIZE 0x5000u
 #define SZ_DTX 0x44u
 #define SZ_SJX 0x14u
@@ -381,11 +382,13 @@ static void sjx_to_ee(Ps2Iop* p, uint32_t buf) { /* sjx_sndcbf */
 }
 
 /* ---- IOPRNA: ioprna_* (0x408-0x40a), DTX channel 1 ----------------------------- */
+static uint32_t rna_area(const Ps2IopCri* x) { return x->version >= 8 ? H_RNA8 : H_RNA; }
 static Ps2CriRna* rna_of(Ps2Iop* p, uint32_t h) {
     Ps2IopCri* x = p->cri;
     uint32_t o = h - x->base;
-    if (h >= x->base && o >= H_RNA && o < H_RNA + PS2_CRI_RNA * SZ_RNA && (o - H_RNA) % SZ_RNA == 0) {
-        Ps2CriRna* r = &x->rna[(o - H_RNA) / SZ_RNA];
+    uint32_t at = rna_area(x);
+    if (h >= x->base && o >= at && o < at + (uint32_t)x->rna_max * SZ_RNA && (o - at) % SZ_RNA == 0) {
+        Ps2CriRna* r = &x->rna[(o - at) / SZ_RNA];
         if (r->used) return r;
     }
     fault(p, 0, "IOPRNA handle unknown");
@@ -400,9 +403,39 @@ static void mix_set_vol(Ps2CriPsm* m, int32_t tap, int32_t out, int32_t vol) {
     if (vol < 0) vol = 0;
     m->tap_vol[tap][out] = vol;
 }
-/* PSM_SetVol(psm, ch, vol): stereo (numchan 2): channel ch to output ch only;
+/* psm_pantbl of 8.92: gain / 255 of the left output for pan -15 .. 15, of the
+ * right one for the opposite pan. */
+static const uint8_t pan_table[31] = {255, 254, 253, 251, 249, 246, 242, 238, 232, 227, 220, 213, 206, 198, 189, 180,
+                                      170, 160, 149, 138, 127, 115, 103, 91, 78, 65, 53, 39, 26, 13, 0};
+/* PSM_SetVol and PSM_SetPan of 8.92: volume x table / 255 to one decimal, that
+ * decimal rounded (vol is 0..255 in the games; the module's unsigned division
+ * of a negative product is not reproduced: refused). */
+static int32_t pan_gain(Ps2Iop* p, int32_t vol, int32_t entry) {
+    if (vol < 0 || vol > 0xffff) fault(p, 0x400, "PSM volume outside 0..65535");
+    int32_t t = vol * pan_table[entry] * 10 / 255;
+    return t / 10 + (t % 10 >= 5);
+}
+static void psm_set_pan_vol(Ps2Iop* p, Ps2CriRna* r, int32_t ch, int32_t pan, int32_t vol) {
+    int32_t tap = ch >= 0 && ch < 2 ? r->tap[ch] : -1;
+    mix_set_vol(&p->cri->psm, tap, 0, pan_gain(p, vol, pan + 15));
+    mix_set_vol(&p->cri->psm, tap, 1, pan_gain(p, vol, 15 - pan));
+}
+/* PSM_SetPan(psm, ch, pan): clamped to -15 .. 15, volume kept */
+static void psm_set_pan(Ps2Iop* p, Ps2CriRna* r, int32_t ch, int32_t pan) {
+    if (ch < 0 || ch >= 2) fault(p, 0x400, "PSM_SetPan: channel outside the object");
+    r->pan[ch] = pan < -15 ? -15 : pan > 15 ? 15 : pan;
+    psm_set_pan_vol(p, r, ch, r->pan[ch], r->vol[ch]);
+}
+/* PSM_SetVol(psm, ch, vol), 7.71: stereo (numchan 2): channel ch to output ch only;
  * otherwise to both outputs. The value is kept as given (+0x38). */
-static void psm_set_vol(Ps2IopCri* x, Ps2CriRna* r, int32_t ch, int32_t vol) {
+/* From 8.92 on: the pan of channel ch when stereo, of channel 0 otherwise. */
+static void psm_set_vol(Ps2Iop* p, Ps2CriRna* r, int32_t ch, int32_t vol) {
+    Ps2IopCri* x = p->cri;
+    if (x->version >= 8 && ch >= 0 && ch < 2) {
+        psm_set_pan_vol(p, r, ch, r->pan[r->numchan == 2 ? ch : 0], vol);
+        r->vol[ch] = vol;
+        return;
+    }
     int32_t a = vol, b = r->numchan == 2 ? 0 : vol;
     int32_t tap = ch >= 0 && ch < 2 ? r->tap[ch] : -1;
     mix_set_vol(&x->psm, tap, ch, a);
@@ -410,10 +443,10 @@ static void psm_set_vol(Ps2IopCri* x, Ps2CriRna* r, int32_t ch, int32_t vol) {
     if (ch >= 0 && ch < 2) r->vol[ch] = vol;
 }
 /* PSM_SetNumChan: 0..nch, refused while started; volumes applied again */
-static void psm_set_numchan(Ps2IopCri* x, Ps2CriRna* r, int32_t n) {
+static void psm_set_numchan(Ps2Iop* p, Ps2CriRna* r, int32_t n) {
     if (n < 0 || n > r->nch || r->started) return;
     r->numchan = n;
-    for (int32_t c = 0; c < r->nch; ++c) psm_set_vol(x, r, c, r->vol[c]);
+    for (int32_t c = 0; c < r->nch; ++c) psm_set_vol(p, r, c, r->vol[c]);
 }
 static void psm_stop(Ps2CriRna* r) { /* PSM_Stop: PSMSLT_Stop of the first numchan slots */
     for (int32_t c = 0; c < r->numchan && c < 2; ++c) r->slot_on[c] = 0;
@@ -665,8 +698,8 @@ static void rna(Ps2Iop* p, uint32_t fn, uint32_t b) {
     switch (fn) {
     case 8: { /* ioprna_create_rmt -> PSM_Create(core, nch, sj[]) */
         int i = 0;
-        while (i < PS2_CRI_RNA && x->rna[i].used) ++i;
-        if (i == PS2_CRI_RNA) { SW(p, b, 0); return; }
+        while (i < x->rna_max && x->rna[i].used) ++i;
+        if (i == x->rna_max) { SW(p, b, 0); return; }
         int32_t nch = (int32_t)W(p, b), core = (int32_t)W(p, b + 4);
         if (core < 0 || core >= 2 || nch < 0) fault(p, 0x408, "PSM_Create: illegal core number or channel count (the module stops)");
         if (nch > 2) fault(p, 0x408, "IOPRNA: more than 2 channels (overflows the module's object)");
@@ -697,14 +730,24 @@ static void rna(Ps2Iop* p, uint32_t fn, uint32_t b) {
             r->tap[c] = t;
         }
         r->used = 1;
-        psm_set_numchan(x, r, nch);                 /* PSM_SetNumChan(psm, nch) */
-        for (int32_t c = 0; c < nch; ++c) psm_set_vol(x, r, c, 0xff);
+        psm_set_numchan(p, r, nch);                 /* PSM_SetNumChan(psm, nch) */
+        for (int32_t c = 0; c < nch; ++c) psm_set_vol(p, r, c, 0xff);
         r->sfreq = PS2_CRI_RATE;                    /* PSM_SetSfreq(psm, 48000) */
-        SW(p, b, x->base + H_RNA + (uint32_t)i * SZ_RNA);
+        SW(p, b, x->base + rna_area(x) + (uint32_t)i * SZ_RNA);
         return;
     }
     case 9: rna_free(p, rna_of(p, W(p, b))); return; /* ioprna_destroy_rmt -> PSM_Destroy */
-    case 10: x->dtx[1].cb = 2; return;            /* ioprna_reinit_rmt: DTX_Open(1) + callbacks */
+    case 10:                                      /* ioprna_reinit_rmt: DTX_Open(1) + callbacks */
+        if (x->version >= 8) /* PSM_ReinitSj(count, buffer, size): the rings move (ours are our own), live objects are made again */
+            for (int32_t i = 0; i < (int32_t)W(p, b) && i < x->rna_max; ++i)
+                if (x->rna[i].used) fault(p, 0x40a, "PSM_ReinitSj with a live IOPRNA object");
+        x->dtx[1].cb = 2;
+        return;
+    /* from 8.92 on: 11 restore, 12 init, 13 finish the sound output, 14 / 15 Dolby Digital */
+    case 12: return;                              /* PSM_Init: started already, one more user counted */
+    case 11: fault(p, 0x40b, "CRI: sound output restarted on another core (not implemented yet)");
+    case 13: fault(p, 0x40d, "CRI: sound output stopped (not implemented yet)");
+    case 14: case 15: fault(p, 0x400 + fn, "CRI: Dolby Digital output (not implemented)");
     default: return;
     }
 }
@@ -720,11 +763,15 @@ static void rna_from_ee(Ps2Iop* p, uint32_t buf) { /* ioprna_rcvcbf */
         case 0: psm_start(p, r, 0x400); break;
         case 1: psm_stop(r); break;
         case 2: if (arg == 1) psm_start(p, r, 0x402); else psm_stop(r); break;
-        case 3: psm_set_numchan(p->cri, r, arg); break;
+        case 3: psm_set_numchan(p, r, arg); break;
         case 4: r->sfreq = arg; break;              /* PSM_SetSfreq: every slot's RCV input rate */
-        case 5: for (int32_t c = 0; c < r->nch; ++c) psm_set_vol(p->cri, r, c, (int32_t)rd(q + 12)); break;
+        case 5: for (int32_t c = 0; c < r->nch; ++c) psm_set_vol(p, r, c, (int32_t)rd(q + 12)); break;
         case 8: r->discard = q[8]; break;
-        default: break; /* 6, 7 and >= 9: nothing in the module */
+        case 9: if (p->cri->version >= 8) psm_set_pan(p, r, arg, (int32_t)rd(q + 12)); break;
+        case 10: /* PSM_SetMix(core 0 if arg is 1, else core 1) */
+            if (p->cri->version >= 8 && (arg == 1 ? 0 : 1) != p->cri->spucore) fault(p, 0x400, "PSM_SetMix to the other core (not implemented yet)");
+            break;
+        default: break; /* 6, 7 and above: nothing in the module (nor 9, 10 in 7.71) */
         }
     }
 }
@@ -797,7 +844,7 @@ uint32_t ps2_iop_cri_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize)
     } else if (fno >= 0x400 && fno < 0x440) {
         uint32_t fn = fno - 0x400;
         if (fn <= 3) sjx(p, fn, buf);
-        else if (fn >= 8 && fn <= 10) rna(p, fn, buf);
+        else if (fn >= 8 && fn <= (x->version >= 8 ? 15u : 10u)) rna(p, fn, buf);
         else if (fn >= 0x20 && fn <= 0x2a) sjrmt(p, fn, buf);
         else ++x->ignored_calls; /* no function registered: the module does nothing */
     } else {
@@ -822,11 +869,23 @@ static int32_t arg_int(const char* s, const char* key, int32_t def) {
     return (int32_t)strtol(s + n, NULL, 10);
 }
 
-int ps2_iop_cri_start(Ps2Iop* p, const char* args, uint32_t nargs) {
+int32_t ps2_iop_cri_version(const uint8_t* irx, uint32_t size) {
+    static const char tag[] = "CRI ADX Driver Ver.";
+    const uint32_t n = sizeof tag - 1;
+    for (uint32_t i = 0; i + n + 2 <= size; ++i)
+        if (!memcmp(irx + i, tag, n) && irx[i + n] >= '0' && irx[i + n] <= '9' && irx[i + n + 1] == '.') return irx[i + n] - '0';
+    return 7;
+}
+uint32_t ps2_iop_cri_sid(const Ps2Iop* p) { return p->cri && p->cri->version >= 8 ? PS2_CRI_SID8 : PS2_CRI_SID; }
+
+int ps2_iop_cri_start(Ps2Iop* p, const char* args, uint32_t nargs) { return ps2_iop_cri_start_version(p, args, nargs, 7); }
+int ps2_iop_cri_start_version(Ps2Iop* p, const char* args, uint32_t nargs, int32_t version) {
     Ps2IopCri* x = calloc(1, sizeof *x);
     if (!x) ps2_iop_fault(p, PS2_CRI_SID, 0, "out of host memory");
     free(p->cri);
     p->cri = x;
+    x->version = version;
+    x->rna_max = version >= 8 ? PS2_CRI_RNA : PS2_CRI_RNA7;
     x->base = ps2_iop_static(p, H_SIZE);
     x->thpri = 0x27;
     x->spucore = 0;
@@ -848,7 +907,7 @@ int ps2_iop_cri_start(Ps2Iop* p, const char* args, uint32_t nargs) {
     /* PSM_Init: both cores' outputs and mixers made, PSMOUT_Start of core
      * spucore: the buffer zeroed, all 8 blocks queued as data, transfer of
      * half 0 starting now. The slot rings live in an IOP area of their own. */
-    x->slot_ring = ps2_iop_static(p, PS2_CRI_RNA * 2u * PS2_CRI_SLOT_RING);
+    x->slot_ring = ps2_iop_static(p, (uint32_t)x->rna_max * 2u * PS2_CRI_SLOT_RING);
     for (int side = 0; side < 2; ++side)
         for (int b = side; b < PS2_CRI_BLOCKS; b += 2) q_push(&x->psm, side, 1, b);
     x->psm.period = (uint64_t)PS2_EE_HZ * PS2_CRI_HALF / PS2_CRI_RATE;

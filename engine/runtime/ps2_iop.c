@@ -34,6 +34,7 @@ enum { V0 = 2, A0 = 4, A1 = 5 }; /* GPR numbers */
 #define SID_CD_NCMD 0x80000595u
 #define SID_CD_SEARCH 0x80000597u
 #define SID_CD_DISKREADY 0x8000059au
+#define SID_CD_DISKREADY2 0x8000059cu /* newer libcdvd (Budokai 2 and 3, DEC-187) */
 
 #define E_NOFILE (-203) /* loadfile / heap: file not found (to confirm: KE_NOFILE) */
 
@@ -95,6 +96,7 @@ static int disc_path(const char* in, char* out, size_t n) {
     for (; *s && *s != ';'; ++s) {
         char ch = *s == '\\' ? '/' : *s;
         if ((unsigned char)ch < 0x20) return 0;
+        if (ch == '/' && o && out[o - 1] == '/') continue; /* "\\\\USR\\..." of Budokai 2 and 3 (DEC-187) */
         if (o + 1 >= n) return 0;
         out[o++] = ch;
     }
@@ -178,7 +180,15 @@ static uint32_t srv_loadfile(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf
         if (nargs > 252) nargs = 252;
         char args[253] = {0};
         memcpy(args, p->ram + iop_phys(p, buf + 260, nargs), nargs);
-        m->native = ps2_iop_cri_start(p, args, nargs);
+        int32_t version = 7;
+        uint32_t lsn, size;
+        if (disc_find(p, path, &lsn, &size) && size && size <= (4u << 20)) { /* the module's own version text, read as data */
+            uint32_t n = (size + 2047u) / 2048u;
+            uint8_t* irx = malloc((size_t)n * 2048u);
+            if (irx && p->disc.read(p->disc.user, lsn, n, irx)) version = ps2_iop_cri_version(irx, size);
+            free(irx);
+        }
+        m->native = ps2_iop_cri_start_version(p, args, nargs, version);
     } else if (!strcmp(m->name, "SDRDRV")) { /* LIBSD remote access: native (DEC-022) */
         uint32_t nargs = iop_rd(p, buf);
         if (nargs > 252) nargs = 252;
@@ -191,6 +201,9 @@ static uint32_t srv_loadfile(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf
         char args[253] = {0};
         memcpy(args, p->ram + iop_phys(p, buf + 260, nargs), nargs);
         m->native = ps2_iop_pad_start(p, args, nargs);
+    } else if (!strcmp(m->name, "MTAPMAN")) { /* multitap: native (DEC-187) */
+        ps2_iop_mtap_start(p);
+        m->native = 1;
     } else if (!strcmp(m->name, "MCSERV")) { /* memory card server: native (DEC-023) */
         m->native = ps2_iop_mc_start(p);
     } else if (!strcmp(m->name, "AMSOUND")) { /* the game's sound driver: native (DEC-021) */
@@ -352,14 +365,22 @@ static uint32_t srv_cd(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uint
     case SID_CD_DISKREADY:
         if (fno == 0) { put_result(p, buf, 2); return buf; } /* SCECdComplete: the image is always ready */
         break;
+    case SID_CD_DISKREADY2:
+        /* sceCdDiskReady of the newer libcdvd (SLPS-25330, 0x1177f0): the wait
+         * mode in 4 bytes, the same status back. Nothing to wait for here. */
+        if (fno == 0 && ssize == 4) { put_result(p, buf, 2); return buf; }
+        break;
     case SID_CD_SEARCH: {
-        /* Two request layouts, told apart by the size libcdvd sends:
+        /* Three request layouts, told apart by the size libcdvd sends:
          *  292 bytes: sceCdlFILE (32) at +0, name (256) at +32, EE destination at +288;
          *  296 bytes (0x128, SLPS-25174's libcdvd, 0x10c718): sceCdlFILE (36) at +0,
          *  name at +0x24, destination at +0x124 (the request buffer itself; the EE
-         *  copies 36 bytes from it). */
-        if (fno != 0 || (ssize != 292 && ssize != 0x128)) break;
-        int wide = ssize == 0x128;
+         *  copies 36 bytes from it);
+         *  300 bytes (0x12c, SLPS-25330's libcdvd, 0x116dd8): the same, then the
+         *  disc layer at +0x128. Only layer 0 (the image's own file system). */
+        if (fno != 0 || (ssize != 292 && ssize != 0x128 && ssize != 0x12c)) break;
+        int wide = ssize != 292;
+        if (ssize == 0x12c && iop_rd(p, buf + 0x128) != 0) iop_fault(p, sid, fno, "sceCdSearchFile: second disc layer");
         uint32_t fsize = wide ? 36u : 32u;
         char name[256];
         uint32_t lsn, size;
@@ -408,12 +429,14 @@ static const Server servers[] = {
     {SID_CD_NCMD, 0x400, srv_cd},
     {SID_CD_SEARCH, 0x130, srv_cd},
     {SID_CD_DISKREADY, 0x10, srv_cd},
+    {SID_CD_DISKREADY2, 0x10, srv_cd},
 };
 static uint32_t srv_cri(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uint32_t ssize, uint32_t rsize) {
     (void)sid; (void)rsize;
     return ps2_iop_cri_call(p, fno, buf, ssize);
 }
 static const Server cri_server = {PS2_CRI_SID, PS2_CRI_SVRBUF, srv_cri};
+static const Server cri_server8 = {PS2_CRI_SID8, PS2_CRI_SVRBUF, srv_cri};
 static uint32_t srv_am(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uint32_t ssize, uint32_t rsize) {
     uint32_t out = ps2_iop_am_call(p, fno, buf, ssize);
     if (!out && rsize) iop_fault(p, sid, fno, "AMSOUND: reply expected from a NULL buffer (to confirm)");
@@ -434,15 +457,21 @@ static uint32_t srv_pad(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uin
     (void)rsize;
     return ps2_iop_pad_call(p, sid, fno, buf, ssize);
 }
+static uint32_t srv_mtap(Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uint32_t ssize, uint32_t rsize) {
+    (void)sid; (void)rsize;
+    return ps2_iop_mtap_call(p, fno, buf, ssize);
+}
+static const Server mtap_server = {PS2_MTAP_SID, 0x80, srv_mtap};
 static const Server pad_server = {PS2_PAD_SID, PS2_PAD_SVRBUF, srv_pad};
 static const Server pad_ext_server = {PS2_PAD_SID_EXT, PS2_PAD_SVRBUF, srv_pad};
 static const Server* server_of_iop(Ps2Iop* p, uint32_t sid) {
-    if (sid == PS2_CRI_SID && p->cri) return &cri_server; /* registered by CRI_ADXI.IRX */
+    if (p->cri && sid == ps2_iop_cri_sid(p)) return p->cri->version >= 8 ? &cri_server8 : &cri_server; /* registered by CRI_ADXI.IRX */
     if (sid == PS2_AM_SID && p->am) return &am_server;    /* registered by AMSOUND.IRX */
     if (sid == PS2_SDR_SID && p->sdr) return &sdr_server; /* registered by SDRDRV.IRX */
     if (sid == PS2_MC_SID && p->mc) return &mc_server;    /* registered by MCSERV.IRX */
     if (sid == PS2_PAD_SID && p->pad) return &pad_server; /* registered by PADMAN.IRX */
     if (sid == PS2_PAD_SID_EXT && p->pad) return &pad_ext_server;
+    if (sid == PS2_MTAP_SID && p->mtap.loaded) return &mtap_server; /* registered by MTAPMAN.IRX */
     for (size_t i = 0; i < sizeof servers / sizeof servers[0]; ++i)
         if (servers[i].sid == sid) return &servers[i];
     return NULL;
@@ -512,6 +541,7 @@ static void reboot(Ps2Iop* p, const uint8_t* pkt) {
     p->mc = NULL;
     free(p->pad);
     p->pad = NULL;
+    memset(&p->mtap, 0, sizeof p->mtap);
 }
 
 static void process(Ps2Iop* p, const Ps2IopPacket* in) {

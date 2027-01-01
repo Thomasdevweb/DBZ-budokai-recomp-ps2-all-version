@@ -68,8 +68,8 @@ static int disc_find(void* u, const char* path, uint32_t* lsn, uint32_t* size) {
     if (strstr(path, "/../") || strstr(path, "/./")) { ++unsafe_lookups; *lsn = LSN_IRX; *size = 1000; return 1; } /* a lax lookup */
     static const struct { const char* p; uint32_t l, s; } files[] = {
         {"/MODULES/TEST.IRX", LSN_IRX, 1000}, {"/MODULES/IMG.IMG", LSN_IMG, 4096}, {"/DATA/FILE.BIN", LSN_BIN, 5000},
-        {"/MODULES/CRI_ADXI.IRX", LSN_IRX, 1000}, {"/MODULES/AMSOUND.IRX", LSN_IRX, 1000}, {"/MODULES/SDRDRV.IRX", LSN_IRX, 1000}, {"/MODULES/MCSERV.IRX", LSN_IRX, 1000}, {"/MODULES/PADMAN.IRX", LSN_IRX, 1000}};
-    for (size_t i = 0; i < 8; ++i)
+        {"/MODULES/CRI_ADXI.IRX", LSN_IRX, 1000}, {"/MODULES/AMSOUND.IRX", LSN_IRX, 1000}, {"/MODULES/SDRDRV.IRX", LSN_IRX, 1000}, {"/MODULES/MCSERV.IRX", LSN_IRX, 1000}, {"/MODULES/PADMAN.IRX", LSN_IRX, 1000}, {"/MODULES/MTAPMAN.IRX", LSN_IRX, 1000}};
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i)
         if (!strcmp(path, files[i].p)) { *lsn = files[i].l; *size = files[i].s; return 1; }
     return 0;
 }
@@ -361,6 +361,11 @@ static void f_main_g(Ps2Ctx* cc) {
     st(XDATA, 0);
     call(sd, buf, 0, 4, 4);
     CHECK_EQ(ld(RECV), 2);                      /* SCECdComplete */
+    sd = bind(0x8000059cu, &buf);               /* the newer libcdvd's, DEC-187 */
+    st(XDATA, 0);
+    st(RECV, 0x5a5a5a5au);
+    call(sd, buf, 0, 4, 4);
+    CHECK_EQ(ld(RECV), 2);
     sd = bind(0x80000593u, &buf);
     st(XDATA, 2);
     call(sd, buf, 0x22, 4, 4);
@@ -423,6 +428,14 @@ static void f_main_g(Ps2Ctx* cc) {
     put_str(XDATA + 0x24, "\\DATA\\NONE.BIN;1");
     call(sd, buf, 0, 0x128, 4);
     CHECK_EQ(ld(RECV), 0);
+    /* 300-byte layout (SLPS-25330's libcdvd): the same, then the disc layer */
+    put_str(XDATA + 0x24, "\\DATA\\FILE.BIN;1");
+    st(XDATA + 0x128, 0);
+    put_str(XDATA + 0x24, "\\\\DATA\\FILE.BIN;1"); /* doubled separator, as the games write it */
+    st(FILE_OUT, 0);
+    call(sd, buf, 0, 0x12c, 4);
+    CHECK_EQ(ld(RECV), 1);
+    CHECK_EQ(ld(FILE_OUT), LSN_BIN);
     sd = bind(0x80000595u, &buf);
     st(XDATA, 0);
     st(RECV, 0x5a5a5a5au);
@@ -2213,8 +2226,29 @@ static void f_main_m(Ps2Ctx* cc) {
     CHECK_EQ(iop.pad->ext_calls, 1);
     CHECK_EQ(iop.pad->calls, 8);
     CHECK_EQ(iop.pad->inits, 1);
+    /* multitap manager (DEC-187): nothing plugged, a state block at each VBLANK */
+    st(XDATA, 0);
+    put_str(XDATA + 8, "cdrom0:\\MODULES\\MTAPMAN.IRX;1");
+    call(sd, buf, 0, 512, 8);
+    uint32_t tbuf, tsd = bind(PS2_MTAP_SID, &tbuf);
+    call(tsd, tbuf, 5, 0x80, 0x80); CHECK_EQ(ld(RECV), 0x310);
+    st(XDATA, 1); call(tsd, tbuf, 1, 0x80, 0x80); CHECK_EQ(ld(RECV + 4), 1);
+    st(XDATA, 4); call(tsd, tbuf, 1, 0x80, 0x80); CHECK_EQ(ld(RECV + 4), 0);
+    st(XDATA, 1); call(tsd, tbuf, 3, 0x80, 0x80); CHECK_EQ(ld(RECV + 4), 0);
+    st(XDATA, 20); st(XDATA + 4, 9); call(tsd, tbuf, 4, 0x80, 0x80); CHECK_EQ(ld(RECV + 8), 1);
+    st(XDATA, 20); st(XDATA + 4, 124); call(tsd, tbuf, 4, 0x80, 0x80); CHECK_EQ(ld(RECV + 8), 0);
+    st(FILE_OUT, 0x5a5a5a5au);
+    ps2_iop_pad_vblank(&iop); CHECK_EQ(ld(FILE_OUT), 0x5a5a5a5au);      /* no address yet */
+    st(XDATA + 4, FILE_OUT); call(tsd, tbuf, 6, 0x80, 0x80); CHECK_EQ(ld(RECV), 1);
+    uint32_t n0 = iop.mtap.count;
+    ps2_iop_pad_vblank(&iop);
+    CHECK_EQ(ld(FILE_OUT), n0 + 1); CHECK_EQ(ld(FILE_OUT + 4), 1);
+    CHECK_EQ(ld(FILE_OUT + 8), 0); CHECK_EQ(ld(FILE_OUT + 12), 1);      /* port 1 open */
+    CHECK_EQ(ld(FILE_OUT + 0x1c), 0); CHECK_EQ(ld(FILE_OUT + 0x2c), 1); /* no multitap, error */
+    st(XDATA, 1); call(tsd, tbuf, 2, 0x80, 0x80); CHECK_EQ(iop.mtap.open[1], 0);
     iop_reset();
     CHECK(iop.pad == NULL);
+    CHECK_EQ(iop.mtap.loaded, 0);
     sys(4, 0, 0, 0, 0);
 }
 

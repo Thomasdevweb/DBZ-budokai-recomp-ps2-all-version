@@ -96,7 +96,8 @@ enum class Op : std::uint8_t {
     Break,               // terminator
     Nop,                 // sync / cache / pref / mtc0 Wired: no native effect (documented)
     Cop0Read,            // dst = COP0 register `addr` (only registers with a native meaning)
-    IntrEnable,          // ei (addr = 1) / di (addr = 0): native interrupt-delivery flag
+    IntrEnable,          // ei (addr = 1) / di (addr = 0): native interrupt-delivery flag;
+                         // with a: Status written before an eret to $ra (DEC-187)
     Unsupported,         // instruction outside the supported subset: runtime fault
 };
 
@@ -113,12 +114,15 @@ const char* fop_name(Fop f);
 // Supported VU0 macro operations (docs/technical/VU0_MACRO.md).
 enum class Vop : std::uint8_t {
     ADD, SUB, MUL, MADD, MSUB, MAX, MINI, ADDA, SUBA, MULA, MADDA, MSUBA, OPMULA, OPMSUB, MOVE, MR32, DIV, SQRT, RSQRT,
+    FTOI0, // ft = int(fs), truncated and saturated (DEC-187)
     QMTC2, QMFC2,
     CFC2, CTC2, // VU1 control registers only (vi28 FBRST, vi29 VPU-STAT); register number in addr
 };
 const char* vop_name(Vop v);
 
-enum class Mmi : std::uint8_t { PAND, POR, PXOR, PNOR, PCPYLD, PCPYUD, PSUBB, PADDUB, PSUBW, PCPYH, QFSRV /* uses SA */ };
+enum class Mmi : std::uint8_t { PAND, POR, PXOR, PNOR, PCPYLD, PCPYUD, PSUBB, PADDUB, PSUBW, PCPYH, QFSRV /* uses SA */,
+    // DEC-187 (Budokai 2 and 3); the shifts: b = rt, count in offset
+    PADDH, PADDSH, PADDUW, PCGTH, PMAXH, PMINH, PEXTLB, PEXTUB, PPACB, PSLLH, PSRLH, PSRAH };
 
 struct Inst {
     Op op = Op::Nop;

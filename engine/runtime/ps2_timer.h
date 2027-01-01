@@ -6,12 +6,13 @@
  *
  * Implemented: clock select (bus clock = EE / 2, / 16, / 256, H-BLANK),
  * count enable (bit 7), clear on compare (bit 6), COUNT / MODE / COMP
- * writes, 32-bit accesses. Not implemented, refused (the access faults and
- * is counted by reason): gate (bit 2), compare and overflow interrupts
- * (bits 8, 9), HOLD, other access sizes. Flags (bits 10, 11) read 0: when
- * a compare or overflow has happened since they were cleared, the read is
+ * writes, 32-bit accesses, compare and overflow interrupts (bits 8, 9,
+ * DEC-187: the event sets its flag, bit 10 or 11, and raises INTC cause
+ * 9 + n when the flag was clear). Not implemented, refused (the access
+ * faults and is counted by reason): gate (bit 2), HOLD, other access sizes.
+ * The flag of an event whose interrupt is off reads 0 and the read is
  * counted as uncertain (PS2_TIMU_FLAG_READ), since ps2tek does not say
- * whether they are set without their interrupt enabled. */
+ * whether it is set then. */
 #ifndef PS2_TIMER_H
 #define PS2_TIMER_H
 
@@ -40,7 +41,7 @@ enum {
 enum Ps2TimUnsupported {
     PS2_TIMU_ACCESS = 0,  /* size other than 4, or not a register (access faults) */
     PS2_TIMU_GATE,        /* MODE with the gate enabled (faults) */
-    PS2_TIMU_IRQ,         /* MODE with a compare or overflow interrupt (faults) */
+    PS2_TIMU_IRQ,         /* was: MODE with an interrupt; unused since DEC-187 (numbering kept) */
     PS2_TIMU_HOLD,        /* HOLD register (faults) */
     PS2_TIMU_FLAG_READ,   /* MODE read after a compare or overflow: flags returned as 0, uncertain */
     PS2_TIMU_COUNT
@@ -51,7 +52,8 @@ typedef struct Ps2Timer {
     uint32_t comp;        /* 16 bits */
     uint32_t count0;      /* counter value at base */
     uint64_t base;        /* guest clock (cycles) of count0 */
-    uint8_t eq_seen, ovf_seen; /* since the flags were last cleared */
+    uint8_t eq_seen, ovf_seen; /* events with their interrupt off, since the flags were last cleared */
+    uint32_t flags;       /* PS2_TIM_EQUF / PS2_TIM_OVFF set by an event with its interrupt on */
 } Ps2Timer;
 
 typedef struct Ps2Timers {
@@ -59,6 +61,8 @@ typedef struct Ps2Timers {
     /* H-BLANK rate: one line = line_num / line_den EE cycles (set by the kernel) */
     uint64_t line_num, line_den;
     uint64_t loads, stores;
+    uint64_t irqs;        /* interrupts raised */
+    uint32_t pending;     /* bit n: timer n raised its interrupt (taken by ps2_timer_poll) */
     uint64_t unsupported[PS2_TIMU_COUNT];
 } Ps2Timers;
 
@@ -66,6 +70,11 @@ typedef struct Ps2Timers {
  * guest clock `clock`. Return 1 if handled, 0 if refused (counted). */
 int ps2_timer_load(Ps2Timers* ts, uint64_t clock, uint32_t phys, uint32_t size, uint64_t* v);
 int ps2_timer_store(Ps2Timers* ts, uint64_t clock, uint32_t phys, uint32_t size, uint64_t v);
+/* Guest clock of the next interrupt, UINT64_MAX if none is armed. */
+uint64_t ps2_timer_next(const Ps2Timers* ts);
+/* Timers with an interrupt enabled brought up to clock; returns the timers
+ * (bit n) that raised their interrupt since the last call. */
+uint32_t ps2_timer_poll(Ps2Timers* ts, uint64_t clock);
 /* Counter value of timer n at clock (exposed for tests). */
 uint32_t ps2_timer_count(Ps2Timers* ts, int n, uint64_t clock);
 

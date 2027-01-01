@@ -2654,3 +2654,20 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **En jeu, sans interlock, 1 600 × 900 :** avant, 24 images sur 96 différentes du dessin ordonné (5 niveaux au plus sur 255) ; après, 96 identiques.
 - **Coût :** primitives mélangées par la carte 976 744 → 262 167, en 7 628 → 25 916 rendus : plus lent en principe, non mesuré (la carte servait à un autre programme).
 - **Tests :** `blend_once_test` : une couche de chacune des 11 formules ; il échoue, avec les 3 contrôles d'origine, quand la correction NVIDIA est retirée. Vulkan 4 022 vérifications, 0 échec ; OpenGL, variantes, `live`, `pipe`, `gs`, `sw` : 0 échec. Mode tuiles (désactivé par défaut) : 9 → 5 échecs, d'une autre cause (ISSUE-157).
+
+## DEC-187 — Budokai 2 et 3 (Japon) : du démarrage au combat
+
+- **Date :** 2027-01-01. **Statut :** Testé sur le banc de développement (Windows, RTX 5060, Vulkan ; SLPS-25330 et SLPS-25460). Pas proposé aux joueurs : les lanceurs affichent toujours « non pris en charge ».
+- **Résultat (appuis scriptés) :** logos, film d'introduction, titre, combat de démonstration, menus, création de la sauvegarde, choix des personnages et du décor, duel contre l'ordinateur ; jusqu'au vainqueur sur Budokai 3. Aucune faute.
+- **Ajouts au moteur :**
+  - analyse : deux débuts de fonction manqués (`EE_ANALYSIS.md`) ;
+  - instructions MMI par demi-mots, `vftoi0`, drapeaux MAC de VU1 ;
+  - noyau : table des appels système, interruptions des minuteurs, retour par ErrorEPC, bit IE de Status ;
+  - décodeur vidéo natif (`IPU_PHASE5.md`), arrêt du DMAC, chaîne du canal 9 ;
+  - bibliothèque disque récente, pilote CRI 8 et 9, MTAPMAN.
+- **Budokai 1 :**
+  - code traduit : aucune fonction existante changée sur les trois versions ;
+  - images : 228 comparées, toutes identiques ;
+  - son : les bibliothèques de Budokai 1 cherchent elles aussi la table des appels système, présente sur la console et absente de l'ancien moteur. Elles la trouvent maintenant : démarrage plus court (2 368 128 cycles sur la version européenne, une demi-image), son décalé ensuite de 512 échantillons (11 ms) au plus. Moteur reconstruit sans cette table : son identique au bit près sur les trois versions, combat japonais de 105 s compris.
+- **Pas vérifié :** le son des deux jeux n'a été écouté par personne (mesuré seulement : présent) ; versions européennes, autres modes, autres personnages ; Linux, Android, OpenGL, Direct3D 11.
+- **Limite :** Budokai 3 est lent (ISSUE-158).

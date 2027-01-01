@@ -716,6 +716,59 @@ static void twofold(void) {
     iop.audio_out = NULL;
 }
 
+/* ---- drivers 8.92 and 9.19 (DEC-187) ---- */
+static void version8(void) {
+    static const char v8[] = "\0..CRI ADX Driver Ver.8.92(%s %s)", v9[] = "CRI ADX Driver Ver.9.19(";
+    CHECK_EQ(ps2_iop_cri_version((const uint8_t*)v8, sizeof v8), 8);
+    CHECK_EQ(ps2_iop_cri_version((const uint8_t*)v9, sizeof v9), 9);
+    CHECK_EQ(ps2_iop_cri_version((const uint8_t*)v9, 20), 7);        /* cut before the number */
+    CHECK_EQ(ps2_iop_cri_version((const uint8_t*)"CRI ADX Driver", 14), 7);
+    setup("", 0);
+    CHECK_EQ(ps2_iop_cri_sid(&iop), PS2_CRI_SID);
+    uint32_t base7 = iop.cri->base;
+    uint32_t s = RPC(0x420, DATA, 0x100, 0);
+    for (int i = 0; i < 8; ++i) CHECK(RPC(0x408, 1, 0, s) != 0);
+    CHECK_EQ(RPC(0x408, 1, 0, s), 0);                                 /* 8 objects in 7.71 */
+    setup("", 0);
+    CHECK(ps2_iop_cri_start_version(&iop, "", 0, 8));
+    Ps2IopCri* x = iop.cri;
+    CHECK_EQ(ps2_iop_cri_sid(&iop), PS2_CRI_SID8);
+    CHECK(x->base != base7 || x->version == 8);
+    ncap = 0;
+    rna_seq = -1;
+    CHECK(dtx(1, EEWK + 0x1000, WORK + 0x1000, 0x400) != 0);
+    s = RPC(0x420, DATA, 0x100, 0);
+    uint32_t r = RPC(0x408, 2, 0, s, s), r2 = 0;
+    CHECK(r != 0);
+    for (int i = 1; i < 16; ++i) { r2 = RPC(0x408, 1, 0, s); CHECK(r2 != 0); }
+    CHECK_EQ(RPC(0x408, 1, 0, s), 0);                                 /* 16 from 8.92 on */
+    CHECK(x->rna[15].used);
+    /* centred at creation: 255 x 180 / 255 on both outputs, in stereo too */
+    CHECK_EQ(x->psm.tap_vol[0][0], 180); CHECK_EQ(x->psm.tap_vol[0][1], 180);
+    CHECK_EQ(x->psm.tap_vol[1][0], 180); CHECK_EQ(x->psm.tap_vol[1][1], 180);
+    rna_cmd(r, 9, 0, (uint32_t)-15);                                  /* channel 0 left, channel 1 beyond right */
+    rna_cmd(r, 9, 1, 40);
+    CHECK_EQ(x->rna[0].pan[1], 15);
+    CHECK_EQ(x->psm.tap_vol[0][0], 255); CHECK_EQ(x->psm.tap_vol[0][1], 0);
+    CHECK_EQ(x->psm.tap_vol[1][0], 0); CHECK_EQ(x->psm.tap_vol[1][1], 255);
+    rna_cmd(r, 5, 0, 100);                                            /* volume keeps the pan */
+    CHECK_EQ(x->psm.tap_vol[0][0], 100); CHECK_EQ(x->psm.tap_vol[1][0], 0);
+    rna_cmd(r, 9, 0, 1);                                              /* 100 x 170 / 255 = 66.6 -> 67, 100 x 189 / 255 = 74.1 -> 74 */
+    CHECK_EQ(x->psm.tap_vol[0][0], 67); CHECK_EQ(x->psm.tap_vol[0][1], 74);
+    rna_cmd(r, 3, 1, 0);                                              /* mono: channel 0's pan everywhere */
+    CHECK_EQ(x->psm.tap_vol[1][0], 67); CHECK_EQ(x->psm.tap_vol[1][1], 74);
+    rna_cmd(r2, 0, 0, 0);
+    CHECK_EQ(x->rna[15].started, 1);
+    rna_cmd(r2, 10, 1, 0);                                            /* core 0: already there */
+    fault_kind = 0;
+    if (setjmp(jb) == 0) rna_cmd(r2, 10, 0, 0);
+    CHECK_EQ(fault_kind, PS2_FAULT_IOP);
+    CHECK(FAULTS(0x40a, 1, 0, 0));                                    /* live object */
+    CHECK_EQ(RPC(0x40a, 0, 0, 0), 0);
+    RPC(0x40c, 0);
+    CHECK(FAULTS(0x40b, 0)); CHECK(FAULTS(0x40d, 0)); CHECK(FAULTS(0x40e, 0)); CHECK(FAULTS(0x40f, 0));
+}
+
 /* ---- function numbers the module ignores ---- */
 static void ignored(void) {
     setup("", 0);
@@ -739,6 +792,7 @@ int main(void) {
     rna();
     psm();
     twofold();
+    version8();
     ignored();
     ps2_kernel_free(&k);
     ps2_iop_free(&iop);

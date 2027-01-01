@@ -89,7 +89,7 @@ ps2_win_app(ps2-recomp)
 
 # Runtime linked into recompiled programs (C11, no dependency on the engine).
 add_library(ps2runtime STATIC engine/runtime/ps2_runtime.c engine/runtime/ps2_fpu.c engine/runtime/ps2_vu0.c engine/runtime/ps2_kernel.c engine/runtime/ps2_timer.c
-  engine/runtime/ps2_iop.c engine/runtime/ps2_iop_cri.c engine/runtime/ps2_iop_am.c engine/runtime/ps2_iop_sesq.c engine/runtime/ps2_iop_midi.c engine/runtime/ps2_hsyn.c engine/runtime/ps2_iop_sdr.c engine/runtime/ps2_iop_mc.c engine/runtime/ps2_mcard.c engine/platform/ps2_mcard_store.c engine/runtime/ps2_iop_pad.c engine/input/ps2_ds2.c engine/input/ps2_input.c engine/runtime/ps2_hw.c engine/runtime/ps2_vu1.c engine/runtime/ps2_vif.c engine/runtime/ps2_pipe.c engine/graphics/ps2_gs.c
+  engine/runtime/ps2_iop.c engine/runtime/ps2_iop_cri.c engine/runtime/ps2_iop_am.c engine/runtime/ps2_iop_sesq.c engine/runtime/ps2_iop_midi.c engine/runtime/ps2_hsyn.c engine/runtime/ps2_iop_sdr.c engine/runtime/ps2_iop_mc.c engine/runtime/ps2_mcard.c engine/platform/ps2_mcard_store.c engine/runtime/ps2_iop_pad.c engine/input/ps2_ds2.c engine/input/ps2_input.c engine/runtime/ps2_hw.c engine/runtime/ps2_ipu.c engine/runtime/ps2_vu1.c engine/runtime/ps2_vif.c engine/runtime/ps2_pipe.c engine/graphics/ps2_gs.c
   engine/graphics/ps2_gs_sw.c engine/platform/ps2_fiber.c)
 # DEC-110: on-screen touch controls (no SDL), used by the window and its tests
 add_library(ps2touch STATIC engine/input/ps2_touch.c)
@@ -159,7 +159,7 @@ if(Python3_FOUND)
   set(PS2_VU_DIR ${CMAKE_BINARY_DIR}/vu-tests)
   set(PS2_VU_BINS)
   set(PS2_VU_RAW)
-  foreach(p arith intbr mem latency timing ebit kick spin)
+  foreach(p arith intbr mem latency mac macbad timing ebit kick spin)
     add_custom_command(
       OUTPUT ${PS2_VU_DIR}/${p}.bin
       COMMAND ${CMAKE_COMMAND} -E make_directory ${PS2_VU_DIR}
@@ -246,6 +246,9 @@ add_test(NAME touch COMMAND ps2-touch-tests)
 add_executable(ps2-gs-tests tests/gs/test_gs.c)
 target_link_libraries(ps2-gs-tests PRIVATE ps2runtime)
 add_test(NAME gs COMMAND ps2-gs-tests)
+add_executable(ps2-ipu-tests tests/gs/test_ipu.c)
+target_link_libraries(ps2-ipu-tests PRIVATE ps2runtime)
+add_test(NAME ipu COMMAND ps2-ipu-tests)
 add_executable(ps2-pipe-tests tests/gs/test_pipe.c)
 target_link_libraries(ps2-pipe-tests PRIVATE ps2runtime)
 add_test(NAME pipe COMMAND ps2-pipe-tests)

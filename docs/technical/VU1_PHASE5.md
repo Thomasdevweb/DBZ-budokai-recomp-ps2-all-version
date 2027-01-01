@@ -186,3 +186,4 @@ Date : 2026-11-23. Décision : DEC-026. Statut : **Testé** (`vu`, `game-boot`).
 - **ISSUE-033 :** VU1 est synchrone. Le parallélisme EE/VU1, VPU-STAT « occupé » et les durées réelles ne sont pas reproduits.
 - **ISSUE-034 :** les règles ⚠ ci-dessus ne sont pas confirmées, et le blocage FMAC est estimé bloc par bloc (un résultat en attente à travers un branchement n'est pas suivi).
 - **ISSUE-035 :** les cas VIF comptés ne sont pas modélisés (masque, STMOD, CL ≠ WL, V4-5, interruption), ni les instructions VU non prises en charge (EFU, drapeaux MAC/statut, R).
+- **DEC-187 :** drapeaux MAC zéro et signe calculés pour `FMAND` ; débordements non calculés, un masque qui les demande est compté.

@@ -54,6 +54,8 @@ static uint64_t next_event(const Ps2Kernel* k) {
         uint64_t x = k->ext_next_event(k->ext_user);
         if (x < e) e = x;
     }
+    uint64_t t = ps2_timer_next(&k->timers);
+    if (t < e) e = t;
     return e;
 }
 
@@ -221,7 +223,10 @@ static Ps2Hw* hw_of(Ps2Ctx* c) { return (Ps2Hw*)c->hw; }
  * masked by IMR bits 8..12 raises INTC cause 0, once per event. */
 static void gs_events(Ps2Ctx* c, Ps2Kernel* k) {
     Ps2Hw* hw = hw_of(c);
-    if (!hw || !hw->gs) return;
+    if (!hw) return;
+    k->intc_stat |= hw->intc; /* video decoder (DEC-187) */
+    hw->intc = 0;
+    if (!hw->gs) return;
     if (ps2_hw_gs_irq(hw, &k->gs_signalled)) k->intc_stat |= 1u << PS2_INTC_GS;
 }
 
@@ -247,12 +252,14 @@ static void advance(Ps2Ctx* c, Ps2Kernel* k) {
         uint64_t e = next_event(k);
         if (e > c->clock) break;
         if (k->ext_next_event && e == k->ext_next_event(k->ext_user)) continue; /* polled above */
+        k->intc_stat |= ps2_timer_poll(&k->timers, e) << PS2_INTC_TIMER0; /* DEC-187 */
         if (e == next_vbs(k)) vblank_start(c, k, e);
         else if (e == k->next_vbe) { k->intc_stat |= 1u << PS2_INTC_VBLANK_E; k->next_vbe = UINT64_MAX; }
         else
             for (int i = 0; i < PS2_K_ALARMS; ++i)
                 if (k->alarms[i].used == 1 && k->alarms[i].at == e) k->alarms[i].used = 2; /* fired, callback pending */
     }
+    if (k->timers.pending) k->intc_stat |= ps2_timer_poll(&k->timers, c->clock) << PS2_INTC_TIMER0;
     gs_events(c, k);
 }
 
@@ -745,6 +752,14 @@ static void syscall_handler(Ps2Ctx* c, uint32_t pc, uint32_t code) {
     case 0x74: { /* SetSyscall(number, address) */
         int32_t num = (int32_t)arg(c, A0);
         if (num > 0 && num < 256) k->sys_override[num] = arg(c, A1);
+        /* DEC-187: the libkernel of Budokai 2 and 3 looks for the kernel's
+         * table of handlers in kernel memory (two known entries at the right
+         * distance) and keeps its address: the table is kept there, unread by
+         * this kernel, native services as the tokens of GetEntryAddress. */
+        if (!k->sys_table)
+            for (uint32_t i = 0; i < 256; ++i) wr32(c, PS2_K_SYS_TABLE + 4u * i, 0x80000000u | i, pc);
+        k->sys_table = 1;
+        if (num >= 0 && num < 256) wr32(c, PS2_K_SYS_TABLE + 4u * (uint32_t)num, arg(c, A1), pc);
         return;
     }
     case 0x5b: /* GetEntryAddress(number): token of a native service (kernel address) */
@@ -795,7 +810,11 @@ static int io_store(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t v, uint32_
         c->deadline = 0;
         return 1;
     }
-    if (phys >= PS2_TIMER_BASE && phys < PS2_TIMER_END) return ps2_timer_store(timers(k), c->clock, phys, size, v);
+    if (phys >= PS2_TIMER_BASE && phys < PS2_TIMER_END) {
+        int done = ps2_timer_store(timers(k), c->clock, phys, size, v);
+        if (ps2_timer_next(&k->timers) != UINT64_MAX) c->deadline = 0; /* interrupt armed or moved */
+        return done;
+    }
     return 0;
 }
 
@@ -807,7 +826,10 @@ static int io_load(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t* v, uint32_
         c->io_stable = 1; /* changes only at events (all before the deadline are processed) or by a store (DEC-038) */
         return 1;
     }
-    if (phys >= PS2_TIMER_BASE && phys < PS2_TIMER_END) return ps2_timer_load(timers(k), c->clock, phys, size, v);
+    if (phys >= PS2_TIMER_BASE && phys < PS2_TIMER_END) {
+        if (ps2_timer_next(&k->timers) <= c->clock) advance(c, k); /* the flags follow the interrupts due */
+        return ps2_timer_load(timers(k), c->clock, phys, size, v);
+    }
     return k->prev_load ? k->prev_load(c, phys, size, v, pc) : 0;
 }
 

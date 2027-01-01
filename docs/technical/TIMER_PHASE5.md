@@ -60,3 +60,7 @@ Le jeu va plus loin :
 - la manette passe en mode configuration (ID 0xf3).
 
 Il s'arrête sur la fonction 12 du serveur S-command de cdvdfsv (0x80000593), une commande disque pas encore écrite (ISSUE-056).
+
+## Interruptions (DEC-187)
+
+Les bibliothèques de Budokai 2 et 3 utilisent l'interruption du minuteur 2. Comparaison et dépassement lèvent maintenant la cause INTC du minuteur à l'instant calculé d'avance (`ps2_timer_next`, `ps2_timer_poll`). Test `timer` : 278 vérifications.

@@ -96,3 +96,6 @@ Date : 2026-11-25. Décision : DEC-045 (choix de l'utilisateur : « Fixed date �
 - **Mutations** : 14/14 détectées. Le premier passage en laissait survivre 4 : le temps invité, les règles du siècle et le remplissage. Les tests ont été complétés.
 - **Le jeu (SLPS-25174)**, avec START pressé à 1 300 VBLANK : il lit l'horloge une fois, puis s'arrête sur sa première écriture du registre MADR du canal DMA 9 (vers le scratchpad, 0x1000d410), par sa routine DMA générique (0x14f598) : `address fault at pc=0014f598 addr=1000d410` (ISSUE-075). 1 438 VBLANK. Depuis le jalon 5.32 (DEC-047), ce canal est réécrit et le jeu va jusqu'à 2 771 VBLANK (ISSUE-076).
 
+## Bibliothèque disque de Budokai 2 et 3 (DEC-187)
+
+Serveur « disque prêt » 0x8000059c, recherche de fichier par une demande de 0x12c octets, chemins avec séparateurs doublés (`\\USR\...`). Test `iop`.

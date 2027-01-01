@@ -225,27 +225,71 @@ static void start_dma(Ps2Ctx* c, Ps2Hw* hw, Ps2DmaChan* ch, uint32_t pc) {
  * MADR with bit 31 (scratchpad on both sides), copies nothing and is
  * counted. Like channels 1 and 2 the copy is synchronous: the channel reads
  * back as finished and D_STAT.CIS8/CIS9 is set. */
+static void spr_copy(Ps2Ctx* c, Ps2Hw* hw, Ps2SprChan* ch, uint32_t pc) {
+    int to_spr = ch == &hw->d9;
+    for (uint32_t i = 0; i < ch->qwc; ++i) {
+        uint32_t p = (ch->madr + 16u * i) & 0x7ffffff0u;
+        if (p > PS2_RAM_SIZE - 16u) ps2_fault(c, PS2_FAULT_ADDRESS, pc, ch->madr + 16u * i);
+        uint8_t* spr = c->spr + ((ch->sadr + 16u * i) & (PS2_SPR_SIZE - 16u));
+        if (to_spr) memcpy(spr, c->ram + p, 16);
+        else memcpy(c->ram + p, spr, 16);
+    }
+    hw->spr_qwords[to_spr] += ch->qwc;
+    ch->madr += 16u * ch->qwc;
+    ch->sadr = (ch->sadr + 16u * ch->qwc) & (PS2_SPR_SIZE - 16u);
+    ch->qwc = 0;
+}
+/* Source chain of channel 9 (Budokai 2 and 3 gather the reference macroblocks
+ * of their videos with it, DEC-187): the tags stay out of the scratchpad
+ * (TTE 0). call and ret need the address registers this channel lacks. */
+static void spr_chain(Ps2Ctx* c, Ps2Hw* hw, Ps2SprChan* ch, uint32_t pc) {
+    spr_copy(c, hw, ch, pc); /* what QWC says first, then the tags */
+    for (uint32_t tags = 0;; ++tags) {
+        if (tags == 65536u) { ++hw->unsupported[PS2_HWU_DMA_RUNAWAY]; return; }
+        uint64_t both = rd64(dma_qword(c, ch->tadr, pc));
+        uint32_t tag = (uint32_t)both, addr = (uint32_t)(both >> 32), id = (tag >> 28) & 7u, next = ch->tadr + 16u;
+        ch->chcr = (ch->chcr & 0xffffu) | (tag & 0xffff0000u);
+        if (id == 5 || id == 6) { ++hw->unsupported[PS2_HWU_DMA_SPR]; return; }
+        ch->qwc = tag & 0xffffu;
+        ch->madr = id == 0 || id == 3 || id == 4 ? addr : next; /* refe, ref, refs; else the data follows */
+        if (ch->madr & 0x80000000u) { ++hw->unsupported[PS2_HWU_DMA_SPR]; return; }
+        ch->tadr = id == 1 ? next + 16u * ch->qwc : id == 2 ? addr : next; /* cnt, next */
+        spr_copy(c, hw, ch, pc);
+        if (id == 0 || id == 7 || ((tag >> 31) && (ch->chcr & CHCR_TIE))) return;
+    }
+}
 static void start_spr(Ps2Ctx* c, Ps2Hw* hw, Ps2SprChan* ch, uint32_t pc) {
     int to_spr = ch == &hw->d9;
     uint32_t mod = (ch->chcr & CHCR_MOD) >> 2;
     ++hw->spr_transfers[to_spr];
-    if (mod != 0 || (ch->madr & 0x80000000u)) {
+    if (to_spr && mod == 1 && !(ch->chcr & CHCR_TTE)) {
+        spr_chain(c, hw, ch, pc);
+    } else if (mod != 0 || (ch->madr & 0x80000000u)) {
         ++hw->unsupported[PS2_HWU_DMA_SPR];
     } else {
-        for (uint32_t i = 0; i < ch->qwc; ++i) {
-            uint32_t p = (ch->madr + 16u * i) & 0x7ffffff0u;
-            if (p > PS2_RAM_SIZE - 16u) ps2_fault(c, PS2_FAULT_ADDRESS, pc, ch->madr + 16u * i);
-            uint8_t* spr = c->spr + ((ch->sadr + 16u * i) & (PS2_SPR_SIZE - 16u));
-            if (to_spr) memcpy(spr, c->ram + p, 16);
-            else memcpy(c->ram + p, spr, 16);
-        }
-        hw->spr_qwords[to_spr] += ch->qwc;
-        ch->madr += 16u * ch->qwc;
-        ch->sadr = (ch->sadr + 16u * ch->qwc) & (PS2_SPR_SIZE - 16u);
+        spr_copy(c, hw, ch, pc);
     }
     ch->qwc = 0;
     ch->chcr &= ~CHCR_STR;
     hw->d_stat |= to_spr ? D_STAT_CIS9 : D_STAT_CIS8;
+}
+
+/* A channel starts when STR is set, DMAE is 1 and the controller is not held
+ * (D_ENABLEW.CPND); one started during a hold starts at its end. */
+#define D_ENABLE_CPND 0x10000u
+static int dma_runs(const Ps2Hw* hw) { return (hw->d_ctrl & 1u) && !(hw->d_enable & D_ENABLE_CPND); }
+static void dma_release(Ps2Ctx* c, Ps2Hw* hw, uint32_t pc) {
+    if (!dma_runs(hw)) return;
+    if (hw->d1.chcr & CHCR_STR) start_dma(c, hw, &hw->d1, pc);
+    if (hw->d2.chcr & CHCR_STR) start_dma(c, hw, &hw->d2, pc);
+    if (hw->d8.chcr & CHCR_STR) start_spr(c, hw, &hw->d8, pc);
+    if (hw->d9.chcr & CHCR_STR) start_spr(c, hw, &hw->d9, pc);
+    ps2_ipu_run(c, hw, pc);
+}
+
+/* IPU registers and FIFOs, DMA channels 3 and 4 */
+static int is_ipu(uint32_t phys) {
+    return phys - 0x10002000u < 0x1000u || phys - 0x10007000u < 0x1000u || phys - 0x1000b000u < 0x800u;
 }
 
 /* VIF1 register write (in order with the queued data when piped). */
@@ -322,12 +366,13 @@ static int hw_store(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t v, uint32_
         if ((phys - PS2_HW_VIF1_REGS) == 0x10 && (v32 & 1u)) hw->vif_half = 0; /* the FIFO is reset too */
         return 1;
     }
+    if (is_ipu(phys) && ps2_ipu_store(c, hw, phys, size, v, pc)) return 1;
     if (size != 4) return hw->prev_store ? hw->prev_store(c, phys, size, v, pc) : 0;
     switch (phys) {
     case PS2_HW_D2_CHCR: case PS2_HW_D1_CHCR: {
         Ps2DmaChan* ch = phys == PS2_HW_D2_CHCR ? &hw->d2 : &hw->d1;
         ch->chcr = v32;
-        if ((v32 & CHCR_STR) && (hw->d_ctrl & 1)) start_dma(c, hw, ch, pc);
+        if ((v32 & CHCR_STR) && dma_runs(hw)) start_dma(c, hw, ch, pc);
         return 1;
     }
     case PS2_HW_D2_MADR: hw->d2.madr = v32 & ~15u; return 1;
@@ -345,7 +390,7 @@ static int hw_store(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t v, uint32_
     case PS2_HW_D8_CHCR: case PS2_HW_D9_CHCR: {
         Ps2SprChan* ch = phys == PS2_HW_D8_CHCR ? &hw->d8 : &hw->d9;
         ch->chcr = v32;
-        if ((v32 & CHCR_STR) && (hw->d_ctrl & 1)) start_spr(c, hw, ch, pc);
+        if ((v32 & CHCR_STR) && dma_runs(hw)) start_spr(c, hw, ch, pc);
         return 1;
     }
     case PS2_HW_D8_MADR: hw->d8.madr = v32 & ~15u; return 1;
@@ -360,6 +405,12 @@ static int hw_store(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t v, uint32_
     case PS2_HW_D_STAT: /* bits 0..15: write 1 to clear; bits 16..31: write 1 to toggle the mask */
         hw->d_stat = (hw->d_stat & ~(v32 & 0xffffu)) ^ (v32 & 0xffff0000u);
         return 1;
+    case PS2_HW_D_ENABLEW: {
+        uint32_t held = hw->d_enable & D_ENABLE_CPND;
+        hw->d_enable = v32;
+        if (held && !(v32 & D_ENABLE_CPND)) dma_release(c, hw, pc);
+        return 1;
+    }
     case PS2_HW_D_PCR: hw->d_pcr = v32; return 1;
     case PS2_HW_D_SQWC: hw->d_sqwc = v32; return 1;
     case PS2_HW_GIF_CTRL:
@@ -388,6 +439,7 @@ static int hw_load_own(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t* v, uin
         else { ++hw->unsupported[PS2_HWU_ACCESS]; return 0; }
         return 1;
     }
+    if (is_ipu(phys)) return ps2_ipu_load(c, hw, phys, size, v, pc);
     if (size != 4) return 0;
     if (hw->vif1 && phys >= PS2_HW_VIF1_REGS && phys < PS2_HW_VIF1_REGS + 0x180u) {
         uint32_t r;
@@ -422,6 +474,7 @@ static int hw_load_own(Ps2Ctx* c, uint32_t phys, uint32_t size, uint64_t* v, uin
     case PS2_HW_D9_SADR: *v = hw->d9.sadr; return 1;
     case PS2_HW_D_CTRL: *v = hw->d_ctrl; return 1;
     case PS2_HW_D_STAT: *v = hw->d_stat; return 1;
+    case PS2_HW_D_ENABLER: *v = hw->d_enable; return 1;
     case PS2_HW_D_PCR: *v = hw->d_pcr; return 1;
     case PS2_HW_D_SQWC: *v = hw->d_sqwc; return 1;
     case PS2_HW_GIF_MODE: *v = hw->gif_mode; return 1;
@@ -467,6 +520,7 @@ void ps2_hw_attach_vif1(Ps2Ctx* c, Ps2Hw* hw, Ps2Vif1* vif1) {
 void ps2_hw_install(Ps2Ctx* c, Ps2Hw* hw, Ps2Gs* gs) {
     memset(hw, 0, sizeof *hw);
     hw->gs = gs;
+    hw->d_enable = 0x1201u; /* value after reset (to confirm) */
     hw->d_ctrl = 1; /* DMAE: enabled by the kernel at boot (to confirm) */
     hw->prev_store = c->io_store;
     hw->prev_load = c->io_load;

@@ -138,3 +138,10 @@ Pour SLPS-25174, c'est l'attente VBLANK à 0x101f50 (97 % du temps invité). Le 
 - Fibres : seule l'implémentation Linux (ucontext) existe ; la version Windows (Fibers Win32) n'est pas écrite (ISSUE-038).
 - Services utilisés par le jeu et non implémentés : SIF/RPC (0x6b, 0x76–0x7c) et 0x7f, 0x82, 0x83 (recensement statique des `syscall` du jeu). Les autres services absents de la liste (par exemple `ReleaseAlarm`) ne sont pas implémentés non plus. Chacun donne une faute `syscall` explicite, qui indique le numéro.
 - Règles ⚠ ci-dessus (ISSUE-037).
+
+## Bibliothèques plus récentes (Budokai 2 et 3, DEC-187)
+
+- Lecture de la table des appels système par le programme.
+- `mtc0 Status` suivi de `mtc0 ErrorEPC ; eret` : retour à l'appelant avec l'état des interruptions écrit ; les autres usages restent refusés.
+- **Status, bit IE :** lu à 1. `di` ne l'efface jamais, et le `StartThread` de Budokai 3 rend -1 sans lui : ses fils ne démarraient pas et l'écran restait noir.
+- Interruptions des minuteurs et du décodeur vidéo.

@@ -213,6 +213,7 @@ PS2_VU_ACC_OP(ps2_vadda) PS2_VU_ACC_OP(ps2_vsuba) PS2_VU_ACC_OP(ps2_vmula) PS2_V
 void ps2_vopmula(Ps2Ctx* c, unsigned fs, unsigned ft);               /* ACC.xyz = fs.yzx * ft.zxy */
 void ps2_vopmsub(Ps2Ctx* c, unsigned fd, unsigned fs, unsigned ft);  /* fd.xyz = ACC.xyz - fs.yzx * ft.zxy */
 void ps2_vmove(Ps2Ctx* c, unsigned dest, unsigned ft, unsigned fs);  /* ft = fs */
+void ps2_vftoi0(Ps2Ctx* c, unsigned dest, unsigned ft, unsigned fs); /* ft = int32(fs), truncated, saturated (DEC-187) */
 void ps2_vmr32(Ps2Ctx* c, unsigned dest, unsigned ft, unsigned fs);  /* ft = fs.yzwx */
 void ps2_vdiv(Ps2Ctx* c, unsigned fs, unsigned fsf, unsigned ft, unsigned ftf);   /* Q = fs.fsf / ft.ftf */
 void ps2_vsqrt(Ps2Ctx* c, unsigned ft, unsigned ftf);                             /* Q = sqrt(|ft.ftf|) */
@@ -322,12 +323,25 @@ static inline void ps2_divu(Ps2Ctx* c, unsigned p, uint64_t a, uint64_t b) {
 
 /* ---- COP0: only registers with a native meaning (DEC-013) --------------
  * 12 Status : EIE (bit 16) reflects the native interrupt-delivery flag
- *             (ei/di); all other bits read 0 (to confirm).
+ *             (ei/di); IE (bit 0) reads 1: di never clears it, and the
+ *             StartThread of a newer libkernel refuses to work without it
+ *             (Budokai 3, DEC-187). All other bits read 0 (to confirm).
  * 28 TagLo  : 0. Caches do not exist for native code, so a cache-tag read
  *             after `cache` reports an invalid line. */
 #define PS2_STATUS_EIE 0x00010000u
+#define PS2_STATUS_IE 0x1u
 static inline uint64_t ps2_cop0_read(Ps2Ctx* c, unsigned reg) {
-    return reg == 12 && !c->intr_disabled ? PS2_STATUS_EIE : 0;
+    return reg != 12 ? 0 : c->intr_disabled ? PS2_STATUS_IE : PS2_STATUS_EIE | PS2_STATUS_IE;
+}
+/* Status written in kernel mode just before `mtc0 $ra, ErrorEPC; eret`
+ * (libkernel's atomic writes to timer 2, DEC-187): the function returns to
+ * its caller with the interrupt flag of the value written. Without ERL the
+ * eret would go to EPC, which has no native meaning. */
+#define PS2_STATUS_ERL 0x4u
+static inline void ps2_status_return(Ps2Ctx* c, uint32_t status, uint32_t pc, uint32_t word) {
+    if (!(status & PS2_STATUS_ERL)) ps2_fault(c, PS2_FAULT_UNSUPPORTED, pc, word);
+    c->intr_disabled = (status & PS2_STATUS_EIE) ? 0 : 1;
+    if (status & PS2_STATUS_EIE) c->deadline = 0;
 }
 
 /* ---- guest memory ------------------------------------------------------
@@ -485,6 +499,87 @@ static inline void ps2_qfsrv(uint64_t* d, const uint64_t* s, const uint64_t* t, 
         r[i] = k ? (w[i + q] >> k) | (w[i + q + 1] << (64u - k)) : w[i + q];
     d[0] = r[0];
     d[1] = r[1];
+}
+
+/* ---- halfword / byte MMI (DEC-187: Budokai 2 and 3) ----------------------
+ * Lane by lane on 64-bit halves; results are complete before d is written
+ * (d may alias s or t). */
+static inline uint64_t ps2_h64(uint64_t a, uint64_t b, int op) { /* op: 0 addh 1 addsh 2 cgth 3 maxh 4 minh */
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 64; i += 16) {
+        const int32_t x = (int32_t)((((uint32_t)(a >> i) & 0xffffu) ^ 0x8000u)) - 0x8000;
+        const int32_t y = (int32_t)((((uint32_t)(b >> i) & 0xffffu) ^ 0x8000u)) - 0x8000;
+        int32_t v = x + y;
+        if (op == 1) v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+        else if (op == 2) v = x > y ? 0xffff : 0;
+        else if (op == 3) v = x > y ? x : y;
+        else if (op == 4) v = x < y ? x : y;
+        r |= (uint64_t)((uint32_t)v & 0xffffu) << i;
+    }
+    return r;
+}
+#define PS2_MMI_H(name, op)                                                                \
+    static inline void name(uint64_t* d, const uint64_t* s, const uint64_t* t) {           \
+        const uint64_t l = ps2_h64(s[0], t[0], op), h = ps2_h64(s[1], t[1], op);           \
+        d[0] = l; d[1] = h;                                                                \
+    }
+PS2_MMI_H(ps2_paddh, 0)  /* wrapping */
+PS2_MMI_H(ps2_paddsh, 1) /* signed saturation */
+PS2_MMI_H(ps2_pcgth, 2)  /* signed s > t: all ones */
+PS2_MMI_H(ps2_pmaxh, 3)
+PS2_MMI_H(ps2_pminh, 4)
+#undef PS2_MMI_H
+/* PADDUW: 4 unsigned 32-bit additions saturating at 0xffffffff. */
+static inline uint64_t ps2_adduw64(uint64_t a, uint64_t b) {
+    const uint64_t l = (a & 0xffffffffu) + (b & 0xffffffffu), h = (a >> 32) + (b >> 32);
+    return (h >> 32 ? UINT64_C(0xffffffff) : h) << 32 | (l >> 32 ? UINT64_C(0xffffffff) : l);
+}
+static inline void ps2_padduw(uint64_t* d, const uint64_t* s, const uint64_t* t) {
+    const uint64_t l = ps2_adduw64(s[0], t[0]), h = ps2_adduw64(s[1], t[1]);
+    d[0] = l; d[1] = h;
+}
+/* The low 4 bytes of x, each in the low byte of a halfword; and back. */
+static inline uint64_t ps2_spread4(uint64_t x) {
+    x &= 0xffffffffu;
+    x = (x | x << 16) & UINT64_C(0x0000ffff0000ffff);
+    return (x | x << 8) & UINT64_C(0x00ff00ff00ff00ff);
+}
+static inline uint64_t ps2_even4(uint64_t x) {
+    x &= UINT64_C(0x00ff00ff00ff00ff);
+    x = (x | x >> 8) & UINT64_C(0x0000ffff0000ffff);
+    return (x | x >> 16) & 0xffffffffu;
+}
+/* PEXTLB / PEXTUB: bytes of the low / high doublewords, t in the even places, s in the odd ones. */
+static inline void ps2_pextlb(uint64_t* d, const uint64_t* s, const uint64_t* t) {
+    const uint64_t a = s[0], b = t[0];
+    d[0] = ps2_spread4(a) << 8 | ps2_spread4(b);
+    d[1] = ps2_spread4(a >> 32) << 8 | ps2_spread4(b >> 32);
+}
+static inline void ps2_pextub(uint64_t* d, const uint64_t* s, const uint64_t* t) {
+    const uint64_t a = s[1], b = t[1];
+    d[0] = ps2_spread4(a) << 8 | ps2_spread4(b);
+    d[1] = ps2_spread4(a >> 32) << 8 | ps2_spread4(b >> 32);
+}
+/* PPACB: even bytes of t in the low doubleword, of s in the high one. */
+static inline void ps2_ppacb(uint64_t* d, const uint64_t* s, const uint64_t* t) {
+    const uint64_t l = ps2_even4(t[0]) | ps2_even4(t[1]) << 32, h = ps2_even4(s[0]) | ps2_even4(s[1]) << 32;
+    d[0] = l; d[1] = h;
+}
+/* PSLLH / PSRLH / PSRAH: 8 halfword shifts, n = 0..15. */
+static inline void ps2_psllh(uint64_t* d, const uint64_t* t, unsigned n) {
+    const uint64_t m = (UINT64_C(0xffff) << n & 0xffffu) * UINT64_C(0x0001000100010001);
+    d[0] = t[0] << n & m; d[1] = t[1] << n & m;
+}
+static inline void ps2_psrlh(uint64_t* d, const uint64_t* t, unsigned n) {
+    const uint64_t m = (UINT64_C(0xffff) >> n) * UINT64_C(0x0001000100010001);
+    d[0] = t[0] >> n & m; d[1] = t[1] >> n & m;
+}
+static inline void ps2_psrah(uint64_t* d, const uint64_t* t, unsigned n) {
+    const uint64_t m = (UINT64_C(0xffff) >> n) * UINT64_C(0x0001000100010001), ones = UINT64_C(0xffff) & ~(UINT64_C(0xffff) >> n);
+    for (unsigned k = 0; k < 2; ++k) {
+        const uint64_t sign = t[k] >> 15 & UINT64_C(0x0001000100010001);
+        d[k] = (t[k] >> n & m) | sign * ones;
+    }
 }
 
 /* Start of a guest basic block of n instructions: guest clock, event point. */

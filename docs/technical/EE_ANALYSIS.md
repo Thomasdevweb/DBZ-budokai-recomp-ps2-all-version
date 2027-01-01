@@ -65,3 +65,7 @@ Sur le segment entier, 29 528 mots de données que nous décodons sont refusés 
 - Un saut vers le slot de délai d'un appel ne découpe pas le bloc (cas non observé).
 - Les fonctions atteintes uniquement par un `j` (sans `jal`) sont incluses dans le corps de l'appelant.
 - Les mesures de référence sont figées dans `tests/test_real_iso.cpp`. Il faut les mettre à jour en même temps que tout changement volontaire de l'analyse.
+- **DEC-187, deux débuts de fonction de plus :**
+  - une adresse construite par le code et atteinte aussi par le `j` d'une voisine devient une fonction ; le saut devient un appel terminal (SLPS-25330, 0x160cb8) ;
+  - un mot de données qui suit une fonction finie par `jr` sur un pointeur est accepté s'il est à côté d'une fonction connue dans la table (SLPS-25330, table d'états 0x3955bc). Une adresse seule reste refusée : ce même `jr` ouvre aussi les `switch`.
+  - Effet sur Budokai 1 : code japonais identique ; versions européenne et américaine, aucune fonction changée, 5 fausses fonctions ajoutées dans des données, jamais appelées.

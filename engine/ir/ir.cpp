@@ -65,7 +65,7 @@ const char* fop_name(Fop f) {
 
 const char* vop_name(Vop v) {
     static const char* n[] = {"vadd", "vsub", "vmul", "vmadd", "vmsub", "vmax", "vmini", "vadda", "vsuba", "vmula",
-                              "vmadda", "vmsuba", "vopmula", "vopmsub", "vmove", "vmr32", "vdiv", "vsqrt", "vrsqrt",
+                              "vmadda", "vmsuba", "vopmula", "vopmsub", "vmove", "vmr32", "vdiv", "vsqrt", "vrsqrt", "vftoi0",
                               "qmtc2", "qmfc2", "cfc2", "ctc2"};
     return n[static_cast<int>(v)];
 }
@@ -121,7 +121,7 @@ std::string to_string(const Inst& i) {
         return out;
     }
     case Op::Cop0Read: return to_string(i.dst) + " = " + s + " $" + std::to_string(i.addr);
-    case Op::IntrEnable: return s + " " + std::to_string(i.addr);
+    case Op::IntrEnable: return s + " " + (i.a.is_none() ? std::to_string(i.addr) : "status " + to_string(i.a));
     case Op::Fpu: {
         std::string out = i.dst.is_none() ? "" : to_string(i.dst) + " = ";
         out += fop_name(i.fop);
@@ -130,7 +130,9 @@ std::string to_string(const Inst& i) {
         return out;
     }
     case Op::Mmi: {
-        static const char* n[] = {"pand", "por", "pxor", "pnor", "pcpyld", "pcpyud", "psubb", "paddub", "psubw", "pcpyh", "qfsrv"};
+        static const char* n[] = {"pand", "por", "pxor", "pnor", "pcpyld", "pcpyud", "psubb", "paddub", "psubw", "pcpyh", "qfsrv",
+                                  "paddh", "paddsh", "padduw", "pcgth", "pmaxh", "pminh", "pextlb", "pextub", "ppacb", "psllh", "psrlh", "psrah"};
+        if (i.mmi >= Mmi::PSLLH) return to_string(i.dst) + ".q = " + n[static_cast<int>(i.mmi)] + " " + to_string(i.b) + ".q, " + std::to_string(i.offset);
         return to_string(i.dst) + ".q = " + n[static_cast<int>(i.mmi)] + " " + to_string(i.a) + ".q, " + to_string(i.b) + ".q";
     }
     default: break;

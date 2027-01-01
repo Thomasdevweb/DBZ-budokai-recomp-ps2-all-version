@@ -1,0 +1,22 @@
+; Outer product and MAC flags (test_vu.c: mac, DEC-187).
+; Memory: q0 = (1, 2, 3, 1), q1 = (4, -5, 6, 1).
+nop | lq.xyzw vf1, 0(vi0)
+nop | lq.xyzw vf2, 1(vi0)
+nop | iaddiu vi12, vi0, 0x20
+nop | iaddiu vi13, vi0, 0xff
+sub.xyzw vf4, vf0, vf0 | nop
+nop | nop
+nop | nop
+nop | nop
+opmula.xyz ACC, vf1, vf2 | nop
+opmsub.xyz vf3, vf2, vf1 | nop
+add.xy vf5, vf0, vf0 | nop
+max.xyzw vf6, vf0, vf0 | fmand vi1, vi13
+nop | fmand vi2, vi13
+nop | fmand vi3, vi12
+nop | fmand vi4, vi13
+nop | fmand vi5, vi13
+add.xyzw vf7, vf1, vf2 | nop
+add.xyzw vf8, vf7, vf0 | fmand vi6, vi13
+nop [e] | nop
+nop | nop

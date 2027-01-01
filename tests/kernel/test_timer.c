@@ -149,14 +149,73 @@ int main(void) {
     CHECK_EQ(rd(10011, T(1, 0)), 5005);
     CHECK_EQ(rd(10042, T(1, 0)), 5005);
     CHECK_EQ(rd(10043, T(1, 0)), 5006);
-    /* refused: gate, interrupts, HOLD, sizes, holes; nothing changes */
+    /* interrupts (DEC-187): compare, 512 cycles per tick from clock 100 */
+    reset();
+    CHECK_EQ(ps2_timer_next(&ts), UINT64_MAX);
+    wr(0, T(2, 0x20), 10);
+    wr(100, T(2, 0x10), 0x182);
+    CHECK_EQ(ps2_timer_next(&ts), 100 + 5120);
+    CHECK_EQ(ps2_timer_poll(&ts, 5219), 0);
+    CHECK_EQ(rd(5219, T(2, 0x10)), 0x182);
+    CHECK_EQ(ps2_timer_poll(&ts, 5220), 1u << 2);
+    CHECK_EQ(ps2_timer_poll(&ts, 5220), 0);                 /* taken once */
+    CHECK_EQ(rd(5220, T(2, 0x10)), 0x182 | PS2_TIM_EQUF);
+    CHECK_EQ(ps2_timer_next(&ts), UINT64_MAX);              /* flag still set: no new interrupt */
+    CHECK_EQ(ps2_timer_poll(&ts, 100 + 512ull * 0x1000a), 0);
+    wr(100 + 512ull * 0x1000a, T(2, 0x10), 0x182 | PS2_TIM_OVFF); /* the other flag: nothing */
+    CHECK_EQ(ps2_timer_next(&ts), UINT64_MAX);
+    wr(100 + 512ull * 0x1000a, T(2, 0x10), 0x182 | PS2_TIM_EQUF);
+    CHECK_EQ(ps2_timer_next(&ts), 100 + 512ull * 0x2000a);  /* COUNT == COMP now: next time round */
+    CHECK_EQ(ts.irqs, 1);
+    /* overflow, and both at once; the overflow is the wrap to 0 */
+    reset();
+    wr(0, T(3, 0x20), 0);
+    wr(0, T(3, 0x00), 0xfff0);
+    wr(0, T(3, 0x10), 0x280);
+    CHECK_EQ(ps2_timer_next(&ts), 32);
+    CHECK_EQ(ps2_timer_poll(&ts, 31), 0);
+    CHECK_EQ(ps2_timer_poll(&ts, 32), 1u << 3);
+    CHECK_EQ(rd(32, T(3, 0x10)), 0x280 | PS2_TIM_OVFF);
+    CHECK_EQ(ts.unsupported[PS2_TIMU_FLAG_READ], 1);        /* the compare's flag, interrupt off */
+    reset();
+    wr(0, T(3, 0x00), 0xfff0);
+    wr(0, T(3, 0x10), 0x380);
+    CHECK_EQ(ps2_timer_poll(&ts, 32), 1u << 3);
+    CHECK_EQ(ts.irqs, 1);
+    CHECK_EQ(rd(32, T(3, 0x10)), 0x380 | PS2_TIM_EQUF | PS2_TIM_OVFF);
+    /* ZRET: compare every COMP + 1 ticks, never an overflow from below; stopped: nothing */
+    reset();
+    wr(0, T(0, 0x20), 3);
+    wr(0, T(0, 0x10), 0x3c0);
+    for (uint32_t i = 0; i < 4; ++i) {
+        CHECK_EQ(ps2_timer_next(&ts), 6 + 8 * i);
+        CHECK_EQ(ps2_timer_poll(&ts, 6 + 8 * i), 1);
+        wr(6 + 8 * i, T(0, 0x10), 0x3c0 | PS2_TIM_EQUF);
+    }
+    wr(30, T(0, 0x10), 0x340);
+    CHECK_EQ(ps2_timer_next(&ts), UINT64_MAX);
+    /* H-BLANK: the clock given is the first one at which the tick is counted */
+    reset();
+    for (uint32_t comp = 1; comp < 9; ++comp) {
+        reset();
+        wr(0, T(1, 0x20), comp);
+        wr(0, T(1, 0x10), 0x183);
+        uint64_t at = ps2_timer_next(&ts);
+        CHECK_EQ(ps2_timer_count(&ts, 1, at), comp);
+        CHECK_EQ(ps2_timer_count(&ts, 1, at - 1), comp - 1);
+        CHECK_EQ(ps2_timer_poll(&ts, at), 2);
+    }
+    /* an event met by a register access is not lost */
+    reset();
+    wr(0, T(1, 0x20), 5);
+    wr(0, T(1, 0x10), 0x180);
+    CHECK_EQ(rd(10, T(1, 0x10)), 0x180 | PS2_TIM_EQUF);
+    CHECK_EQ(ps2_timer_poll(&ts, 10), 2);
+    /* refused: gate, HOLD, sizes, holes; nothing changes */
     reset();
     uint64_t v = 0;
     CHECK_EQ(ps2_timer_store(&ts, 0, T(0, 0x10), 4, 0x84), 0);
     CHECK_EQ(ts.unsupported[PS2_TIMU_GATE], 1);
-    CHECK_EQ(ps2_timer_store(&ts, 0, T(0, 0x10), 4, 0x180), 0);
-    CHECK_EQ(ps2_timer_store(&ts, 0, T(1, 0x10), 4, 0x280), 0);
-    CHECK_EQ(ts.unsupported[PS2_TIMU_IRQ], 2);
     CHECK_EQ(rd(0, T(0, 0x10)), 0);
     CHECK_EQ(rd(0, T(1, 0x10)), 0);
     CHECK_EQ(ps2_timer_load(&ts, 0, T(0, 0x30), 4, &v), 0);

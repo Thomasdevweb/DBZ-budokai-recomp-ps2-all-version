@@ -474,6 +474,66 @@ static void mmi_ref(int op, const uint64_t* s, const uint64_t* t, uint64_t* d) {
             d[h / 4] |= src << (16 * (h % 4));
         }
 }
+/* DEC-187: references on arrays of bytes / halfwords, from the EE Core
+ * Instruction Set Manual (no runtime helper used) */
+static void half_ref(int op, unsigned n, const uint64_t* s, const uint64_t* t, uint64_t* d) {
+    uint8_t b[16];
+    for (int i = 0; i < 8; ++i) { /* halfword lanes */
+        const uint32_t us = byte_of(s, 2 * i) | (uint32_t)byte_of(s, 2 * i + 1) << 8, ut = byte_of(t, 2 * i) | (uint32_t)byte_of(t, 2 * i + 1) << 8;
+        const long x = us >= 0x8000u ? (long)us - 0x10000 : (long)us, y = ut >= 0x8000u ? (long)ut - 0x10000 : (long)ut;
+        long r = 0;
+        switch (op) {
+        case 0: r = x + y; break;
+        case 1: r = x + y; if (r > 32767) r = 32767; if (r < -32768) r = -32768; break;
+        case 3: r = x > y ? -1 : 0; break;
+        case 4: r = x > y ? x : y; break;
+        case 5: r = x < y ? x : y; break;
+        case 9: r = (long)((ut * (1u << n)) & 0xffffu); break;
+        case 10: r = (long)(ut / (1u << n)); break;
+        case 11: { const long div = 1L << n; r = y >= 0 ? y / div : -((-y + div - 1) / div); break; } /* floor */
+        }
+        b[2 * i] = (uint8_t)((unsigned long)r & 0xff);
+        b[2 * i + 1] = (uint8_t)((unsigned long)r >> 8 & 0xff);
+    }
+    if (op == 2)
+        for (int w = 0; w < 4; ++w) {
+            uint64_t x = 0;
+            for (int i = 0; i < 4; ++i) x += ((uint64_t)byte_of(s, 4 * w + i) + byte_of(t, 4 * w + i)) << (8 * i);
+            if (x > 0xffffffffu) x = 0xffffffffu;
+            for (int i = 0; i < 4; ++i) b[4 * w + i] = (uint8_t)(x >> (8 * i));
+        }
+    if (op == 6 || op == 7)
+        for (int i = 0; i < 8; ++i) { b[2 * i] = byte_of(t, i + (op == 7 ? 8 : 0)); b[2 * i + 1] = byte_of(s, i + (op == 7 ? 8 : 0)); }
+    if (op == 8)
+        for (int i = 0; i < 8; ++i) { b[i] = byte_of(t, 2 * i); b[8 + i] = byte_of(s, 2 * i); }
+    d[0] = d[1] = 0;
+    for (int i = 0; i < 16; ++i) d[i / 8] |= (uint64_t)b[i] << (8 * (i % 8));
+}
+static void mmi_half(void) {
+    static const struct { const char* n; uint32_t a; int op; unsigned k; int rd; } M[] = {
+        {"paddh", CASE_PADDH, 0, 0, V0}, {"paddsh", CASE_PADDSH, 1, 0, V0}, {"padduw", CASE_PADDUW, 2, 0, V0}, {"pcgth", CASE_PCGTH, 3, 0, V0},
+        {"pmaxh", CASE_PMAXH, 4, 0, V0}, {"pminh", CASE_PMINH, 5, 0, V0}, {"pextlb", CASE_PEXTLB, 6, 0, V0}, {"pextub", CASE_PEXTUB, 7, 0, V0},
+        {"ppacb", CASE_PPACB, 8, 0, V0}, {"psllh 0", CASE_PSLLH_0, 9, 0, V0}, {"psllh 1", CASE_PSLLH_1, 9, 1, V0}, {"psllh 7", CASE_PSLLH_7, 9, 7, V0},
+        {"psllh 15", CASE_PSLLH_15, 9, 15, V0}, {"psrlh 0", CASE_PSRLH_0, 10, 0, V0}, {"psrlh 1", CASE_PSRLH_1, 10, 1, V0},
+        {"psrlh 7", CASE_PSRLH_7, 10, 7, V0}, {"psrlh 15", CASE_PSRLH_15, 10, 15, V0}, {"psrah 0", CASE_PSRAH_0, 11, 0, V0},
+        {"psrah 1", CASE_PSRAH_1, 11, 1, V0}, {"psrah 7", CASE_PSRAH_7, 11, 7, V0}, {"psrah 15", CASE_PSRAH_15, 11, 15, V0},
+        {"ppacb with rd == rt", CASE_PPACB_ALIAS, 8, 0, A1}, {"pextlb with rd == rs", CASE_PEXTLB_ALIAS, 6, 0, A0}};
+    for (size_t k = 0; k < sizeof M / sizeof M[0]; ++k) {
+        begin(M[k].n);
+        for (int n = 0; n < N_INPUTS; ++n) {
+            reset();
+            uint64_t s[2] = {rval(), rval()}, t[2] = {rval(), rval()}, want[2];
+            if (n % 7 == 0) { t[0] = s[0]; t[1] = ~s[1]; } /* equal lanes; sums of -1 */
+            memcpy(C.gpr[A0], s, 16);
+            memcpy(C.gpr[A1], t, 16);
+            half_ref(M[k].op, M[k].k, s, t, want);
+            const int f = run(M[k].a);
+            EXPECT(f == 0 && C.gpr[M[k].rd][0] == want[0] && C.gpr[M[k].rd][1] == want[1], "s=%016llx:%016llx t=%016llx:%016llx",
+                   (unsigned long long)s[1], (unsigned long long)s[0], (unsigned long long)t[1], (unsigned long long)t[0]);
+        }
+        end(N_INPUTS);
+    }
+}
 static void mmi(void) {
     struct { const char* n; uint32_t a; } M[] = {
         {"psubb", CASE_PSUBB}, {"paddub", CASE_PADDUB}, {"pcpyld", CASE_PCPYLD}, {"pand", CASE_PAND},
@@ -495,6 +555,7 @@ static void mmi(void) {
         }
         end(N_INPUTS);
     }
+    mmi_half();
     begin("pcpyud with rd == rs (aliasing)");
     for (int n = 0; n < 200; ++n) {
         reset();
@@ -807,7 +868,7 @@ static void ee_units(void) {
     begin("COP0 subset: di/ei, Status.EIE, TagLo, Wired; others rejected");
     reset();
     G(6) = 0x1234;
-    EXPECT(run(CASE_COP0_INTR) == 0 && G(V0) == 0 && G(V1) == 0x10000 && G(6) == 0 && C.intr_disabled == 0, "di/ei/Status/TagLo/Wired");
+    EXPECT(run(CASE_COP0_INTR) == 0 && G(V0) == 1 && G(V1) == 0x10001 && G(6) == 0 && C.intr_disabled == 0, "di/ei/Status/TagLo/Wired");
     reset();
     EXPECT(run(CASE_COP0_DI) == 0 && C.intr_disabled == 1, "di leaves delivery disabled");
     reset();
@@ -815,6 +876,22 @@ static void ee_units(void) {
     reset();
     EXPECT(run(CASE_COP0_STATUS_WRITE_UNSUPPORTED) == PS2_FAULT_UNSUPPORTED, "mtc0 Status: not supported");
     end(4);
+    begin("COP0: Status, ErrorEPC = ra, eret as a return (DEC-187)");
+    for (int k = 0; k < 2; ++k) {
+        reset();
+        G(A0) = 4u | (k ? 0x10000u : 0u); /* ERL, EIE */
+        G(A1) = UINT64_C(0x1122334455667788); G(6) = 0x00200000u;
+        C.intr_disabled = !k;
+        EXPECT(run(CASE_COP0_ERET_RETURN) == 0 && C.intr_disabled == !k && rd64(0x00200000u) == UINT64_C(0x1122334455667788), "eret returns, EIE=%d", k);
+    }
+    reset();
+    G(6) = 0x00200000u; G(A0) = 0x10000u;
+    EXPECT(run(CASE_COP0_ERET_RETURN) == PS2_FAULT_UNSUPPORTED, "without ERL: EPC, refused");
+    reset();
+    EXPECT(run(CASE_COP0_ERET_OTHER_UNSUPPORTED) == PS2_FAULT_UNSUPPORTED, "ErrorEPC from another register");
+    reset();
+    EXPECT(run(CASE_COP0_ERET_ALONE_UNSUPPORTED) == PS2_FAULT_UNSUPPORTED, "eret alone");
+    end(5);
 }
 
 /* ---- VU0 macro mode ------------------------------------------------------
@@ -915,6 +992,21 @@ static void vu_misc(void) {
     }
     end(tested);
 
+    begin("vftoi0 (truncation, saturation)");
+    for (int n = 0; n < N_INPUTS; ++n) {
+        uint32_t a[4];
+        int32_t want[4];
+        for (int i = 0; i < 4; ++i) {
+            const float x = (float)(int32_t)(uint32_t)rnd() / (float)(1u << (rnd() % 32)); /* never out of int32's range */
+            const float y = n % 9 == 0 ? (i & 1 ? 3.0e9f : -3.0e9f) : x;
+            memcpy(&a[i], &y, 4);
+            want[i] = y >= 2147483648.0f ? INT32_MAX : y < -2147483648.0f ? INT32_MIN : (int32_t)y;
+        }
+        reset();
+        memcpy(C.vf[1], a, 16);
+        EXPECT(run(CASE_VFTOI0_XYZW) == 0 && memcmp(C.vf[3], want, 16) == 0, "vftoi0 %08x", a[0]);
+    }
+    end(N_INPUTS);
     begin("vmove / vmr32 (dest masks, aliasing), vf0 constant and read-only");
     for (int n = 0; n < 500; ++n) {
         uint32_t a[4], b[4], old[4];

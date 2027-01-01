@@ -429,6 +429,19 @@ static void send_frames(Ps2Iop* p) {
         }
 }
 
+/* 0x888: block of 0x80 bytes: count, 1, then for the 4 ports: opened, multitap
+ * present, error (1: nothing answered). */
+static void mtap_frame(Ps2Iop* p) {
+    Ps2IopMtap* d = &p->mtap;
+    if (!d->loaded || !d->ee) return;
+    uint32_t w[0x20] = {0};
+    w[0] = ++d->count;
+    w[1] = 1;
+    for (int i = 0; i < 4; ++i) { w[2 + i] = d->open[i]; w[10 + i] = 1; }
+    uint8_t* m = ps2_iop_ee_mem(p, d->ee, sizeof w);
+    for (int i = 0; i < 0x20; ++i)
+        for (int b = 0; b < 4; ++b) m[4 * i + b] = (uint8_t)(w[i] >> (8 * b));
+}
 /* 0x92c: once per VBLANK */
 void ps2_iop_pad_vblank(Ps2Iop* p) {
     Ps2IopPad* d = p->pad;
@@ -470,6 +483,42 @@ void ps2_iop_pad_vblank(Ps2Iop* p) {
             }
         }
     send_frames(p);
+    mtap_frame(p); /* sio2_mtap_update_slots (0xa80 of padman 4.21), run by MTAPMAN's own thread */
+}
+
+/* ---- MTAPMAN (addresses: MTAPMAN.IRX 3.10 of Budokai 3) ---- */
+void ps2_iop_mtap_start(Ps2Iop* p) {
+    memset(&p->mtap, 0, sizeof p->mtap);
+    p->mtap.loaded = 1;
+}
+uint32_t ps2_iop_mtap_call(Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize) {
+    Ps2IopMtap* d = &p->mtap;
+    if (fno >= 1 && fno <= 6 && ssize < 12) fault(p, fno, "MTAPMAN: short request");
+    uint32_t port = fno ? W(p, buf) : 0;
+    switch (fno) {
+    case 1: /* 0xea8: port opened and looked for once; 0 only for a port above 3 */
+        if (port < 4) d->open[port] = 1;
+        SW(p, buf + 4, port < 4);
+        return buf;
+    case 2: /* 0xf3c */
+        if (port >= 4) fault(p, fno, "MTAPMAN: port out of range (the module does not check it)");
+        d->open[port] = 0;
+        SW(p, buf + 4, 1);
+        return buf;
+    case 3: /* 0xf60: 1 if a multitap answered on that port */
+        if (port >= 4) fault(p, fno, "MTAPMAN: port out of range (the module does not check it)");
+        SW(p, buf + 4, 0);
+        return buf;
+    case 4: /* 0x1224: thread priorities, no effect here; 1 if both are in 9..123 */
+        SW(p, buf + 8, port - 9u < 0x73u && W(p, buf + 4) - 9u < 0x73u);
+        return buf;
+    case 5: SW(p, buf, PS2_MTAP_VERSION); return buf; /* 0x10e8 */
+    case 6: /* 0x7d0: address of the EE state block, 0 to stop */
+        d->ee = W(p, buf + 4);
+        SW(p, buf, 1);
+        return buf;
+    default: return buf; /* 0: nothing; others: "invalid function code" */
+    }
 }
 
 /* 0x37ac: scePadPortOpen(port, slot, EE area); word 5 = IOP address of the

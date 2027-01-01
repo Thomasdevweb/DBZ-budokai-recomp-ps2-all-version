@@ -160,6 +160,7 @@ private:
     bool vu_arith(const ee::Instruction& ins);
     void lift_cti(const ee::Instruction& ins, const ee::Instruction& ds, const ee::BasicBlock& b);
     void lift_block(const ee::BasicBlock& b);
+    std::uint32_t eret_return(const ee::BasicBlock& b) const;
 
     const ee::Function& f_;
     const ee::CodeImage& img_;
@@ -384,6 +385,32 @@ void Lifter::lift_simple(const ee::Instruction& ins) {
         push(i);
         break;
     }
+    case Op::PADDH: case Op::PADDSH: case Op::PADDUW: case Op::PCGTH: case Op::PMAXH: case Op::PMINH:
+    case Op::PEXTLB: case Op::PEXTUB: case Op::PPACB: case Op::PSLLH: case Op::PSRLH: case Op::PSRAH: {
+        if (rd == 0) break; // no side effect
+        Inst i = base(ins);
+        i.op = O::Mmi;
+        i.dst = Value::gpr(rd);
+        i.a = Value::gpr(rs);
+        i.b = Value::gpr(rt);
+        switch (ins.op) {
+        case Op::PADDH: i.mmi = Mmi::PADDH; break;
+        case Op::PADDSH: i.mmi = Mmi::PADDSH; break;
+        case Op::PADDUW: i.mmi = Mmi::PADDUW; break;
+        case Op::PCGTH: i.mmi = Mmi::PCGTH; break;
+        case Op::PMAXH: i.mmi = Mmi::PMAXH; break;
+        case Op::PMINH: i.mmi = Mmi::PMINH; break;
+        case Op::PEXTLB: i.mmi = Mmi::PEXTLB; break;
+        case Op::PEXTUB: i.mmi = Mmi::PEXTUB; break;
+        case Op::PPACB: i.mmi = Mmi::PPACB; break;
+        default: // halfword shifts by an immediate, count modulo 16
+            i.mmi = ins.op == Op::PSLLH ? Mmi::PSLLH : ins.op == Op::PSRLH ? Mmi::PSRLH : Mmi::PSRAH;
+            i.offset = static_cast<std::int32_t>(sa & 15);
+            break;
+        }
+        push(i);
+        break;
+    }
     // ---- COP2: VU0 macro mode (docs/technical/VU0_MACRO.md)
     case Op::LQC2: mem(O::LoadQ, ins, 16, false, Value::vf(rt), Value::none()); break;
     case Op::SQC2: mem(O::StoreQ, ins, 16, false, Value::none(), Value::vf(rt)); break;
@@ -417,6 +444,13 @@ void Lifter::lift_simple(const ee::Instruction& ins) {
     case Op::VNOP: case Op::VWAITQ: { Inst i = base(ins); i.op = O::Nop; push(i); break; } // Q is written immediately
     case Op::VMOVE: case Op::VMR32: {
         Inst i = vu(ins, ins.op == Op::VMOVE ? Vop::MOVE : Vop::MR32, ee::f_dest(w), 4);
+        i.dst = Value::vf(ee::f_ft(w));
+        i.a = Value::vf(ee::f_fs(w));
+        push(i);
+        break;
+    }
+    case Op::VFTOI0: {
+        Inst i = vu(ins, Vop::FTOI0, ee::f_dest(w), 4);
         i.dst = Value::vf(ee::f_ft(w));
         i.a = Value::vf(ee::f_fs(w));
         push(i);
@@ -589,7 +623,27 @@ void Lifter::lift_cti(const ee::Instruction& ins, const ee::Instruction& ds, con
     push(j);
 }
 
+// DEC-187: a block ending in `mtc0 Status; ...; mtc0 $ra, ErrorEPC; eret`
+// returns to the caller. Between the last mtc0 and the eret only sync and nop
+// are accepted, and exactly one write of each register: any other eret stays
+// unsupported. Returns the address of the Status write, or 0.
+std::uint32_t Lifter::eret_return(const ee::BasicBlock& b) const {
+    std::uint32_t status = 0, epc = 0;
+    for (std::uint32_t a = b.start; a < b.end; a += 4) {
+        const auto ins = ee::decode_at(a, *img_.word(a));
+        if (ins.has_delay_slot()) return 0;
+        if (ins.op == Op::ERET) return a + 4 == b.end && status && epc ? status : 0;
+        if (epc && ins.op != Op::SYNC && ins.word != 0) return 0;
+        if (ins.op != Op::MTC0) continue;
+        if (f_rd(ins.word) == 12 && !status) status = a;
+        else if (f_rd(ins.word) == 30 && f_rt(ins.word) == kRa && status) epc = a;
+        else return 0;
+    }
+    return 0;
+}
+
 void Lifter::lift_block(const ee::BasicBlock& b) {
+    const std::uint32_t status_write = eret_return(b);
     label(at(b.start));
     bool terminated = false;
     for (std::uint32_t a = b.start; a < b.end;) {
@@ -601,8 +655,13 @@ void Lifter::lift_block(const ee::BasicBlock& b) {
             a += 8;
             continue;
         }
-        if (ins.op == Op::ERET) {
-            unsupported(ins);
+        if (status_write && ins.op == Op::MTC0) {
+            Inst i = base(ins);
+            i.op = a == status_write ? ir::Op::IntrEnable : ir::Op::Nop; // ErrorEPC = $ra: the return below
+            if (a == status_write) i.a = G(f_rt(ins.word));
+            push(i);
+        } else if (ins.op == Op::ERET) {
+            if (!status_write) unsupported(ins);
             Inst r = base(ins); r.op = ir::Op::Return; push(r);
             terminated = true;
         } else {

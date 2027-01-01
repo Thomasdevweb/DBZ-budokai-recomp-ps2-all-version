@@ -63,6 +63,18 @@ int ps2_iop_pad_start(struct Ps2Iop* p, const char* args, uint32_t nargs);
 uint32_t ps2_iop_pad_call(struct Ps2Iop* p, uint32_t sid, uint32_t fno, uint32_t buf, uint32_t ssize);
 /* The driver's VBLANK loop (0x92c), once per VBLANK after scePadInit. */
 void ps2_iop_pad_vblank(struct Ps2Iop* p);
+/* Multitap manager MTAPMAN.IRX (3.10, Budokai 3): nothing is plugged in it, so
+ * every port reports "no multitap". RPC call to PS2_MTAP_SID. */
+#define PS2_MTAP_SID 0x80000900u
+#define PS2_MTAP_VERSION 0x310u      /* .data 0x1a84 */
+typedef struct Ps2IopMtap {
+    uint8_t loaded;
+    uint8_t open[4];      /* sceMtapPortOpen done (ports 0, 1 and the two of the other SIO2 pair) */
+    uint32_t ee;          /* EE address of the state block sent at each VBLANK, 0: none */
+    uint32_t count;       /* blocks sent */
+} Ps2IopMtap;
+void ps2_iop_mtap_start(struct Ps2Iop* p);
+uint32_t ps2_iop_mtap_call(struct Ps2Iop* p, uint32_t fno, uint32_t buf, uint32_t ssize);
 /* IOP address of a slot's state (for tests and diagnostics). */
 uint32_t ps2_iop_pad_slot_addr(const struct Ps2Iop* p, int port, int slot);
 

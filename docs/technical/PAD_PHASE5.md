@@ -201,3 +201,7 @@ Le chemin que le jeu suivra après le premier VBLANK est connu par l'analyse de 
 4. il passe en mode pression, puis lit les données.
 
 Le scénario N couvre ce chemin, mais le jeu ne l'a pas encore parcouru.
+
+## MTAPMAN (Budokai 3, DEC-187)
+
+Serveur 0x80000900, version 0x310, chargé avant PADMAN ; un bloc de 0x80 octets envoyé à chaque VBLANK ; aucun multitap annoncé. PADMAN répond toujours la version 0x403 (Budokai 1), alors que Budokai 2 et 3 livrent 0x405 et 0x421 ⚠ : sans conséquence vue.

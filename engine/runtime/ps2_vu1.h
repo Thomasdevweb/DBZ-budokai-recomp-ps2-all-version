@@ -44,6 +44,7 @@ enum {
     PS2_VUU_ILW_DEST,     /* ILW/ILWR with a dest other than a single field */
     PS2_VUU_FCSET,        /* FCSET while CLIPW results were still pending */
     PS2_VUU_DEBUG,        /* D or T bit with FBRST.DE1 / TE1 set: debug halt (program stopped) */
+    PS2_VUU_MAC,          /* FMAND: flags of an unknown instruction, or overflow / underflow flags */
     PS2_VUU_COUNT
 };
 
@@ -249,6 +250,37 @@ PS2_VU_INLINE void ps2_vu_arith(Ps2Vu* v, uint32_t r[4], unsigned op, unsigned f
     }
     for (unsigned k = 0; k < 4; ++k)
         r[k] = op == 5 ? (ps2fi_key(x[k]) >= ps2fi_key(y[k]) ? x[k] : y[k]) : (ps2fi_key(x[k]) <= ps2fi_key(y[k]) ? x[k] : y[k]);
+}
+/* OPMULA / OPMSUB .xyz: outer product, r = fs.yzx * ft.zxy or ACC - fs.yzx * ft.zxy. */
+static inline void ps2_vu_opm(Ps2Vu* v, uint32_t r[4], unsigned fs, unsigned ft, int sub) {
+    uint32_t x[4] = {ps2_vu_vf(v, fs, 1), ps2_vu_vf(v, fs, 2), ps2_vu_vf(v, fs, 0), 0};
+    const uint32_t y[4] = {ps2_vu_vf(v, ft, 2), ps2_vu_vf(v, ft, 0), ps2_vu_vf(v, ft, 1), 0};
+    uint32_t fl = 0;
+    if (!sub) { ps2fi_op4(r, x, y, 2, &fl); return; }
+    ps2fi_op4(x, x, y, 2, &fl);
+    ps2fi_op4(r, v->acc, x, 1, &fl);
+}
+/* MAC flags of a result: zero in bits 3..0, sign in bits 7..4 (x highest),
+ * only for the fields of dest. Underflow and overflow (bits 15..8) are not
+ * computed: ps2_vu_fmand refuses a mask that asks for them. */
+#define PS2_VU_MAC_UNKNOWN 0x10000u
+static inline uint32_t ps2_vu_mac(const uint32_t r[4], unsigned dest) {
+    uint32_t f = 0;
+    for (unsigned k = 0; k < 4; ++k) {
+        if (!((dest >> (3u - k)) & 1u)) continue;
+        if ((r[k] & 0x7f800000u) == 0) f |= 0x8u >> k;
+        if (r[k] & 0x80000000u) f |= 0x80u >> k;
+    }
+    return f;
+}
+/* FMAND: an unknown writer (entry in the middle of a line) or an unsupported
+ * mask is counted, never guessed silently. */
+static inline uint32_t ps2_vu_fmand(Ps2Vu* v, uint32_t mac, uint32_t mask, uint32_t pc) {
+    if ((mac & PS2_VU_MAC_UNKNOWN) || (mask & 0xff00u)) {
+        ++v->unsupported[PS2_VUU_MAC];
+        v->last_unsupported_pc = pc;
+    }
+    return mac & mask & 0xffu;
 }
 static inline void ps2_vu_abs(Ps2Vu* v, uint32_t r[4], unsigned fs) {
     for (unsigned k = 0; k < 4; ++k) r[k] = ps2_vu_vf(v, fs, k) & 0x7fffffffu;

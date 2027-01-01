@@ -622,7 +622,10 @@ AnalysisResult analyze_code(const CodeImage& image, std::uint32_t entry, const A
     // branch "beq $zero, $zero; <delay>" (b): a function after one that ends
     // in a loop (SLPS-25174's VBLANK handler 0x1558b0). Not for words in data,
     // where it would take switch cases ("case: ...; b end") for functions.
-    auto plausible_start = [&](std::uint32_t a, bool allow_b) {
+    // allow_jr: also by a jr through another register, the end of a function
+    // that calls a pointer last (SLPS-25330's state table 0x3955bc, DEC-187).
+    // The same jr starts a switch, so callers need another sign.
+    auto plausible_start = [&](std::uint32_t a, bool allow_b, bool allow_jr) {
         if (!image.contains_word(a)) return false;
         if (a == image.base()) return true;
         // A delay slot belongs to the transfer before it: never a function
@@ -636,7 +639,7 @@ AnalysisResult analyze_code(const CodeImage& image, std::uint32_t entry, const A
         for (std::uint32_t cand : {p - 4, p}) {
             if (!image.contains_word(cand)) continue;
             auto ins = decode_at(cand, *image.word(cand));
-            if ((ins.op == Op::JR && f_rs(ins.word) == kRa) || ins.op == Op::J) return true;
+            if ((ins.op == Op::JR && (allow_jr || f_rs(ins.word) == kRa)) || ins.op == Op::J) return true;
             if (allow_b && ins.op == Op::BEQ && f_rs(ins.word) == 0 && f_rt(ins.word) == 0) return true;
         }
         return false;
@@ -667,15 +670,36 @@ AnalysisResult analyze_code(const CodeImage& image, std::uint32_t entry, const A
         classify();
         std::size_t before = known.size();
         if (opt.scan_code_pointers) {
+            // DEC-187: a function reached by a neighbour's `j` before its own
+            // address was seen is taken for a part of that neighbour. When code
+            // also builds its address (SLPS-25330: callback 0x160cb8, jumped to
+            // by 0x160ce8), it is an entry of its own; the final pass turns the
+            // jump into a tail call.
+            // FR : fonction prise pour un morceau de sa voisine, qui y saute par « j ».
+            std::set<std::uint32_t> jump_targets;
+            for (const auto& [e, f] : res.functions)
+                for (const auto& b : f.blocks) {
+                    if (b.end - b.start < 8) continue;
+                    const std::uint32_t a = b.end - 8;
+                    if (decode_at(a, *image.word(a)).op == Op::J) jump_targets.insert(jump_target(a, *image.word(a)));
+                }
             for (const auto& [e, f] : res.functions)
                 for (auto c : f.constants)
-                    if (!known.count(c) && !is_code(c) && plausible_start(c, true)) queue.push_back({c, Origin::CodePointer});
+                    if (!known.count(c) && (!is_code(c) || jump_targets.count(c)) && plausible_start(c, true, true))
+                        queue.push_back({c, Origin::CodePointer});
         }
         if (opt.scan_data_pointers) {
             for (std::size_t i = 0; i < image.word_count(); ++i) {
                 if (res.word_class[i] == WordClass::Code) continue;
                 std::uint32_t v = *image.word(image.base() + 4 * static_cast<std::uint32_t>(i));
-                if (!known.count(v) && image.contains_word(v) && !is_code(v) && plausible_start(v, false))
+                if (known.count(v) || !image.contains_word(v) || is_code(v)) continue;
+                // Beside a known function in a table of pointers, and not in a switch table.
+                // FR : voisin d'une fonction connue dans une table de pointeurs.
+                bool beside = false;
+                if (res.word_class[i] != WordClass::JumpTableData)
+                    for (std::uint32_t d : {static_cast<std::uint32_t>(i) - 1, static_cast<std::uint32_t>(i) + 1})
+                        if (d < image.word_count() && known.count(*image.word(image.base() + 4 * d))) beside = true;
+                if (plausible_start(v, false, beside))
                     queue.push_back({v, Origin::DataPointer});
             }
         }

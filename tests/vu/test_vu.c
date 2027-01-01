@@ -145,6 +145,8 @@ static void mem(void) {
     CHECK_EQ(memw(3, 0), 0); CHECK_EQ(memw(3, 3), F1); /* vf0 stored as (0,0,0,1) */
 }
 
+static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+
 static void latency(void) {
     reset_vu();
     load("latency");
@@ -165,6 +167,33 @@ static void latency(void) {
     CHECK_EQ(vu.vi[6], 0x456);      /* fcset 0x123456, fcget = low 12 bits */
     CHECK_EQ(vu.vi[7], 0x589);      /* clipw visible after the 3-cycle FMAC stall: (0x123456 << 6 | 0x09) & 0xfff */
     CHECK_EQ(vu.clip_early, 2);     /* fcget 3 cycles after clipw (vi1 then 0), and 4 cycles after the first one */
+}
+
+/* DEC-187: the MAC flags an fmand reads are those of the instruction issued
+ * 4 cycles before it, or of the last one before that. */
+static void mac(void) {
+    reset_vu();
+    load("mac");
+    setq(0, fbits(1), fbits(2), fbits(3), F1);
+    setq(1, fbits(4), fbits(-5), fbits(6), F1);
+    CHECK(ps2_vu1_start(&vu, 0));
+    CHECK(clean());
+    CHECK_EQ(vu.vf[3][0], fbits(27)); CHECK_EQ(vu.vf[3][1], fbits(6)); CHECK_EQ(vu.vf[3][2], fbits(-13));
+    CHECK_EQ(vu.vi[1], 0x0f);  /* 2 cycles after opmsub: the sub (four zeros) */
+    CHECK_EQ(vu.vi[2], 0x20);  /* 3 after: opmula, z = -5 */
+    CHECK_EQ(vu.vi[3], 0x20);  /* 4 after: opmsub, z = -13, mask z sign */
+    CHECK_EQ(vu.vi[4], 0x0c);  /* add.xy: only the fields of its dest */
+    CHECK_EQ(vu.vi[5], 0x0c);  /* max does not write the flags */
+    CHECK_EQ(vu.vi[6], 0x40);  /* after the 3-cycle stall: the add before it, y = -3 */
+
+    reset_vu();
+    load("macbad");
+    CHECK(ps2_vu1_start(&vu, 0));
+    CHECK_EQ(vu.unsupported[PS2_VUU_MAC], 1);
+    CHECK_EQ(vu.vi[1], 0);
+    CHECK(ps2_vu1_start(&vu, 0x40));
+    CHECK_EQ(vu.unsupported[PS2_VUU_INSN], 1);
+    CHECK_EQ(vu.last_unsupported_pc, 0x68);
 }
 
 /* Expected cycle count, by pair (cost = 1 + static FMAC stall, latency 4):
@@ -805,6 +834,7 @@ int main(void) {
     intbr();
     mem();
     latency();
+    mac();
     timing();
     ebit();
     kick_and_lookup();

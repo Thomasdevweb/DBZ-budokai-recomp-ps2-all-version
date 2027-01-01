@@ -81,6 +81,7 @@ typedef struct Ps2KAlarm {
     uint32_t time, func, arg, gp;
 } Ps2KAlarm;
 
+#define PS2_K_SYS_TABLE 0x80015000u /* guest address of the table of system-call handlers (DEC-187; the console's differs by version) */
 typedef struct Ps2Kernel {
     void (*tty)(void* user, const char* s, size_t n); /* debug console output (SIO), may be NULL */
     void* tty_user;
@@ -124,6 +125,7 @@ typedef struct Ps2Kernel {
     uint64_t idle_cycles;
 
     /* kernel patches installed by the program (SetSyscall) */
+    int sys_table;              /* the table at PS2_K_SYS_TABLE has been written (first SetSyscall) */
     uint32_t sys_override[256]; /* 0 = none; user address: recompiled function; kernel address: native */
     uint32_t tlb[PS2_K_TLB][4];
     uint32_t osd_config;
@@ -174,6 +176,7 @@ void ps2_kernel_free(Ps2Kernel* k);
 #define PS2_INTC_GS 0
 #define PS2_INTC_VBLANK_S 2
 #define PS2_INTC_VBLANK_E 3
+#define PS2_INTC_TIMER0 9 /* timers 0-3: causes 9-12 (ps2tek) */
 #define PS2_INTC_STAT 0x1000f000u
 #define PS2_INTC_MASK 0x1000f010u
 

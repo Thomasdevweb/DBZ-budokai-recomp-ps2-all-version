@@ -1168,6 +1168,23 @@ static void spr_dma(void) {
     CHECK_EQ(ps2_ld(&ctx, 0x1000d420u, 4, 0, 0), 0);
     CHECK_EQ(ps2_ld(&ctx, 0x1000d480u, 4, 0, 0), 0x20);
     CHECK_EQ(hw.d_stat, 1u << 9);
+    /* controller held (D_ENABLEW bit 16, DEC-187): a channel started waits for the release */
+    CHECK_EQ(ps2_ld(&ctx, 0x1000f520u, 4, 0, 0) >> 16, 0);
+    ps2_st(&ctx, 0x1000f590u, 4, 0x11201u, 0);
+    CHECK_EQ(ps2_ld(&ctx, 0x1000f520u, 4, 0, 0), 0x11201u);
+    ps2_st(&ctx, 0x1000d420u, 4, 0, 0);
+    ps2_st(&ctx, 0x1000d400u, 4, 0x141, 0);
+    CHECK_EQ(ps2_ld(&ctx, 0x1000d400u, 4, 0, 0), 0x141);
+    CHECK_EQ(hw.spr_transfers[1], 1);
+    ps2_st(&ctx, 0x1000d400u, 4, 0x41, 0);               /* stopped by the program: nothing left to start */
+    ps2_st(&ctx, 0x1000f590u, 4, 0x1201u, 0);
+    CHECK_EQ(hw.spr_transfers[1], 1);
+    ps2_st(&ctx, 0x1000f590u, 4, 0x11201u, 0);
+    ps2_st(&ctx, 0x1000d400u, 4, 0x141, 0);
+    ps2_st(&ctx, 0x1000f590u, 4, 0x1201u, 0);
+    CHECK_EQ(ps2_ld(&ctx, 0x1000d400u, 4, 0, 0), 0x41);
+    CHECK_EQ(hw.spr_transfers[1], 2);
+    hw.spr_transfers[1] = 1;
     CHECK_EQ(hw.spr_transfers[1], 1); CHECK_EQ(hw.spr_qwords[1], 3);
     CHECK_EQ(hw.spr_transfers[0], 0); CHECK_EQ(hw.spr_qwords[0], 0);
     ps2_st(&ctx, 0x1000e010u, 4, 1u << 9, 0);           /* CIS9 cleared by writing 1 */
@@ -1219,15 +1236,35 @@ static void spr_dma(void) {
     CHECK_EQ(hw.d9.chcr, 0x100); CHECK_EQ(hw.d9.qwc, 1);
     CHECK_EQ(ps2_ld(&ctx, 0x1000d420u, 4, 0, 0), 1);
 
-    /* chain, interleave and MADR bit 31: refused, counted, channel finished */
+    /* toSPR source chain (DEC-187): QWC first, then cnt, next, ref, refe; the data follow one another */
+    hw_reset();
+    memset(spr, 0, sizeof spr);
+    memset(ctx.ram + 0x5000, 0, 0x300);
+    put_qw(0x5000, dmatag(1, 1, 0, 0), 0); fill(ctx.ram + 0x5010, 16, 1);
+    put_qw(0x5020, dmatag(1, 2, 0x5100, 0), 0); fill(ctx.ram + 0x5030, 16, 2);
+    put_qw(0x5100, dmatag(2, 3, 0x5200, 0), 0); fill(ctx.ram + 0x5200, 32, 3);
+    put_qw(0x5110, dmatag(1, 0, 0x5240, 0), 0); fill(ctx.ram + 0x5240, 16, 4);
+    ps2_st(&ctx, 0x1000d430u, 4, 0x5000, 0);
+    ps2_st(&ctx, 0x1000d420u, 4, 0, 0);
+    ps2_st(&ctx, 0x1000d480u, 4, 0x3ff0, 0);
+    ps2_st(&ctx, 0x1000d400u, 4, 0x105, 0);
+    CHECK_EQ(hw.unsupported[PS2_HWU_DMA_SPR], 0);
+    CHECK(memcmp(spr + 0x3ff0, ctx.ram + 0x5010, 16) == 0);
+    CHECK(memcmp(spr, ctx.ram + 0x5030, 16) == 0);
+    CHECK(memcmp(spr + 16, ctx.ram + 0x5200, 32) == 0);
+    CHECK(memcmp(spr + 48, ctx.ram + 0x5240, 16) == 0);
+    CHECK_EQ(hw.spr_qwords[1], 5);
+    CHECK_EQ(hw.d9.chcr & 0x100, 0); CHECK_EQ(hw.d9.tadr, 0x5120); CHECK_EQ(hw.d_stat, 1u << 9);
+
+    /* chain with the tags copied or a call, interleave and MADR bit 31: refused, counted, channel finished */
     hw_reset();
     memset(spr, 0, sizeof spr);
     fill(ctx.ram + 0x5000, 16, 0x99);
     ps2_st(&ctx, 0x1000d410u, 4, 0x5000, 0);
     ps2_st(&ctx, 0x1000d420u, 4, 1, 0);
-    ps2_st(&ctx, 0x1000d400u, 4, 0x105, 0);             /* chain */
+    ps2_st(&ctx, 0x1000d400u, 4, 0x145, 0);             /* chain, TTE */
     CHECK_EQ(hw.unsupported[PS2_HWU_DMA_SPR], 1);
-    CHECK_EQ(hw.d9.chcr, 0x5); CHECK_EQ(hw.d9.qwc, 0); CHECK_EQ(hw.d9.madr, 0x5000);
+    CHECK_EQ(hw.d9.chcr, 0x45); CHECK_EQ(hw.d9.qwc, 0); CHECK_EQ(hw.d9.madr, 0x5000);
     CHECK_EQ(hw.d_stat, 1u << 9);
     ps2_st(&ctx, 0x1000d020u, 4, 1, 0);
     ps2_st(&ctx, 0x1000d000u, 4, 0x108, 0);             /* interleave */

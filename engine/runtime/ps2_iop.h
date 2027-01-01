@@ -21,6 +21,7 @@
 #define PS2_IOP_H
 
 #include "runtime/ps2_hw.h"
+#include "runtime/ps2_iop_pad.h"
 #include "runtime/ps2_kernel.h"
 
 #ifdef __cplusplus
@@ -151,6 +152,7 @@ typedef struct Ps2Iop {
      * handle is open for writing on it: the host may store the image (NULL: none) */
     void (*mcard_changed)(void* user, int port);
     void* mcard_changed_user;
+    Ps2IopMtap mtap;          /* multitap manager, loaded = 0 until MTAPMAN.IRX is (ps2_iop_pad.c) */
     struct Ps2IopPad* pad;    /* native pad driver (ps2_iop_pad.c), NULL until PADMAN.IRX is loaded */
     /* Host input (DEC-027), may be NULL: called at each VBLANK of the pad
      * driver, before its polls, for every port with a DualShock 2 plugged in.

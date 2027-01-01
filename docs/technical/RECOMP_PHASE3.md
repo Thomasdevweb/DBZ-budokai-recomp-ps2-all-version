@@ -88,3 +88,4 @@ Interprétation honnête :
 - Le module complet compile, mais il n'est **pas exécutable comme jeu**. Il manque le FPU, le VU0 macro, le noyau EE (syscalls), le DMA/GS et l'IOP : c'est la phase 4 et au-delà.
 - Les comparaisons de chaînes sont testées sur du texte 7 bits. La signature des `char` sur 8 bits n'est pas caractérisée.
 - Windows (MSVC) n'a pas été testé : le harnais utilise `__builtin_*_overflow` (GCC/Clang).
+- DEC-187 : instructions MMI par demi-mots et octets utilisées par Budokai 2 et 3, chacune testée par `recomp-exec` (833 141 vérifications).

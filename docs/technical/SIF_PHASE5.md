@@ -146,3 +146,4 @@ Il s'arrête là, sur « AMSOUND: function not implemented yet (function 3) » (
 - Lectures CD : `sceCdRead` en secteurs de 2 048 octets seulement depuis 5.19 (`CDVD_PHASE5.md`). Les autres N-commands et fileio ne sont pas implémentés (faute explicite).
 - Pas de modèle des délais IOP en dehors du redémarrage : les réponses arrivent au point d'événement suivant.
 - Règles ⚠ ci-dessus (ISSUE-041).
+- **DEC-187 :** serveur MTAPMAN (0x80000900, version 3.10) pour Budokai 3, voir `PAD_PHASE5.md`.

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdarg>
 #include <cstdio>
+#include <map>
 #include <set>
 
 namespace ps2::vu {
@@ -32,10 +33,10 @@ std::string fmt(const char* f, ...) {
 std::string reject_reason(const Pair& p) {
     if (p.up == Up::Invalid) return "invalid upper";
     if (!p.ibit() && p.lo == Lo::Invalid) return "invalid lower";
-    if (p.up == Up::OPMULA || p.up == Up::OPMSUB) return std::string("upper ") + up_name(p.up);
+    if ((p.up == Up::OPMULA || p.up == Up::OPMSUB) && f_dest(p.upper) != 0xe) return std::string("upper ") + up_name(p.up) + " without .xyz";
     if (p.ibit()) return {};
     switch (p.lo) {
-    case Lo::FMAND: case Lo::FMEQ: case Lo::FMOR: case Lo::FSAND: case Lo::FSEQ: case Lo::FSOR: case Lo::FSSET:
+    case Lo::FMEQ: case Lo::FMOR: case Lo::FSAND: case Lo::FSEQ: case Lo::FSOR: case Lo::FSSET:
         return std::string("MAC/status flags: ") + lo_name(p.lo);
     case Lo::MFP: case Lo::WAITP: case Lo::EATAN: case Lo::EATANXY: case Lo::EATANXZ: case Lo::EEXP: case Lo::ELENG:
     case Lo::ERCPR: case Lo::ERLENG: case Lo::ERSADD: case Lo::ERSQRT: case Lo::ESADD: case Lo::ESIN: case Lo::ESQRT:
@@ -69,6 +70,10 @@ Use uses(const Pair& p) {
     } else if (p.up == Up::CLIPW) {
         rd(f_fs(U), 0xe);
         rd(f_ft(U), 0x1);
+    } else if (p.up == Up::OPMULA || p.up == Up::OPMSUB) {
+        rd(f_fs(U), 0xe);
+        rd(f_ft(U), 0xe);
+        if (p.up == Up::OPMSUB) wr(f_fd(U), 0xe);
     }
     if (p.ibit()) return u;
     switch (p.lo) {
@@ -83,6 +88,13 @@ Use uses(const Pair& p) {
     return u;
 }
 
+// Upper instructions that write the MAC flags: add, sub, mul, madd, msub in
+// all their forms and the outer products (not max, mini, abs, conversions, clipw).
+bool writes_mac(const Pair& p) {
+    const Fam f = arith(p.up).fam;
+    return f == Fam::ADD || f == Fam::SUB || f == Fam::MUL || f == Fam::MADD || f == Fam::MSUB || p.up == Up::OPMULA || p.up == Up::OPMSUB;
+}
+
 const char* kFamOp[] = {"?", "0", "1", "2", "3", "4", "5", "6"}; // Fam -> ps2_vu_arith op
 
 struct Emitter {
@@ -91,6 +103,9 @@ struct Emitter {
     std::vector<Pair> pairs;
     std::vector<unsigned> cost;
     std::string out;
+    std::set<std::size_t> mac_from;              // pairs whose MAC flags are read by an FMAND (DEC-187)
+    std::map<std::size_t, std::size_t> mac_of;   // FMAND pair -> the pair that wrote its flags
+    std::map<std::size_t, std::string> mac_why;  // FMAND pairs whose writer is not known
 
     std::uint32_t pc_of(std::size_t k) const { return im.base + 8u * static_cast<std::uint32_t>(k); }
     bool in_image(std::uint32_t pc) const { return pc >= im.base && pc < im.base + 8u * pairs.size() && (pc & 7) == 0; }
@@ -115,11 +130,13 @@ struct Emitter {
             }
             if (p.ebit()) leaders.insert(k + 2);
         }
+        std::vector<long long> at(pairs.size(), 0); // issue cycle, for the MAC flags
+        std::size_t leader = 0;
         long long ready[32][4] = {};
         long long t = 0;
         cost.assign(pairs.size(), 1);
         for (std::size_t k = 0; k < pairs.size(); ++k) {
-            if (leaders.count(k)) for (auto& r : ready) for (auto& x : r) x = 0;
+            if (leaders.count(k)) { leader = k; for (auto& r : ready) for (auto& x : r) x = 0; }
             const Use u = uses(pairs[k]);
             long long issue = t + 1;
             for (int i = 0; i < 3; ++i)
@@ -131,7 +148,25 @@ struct Emitter {
             cost[k] = static_cast<unsigned>(issue - t);
             st.stall_cycles += cost[k] - 1;
             t = issue;
+            at[k] = issue;
+            if (!pairs[k].ibit() && pairs[k].lo == Lo::FMAND) mac_writer(k, leader, at);
         }
+    }
+
+    // The MAC flags become visible 4 cycles after the instruction that writes
+    // them. Only the pair an FMAND really reads computes them: it is looked
+    // for in the straight line before it. Anything that makes the distance
+    // depend on the run (a wait for Q) or leaves the line is refused.
+    void mac_writer(std::size_t k, std::size_t leader, const std::vector<long long>& at) {
+        for (std::size_t w = k; w-- > leader;) {
+            const Pair& p = pairs[w];
+            if (!p.ibit() && (p.lo == Lo::WAITQ || p.lo == Lo::DIV || p.lo == Lo::SQRT || p.lo == Lo::RSQRT)) break;
+            if (!writes_mac(p) || at[k] - at[w] < 4) continue;
+            mac_from.insert(w);
+            mac_of[k] = w;
+            return;
+        }
+        mac_why[k] = "MAC flags of an unknown instruction: fmand";
     }
 
     void reject(std::size_t k, const std::string& why) {
@@ -161,6 +196,8 @@ struct Emitter {
             static const unsigned sh[] = {0, 4, 12, 15};
             return d ? fmt("    ps2_vu_itof(v, u, %u, %u);\n", fs, sh[static_cast<int>(p.up) - static_cast<int>(Up::ITOF0)]) : std::string();
         }
+        if (p.up == Up::OPMULA) return fmt("    ps2_vu_opm(v, u, %u, %u, 0);\n", fs, ft);
+        if (p.up == Up::OPMSUB) return fmt("    ps2_vu_opm(v, u, %u, %u, 1);\n", fs, ft);
         if (p.up == Up::CLIPW) return fmt("    cf = ps2_vu_clipw(v, %u, %u);\n", fs, ft);
         return {}; // nop
     }
@@ -174,6 +211,8 @@ struct Emitter {
         }
         if (p.up == Up::ABS || (p.up >= Up::FTOI0 && p.up <= Up::ITOF15))
             return d ? fmt("    ps2_vu_put(v, %u, 0x%xu, u);\n", f_ft(U), d) : std::string();
+        if (p.up == Up::OPMULA) return "    ps2_vu_acc_put(v, 0xeu, u);\n";
+        if (p.up == Up::OPMSUB) return fmt("    ps2_vu_put(v, %u, 0xeu, u);\n", f_fd(U));
         if (p.up == Up::CLIPW) return "    ps2_vu_clip_push(v, cf);\n";
         return {};
     }
@@ -227,6 +266,7 @@ struct Emitter {
         case Lo::FCAND: return fmt("    ps2_vu_vi_put(v, 1, (ps2_vu_clip(v) & 0x%xu) != 0);\n", imm24(L));
         case Lo::FCOR: return fmt("    ps2_vu_vi_put(v, 1, ((ps2_vu_clip(v) | 0x%xu) & 0xffffffu) == 0xffffffu);\n", imm24(L));
         case Lo::FCEQ: return fmt("    ps2_vu_vi_put(v, 1, ps2_vu_clip(v) == 0x%xu);\n", imm24(L));
+        case Lo::FMAND: return fmt("    ps2_vu_vi_put(v, %u, ps2_vu_fmand(v, mf%zu, v->vi[%u], 0x%xu));\n", it, mac_of.at(k), is, pc);
         case Lo::FCGET: return fmt("    ps2_vu_vi_put(v, %u, ps2_vu_clip(v) & 0xfffu);\n", it);
         case Lo::FCSET: return fmt("    ps2_vu_clip_set(v, 0x%xu);\n", imm24(L));
         case Lo::B: return "    ctl = 1;\n";
@@ -256,7 +296,9 @@ struct Emitter {
         out += fmt("/* image %s: %zu instructions at micro address 0x%x (found at 0x%08x) */\n", im.name.c_str(), pairs.size(), im.base,
                    im.source);
         out += fmt("static void %s(Ps2Vu* v, uint32_t pc) {\n", im.name.c_str());
-        out += "    uint32_t u[4], cf = 0, jt = 0;\n    int ctl = 0;\n    (void)u; (void)cf; (void)jt;\n    goto dispatch;\n";
+        out += "    uint32_t u[4], cf = 0, jt = 0;\n    int ctl = 0;\n    (void)u; (void)cf; (void)jt;\n";
+        for (std::size_t w : mac_from) out += fmt("    uint32_t mf%zu = PS2_VU_MAC_UNKNOWN; /* MAC flags of L%zu, read by an fmand */\n", w, w);
+        out += "    goto dispatch;\n";
         for (std::size_t k = 0; k < pairs.size(); ++k) {
             const Pair& p = pairs[k];
             count(p);
@@ -265,6 +307,7 @@ struct Emitter {
             if (after_ctl) out += fmt("    ctl = 0;\nD%zu:\n", k);
             out += fmt("    v->cyc += %uu;\n", cost[k]);
             std::string why = reject_reason(p);
+            if (why.empty() && mac_why.count(k)) why = mac_why[k];
             const bool is_ctl = (!p.ibit() && is_branch(p.lo)) || p.ebit();
             if (why.empty() && p.ebit() && !p.ibit() && is_branch(p.lo)) why = "E bit on a branch";
             if (why.empty() && after_ctl && is_ctl) why = "branch or E bit in a delay slot";
@@ -277,6 +320,7 @@ struct Emitter {
             }
             out += upper_compute(p);
             out += lower(p, k);
+            if (mac_from.count(k)) out += fmt("    mf%zu = ps2_vu_mac(u, 0x%xu);\n", k, f_dest(p.upper));
             out += upper_commit(p);
             if (p.ebit()) out += "    ctl = 1;\n";
             if (is_ctl) out += fmt("    goto D%zu;\n", k + 1);

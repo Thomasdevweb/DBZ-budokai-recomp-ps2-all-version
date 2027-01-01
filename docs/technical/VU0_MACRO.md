@@ -66,3 +66,4 @@ Date : 2026-11-22. Statut : **Testé** (Linux x86-64) contre la spécification. 
 ## Limites
 - Pas de comparaison avec du matériel ou des traces (DEC-006). Les cas en dehors du domaine normal (exposant 255, dénormaux) suivent le modèle FPU, sans test propre au VU.
 - Performance non optimisée : un appel de fonction par instruction VU0.
+- DEC-187 : `vftoi0` ajouté (troncature, saturation).
