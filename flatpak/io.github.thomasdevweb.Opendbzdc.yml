@@ -34,6 +34,7 @@ modules:
     builddir: true
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib # lib64 is not searched in a Flatpak
       - -DSDL_SHARED=ON
       - -DSDL_STATIC=OFF
       - -DSDL_TESTS=OFF
@@ -61,6 +62,7 @@ modules:
     cleanup: ["*"]
     config-opts:
       - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib # lib64 is not searched in a Flatpak
       - -DENABLE_OPT=OFF
       - -DGLSLANG_TESTS=OFF
       - -DBUILD_SHARED_LIBS=OFF

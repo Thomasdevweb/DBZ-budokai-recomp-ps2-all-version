@@ -280,7 +280,7 @@ jobs:
       - name: Flatpak tools and the KDE runtime
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends flatpak flatpak-builder appstream dbus-x11
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends flatpak flatpak-builder elfutils appstream dbus-x11
           # this throw-away machine refuses the unprivileged namespaces bubblewrap needs
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
