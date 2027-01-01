@@ -1523,6 +1523,40 @@ static void region_bound_test(void) {
     CHECK_EQ(bad, 0);
     env();
 }
+/* DEC-189: the Z buffer of a primitive that cannot use it (ZTST ALWAYS, ZMSK)
+ * or only reads it (ZMSK): a texture kept where its lines would be is read in
+ * the same batch, and nothing is brought back for it. */
+static void unused_z_test(void) {
+    uint64_t cuts[2], reads[2];
+    int bad = 0;
+    for (int i = 0; i < 2; ++i) {
+        clear();
+        tex_env();
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 256; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, ZBP * 32, FBW, x, y, 0x80000000u | y << 8 | x);
+        ps2_gs_write(&gs, PS2_GS_ZBUF_1, ZBP | (uint64_t)1 << 32);                /* ZMSK */
+        ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | (i ? 2u : 1u) << 17);         /* ALWAYS, then GEQUAL */
+        const Ps2RenderStats a = stats();
+        sprite(0, 0, 0, 256, 64, 0x80102030u, 0xffffffffu);
+        ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | 1u << 17);
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, ZBP * 32u | (uint64_t)FBW << 14 | (uint64_t)8 << 26 | (uint64_t)5 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+        tsprite(0, 64, 256, 96, 0, 0, 256 * 16, 32 * 16, 0x80808080u);
+        ps2_gs_write(&gs, PS2_GS_FRAME_1, 200 | (uint64_t)FBW << 16); /* the batch is drawn */
+        sprite(0, 0, 0, 1, 1, 0, 0);
+        const Ps2RenderStats b = stats();
+        cuts[i] = b.flushes - a.flushes;
+        reads[i] = b.resolves - a.resolves;
+        flush();
+        for (uint32_t y = 0; y < 32; ++y)
+            for (uint32_t x = 0; x < 256; ++x) {
+                bad += *pix(x, 64 + y) != (0x80000000u | y << 8 | x) || *pix(x, y) != 0x80102030u;
+                bad += ps2_gs_read_pixel(vram, PS2_PSMCT32, ZBP * 32, FBW, x, y) != (0x80000000u | y << 8 | x);
+            }
+    }
+    CHECK_EQ(bad, 0);
+    if (kVulkan) { CHECK_EQ(cuts[0], 1); CHECK_EQ(reads[0], 0); CHECK_EQ(reads[1], 1); } /* 1: the frame buffer, whose area grows; not Z */
+    env();
+}
 /* DEC-184: texture pages of local memory are sent to the GPU only when they
  * were written since. Random draws reading four textures (32-bit and 8-bit,
  * two pages each) while transfers, complete or stopped in the middle, local
@@ -3332,6 +3366,7 @@ int main(int argc, char** argv) {
         large_batch_test();
         read_rect_test();
         region_bound_test();
+        unused_z_test();
         kept_pages_test();
         same_state_test();
         gpu_copy_test();

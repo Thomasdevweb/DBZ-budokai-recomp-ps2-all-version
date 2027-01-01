@@ -293,6 +293,7 @@ struct Ps2Gpu {
     std::vector<uint32_t> layer_start;
     Rect area;                     // union of all boxes
     bool uses_z = false;
+    bool writes_z = false; // DEC-189: one pending primitive at least has ZMSK = 0
     bool uses_tex = false;
     uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
     // CLUT buffer as each pending textured primitive saw it: a CLUT load
@@ -1693,7 +1694,12 @@ void on_prim(void* user, const Ps2GsPrim* p) {
 
     uint32_t fbp = field(p->frame, 0, 9), fbw = field(p->frame, 16, 6), fpsm = field(p->frame, 24, 6);
     if ((fpsm != PS2_PSMCT32 && fpsm != PS2_PSMCT24) || fbw == 0) { ++gp->stats.unsupported[PS2_RU_FRAME]; return; }
-    bool zte = (p->test >> 16) & 1;
+    // DEC-189: a depth test that always passes, without writing (ZTST ALWAYS,
+    // ZMSK), has nothing to do with the Z buffer. Counted as using it, the
+    // last copy of the picture of Budokai 3 (Europe, 512 lines) took the lines
+    // after the game's 448 line Z buffer, where it keeps textures, for depths.
+    // FR : test toujours vrai et ecriture interdite : pas de tampon de profondeur.
+    const bool zte = ((p->test >> 16) & 1) && !(field(p->test, 17, 2) == 1 && field(p->zbuf, 32, 1));
     uint32_t zbp = field(p->zbuf, 0, 9), zpsm = field(p->zbuf, 24, 4);
     if (zte && zpsm > 1) { ++gp->stats.unsupported[PS2_RU_ZBUF]; return; }
 
@@ -1776,6 +1782,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
         }
         if (zte) {
             gp->uses_z = true;
+            if (!field(p->zbuf, 32, 1)) gp->writes_z = true;
             gp->zbp = zbp;
             gp->zpsm = zpsm;
         }
@@ -3196,7 +3203,7 @@ void reset_pending(Ps2Gpu* gp) {
     gp->shape_seen.clear();
     gp->layers = 0;
     gp->area = Rect{};
-    gp->uses_z = false;
+    gp->uses_z = gp->writes_z = false;
     gp->uses_tex = false;
 }
 
@@ -3908,17 +3915,17 @@ void draw_pending(Ps2Gpu* gp) {
     if (!gp->page_gen.empty() || !gp->lpage_gen.empty()) { // drawn pages: render targets (DEC-073, DEC-155)
         BlockRange fr = target_blocks(fbp, gp->fbw, r);
         mark_pages(gp, fr.lo, fr.hi, 1);
-        if (gp->uses_z) { BlockRange zr = target_blocks(zbp, gp->fbw, r); mark_pages(gp, zr.lo, zr.hi, 1); }
+        if (gp->writes_z) { BlockRange zr = target_blocks(zbp, gp->fbw, r); mark_pages(gp, zr.lo, zr.hi, 1); }
     }
     if (d->run_async()) { // DEC-124: the GPU draws while the next primitives arrive
         // local memory receives it later (resolve), the larger images match
         // it from then on
         if (hd_only) { // DEC-159
             ft->behind.add(r);
-            if (zt) zt->behind.add(r);
+            if (zt && gp->writes_z) zt->behind.add(r); // DEC-189: only read, it is as it was
         } else {
             ft->dirty.add(r);
-            if (zt) zt->dirty.add(r);
+            if (zt && gp->writes_z) zt->dirty.add(r);
         }
     } else {
         if (hd_only) { // DEC-159: submission failed, contents unknown as below

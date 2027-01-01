@@ -2681,3 +2681,14 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Mesures, Budokai 3 jusqu'au combat (5 700 VBLANK) :** relectures 93 176 → 1 819, lots 232 455 → 147 072 ; 38 → 60 images/s en combat.
 - **Budokai 2 :** relectures 16 677 → 5 275.
 - **Comparaison avant/après :** images et son identiques sur Budokai 1 (228 images, trois versions), 2 et 3 (95 images chacun).
+
+## DEC-189 — Versions européennes de Budokai 2 et 3 ; profondeur inutilisée
+
+- **Date :** 2027-01-01. **Statut :** Testé sur le banc (Windows, RTX 5060, Vulkan, appuis scriptés). Toujours « non pris en charge » dans les lanceurs.
+- **Disques :** Budokai 2 (SLES-51839), Budokai 3 (SLES-52730), Budokai 3 Collector's Edition (SLES-53346). Traduits sans instruction refusée.
+- **Résultat :** choix de la langue, logos, film, titre, sauvegarde créée, menus en français, duel contre l'ordinateur ; jusqu'au vainqueur sur l'édition Collector. Aucune faute. 50 images/s (cadence d'origine, 50 Hz) sans coupure de son.
+- **Défaut corrigé (Budokai 3) :** tirets et texte abîmé. La copie finale fait 512 lignes, avec un test de profondeur toujours vrai et l'écriture interdite. Le moteur lui attribuait le tampon de profondeur (448 lignes) ; les 64 lignes suivantes, où le jeu range ses textures, étaient traitées comme des profondeurs et réécrites depuis l'image agrandie.
+- **Correction (`ps2_gpu.cpp`) :** un tel dessin n'utilise plus de tampon de profondeur ; un tampon seulement lu (ZMSK) n'est plus marqué comme modifié (`writes_z`).
+- **Effet :** relectures de Budokai 2 (Japon) 5 275 → 2 073, de Budokai 3 (Japon) 1 819 → 1 493.
+- **Comparaison avant/après :** images et son identiques sur Budokai 1 (trois versions) et les versions japonaises de Budokai 2 et 3.
+- **Pas vérifié :** option 60 Hz, autres langues que l'anglais et le français, autres modes.
