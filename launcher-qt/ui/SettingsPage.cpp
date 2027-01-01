@@ -61,7 +61,12 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     addCheck(l, QStringLiteral("general/notifications"), QStringLiteral("Notifications"),
              QStringLiteral("Signale la fin d'une décompilation quand la fenêtre n'est pas au premier plan."));
     addCheck(l, QStringLiteral("general/checkUpdates"), QStringLiteral("Rechercher les mises à jour"),
-             QStringLiteral("Pas encore disponible : la mise à jour signée du lanceur est en développement (phase 7). Ce réglage sera respecté dès qu'elle existera."));
+             QStringLiteral("Compare votre version aux releases GitHub du projet à l'ouverture du lanceur. Rien n'est téléchargé sans votre accord."));
+    {
+        auto* b = new QPushButton(QStringLiteral("Vérifier maintenant"));
+        l->addWidget(b, 0, Qt::AlignLeft);
+        connect(b, &QPushButton::clicked, this, &SettingsPage::checkUpdatesRequested);
+    }
     l->addStretch(1);
 
     // ---- Jeux -----------------------------------------------------------

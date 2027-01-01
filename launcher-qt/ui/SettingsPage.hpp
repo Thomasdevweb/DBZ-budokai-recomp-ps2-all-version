@@ -38,6 +38,7 @@ Q_SIGNALS:
     void clearCacheRequested();
     void openDataFolderRequested();
     void openLogsRequested();
+    void checkUpdatesRequested(); // DEC-195
     void versionChosen(const QString& projectId); // DEC-128
     void back();
 

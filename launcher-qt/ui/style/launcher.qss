@@ -21,6 +21,11 @@ QWidget#topBar { background: $bg; border-bottom: 1px solid $border; }
 QLabel#appTitle { color: $textStrong; font-size: 17pt; font-weight: 700; }
 QLabel#appSubtitle { color: $dim; font-size: 9pt; }
 
+/* mise à jour disponible, onglets des trophées */
+QFrame#updateBar { background: $accentSoft; border-bottom: 1px solid $accent; }
+QPushButton#trophyTab { padding: 8px 18px; }
+QPushButton#trophyTab:checked { color: $accent; border: 1px solid $accent; background: $accentSoft; }
+
 /* ------------------------------------------------------------- panneaux -- */
 QFrame#libraryFrame, QFrame#detailFrame, QFrame#card {
     background: $surface;

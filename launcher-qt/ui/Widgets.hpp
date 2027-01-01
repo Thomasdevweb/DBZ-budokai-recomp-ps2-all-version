@@ -21,7 +21,8 @@ class CoverWidget : public QWidget {
     Q_PROPERTY(qreal lift READ lift WRITE setLift)
 public:
     explicit CoverWidget(QWidget* parent = nullptr);
-    void setCover(const QString& imagePath, const QString& title, const QString& subtitle);
+    // logoPath: drawn on the neutral cover instead of the title
+    void setCover(const QString& imagePath, const QString& title, const QString& subtitle, const QString& logoPath = {});
     void setCaption(const QString& caption); // drawn under the cover when the image is the neutral one
     qreal lift() const { return lift_; }
     void setLift(qreal v);
@@ -44,7 +45,7 @@ protected:
 
 private:
     void animateTo(qreal v);
-    QPixmap image_;
+    QPixmap image_, logo_;
     QString title_, subtitle_;
     qreal lift_ = 0;
     QPropertyAnimation* anim_ = nullptr;

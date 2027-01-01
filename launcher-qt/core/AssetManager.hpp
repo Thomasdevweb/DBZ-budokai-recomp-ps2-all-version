@@ -6,7 +6,8 @@
 //   covers/<game id>.<ext>             every version of a game (e.g. budokai1.jpg)
 // then the same names in the image folders given to setImageDirs() (images
 // installed next to the launcher, read only). Logos and banners of the game
-// list: logo_<game id> / logos/<game id>, banner_<game id>.
+// list: logo_<game id>_<region>, logo_<game id>, banner_<game id>. Trophy images:
+// <Library>/trophies/<trophy id>.<ext>, then trophies/<trophy id> in the image folders.
 // ext: png, jpg, jpeg, webp. Without an image, the interface draws a neutral
 // one from the title. setCover() copies the chosen image under
 // <serial>.<ext>; an existing cover is moved to Backups/, never overwritten.
@@ -28,7 +29,9 @@ public:
     // Empty if the player has no cover for this project.
     QString coverFor(const Project& p) const;
     QString coverFor(const QString& projectId, const QString& serial, const QString& gameId) const;
-    QString logoFor(const QString& gameId) const;
+    // the logo of a version (its region first); without serial, the game's
+    QString logoFor(const QString& gameId, const QString& serial = {}) const;
+    QString trophyIcon(const QString& trophyId) const; // empty: drawn by the launcher
     QString bannerFor(const QString& gameId) const;
     // read-only folders searched after the player's covers/
     void setImageDirs(const QStringList& dirs) { imageDirs_ = dirs; }

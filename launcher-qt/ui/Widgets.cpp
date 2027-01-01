@@ -31,8 +31,9 @@ CoverWidget::CoverWidget(QWidget* parent) : QWidget(parent) {
     setAccessibleName(QStringLiteral("Jaquette du jeu : ouvrir le menu"));
 }
 
-void CoverWidget::setCover(const QString& imagePath, const QString& title, const QString& subtitle) {
+void CoverWidget::setCover(const QString& imagePath, const QString& title, const QString& subtitle, const QString& logoPath) {
     image_ = QPixmap();
+    logo_ = logoPath.isEmpty() ? QPixmap() : QPixmap(logoPath);
     if (!imagePath.isEmpty()) {
         QImageReader r(imagePath);
         r.setAutoTransform(true);
@@ -163,7 +164,10 @@ void CoverWidget::paintEvent(QPaintEvent*) {
         p.setFont(tf);
         p.setPen(QColor(0xfff3e0));
         const QRectF tr(r.left() + w * 0.08, r.top() + h * 0.60, w * 0.84, h * 0.24);
-        p.drawText(tr, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, title_.isEmpty() ? QStringLiteral("Ajoutez votre ISO") : title_);
+        if (!logo_.isNull()) { // the version's logo in the middle, never stretched
+            const QSizeF s = QSizeF(logo_.size()).scaled(QSizeF(w * 0.88, h * 0.42), Qt::KeepAspectRatio);
+            p.drawPixmap(QRectF(r.center().x() - s.width() / 2, r.top() + h * 0.45 - s.height() / 2, s.width(), s.height()), logo_, QRectF(logo_.rect()));
+        } else p.drawText(tr, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, title_.isEmpty() ? QStringLiteral("Ajoutez votre ISO") : title_);
         QFont sf = font();
         sf.setPixelSize(std::max(10, int(w * 0.045)));
         p.setFont(sf);

@@ -21,13 +21,15 @@ void repolish(QWidget* w) {
     w->style()->polish(w);
 }
 
-// The reference greys a missing game's logo by painting the background colour over it.
+// The reference greys a missing game's logo by painting the background colour over it
+// (over the drawing only: the logos have a transparent background).
 QPixmap dimmed(const QPixmap& src) {
     QPixmap out(src.size());
     out.setDevicePixelRatio(src.devicePixelRatio());
     out.fill(Qt::transparent);
     QPainter p(&out);
     p.drawPixmap(0, 0, src);
+    p.setCompositionMode(QPainter::CompositionMode_SourceAtop);
     p.fillRect(out.rect(), QColor(15, 17, 22, 150));
     return out;
 }
@@ -61,10 +63,13 @@ void GameLogo::setGame(const HomeGame& g) {
     const QPixmap logo = g.logoPath.isEmpty() ? QPixmap() : QPixmap(g.logoPath);
     text_->setProperty("installed", g.installed);
     repolish(text_);
-    if (!logo.isNull()) { // a real logo fills the tile, like the reference
-        const QPixmap s = logo.scaled(210, 78, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        image_->setPixmap(g.installed ? s : dimmed(s));
+    logo_ = logo.isNull() || g.installed ? logo : dimmed(logo);
+    image_->setMinimumWidth(1);
+    image_->setMaximumWidth(QWIDGETSIZE_MAX);
+    if (!logo_.isNull()) { // a real logo fills the tile, like the reference
         text_->hide();
+        image_->show();
+        fitLogo();
         return;
     }
     // the tile names the game without the series prefix ("BUDOKAI 2"); full title in the tooltip
@@ -82,6 +87,19 @@ void GameLogo::setGame(const HomeGame& g) {
     image_->setPixmap(g.installed ? s : dimmed(s));
     image_->setFixedWidth(64);
     image_->show();
+}
+
+void GameLogo::fitLogo() {
+    if (logo_.isNull()) return;
+    const qreal dpr = devicePixelRatioF();
+    QPixmap s = logo_.scaled(QSizeF(std::clamp(width() - 24, 60, 210) * dpr, 78 * dpr).toSize(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    s.setDevicePixelRatio(dpr);
+    image_->setPixmap(s);
+}
+
+void GameLogo::resizeEvent(QResizeEvent* e) {
+    QFrame::resizeEvent(e);
+    fitLogo();
 }
 
 void GameLogo::setSelected(bool on) {
@@ -131,6 +149,7 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     auto* lw = new QWidget;
     logos_ = new QVBoxLayout(lw);
     logos_->setContentsMargins(0, 0, 0, 0);
+    lw->setMinimumWidth(1); // the tiles follow the column's width
     logos_->setSpacing(7);
     logos_->addStretch(1);
     lscroll->setWidget(lw);
@@ -266,7 +285,7 @@ void HomePage::setDetail(const HomeDetail& d) {
     versions_->setVisible(d.versions.size() > 1);
 
     bannerPath_ = d.bannerPath;
-    cover_->setCover(d.coverPath, d.coverTitle, d.coverSubtitle);
+    cover_->setCover(d.coverPath, d.coverTitle, d.coverSubtitle, d.logoPath);
     badge_->setText(d.regionBadge);
     badge_->setVisible(!d.regionBadge.isEmpty());
 

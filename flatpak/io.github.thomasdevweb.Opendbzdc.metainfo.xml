@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.thomasdevweb.Opendbzdc</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>Opendbzdc</name>
+  <summary>Dragon Ball Z Budokai rebuilt as native code from your own ISO</summary>
+  <description>
+    <p>Opendbzdc reads the PlayStation 2 disc image you own, translates the game's code to C and compiles it for your computer. Nothing is emulated and no game is included.</p>
+    <p xml:lang="fr">Opendbzdc lit l'image du disque PlayStation 2 que vous possédez, traduit le code du jeu en C et le compile pour votre ordinateur. Rien n'est émulé et aucun jeu n'est fourni.</p>
+  </description>
+  <developer id="io.github.thomasdevweb">
+    <name>Opendbzdc</name>
+  </developer>
+  <launchable type="desktop-id">io.github.thomasdevweb.Opendbzdc.desktop</launchable>
+  <url type="homepage">https://github.com/Thomasdevweb/DBZ-budokai-recomp-ps2-all-version</url>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-fantasy">moderate</content_attribute>
+  </content_rating>
+</component>

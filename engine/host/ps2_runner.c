@@ -102,6 +102,7 @@
 #endif
 #ifdef PS2_RUNNER_WINDOW
 #ifdef PS2_RUNNER_GRAFTS
+#include "dbz_budokai/dbz_trophies.h" /* DEC-194 */
 #include "dbz_budokai/dbz_graft.h" /* native grafts of SLPS-25174 (DEC-076) */
 #ifdef PS2_RUNNER_DISC
 #include "dbz_budokai/dbz_texplaces.h"
@@ -1185,6 +1186,7 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
 #endif
 #ifdef PS2_RUNNER_GRAFTS
     if (grafts) dbz_graft_vblank(c);
+    dbz_trophies_vblank(c);
 #endif
 #ifdef PS2_RUNNER_DISC
     card_poll(&rcard, n);
@@ -1606,6 +1608,10 @@ static int runner_main(int argc, char** argv) {
         fprintf(stderr, "runner: memory card 0: %s (%s)\n",
                 r == PS2_MCS_CREATED ? "created formatted" : r == PS2_MCS_RECOVERED ? "recovered from card0.ps2.bak (damaged file kept as .bad)"
                 : r == PS2_MCS_OK ? "loaded" : "none", r < 0 ? "error" : "card0.ps2");
+#ifdef PS2_RUNNER_GRAFTS
+        /* the trophies, next to the card (DEC-194). FR : trophées à côté de la carte. */
+        if (!getenv("PS2_RUNNER_NO_GRAFTS")) (void)dbz_trophies_install(&c, rcard.attached ? mc_dir : NULL);
+#endif
     }
 #endif
     if (!ps2_iop_install(&c, &k, &hw, &iop)) { fprintf(stderr, "runner: IOP install failed\n"); return 2; }

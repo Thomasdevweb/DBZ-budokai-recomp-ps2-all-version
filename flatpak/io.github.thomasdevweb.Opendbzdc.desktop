@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Opendbzdc
+Comment=Dragon Ball Z Budokai en code natif, à partir de votre ISO
+Exec=opendbzdc
+Icon=io.github.thomasdevweb.Opendbzdc
+Terminal=false
+Categories=Game;

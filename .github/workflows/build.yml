@@ -1,7 +1,7 @@
 # Player packages built on GitHub (DEC-055, DEC-080, DEC-087). At the
 # user's request (2026-12-02) only the packages are built here, no test
 # matrix (Arch, 32-bit, ARM64, Windows ARM64): the tests run on the
-# developer's machine. Three jobs:
+# developer's machine. Four jobs:
 #   downloads: Zig (minisign key checked), the controller database and the
 #     AppImage runtime (sha256 pinned). Zig goes INTO the packages: the
 #     launcher uses it on the player's PC to compile the game from the
@@ -11,6 +11,7 @@
 #     20.04 for older distributions, as .tar.gz, .deb, .rpm and .AppImage
 #     (Arch Linux, SteamOS) (DEC-063, DEC-067, DEC-087)
 #   Windows package: Lancer.exe with its libraries, as .zip (DEC-068)
+#   Flatpak: the Qt launcher, as a single .flatpak file (DEC-196)
 # Started by a push to main that changes more than the documentation, or by
 # hand (workflow_dispatch). A tag starts nothing (local releases, DEC-082).
 # FR : le workflow ne construit plus que les paquets à télécharger (Linux,
@@ -22,6 +23,11 @@ on:
     branches: [main]
     paths-ignore: ["docs/**", "**/*.md"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version written in the Flatpak (v0.0.101); empty: from the last tag"
+        required: false
+        default: ""
 
 concurrency:
   group: build-${{ github.ref }}
@@ -255,3 +261,53 @@ jobs:
           # Packages are ~360 MB per push; the default 90 days filled the
           # artifact quota (uploads refused). Releases keep the published ones.
           retention-days: 3
+
+  # DEC-196: the Qt launcher with everything it needs, in one .flatpak file
+  # (flatpak install --user DBZ-Budokai-Native-Linux-x86_64.flatpak; the KDE
+  # runtime comes from Flathub). Its sources are pinned in the manifest. The
+  # package is installed and started here, without a screen.
+  flatpak:
+    name: Flatpak (.flatpak; x86-64)
+    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    env:
+      APP: io.github.thomasdevweb.Opendbzdc
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the version comes from the last tag
+      - name: Flatpak tools and the KDE runtime
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends flatpak flatpak-builder appstream dbus-x11
+          # this throw-away machine refuses the unprivileged namespaces bubblewrap needs
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build
+        run: |
+          v="${VERSION:-$(git describe --tags --match 'v*' 2>/dev/null || echo dev)}"
+          case "$v" in *[!A-Za-z0-9.+-]*) echo "bad version: $v"; exit 1;; esac
+          echo "$v" | tee flatpak/version.txt
+          dbus-run-session -- flatpak-builder --user --install-deps-from=flathub --force-clean --disable-rofiles-fuse \
+            --repo=flatpak-repo build-dir "flatpak/$APP.yml"
+          mkdir -p dist
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            flatpak-repo dist/DBZ-Budokai-Native-Linux-x86_64.flatpak "$APP"
+          ls -l dist
+      - name: Install it, check the compiler, start the launcher without a screen
+        run: |
+          flatpak install --user -y dist/DBZ-Budokai-Native-Linux-x86_64.flatpak
+          dbus-run-session -- flatpak run --command=/app/opendbzdc/ps2-launcher "$APP" --check-toolchain | tee check.txt
+          grep -q "compilateur: .*toolchain/zig/zig cc" check.txt
+          dbus-run-session -- timeout -k 5 15 flatpak run --env=QT_QPA_PLATFORM=offscreen "$APP" || true
+          d="$HOME/.var/app/$APP/data/dbz-budokai-recomp"
+          grep -rh "Opendbzdc $(cat flatpak/version.txt)" "$d"
+          if grep -rE "outil manquant|en-têtes du moteur" "$d"; then exit 1; fi
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DBZ-Budokai-Native-Linux-x86_64-flatpak
+          path: dist/DBZ-Budokai-Native-Linux-x86_64.flatpak
+          if-no-files-found: error
+          retention-days: 3 # as the other packages

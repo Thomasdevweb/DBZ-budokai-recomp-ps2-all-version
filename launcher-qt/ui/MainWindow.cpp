@@ -13,6 +13,8 @@
 #include "ui/SecretShortcut.hpp"
 #include "ui/SettingsPage.hpp"
 #include "ui/Theme.hpp"
+#include "ui/TrophyPage.hpp"
+#include "ui/UpdateBar.hpp"
 #include "ui/Widgets.hpp"
 
 #include <QApplication>
@@ -81,17 +83,18 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     // header of the reference: "DRAGON BALL Z: BUDOKAI LAUNCHER" + subtitle
     auto* brandBox = new QVBoxLayout;
     brandBox->setSpacing(1);
-    auto* brand = new QLabel(QStringLiteral("DRAGON BALL Z: BUDOKAI <span style='color:%1'>LAUNCHER</span>").arg(hex("dim")));
-    brand->setObjectName(QStringLiteral("appTitle"));
+    brand_ = new QLabel;
+    brand_->setObjectName(QStringLiteral("appTitle"));
     auto* brandSub = new QLabel(QStringLiteral("Reconstruction native des ISO PS2 · sans émulation"));
     brandSub->setObjectName(QStringLiteral("appSubtitle"));
-    brandBox->addWidget(brand);
+    brandBox->addWidget(brand_);
     brandBox->addWidget(brandSub);
     navHome_ = new QPushButton(QStringLiteral("Accueil"));
     navLibrary_ = new QPushButton(QStringLiteral("Mes jeux"));
     navSettings_ = new QPushButton(QStringLiteral("Paramètres"));
     navMods_ = new QPushButton(QStringLiteral("Mods"));
-    for (QPushButton* b : {navHome_, navLibrary_, navMods_, navSettings_}) {
+    navTrophies_ = new QPushButton(QStringLiteral("Trophées"));
+    for (QPushButton* b : {navHome_, navLibrary_, navTrophies_, navMods_, navSettings_}) {
         b->setObjectName(QStringLiteral("nav"));
         b->setCheckable(true);
     }
@@ -104,9 +107,15 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     tl->addSpacing(4);
     tl->addWidget(navHome_);
     tl->addWidget(navLibrary_);
+    tl->addWidget(navTrophies_);
     tl->addWidget(navMods_);
     tl->addWidget(navSettings_);
     rl->addWidget(top);
+    updateBar_ = new UpdateBar(QStringLiteral(DBZL_VERSION), QApplication::applicationDirPath(), ctx_.layout.temporary(), ctx_.layout.backups());
+    updateBar_->setReady([this] {
+        return gameActive() || busy() ? QStringLiteral("Terminez la partie ou la décompilation en cours, puis relancez la mise à jour.") : QString();
+    });
+    rl->addWidget(updateBar_);
 
     stack_ = new QStackedWidget;
     home_ = new HomePage;
@@ -116,7 +125,8 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     library_ = new LibraryPage;
     settings_ = new SettingsPage(ctx_.settings);
     mods_ = new ModsPage(ctx_);
-    for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_, mods_}) stack_->addWidget(w);
+    trophies_ = new TrophyPage(ctx_.assets, ctx_.catalog, ctx_.layout);
+    for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_, mods_, trophies_}) stack_->addWidget(w);
     rl->addWidget(stack_, 1);
     setCentralWidget(root);
 
@@ -125,6 +135,12 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     connect(navLibrary_, &QPushButton::clicked, this, &MainWindow::showLibrary);
     connect(navSettings_, &QPushButton::clicked, this, &MainWindow::showSettings);
     connect(navMods_, &QPushButton::clicked, this, &MainWindow::showMods);
+    connect(navTrophies_, &QPushButton::clicked, this, &MainWindow::showTrophies);
+    connect(trophies_, &TrophyPage::back, this, &MainWindow::showHome);
+    connect(settings_, &SettingsPage::checkUpdatesRequested, this, [this] { checkUpdates(true); });
+    connect(updateBar_, &UpdateBar::restartRequested, this, [this](const QString& program) {
+        if (QProcess::startDetached(program, {}, QFileInfo(program).absolutePath())) close();
+    });
     connect(mods_, &ModsPage::back, this, &MainWindow::showHome);
     connect(status_, &QPushButton::clicked, this, [this] {
         if (job_ == Job::Inspect) showPage(iso_);
@@ -226,9 +242,11 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     if (pad_) {
         connect(pad_, &GamepadNavigator::previousRequested, this, [this] {
             if (stack_->currentWidget() == home_) step(-1);
+            else if (stack_->currentWidget() == trophies_) trophies_->step(-1);
         });
         connect(pad_, &GamepadNavigator::nextRequested, this, [this] {
             if (stack_->currentWidget() == home_) step(1);
+            else if (stack_->currentWidget() == trophies_) trophies_->step(1);
         });
     }
     if (secret_) connect(secret_, &SecretShortcut::triggered, this, &MainWindow::launchLegacy);
@@ -259,6 +277,7 @@ void MainWindow::showPage(QWidget* page) {
     navLibrary_->setChecked(page == library_);
     navSettings_->setChecked(page == settings_);
     navMods_->setChecked(page == mods_);
+    navTrophies_->setChecked(page == trophies_);
     if (changed) fadeIn(page);
 }
 
@@ -289,6 +308,15 @@ void MainWindow::showMods() {
     mods_->reload(); // worker thread: scan and conflicts
     mods_->focusFirst();
 }
+
+// DEC-194: trophies of the game selected on the home page
+void MainWindow::showTrophies() {
+    trophies_->showGame(selectedGameId_);
+    showPage(trophies_);
+    trophies_->focusList();
+}
+
+void MainWindow::checkUpdates(bool told) { updateBar_->check(told); }
 
 void MainWindow::showSettings() {
     settings_->setDiagnostics(diagnostics());
@@ -390,13 +418,17 @@ void MainWindow::refreshAll() {
         HomeGame h;
         h.gameId = g.first;
         h.title = g.second;
-        h.logoPath = ctx_.assets.logoFor(g.first);
-        for (const Project& q : ps) h.installed = h.installed || q.gameId == g.first;
-        // a cover of this game for the tile: the player's version first, else any region
+        // the logo of the version in use, else the game's
+        QString serial;
+        for (const Project& q : ps) {
+            if (q.gameId != g.first) continue;
+            h.installed = true;
+            if (serial.isEmpty() || q.id == currentId_) serial = q.serial;
+        }
+        h.logoPath = ctx_.assets.logoFor(g.first, serial);
+        // without a logo: the cover of the player's version
         for (const Project& q : ps)
             if (q.gameId == g.first && h.thumbPath.isEmpty()) h.thumbPath = ctx_.assets.coverFor(q);
-        for (const CatalogVersion& v : ctx_.catalog.versions())
-            if (v.gameId == g.first && h.thumbPath.isEmpty()) h.thumbPath = ctx_.assets.coverFor({}, v.serial, v.gameId);
         hg << h;
     }
     home_->setGames(hg, selectedGameId_);
@@ -405,8 +437,8 @@ void MainWindow::refreshAll() {
     d.gameId = selectedGameId_;
     for (const auto& g : games)
         if (g.first == selectedGameId_) d.title = g.second;
-    d.bannerPath = ctx_.assets.bannerFor(selectedGameId_);
     const auto hp = homeProject();
+    d.logoPath = ctx_.assets.logoFor(selectedGameId_, hp ? hp->serial : QString());
     if (hp) {
         const bool isoThere = QFileInfo::exists(hp->isoPath);
         const QString code = GameCatalog::regionCode(hp->serial).toUpper();
@@ -414,7 +446,9 @@ void MainWindow::refreshAll() {
         d.serialLine = QStringLiteral("Serial : %1").arg(hp->serial);
         d.regionLine = QStringLiteral("Région : %1%2").arg(hp->region, hp->localTitle.isEmpty() ? QString() : QStringLiteral(" · ") + hp->localTitle);
         d.regionBadge = code;
+        // the cover belongs to the version its SHA-256 identified; without an image, its logo
         d.coverPath = ctx_.assets.coverFor(*hp);
+        if (!d.coverPath.isEmpty()) d.bannerPath = d.logoPath.isEmpty() ? ctx_.assets.bannerFor(selectedGameId_) : d.logoPath;
         d.coverTitle = hp->title;
         d.coverSubtitle = QStringLiteral("%1 · %2").arg(hp->region, hp->serial);
         d.currentProjectId = hp->id;
@@ -468,12 +502,7 @@ void MainWindow::refreshAll() {
                 playable = true;
                 experimental = v.support == SupportLevel::Experimental;
                 d.serialLine = (experimental ? QStringLiteral("Version expérimentale : %1 (%2)") : QStringLiteral("Version prise en charge : %1 (%2)")).arg(v.serial, v.region);
-                d.coverPath = ctx_.assets.coverFor({}, v.serial, v.gameId);
-                d.regionBadge = GameCatalog::regionCode(v.serial).toUpper();
             }
-        if (d.coverPath.isEmpty())
-            for (const CatalogVersion& v : ctx_.catalog.versions())
-                if (v.gameId == selectedGameId_ && d.coverPath.isEmpty()) d.coverPath = ctx_.assets.coverFor({}, v.serial, v.gameId);
         d.coverTitle = d.title;
         d.coverSubtitle = QStringLiteral("Aucune ISO");
         d.state = playable ? HomeDetail::State::None : HomeDetail::State::Bad;
@@ -496,11 +525,14 @@ void MainWindow::refreshAll() {
         gi.lastRun = GameRunner::lastRun(p->dir, &gi.lastRunWarning); // DEC-174
         gi.showTechnical = ctx_.settings.boolValue(QStringLiteral("interface/showTechnicalInfo"));
         gi.developer = ctx_.settings.boolValue(QStringLiteral("advanced/developerMode"));
-        game_->setProject(*p, ctx_.assets.coverFor(*p), gi);
+        game_->setProject(*p, ctx_.assets.coverFor(*p), ctx_.assets.logoFor(p->gameId, p->serial), gi);
     }
-    QHash<QString, QString> covers;
-    for (const Project& q : ps) covers.insert(q.id, ctx_.assets.coverFor(q));
-    library_->setProjects(ps, covers, currentId_, busy());
+    QHash<QString, QString> covers, logos;
+    for (const Project& q : ps) {
+        covers.insert(q.id, ctx_.assets.coverFor(q));
+        logos.insert(q.id, ctx_.assets.logoFor(q.gameId, q.serial));
+    }
+    library_->setProjects(ps, covers, logos, currentId_, busy());
     refreshVersions();
 }
 
@@ -1037,6 +1069,13 @@ void MainWindow::keyPressEvent(QKeyEvent* e) {
         return;
     }
     QMainWindow::keyPressEvent(e);
+}
+
+void MainWindow::resizeEvent(QResizeEvent* e) {
+    QMainWindow::resizeEvent(e);
+    // small window: a shorter title leaves room for every page's button
+    brand_->setText((width() < 1000 ? QStringLiteral("BUDOKAI <span style='color:%1'>LAUNCHER</span>")
+                                    : QStringLiteral("DRAGON BALL Z: BUDOKAI <span style='color:%1'>LAUNCHER</span>")).arg(hex("dim")));
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {

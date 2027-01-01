@@ -1,0 +1,124 @@
+# FR : Flatpak d'Opendbzdc (DEC-196). Construction à la main :
+#   flatpak-builder --user --install --install-deps-from=flathub --force-clean build-dir flatpak/io.github.thomasdevweb.Opendbzdc.yml
+# GitHub: .github/workflows/build.yml, job flatpak.
+#
+# The Qt launcher, the SDL3 one (secret key combination), the recompilers, the
+# game host and the official Zig compiler: the game is made on the player's
+# machine from the player's own ISO, nothing of it is in the package.
+id: io.github.thomasdevweb.Opendbzdc
+runtime: org.kde.Platform
+runtime-version: "6.10"
+sdk: org.kde.Sdk
+command: opendbzdc
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --socket=pulseaudio
+  - --device=all # GPU and controllers
+  - --share=network # releases of the project on GitHub (can be turned off in the settings)
+  # the player's ISO, where it is: read only. Saves, settings and prepared
+  # games stay in the application's own folder (~/.var/app/<id>/data)
+  - --filesystem=home:ro
+  - --filesystem=/run/media:ro
+  - --filesystem=/media:ro
+  - --filesystem=/mnt:ro
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /share/man
+modules:
+  - name: sdl3
+    buildsystem: cmake-ninja
+    builddir: true
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DSDL_SHARED=ON
+      - -DSDL_STATIC=OFF
+      - -DSDL_TESTS=OFF
+      - -DSDL_TEST_LIBRARY=OFF
+      - -DSDL_EXAMPLES=OFF
+      - -DSDL_DEPS_SHARED=ON
+    sources:
+      - type: archive
+        url: https://github.com/libsdl-org/SDL/releases/download/release-3.2.26/SDL3-3.2.26.tar.gz
+        sha256: dad488474a51a0b01d547cd2834893d6299328d2e30f479a3564088b5476bae2
+
+  - name: vulkan-headers
+    buildsystem: cmake-ninja
+    builddir: true
+    cleanup: ["*"]
+    sources:
+      - type: git
+        url: https://github.com/KhronosGroup/Vulkan-Headers.git
+        tag: v1.3.296
+        commit: 29f979ee5aa58b7b005f805ea8df7a855c39ff37
+
+  - name: glslang
+    buildsystem: cmake-ninja
+    builddir: true
+    cleanup: ["*"]
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DENABLE_OPT=OFF
+      - -DGLSLANG_TESTS=OFF
+      - -DBUILD_SHARED_LIBS=OFF
+    sources:
+      - type: git
+        url: https://github.com/KhronosGroup/glslang.git
+        tag: 15.0.0
+        commit: 46ef757e048e760b46601e6e77ae0cb72c97bd2f
+
+  # compiles the game on the player's machine; taken as published (not stripped)
+  - name: zig
+    buildsystem: simple
+    build-options:
+      strip: false
+      no-debuginfo: true
+    build-commands:
+      - install -d /app/opendbzdc/toolchain/zig
+      - cp -a zig lib LICENSE /app/opendbzdc/toolchain/zig/
+    sources:
+      - type: archive
+        url: https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
+        sha256: 24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c
+
+  - name: opendbzdc
+    buildsystem: simple
+    build-commands:
+      # version.txt: written by the GitHub job (git is not in the build)
+      - >-
+        cmake -S . -B _build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/app
+        -DVulkan_INCLUDE_DIR=/app/include -DPS2_GLSLANG=/app/bin/glslangValidator
+        -DPS2_VERSION_OVERRIDE="$(cat flatpak/version.txt 2>/dev/null || echo dev)"
+      - >-
+        cmake --build _build --parallel "${FLATPAK_BUILDER_N_JOBS}" --target
+        dbz-launcher ps2-launcher ps2-game ps2-recomp ps2-vurecomp dbzlauncher-core-tests dbz-trophies-tests
+      - ctest --test-dir _build -R "^launcher-qt-core$|^dbz-trophies$" --output-on-failure
+      - install -d /app/opendbzdc/bin /app/opendbzdc/include/runtime
+      - install -m755 _build/dbz-launcher _build/ps2-launcher /app/opendbzdc/
+      - install -m755 _build/ps2-game _build/ps2-recomp _build/ps2-vurecomp /app/opendbzdc/bin/
+      - install -m644 engine/runtime/*.h /app/opendbzdc/include/runtime/
+      - install -m644 gamecontrollerdb.txt gamecontrollerdb.LICENSE.txt /app/opendbzdc/bin/
+      - cp -r launcher-qt/assets /app/opendbzdc/
+      - install -Dm755 flatpak/opendbzdc.sh /app/bin/opendbzdc
+      - install -Dm644 flatpak/${FLATPAK_ID}.desktop -t /app/share/applications
+      - install -Dm644 flatpak/${FLATPAK_ID}.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 flatpak/${FLATPAK_ID}.png -t /app/share/icons/hicolor/512x512/apps
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - .flatpak-builder
+          - build
+          - build-dir
+      # SDL_GameControllerDB (zlib licence, DEC-069)
+      - type: file
+        url: https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/01af257a606ebec9b932f274129c383873bbda67/gamecontrollerdb.txt
+        sha256: 70215ee73f266b91e863fe42bd798bd5a1cee471932748c6660d9c9b97b96c7c
+      - type: file
+        url: https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/01af257a606ebec9b932f274129c383873bbda67/LICENSE
+        sha256: 97f35b302b361680ec1e891e95d2d52097bb95abff361434916d99dc1305f127
+        dest-filename: gamecontrollerdb.LICENSE.txt

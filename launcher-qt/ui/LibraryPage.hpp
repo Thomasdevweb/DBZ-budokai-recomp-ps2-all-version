@@ -15,8 +15,8 @@ class LibraryPage : public QWidget {
     Q_OBJECT
 public:
     explicit LibraryPage(QWidget* parent = nullptr);
-    // covers: projectId -> image path (may be empty)
-    void setProjects(const QList<Project>& projects, const QHash<QString, QString>& covers, const QString& selectedId, bool busy);
+    // covers, logos: projectId -> image path (may be empty); the logo is used without a cover
+    void setProjects(const QList<Project>& projects, const QHash<QString, QString>& covers, const QHash<QString, QString>& logos, const QString& selectedId, bool busy);
     QString selectedId() const;
     void focusList();
 

@@ -591,6 +591,11 @@ add_executable(dbz-assets-tests tests/formats/test_dbz_assets.c)
 target_link_libraries(dbz-assets-tests PRIVATE dbzassets ps2texpack ps2engine)
 set_target_properties(dbz-assets-tests PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME dbz-assets COMMAND dbz-assets-tests)
+# trophies (DEC-194): the watcher on made-up memory
+add_executable(dbz-trophies-tests tests/formats/test_dbz_trophies.c)
+target_include_directories(dbz-trophies-tests PRIVATE games)
+target_link_libraries(dbz-trophies-tests PRIVATE ps2runtime)
+add_test(NAME dbz-trophies COMMAND dbz-trophies-tests ${CMAKE_SOURCE_DIR}/launcher-qt/resources/trophies.json)
 # DEC-153: the game's model program done natively (synthetic batches)
 add_executable(dbz-draw3d-tests tests/formats/test_dbz_draw3d.c games/dbz_budokai/dbz_draw3d.c)
 target_include_directories(dbz-draw3d-tests PRIVATE games games/dbz_budokai)
@@ -700,7 +705,7 @@ endif()
 # ps2-game.dll.a that game.dll is linked against.
 if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
   set(PS2_GAME_SOURCES engine/host/ps2_runner.c games/dbz_budokai/dbz_graft.c games/dbz_budokai/dbz23_graft.c games/dbz_budokai/dbz_texplaces.c
-      games/dbz_budokai/dbz_draw3d.c)
+      games/dbz_budokai/dbz_draw3d.c games/dbz_budokai/dbz_trophies.c)
   if(ANDROID)
     # DEC-109: libps2game.so, its main is SDL_main (GameActivity); game.so
     # needs it by name (DT_NEEDED) and takes the runtime from it

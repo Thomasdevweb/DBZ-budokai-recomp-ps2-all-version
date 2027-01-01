@@ -7,6 +7,9 @@
 #include "core/GameRunner.hpp"
 #include "core/Toolchain.hpp"
 #include "core/VersionInstall.hpp"
+#include "core/AssetManager.hpp"
+#include "core/TrophyManager.hpp"
+#include "core/UpdateManager.hpp"
 #include "core/IsoManager.hpp"
 #include "core/JsonFile.hpp"
 #include "core/PlatformDetector.hpp"
@@ -98,6 +101,141 @@ class CoreTests : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    // DEC-194
+    void trophies() {
+        const TrophyManager m = TrophyManager::builtin();
+        QCOMPARE(m.games(), QStringList({QStringLiteral("budokai1"), QStringLiteral("budokai2"), QStringLiteral("budokai3")}));
+        for (const QString& g : m.games()) {
+            int plat = 0;
+            for (const Trophy& t : m.of(g)) plat += t.grade == TrophyGrade::Platinum;
+            QCOMPARE(plat, 1);
+        }
+        QVERIFY(!TrophyManager::fromJson("[]"));
+        QVERIFY(!TrophyManager::fromJson(R"({"trophies":[{"id":"a","game":"g","grade":"tin","name":"n","text":"t"}]})"));
+        QTemporaryDir tmp;
+        const DataLayout layout(tmp.path());
+        const GameCatalog cat = GameCatalog::builtin();
+        QVERIFY(m.obtained(QStringLiteral("budokai1"), cat, layout).isEmpty());
+        auto put = [&](const QString& folder, const QByteArray& text) {
+            QDir().mkpath(tmp.path() + QStringLiteral("/save/") + folder);
+            QFile f(tmp.path() + QStringLiteral("/save/") + folder + QStringLiteral("/trophies.txt"));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(text);
+        };
+        // two versions of one game are added up, the first date kept; a foreign
+        // id, a damaged line and a platinum written by hand count for nothing
+        put(QStringLiteral("DBZ1/JAP"), "b1_cup_novice 2027-01-02T10:00:00\r\nb2_gohan 2027-01-02T10:00:00\nb1_platinum 2027-01-02T10:00:00\n\x01\xff b1\n");
+        put(QStringLiteral("DBZ1/EUR"), "b1_cup_novice 2027-01-01T10:00:00\nb1_cup_adept 2027-01-03T10:00:00\nb1_cup_master hier\n");
+        auto won = m.obtained(QStringLiteral("budokai1"), cat, layout);
+        QCOMPARE(won.size(), 2);
+        QCOMPARE(won.value(QStringLiteral("b1_cup_novice")).date(), QDate(2027, 1, 1));
+        QVERIFY(m.obtained(QStringLiteral("budokai2"), cat, layout).isEmpty());
+        // all the others: the platinum, with the last date
+        QByteArray all;
+        for (const Trophy& t : m.of(QStringLiteral("budokai1")))
+            if (t.grade != TrophyGrade::Platinum) all += t.id.toLatin1() + " 2027-01-05T10:00:00\n";
+        put(QStringLiteral("DBZ1/USA"), all);
+        won = m.obtained(QStringLiteral("budokai1"), cat, layout);
+        QCOMPARE(won.size(), m.of(QStringLiteral("budokai1")).size());
+        QCOMPARE(won.value(QStringLiteral("b1_platinum")).date(), QDate(2027, 1, 5));
+    }
+    void logosByVersion() {
+        QTemporaryDir tmp, img;
+        const DataLayout layout(tmp.path());
+        AssetManager a(layout);
+        a.setImageDirs({img.path()});
+        for (const char* n : {"/logo_budokai1_eu.png", "/logo_budokai1_jp.png", "/logo_budokai2.png"}) {
+            QFile f(img.path() + QString::fromLatin1(n));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+        }
+        const QString b1 = QStringLiteral("budokai1");
+        QVERIFY(a.logoFor(b1, QStringLiteral("SLPS-25174")).endsWith(QStringLiteral("_jp.png")));
+        QVERIFY(a.logoFor(b1, QStringLiteral("SLES-51233")).endsWith(QStringLiteral("_eu.png")));
+        QVERIFY(a.logoFor(b1).endsWith(QStringLiteral("_eu.png"))); // no ISO yet
+        QVERIFY(a.logoFor(QStringLiteral("budokai2"), QStringLiteral("SLPS-25330")).endsWith(QStringLiteral("budokai2.png")));
+        QVERIFY(a.trophyIcon(QStringLiteral("b1_cup_novice")).isEmpty());
+        QDir().mkpath(layout.library() + QStringLiteral("/trophies"));
+        QFile f(layout.library() + QStringLiteral("/trophies/b1_cup_novice.png"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        QCOMPARE(a.trophyIcon(QStringLiteral("b1_cup_novice")), f.fileName());
+    }
+    // DEC-195
+    void updateVersions() {
+        using V = std::array<int, 3>;
+        QVERIFY(UpdateManager::parseVersion(QStringLiteral("v0.0.100")) == V({0, 0, 100}));
+        QVERIFY(UpdateManager::parseVersion(QStringLiteral("0.0.100-3-gabc1234")) == V({0, 0, 100}));
+        QVERIFY(!UpdateManager::parseVersion(QStringLiteral("dev")));
+        QVERIFY(!UpdateManager::parseVersion(QStringLiteral("v1.2")));
+        const QByteArray site = "https://github.com/Thomasdevweb/DBZ-budokai-recomp-ps2-all-version/releases/";
+        auto rel = [&](const QByteArray& tag, const QByteArray& more, const QByteArray& url, const QByteArray& digest) {
+            return "{\"tag_name\":\"" + tag + "\",\"html_url\":\"" + site + "tag/" + tag + "\"," + more + "\"prerelease\":true,\"assets\":[{\"name\":\"" +
+                   UpdateManager::assetName().toLatin1() + "\",\"size\":5,\"browser_download_url\":\"" + url + "\",\"digest\":\"" + digest + "\"}]}";
+        };
+        const QByteArray sha = "sha256:" + QByteArray(64, 'a');
+        QString err;
+        // pre-releases count (this project publishes nothing else); numbers, not text: 100 > 99
+        auto r = UpdateManager::newer("[" + rel("v0.0.99", {}, site + "download/v0.0.99/a.zip", sha) + "," + rel("v0.0.100", {}, site + "download/v0.0.100/a.zip", sha) + "]",
+                                      QStringLiteral("v0.0.98"), &err);
+        QVERIFY(r && err.isEmpty());
+        QCOMPARE(r->version, QStringLiteral("v0.0.100"));
+        QVERIFY(r->installable());
+        QCOMPARE(r->size, qint64(5));
+        // same version, draft: nothing, and no error
+        QVERIFY(!UpdateManager::newer("[" + rel("v0.0.100", {}, site, sha) + "," + rel("v0.0.101", "\"draft\":true,", site, sha) + "]", QStringLiteral("v0.0.100"), &err));
+        QVERIFY(err.isEmpty());
+        // a package from elsewhere or without checksum is never installed: the page only
+        for (const auto& a : {rel("v0.0.101", {}, "https://example.org/a.zip", sha), rel("v0.0.101", {}, site + "download/a.zip", "")}) {
+            r = UpdateManager::newer("[" + a + "]", QStringLiteral("v0.0.100"), &err);
+            QVERIFY(r && !r->installable());
+        }
+        QVERIFY(!UpdateManager::newer("{\"message\":\"Not Found\"}", QStringLiteral("v0.0.100"), &err) && !err.isEmpty());
+        QVERIFY(!UpdateManager::newer("[]", QStringLiteral("dev"), &err) && !err.isEmpty());
+    }
+    void updateReplace() {
+        QTemporaryDir tmp;
+        const QString app = tmp.path() + QStringLiteral("/app"), neu = tmp.path() + QStringLiteral("/new"), old = tmp.path() + QStringLiteral("/old");
+        auto put = [](const QString& p, const QByteArray& t) {
+            QDir().mkpath(QFileInfo(p).absolutePath());
+            QFile f(p);
+            return f.open(QIODevice::WriteOnly) && f.write(t) == t.size();
+        };
+        auto get = [](const QString& p) {
+            QFile f(p);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray("-");
+        };
+        for (const char* n : {"/Opendbzdc.exe", "/bin/ps2-game.exe", "/platforms/q.dll", "/portable.txt", "/data/save/card0.ps2"}) {
+            QVERIFY(put(app + QString::fromLatin1(n), "old"));
+            QVERIFY(put(neu + QString::fromLatin1(n), "new"));
+        }
+        QVERIFY(put(neu + QStringLiteral("/tls/s.dll"), "new"));
+        QString err;
+        {
+            // a file that cannot be renamed (opened by someone): everything stays as it was
+            QFile held(app + QStringLiteral("/platforms/q.dll"));
+            QVERIFY(held.open(QIODevice::ReadOnly));
+#ifdef Q_OS_WIN
+            QVERIFY(!UpdateManager::replace(neu, app, old, &err));
+            QVERIFY(!err.isEmpty());
+            for (const char* n : {"/Opendbzdc.exe", "/bin/ps2-game.exe", "/platforms/q.dll", "/data/save/card0.ps2"}) QCOMPARE(get(app + QString::fromLatin1(n)), QByteArray("old"));
+            QVERIFY(!QFileInfo::exists(app + QStringLiteral("/tls/s.dll")));
+            QCOMPARE(get(neu + QStringLiteral("/bin/ps2-game.exe")), QByteArray("new"));
+#endif
+        }
+        err.clear();
+        QVERIFY2(UpdateManager::replace(neu, app, old, &err), qPrintable(err));
+        for (const char* n : {"/Opendbzdc.exe", "/bin/ps2-game.exe", "/platforms/q.dll", "/tls/s.dll"}) QCOMPARE(get(app + QString::fromLatin1(n)), QByteArray("new"));
+        // the player's files are never touched; the old program is kept
+        QCOMPARE(get(app + QStringLiteral("/data/save/card0.ps2")), QByteArray("old"));
+        QCOMPARE(get(app + QStringLiteral("/portable.txt")), QByteArray("old"));
+        QCOMPARE(get(old + QStringLiteral("/bin/ps2-game.exe")), QByteArray("old"));
+        // a package that is not the published one is refused before being opened
+        ReleaseInfo r;
+        r.sha256 = QString(64, QLatin1Char('0'));
+        QVERIFY(put(tmp.path() + QStringLiteral("/a.zip"), "12345"));
+        err.clear();
+        QVERIFY(UpdateManager::unpack(tmp.path() + QStringLiteral("/a.zip"), r, tmp.path() + QStringLiteral("/w"), &err).isEmpty());
+        QVERIFY(err.contains(QStringLiteral("SHA-256")));
+    }
 
     // ---- DEC-143: game started detached, launcher closed once it runs -----
     void detachedMarkerScan() {

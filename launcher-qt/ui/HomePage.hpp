@@ -6,6 +6,7 @@
 #include "core/GameManager.hpp"
 
 #include <QFrame>
+#include <QPixmap>
 #include <QWidget>
 
 #include <optional>
@@ -34,6 +35,7 @@ struct HomeDetail {
     QString serialLine, regionLine;
     QString regionBadge;               // "JP", "EU"… empty = hidden
     QString coverPath, bannerPath;
+    QString logoPath;                  // on the neutral cover
     QString coverTitle, coverSubtitle; // neutral cover when there is no image
     QList<QPair<QString, QString>> versions; // (project id, label) for the combo; shown when > 1
     QString currentProjectId;          // empty: no ISO of this game yet
@@ -58,8 +60,11 @@ Q_SIGNALS:
 protected:
     void mouseReleaseEvent(QMouseEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
 
 private:
+    void fitLogo();
+    QPixmap logo_; // full size
     QString id_;
     QLabel* image_;
     QLabel* text_;

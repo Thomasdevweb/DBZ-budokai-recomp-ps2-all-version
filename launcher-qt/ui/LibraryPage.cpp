@@ -16,7 +16,7 @@
 namespace dbzl::ui {
 
 namespace {
-QIcon thumb(const QString& path, const QString& title) {
+QIcon thumb(const QString& path, const QString& logo, const QString& title) {
     QPixmap pm(72, 102);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
@@ -35,6 +35,14 @@ QIcon thumb(const QString& path, const QString& title) {
         g.setColorAt(1, QColor(0x151a24));
         p.fillRect(pm.rect(), g);
         p.fillRect(QRect(0, 0, 72, 14), QColor(0xff8a1f));
+        if (const QPixmap l = logo.isEmpty() ? QPixmap() : QPixmap(logo); !l.isNull()) {
+            const QPixmap s = l.scaled(QSize(66, 76), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            p.drawPixmap((72 - s.width()) / 2, 14 + (88 - s.height()) / 2, s);
+            p.end();
+            QIcon icon(pm);
+            icon.addPixmap(pm, QIcon::Selected);
+            return icon;
+        }
         p.setPen(QColor(0xeef1f6));
         QFont f = p.font();
         f.setPointSizeF(7);
@@ -42,7 +50,10 @@ QIcon thumb(const QString& path, const QString& title) {
         p.setFont(f);
         p.drawText(QRect(4, 18, 64, 80), Qt::AlignCenter | Qt::TextWordWrap, title);
     }
-    return QIcon(pm);
+    p.end();
+    QIcon icon(pm);
+    icon.addPixmap(pm, QIcon::Selected); // not tinted when selected
+    return icon;
 }
 } // namespace
 
@@ -102,7 +113,7 @@ LibraryPage::LibraryPage(QWidget* parent) : QWidget(parent) {
     connect(back_, &QPushButton::clicked, this, &LibraryPage::back);
 }
 
-void LibraryPage::setProjects(const QList<Project>& projects, const QHash<QString, QString>& covers, const QString& selectedId, bool busy) {
+void LibraryPage::setProjects(const QList<Project>& projects, const QHash<QString, QString>& covers, const QHash<QString, QString>& logos, const QString& selectedId, bool busy) {
     busy_ = busy;
     list_->clear();
     int sel = 0;
@@ -112,7 +123,7 @@ void LibraryPage::setProjects(const QList<Project>& projects, const QHash<QStrin
                                  .arg(p.title, p.edition.isEmpty() ? QString() : QStringLiteral(" — ") + p.edition, p.region, p.serial,
                                       stateLabel(p.state), p.isoFileName,
                                       isoThere ? QStringLiteral("  (%1)").arg(humanSize(p.isoSize)) : QStringLiteral("  — ISO introuvable"));
-        auto* it = new QListWidgetItem(thumb(covers.value(p.id), p.title), text);
+        auto* it = new QListWidgetItem(thumb(covers.value(p.id), logos.value(p.id), p.title), text);
         it->setData(Qt::UserRole, p.id);
         it->setToolTip(p.dir);
         list_->addItem(it);

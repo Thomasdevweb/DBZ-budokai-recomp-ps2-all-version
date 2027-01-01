@@ -11,7 +11,7 @@ include/, toolchain/zig).
   linux:   dbz-launcher, qt.conf, qt-plugins/, the libraries it needs in
            lib/ (except those every desktop Linux has), DBZ-Launcher.sh
   windows: Opendbzdc.exe (DEC-192), its DLLs (PE import tables read recursively),
-           platforms/, styles/, imageformats/
+           platforms/, styles/, imageformats/, tls/
 
 Qt is used under the LGPL v3 and OpenSSL under the Apache 2.0 licence:
 their licences go to licenses/."""
@@ -88,6 +88,10 @@ def linux(args):
     plug = os.path.join(args.qt, "plugins")
     for d in ("platforms", "imageformats"):
         os.makedirs(os.path.join(pkg, "qt-plugins", d), exist_ok=True)
+    tls = "tls/libqopensslbackend.so"  # update check (DEC-195); uses the system's OpenSSL 3
+    if os.path.isfile(os.path.join(plug, tls)):
+        os.makedirs(os.path.join(pkg, "qt-plugins", "tls"), exist_ok=True)
+        shutil.copy(os.path.join(plug, tls), os.path.join(pkg, "qt-plugins", tls))
     for p in ("platforms/libqxcb.so", "platforms/libqoffscreen.so", "platforms/libqminimal.so"):
         shutil.copy(os.path.join(plug, p), os.path.join(pkg, "qt-plugins", p))
     for f in sorted(os.listdir(os.path.join(plug, "imageformats"))):
@@ -130,7 +134,7 @@ def windows(args):
     run([args.strip, "--strip-all", exe])
     plug = os.path.join(args.qt, "plugins")
     added = [exe]
-    for d, only in (("platforms", "qwindows.dll"), ("imageformats", None), ("styles", None)):
+    for d, only in (("platforms", "qwindows.dll"), ("imageformats", None), ("styles", None), ("tls", "qschannelbackend.dll")):  # tls: update check (DEC-195)
         src = os.path.join(plug, d)
         if not os.path.isdir(src):
             continue

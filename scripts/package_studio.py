@@ -187,7 +187,7 @@ WIN_SYSTEM = re.compile(r"^(api-ms-win-.*|kernel32|user32|gdi32|shell32|ole32|ol
                         r"ws2_32|winmm|imm32|version|setupapi|uxtheme|dwmapi|shlwapi|netapi32|userenv|mpr|"
                         r"authz|d3d9|d3d11|d3d12|dxgi|dwrite|d2d1|dcomp|wtsapi32|crypt32|bcrypt|ntdll|winspool\.drv|"
                         r"secur32|iphlpapi|dnsapi|ucrtbase|msvcrt|cfgmgr32|hid|rpcrt4|shcore|dxguid|"
-                        r"opengl32|glu32|wintrust|runtimeobject|propsys|powrprof|wininet|urlmon|uiautomationcore)\.dll$",
+                        r"opengl32|glu32|winhttp|ncrypt|wintrust|runtimeobject|propsys|powrprof|wininet|urlmon|uiautomationcore)\.dll$",
                         re.IGNORECASE)
 
 

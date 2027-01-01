@@ -72,6 +72,7 @@ Le code du jeu est désassemblé puis **traduit en C** et compilé en code natif
 
 | Plateforme | Paquet |
 |---|---|
+| Linux avec Flatpak, Steam Deck (à partir de la version qui suit v0.0.100) | `DBZ-Budokai-Native-Linux-x86_64.flatpak` : `flatpak install --user` puis le nom du fichier |
 | Steam Deck, Arch Linux, toute distribution récente | `DBZ-Budokai-Native-Linux-x86_64.AppImage` : `chmod +x` puis double-clic |
 | Linux (Debian/Ubuntu, Fedora…) | `.deb`, `.rpm` ou `.tar.gz` (lancer `Lancer.sh`) |
 | Windows 10/11 x86-64 | `.zip` : lancer `Lancer.exe` |

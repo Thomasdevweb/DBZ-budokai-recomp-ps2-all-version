@@ -31,6 +31,8 @@ add_library(dbzlauncher_core STATIC
   core/VersionInstall.cpp
   core/AssetManager.cpp
   core/ModManager.cpp
+  core/TrophyManager.cpp
+  core/UpdateManager.cpp
   ${CMAKE_SOURCE_DIR}/launcher/launcher_core.c
   resources/core.qrc
 )
@@ -73,12 +75,14 @@ add_library(dbzlauncher_ui STATIC
   ui/LibraryPage.cpp
   ui/SettingsPage.cpp
   ui/ModsPage.cpp
+  ui/TrophyPage.cpp
+  ui/UpdateBar.cpp
   ui/SecretShortcut.cpp
   ui/GamepadNavigator.cpp
   ui/MainWindow.cpp
   ui/style/ui.qrc
 )
-target_link_libraries(dbzlauncher_ui PUBLIC dbzlauncher_core ps2engine Qt6::Widgets)
+target_link_libraries(dbzlauncher_ui PUBLIC dbzlauncher_core ps2engine Qt6::Widgets PRIVATE Qt6::Network)
 if(SDL3_FOUND)
   # gamepad navigation (Steam Deck); without SDL3 keyboard and mouse still work
   target_link_libraries(dbzlauncher_ui PRIVATE SDL3::SDL3)

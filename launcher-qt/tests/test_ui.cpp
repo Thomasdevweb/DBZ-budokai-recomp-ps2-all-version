@@ -15,6 +15,8 @@
 #include "ui/ProgressPage.hpp"
 #include "ui/SecretShortcut.hpp"
 #include "ui/SettingsPage.hpp"
+#include "ui/TrophyPage.hpp"
+#include "ui/UpdateBar.hpp"
 #include "ui/Widgets.hpp"
 
 #include <QAbstractButton>
@@ -406,6 +408,54 @@ void UiTests::pagesWithProjects() {
         check(settings, QStringLiteral("settings-%1").arg(i));
     }
 
+    // trophies (DEC-194): the selected game's tab, one trophy won
+    {
+        const QString dir = layout.root() + QStringLiteral("/save/DBZ1/JAP");
+        QVERIFY(QDir().mkpath(dir));
+        QFile f(dir + QStringLiteral("/trophies.txt"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("b1_saga_saiyan 2027-01-01T18:00:00\nb1_team_earth 2027-01-01T19:00:00\nb1_cup_novice 2027-01-01T20:00:00\n");
+    }
+    for (QPushButton* b : w.findChildren<QPushButton*>())
+        if (b->text() == QStringLiteral("Trophées")) b->click();
+    settle();
+    auto* trophies = w.findChild<ui::TrophyPage*>();
+    QCOMPARE(stack->currentWidget(), trophies);
+    QCOMPARE(trophies->gameId(), QStringLiteral("budokai1"));
+    auto* tl = trophies->findChild<QListWidget*>();
+    QCOMPARE(tl->count(), 20);
+    QCOMPARE(tl->item(0)->data(Qt::UserRole).toString(), QStringLiteral("b1_platinum"));
+    int won = 0;
+    for (int i = 0; i < tl->count(); ++i) won += tl->item(i)->text().contains(QStringLiteral("Obtenu le 1 janvier 2027"));
+    QCOMPARE(won, 3);
+    check(trophies, QStringLiteral("trophies-1"));
+    trophies->step(1);
+    check(trophies, QStringLiteral("trophies-2"));
+    trophies->step(1);
+    QCOMPARE(trophies->gameId(), QStringLiteral("budokai3"));
+    check(trophies, QStringLiteral("trophies-3"));
+    Q_EMIT trophies->back();
+    settle();
+    QCOMPARE(stack->currentWidget(), home);
+
+    // update bar (DEC-195), with an answer made here: no network in the tests
+    auto* bar = w.findChild<ui::UpdateBar*>();
+    QVERIFY(!bar->isVisible());
+    bar->answer("[]", {}, false);
+    QVERIFY(!bar->isVisible());
+    bar->answer({}, QStringLiteral("pas de réseau"), false);
+    QVERIFY(!bar->isVisible()); // silent when the player asked nothing
+    bar->answer("[{\"tag_name\":\"v9.0.0\",\"html_url\":\"https://github.com/Thomasdevweb/DBZ-budokai-recomp-ps2-all-version/releases/tag/v9.0.0\",\"assets\":[]}]", {}, false);
+    if (UpdateManager::parseVersion(QStringLiteral(DBZL_VERSION))) {
+        QVERIFY(bar->isVisible());
+        check(home, QStringLiteral("update"));
+        bar->hide();
+    }
+
+    settings->show();
+    for (QPushButton* b : w.findChildren<QPushButton*>())
+        if (b->text() == QStringLiteral("Paramètres")) b->click();
+    settle();
     // changing a setting from the page is stored and saved at once
     cats->setCurrentRow(3);
     settle();

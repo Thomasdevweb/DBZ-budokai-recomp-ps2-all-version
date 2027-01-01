@@ -125,8 +125,8 @@ void GamePage::addRow(const QString& label, QWidget* value) {
     ++gridRows_;
 }
 
-void GamePage::setProject(const Project& p, const QString& coverPath, const GamePageInfo& info) {
-    cover_->setCover(coverPath, p.title, QStringLiteral("%1 · %2").arg(p.region, p.serial));
+void GamePage::setProject(const Project& p, const QString& coverPath, const QString& logoPath, const GamePageInfo& info) {
+    cover_->setCover(coverPath, p.title, QStringLiteral("%1 · %2").arg(p.region, p.serial), logoPath);
     title_->setText(p.title + (p.edition.isEmpty() ? QString() : QStringLiteral(" — ") + p.edition));
     badges_->setText(QStringLiteral("<span>%1</span> &nbsp;·&nbsp; <b>%2</b> &nbsp;·&nbsp; %3 %4")
                          .arg(p.platformName.toHtmlEscaped(), p.region.toHtmlEscaped(), p.serial.toHtmlEscaped(),

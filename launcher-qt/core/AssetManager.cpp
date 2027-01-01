@@ -50,9 +50,21 @@ QString AssetManager::coverFor(const QString& projectId, const QString& serial, 
     return find({projectId, serial, gameId.isEmpty() || region.isEmpty() ? QString() : gameId + QLatin1Char('_') + region, gameId});
 }
 
-QString AssetManager::logoFor(const QString& gameId) const {
+QString AssetManager::logoFor(const QString& gameId, const QString& serial) const {
     if (gameId.isEmpty()) return {};
-    return find({QStringLiteral("logo_") + gameId, QStringLiteral("logos/") + gameId});
+    const QString base = QStringLiteral("logo_") + gameId, region = GameCatalog::regionCode(serial);
+    // a game without a common logo: the European one, then another region's
+    return find({region.isEmpty() ? QString() : base + QLatin1Char('_') + region, base, QStringLiteral("logos/") + gameId,
+                 base + QStringLiteral("_eu"), base + QStringLiteral("_us"), base + QStringLiteral("_jp")});
+}
+
+QString AssetManager::trophyIcon(const QString& trophyId) const {
+    if (trophyId.isEmpty()) return {};
+    for (const QString& ext : imageExtensions()) {
+        const QString f = layout_.library() + QStringLiteral("/trophies/") + trophyId + QLatin1Char('.') + ext;
+        if (QFileInfo(f).isFile()) return f;
+    }
+    return find({QStringLiteral("trophies/") + trophyId});
 }
 
 QString AssetManager::bannerFor(const QString& gameId) const {

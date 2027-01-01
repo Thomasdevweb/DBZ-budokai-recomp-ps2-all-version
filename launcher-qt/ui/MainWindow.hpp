@@ -32,16 +32,20 @@ class ModsPage;
 class ProgressPage;
 class SecretShortcut;
 class SettingsPage;
+class TrophyPage;
+class UpdateBar;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* secret, QWidget* parent = nullptr);
     ~MainWindow() override;
+    void checkUpdates(bool told); // DEC-195; told: also when nothing is new
 
 protected:
     void closeEvent(QCloseEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
 
 private:
     friend class ::UiTests;
@@ -54,6 +58,7 @@ private:
     void showLibrary();
     void showSettings();
     void showMods(); // DEC-136
+    void showTrophies(); // DEC-194
     void refreshAll();
     void refreshVersions();
     std::optional<Project> currentProject() const;
@@ -100,6 +105,9 @@ private:
     QPushButton* navLibrary_;
     QPushButton* navSettings_;
     QPushButton* navMods_;
+    QPushButton* navTrophies_;
+    QLabel* brand_;
+    UpdateBar* updateBar_;
     QPushButton* status_;
     HomePage* home_;
     GamePage* game_;
@@ -108,6 +116,7 @@ private:
     LibraryPage* library_;
     SettingsPage* settings_;
     ModsPage* mods_;
+    TrophyPage* trophies_;
 
     QString currentId_;
     QString selectedGameId_; // game highlighted in the JEUX column

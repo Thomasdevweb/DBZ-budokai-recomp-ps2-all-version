@@ -31,7 +31,7 @@ class GamePage : public QWidget {
     Q_OBJECT
 public:
     explicit GamePage(QWidget* parent = nullptr);
-    void setProject(const Project& p, const QString& coverPath, const GamePageInfo& info);
+    void setProject(const Project& p, const QString& coverPath, const QString& logoPath, const GamePageInfo& info);
     void focusPrimary();
 
 Q_SIGNALS:

@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     QApplication::setApplicationName(QStringLiteral("Opendbzdc"));
     QApplication::setApplicationDisplayName(QStringLiteral("Opendbzdc")); // DEC-192: also ends the title of every dialog
     QApplication::setApplicationVersion(QStringLiteral(DBZL_VERSION));
-    QApplication::setDesktopFileName(QStringLiteral("dbz-launcher"));
+    QApplication::setDesktopFileName(qEnvironmentVariable("FLATPAK_ID", QStringLiteral("dbz-launcher"))); // icon of the window
 
     if (!dataOk) {
         QMessageBox::critical(nullptr, QStringLiteral("Opendbzdc"), QStringLiteral("Dossier de données inutilisable :\n%1").arg(err));
@@ -89,6 +89,7 @@ int main(int argc, char** argv) {
 
     ui::MainWindow w(ctx, &pad, &secret);
     w.show();
+    if (ctx.settings.boolValue(QStringLiteral("general/checkUpdates"))) w.checkUpdates(false); // DEC-195
     if (!libError.isEmpty())
         QMessageBox::warning(&w, QStringLiteral("Bibliothèque"), libError);
     if (!settingsError.isEmpty())

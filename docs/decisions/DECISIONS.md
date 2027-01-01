@@ -2734,3 +2734,30 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Comparaison avec v0.0.99, Budokai 1 :** images identiques, page ouverte et réglages changés, sur les trois versions (Japon : 100 images jusqu'au combat et 37 sur la page ; Europe 29 ; États-Unis 30).
 - **Non repris :** EXIT de l'écran titre (DEC-097), car Budokai 2 et 3 n'ont pas de menu à cet endroit ; échange des boutons de validation (DEC-110).
 - **Pas vérifié :** Linux, Android, une vraie manette, OpenGL sur ces pages.
+
+## DEC-194 — Trophées des trois jeux, logos et jaquettes par version
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (Windows, sans partie réelle ⚠).
+- **Trophées :** 19 pour Budokai 1, 16 pour Budokai 2, 23 pour Budokai 3, plus un platine par jeu. Liste, origine, conditions et limites : `docs/games/DBZ_TROPHIES.md`. Le jeu écrit, le lanceur affiche (page « Trophées », un onglet par jeu, L1 / R1 à la manette).
+- **Images des trophées :** les images originales trouvées sur le site donné ne sont pas copiées (droits) ; dessins propres, remplaçables par les fichiers du joueur.
+- **Logos :** les 8 logos fournis par l'utilisateur remplacent les jaquettes dans la colonne JEUX ; celui de la version jouée est pris d'abord.
+- **Jaquettes :** affichées seulement pour une ISO identifiée par son SHA-256. Sans ISO ou sans image, une jaquette neutre porte le logo. Les jaquettes définitives seront fournies par l'utilisateur.
+- **Essais :** `dbz-trophies`, `launcher-qt-core` (46 réussis, 1 ignoré), `launcher-qt-ui` (10 réussis, 1 ignoré), `launcher-qt-mods`, `launcher-qt-mods-ui` ; pages regardées en 800×560, 1280×800 et 1920×1080. `QT_QPA_FONTDIR=C:/Windows/Fonts` permet de lancer les tests d'interface sous Windows sans ouvrir de fenêtre.
+
+## DEC-195 — Mises à jour du lanceur par les releases GitHub
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (Windows 11, une machine).
+- **Vérification :** une demande à l'API GitHub à l'ouverture (désactivable) ou sur demande ; seul le nom « Opendbzdc » est envoyé. Toute la liste est lue : les versions du projet sont des « pré-versions », absentes de l'adresse « latest ».
+- **Installation :** version portable Windows seulement, après un clic. Taille et SHA-256 publiés par GitHub vérifiés, puis fichiers remplacés par renommage ; `data/` et `portable.txt` ne sont jamais touchés ; retour complet en arrière si un fichier bloque. L'ancienne version reste dans `data/Library/Backups` (une seule gardée).
+- **Ailleurs (.deb, .rpm, AppImage, Flatpak) :** le bandeau ouvre la page de la version.
+- **Sécurité :** confiance placée dans GitHub et sa connexion chiffrée. Le paquet n'est **pas signé** par une clé du projet (phase 7 de l'audit) ⚠.
+- **Essais :** vraie réponse de GitHub (module TLS de Windows) ; paquet v0.0.100 servi localement et installé en 9 à 14 s sur une copie, avec trois DLL en cours d'usage ; serveur sans fichier, paquet tronqué, mauvaise empreinte, fichier bloqué : ancienne version gardée.
+- **Non essayé :** le téléchargement depuis GitHub lui-même et le redémarrage final, possibles seulement quand deux versions avec ce bandeau seront publiées. Les versions jusqu'à v0.0.100 n'ont pas le bandeau.
+
+## DEC-196 — Flatpak construit par GitHub
+
+- **Date :** 2027-01-01, demandé par l'utilisateur (remplace le « Flatpak : écarté » de DEC-087). **Statut :** Implémenté, **jamais construit** ⚠ (pas de Linux sur cette machine ; premier essai au prochain lancement du workflow).
+- **Contenu :** lanceur Qt Opendbzdc, ancien lanceur, moteur et Zig ; environnement KDE 6.10 de Flathub ; toutes les sources sont fixées par empreinte ou commit. `flatpak/io.github.thomasdevweb.Opendbzdc.yml`, job `flatpak` de `build.yml`, fichier `DBZ-Budokai-Native-Linux-x86_64.flatpak` à joindre aux releases.
+- **Droits demandés :** affichage, son, manettes, réseau (mises à jour), lecture seule du dossier personnel et des disques pour trouver l'ISO. Les sauvegardes sont dans `~/.var/app/io.github.thomasdevweb.Opendbzdc/data`, séparées de celles de l'AppImage.
+- **Contrôle dans GitHub :** paquet installé, chaîne de compilation essayée, lanceur démarré sans écran. Aucun jeu n'y est lancé.
+- **Limite :** Budokai 2 et 3 restent proposés sous Windows seulement (DEC-191). Publication sur Flathub : non demandée.
