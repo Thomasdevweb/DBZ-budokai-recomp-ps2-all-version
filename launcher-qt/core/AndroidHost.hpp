@@ -26,6 +26,10 @@ bool extractToolchain(const QString& dir, QString* error);
 // game.so is loaded, every symbol resolved; no game code runs.
 bool checkGameLibrary(const QString& gameLib, QString* error);
 
+// "ps2-game --measure" in this process (DEC-208), about two seconds: call it
+// from a worker thread. The program's exit status.
+int measureMachine(const QString& out);
+
 // Starts the game's activity (its own process) with its arguments and the
 // PS2_* variables of env.
 bool startGame(const QStringList& args, const QProcessEnvironment& env, QString* error);

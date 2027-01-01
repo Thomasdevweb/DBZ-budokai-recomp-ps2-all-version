@@ -356,6 +356,8 @@ void UiTests::pagesWithProjects() {
         }
     };
 
+    home->setQuality(QStringLiteral("4K"), QStringLiteral("4K — NVIDIA GeForce RTX 5060")); // DEC-208
+    settings->setQuality(QStringLiteral("4K — NVIDIA GeForce RTX 5060"), false);
     check(home, QStringLiteral("home"));
     bool version = false; // the installed version is on the first page
     for (QLabel* l : home->findChildren<QLabel*>())

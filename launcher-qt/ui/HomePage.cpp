@@ -167,6 +167,11 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     versionLabel->setAlignment(Qt::AlignCenter);
     versionLabel->setToolTip(version);
     ll->addWidget(versionLabel);
+    quality_ = new ElidedLabel; // DEC-208
+    quality_->setObjectName(QStringLiteral("muted"));
+    quality_->setAlignment(Qt::AlignCenter);
+    quality_->hide();
+    ll->addWidget(quality_);
 
     // ---- right: detail -------------------------------------------------
     auto* right = new QFrame;
@@ -348,6 +353,12 @@ void HomePage::setCompact(bool on) {
         main_->insertWidget(at, badge_, 0, Qt::AlignHCenter);
         main_->insertWidget(at, cover_, 0, Qt::AlignHCenter);
     }
+}
+
+void HomePage::setQuality(const QString& name, const QString& detail) {
+    quality_->setVisible(!name.isEmpty());
+    quality_->setFullText(QStringLiteral("Image : %1").arg(name));
+    quality_->setToolTip(detail);
 }
 
 void HomePage::fitCover() {

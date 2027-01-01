@@ -28,6 +28,7 @@ struct Ps2Live {
     int native_w, native_h; /* native resolution: size last sent to the renderer (0: none) */
     int native_frac;  /* native resolution, DYNAMIC: eighths of that size drawn (8: all) */
     int max_scale;    /* DEC-122: limit of the auto setting (0: none) */
+    int auto_lines;   /* DEC-208: lines drawn by the auto setting (0: the profile decides) */
     int save_ok_said; /* DEC-180 */
     int pct, pct_want, pct_set; /* DEC-158: render_scale in use / last read */
     uint64_t pct_at;  /* frame pct_want was first read: applied 20 frames later */
@@ -221,8 +222,16 @@ static int render_size(Ps2Live* l, int pct, int pal, int* w, int* h) {
     if (pw <= 0 || ph <= 0) return 0;
     pw = pw * l->native_frac / 8;
     ph = ph * l->native_frac / 8;
-    ps2_render_scaled_size(pw, ph, pct, &pw, &ph);
-    const int capped = pct == PS2_RENDER_SCALE_AUTO ? l->max_scale : 0;
+    if (pct == PS2_RENDER_SCALE_AUTO && l->auto_lines > 0) { /* DEC-208 */
+        int p = (int)((int64_t)l->auto_lines * 100 * l->native_frac / 8 / ph);
+        /* rounded up: a percentage that misses the size by a line draws it */
+        if ((int64_t)ph * p / 100 * 8 < (int64_t)l->auto_lines * l->native_frac) ++p;
+        ps2_render_scaled_size(pw, ph, p < PS2_RENDER_SCALE_MIN ? PS2_RENDER_SCALE_MIN : p > PS2_RENDER_SCALE_MAX ? PS2_RENDER_SCALE_MAX : p, &pw, &ph);
+    } else {
+        ps2_render_scaled_size(pw, ph, pct, &pw, &ph);
+    }
+    const int measured = pct == PS2_RENDER_SCALE_AUTO && l->auto_lines > 0;
+    const int capped = pct == PS2_RENDER_SCALE_AUTO && !measured ? l->max_scale : 0;
     const int lines = pal ? 512 : 448;
     if (capped >= 1 && ph > capped * lines) {
         /* DEC-122: the hardware profile's limit, same shape */
@@ -248,6 +257,7 @@ static int render_size(Ps2Live* l, int pct, int pal, int* w, int* h) {
     *w = pw;
     *h = ph;
     /* DEC-178: the size drawn is above what AUTO would allow here */
+    if (l->auto_lines > 0) return ph > l->auto_lines + l->auto_lines / 50;
     return l->max_scale >= 1 && (ph > l->max_scale * lines || pw > l->max_scale * 640);
 }
 void ps2_live_render_size(Ps2Live* l, int pct, int pal, int* w, int* h) { (void)render_size(l, pct, pal, w, h); }
@@ -307,6 +317,7 @@ static void auto_scale(Ps2Live* l, int pal) {
     }
 }
 
+void ps2_live_set_auto_lines(Ps2Live* l, int lines) { l->auto_lines = lines > 0 ? lines : 0; }
 void ps2_live_set_pal60(Ps2Live* l, int on) { l->pal60 = on != 0; }
 /* the game's pace: 50 Hz only for a PAL picture without pal60 (DEC-130) */
 static int rate_pal(const Ps2Live* l, int pal) { return pal && !l->pal60; }

@@ -75,6 +75,7 @@
 #if defined(__linux__) && !defined(__ANDROID__)
 #define _POSIX_C_SOURCE 200809L /* strict C (Linux): fileno, refused by recent compilers otherwise */
 #endif
+#include "host/ps2_measure.h"
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_pipe.h"
 #include "platform/ps2_fiber.h"
@@ -1535,6 +1536,9 @@ static int runner_main(int argc, char** argv) {
     /* --check-lib: loads PS2_RUNNER_GAMELIB (every symbol resolved now) and
      * stops: the launcher's check of a freshly built library and toolchain */
     if (argc == 2 && strcmp(argv[1], "--check-lib") == 0) return load_gamelib() ? 0 : 1;
+#ifdef PS2_RUNNER_VK
+    if (argc == 3 && strcmp(argv[1], "--measure") == 0) return ps2_measure_run(argv[2]); /* DEC-208 */
+#endif
 #endif
     if (argc != 3 && argc != 4) { fprintf(stderr, "usage: runner <image.bin> <entry-hex> [display.ppm]\n"); return 2; }
 #ifdef PS2_RUNNER_WINDOW
@@ -1929,6 +1933,7 @@ static int runner_main(int argc, char** argv) {
     Ps2HwProfile prof;
     memset(&prof, 0, sizeof prof);
     prof.worker_threads = 1;
+    int auto_lines = 0;
     {
         const char* pv = getenv("PS2_RUNNER_PROFILE");
         if (!(pv && !strcmp(pv, "off"))) {
@@ -1950,6 +1955,10 @@ static int runner_main(int argc, char** argv) {
             { /* tests: PS2_RUNNER_MAX_SCALE=N replaces the profile's limit (0: none) */
                 const char* ms = getenv("PS2_RUNNER_MAX_SCALE");
                 if (ms && *ms) prof.max_scale = atoi(ms);
+            }
+            { /* DEC-208: the quality the launcher measured and chose (lines of the picture) */
+                const char* al = getenv("PS2_RUNNER_AUTO_LINES");
+                if (al && *al && !(sw || hi.gpu_kind == PS2_GPU_KIND_SOFTWARE)) auto_lines = atoi(al);
             }
             fprintf(stderr, "runner: hardware profile %s: %s; ram %llu MiB\n",
                     prof.tier == PS2_TIER_LOW ? "low" : prof.tier == PS2_TIER_MEDIUM ? "medium" : "high", prof.why,
@@ -2080,6 +2089,7 @@ static int runner_main(int argc, char** argv) {
 #endif
             ps2_live_menu(frames.live, &m);
             ps2_live_set_max_scale(frames.live, prof.max_scale); /* DEC-122 */
+            ps2_live_set_auto_lines(frames.live, auto_lines);    /* DEC-208 */
         }
 #endif
     }

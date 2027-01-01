@@ -1,6 +1,7 @@
 // FR : Tests du cœur du DBZ Launcher : catalogue, paramètres, détection de plateforme, vérification ISO, projets.
 #include "core/DataLayout.hpp"
 #include "core/Device.hpp"
+#include "core/Quality.hpp"
 #include "core/DetachedGame.hpp"
 #include "core/DiscImage.hpp"
 #include "core/GameCatalog.hpp"
@@ -103,6 +104,7 @@ class CoreTests : public QObject {
 
 private Q_SLOTS:
     void deviceFit();
+    void quality();
     // DEC-194
     void trophies() {
         const TrophyManager m = TrophyManager::builtin();
@@ -996,6 +998,55 @@ private Q_SLOTS:
 };
 
 // DEC-205: the interface and the game's first window for real screens
+// DEC-208: the sizes chosen from measured figures
+void CoreTests::quality() {
+    const auto text = [](const char* kind, int vram, double low, double high) {
+        return QStringLiteral("gpu = Test GPU\nkind = %1\nvram_mib = %2\nram_mib = 16000\nlow_w = 640\nlow_h = 480\ndraw_us_low = %3\n"
+                              "high_w = 1920\nhigh_h = 1440\ndraw_us_high = %4\n").arg(QLatin1String(kind)).arg(vram).arg(low).arg(high);
+    };
+    const QSize fhd(1920, 1080);
+    const auto lines = [&](const QString& t, bool android = false, QSize screen = QSize(1920, 1080)) {
+        return bestQuality(MachineMeasure::parse(t), screen, android).lines;
+    };
+    const QString rtx5060 = text("discrete", 8110, 48.5, 223); // measured
+    QCOMPARE(lines(rtx5060), 2160);
+    // the game itself on that machine: 5.6 ms at 2160 lines, 14.2 at 3600
+    const MachineMeasure m = MachineMeasure::parse(rtx5060);
+    QVERIFY(std::abs(fightMs(m, 2160) - 5.6) < 0.6);
+    QVERIFY(std::abs(fightMs(m, 3600) - 14.2) < 1.5);
+    QCOMPARE(lines(text("discrete", 24000, 12, 45)), 4320);  // four to five times faster: 8K
+    QCOMPARE(lines(text("discrete", 8110, 12, 45)), 2160);   // as fast, not the memory
+    QCOMPARE(lines(text("discrete", 4000, 200, 1000)), 1080);
+    QCOMPARE(lines(text("integrated", 0, 3000, 20000)), 448);
+    QCOMPARE(lines(text("software", 0, 1, 2)), 448);         // whatever it says
+    QCOMPARE(lines(text("discrete", 24000, 12, 45), true, QSize(3120, 1440)), 1440); // a phone: its screen
+    // Galaxy S24 Ultra, measured (no pixel interlock): 960x720 held 57 to 60 pictures/s, 1920x1440 did not
+    const QString s24 = text("integrated", 15180, 527.84, 1023.79) + QStringLiteral("interlock = 0\n");
+    QCOMPARE(lines(s24, true, QSize(3120, 1440)), 720);
+    QVERIFY(fightMs(MachineMeasure::parse(s24), 1440) > 14.0);
+    QVERIFY(!bestQuality(MachineMeasure::parse(QStringLiteral("gpu = X\ndraw_us_low = nan")), fhd, false).valid());
+    QVERIFY(!bestQuality(MachineMeasure::parse(QString()), fhd, false).valid());
+    QTemporaryDir dir;
+    QVERIFY(!loadQuality(dir.path()).valid());
+    const Quality q = bestQuality(m, fhd, false);
+    QVERIFY(saveQuality(dir.path(), q));
+    QCOMPARE(loadQuality(dir.path()).lines, 2160);
+    QCOMPARE(loadQuality(dir.path()).name(), QStringLiteral("4K"));
+    QCOMPARE(loadQuality(dir.path()).gpu, QStringLiteral("Test GPU"));
+    Quality low = q; // measured while the machine was busy
+    low.lines = 1080;
+    QCOMPARE(keepBest(q, low, false).lines, 2160);
+    QCOMPARE(keepBest(q, low, true).lines, 1080);
+    QCOMPARE(keepBest(low, q, false).lines, 2160);
+    low.gpu = QStringLiteral("Other GPU");
+    QCOMPARE(keepBest(q, low, false).lines, 1080);
+    QFile f(dir.filePath(QStringLiteral("quality.ini")));
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("lines = 99999\n");
+    f.close();
+    QVERIFY(!loadQuality(dir.path()).valid()); // damaged: as if never measured
+}
+
 void CoreTests::deviceFit() {
     using namespace device;
     QCOMPARE(autoScalePercent({1920, 1040}, false), 100);

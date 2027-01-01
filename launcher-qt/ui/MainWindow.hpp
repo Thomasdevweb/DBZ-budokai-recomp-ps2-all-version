@@ -4,6 +4,7 @@
 #include "core/DecompilePipeline.hpp"
 #include "core/DetachedGame.hpp"
 #include "core/IsoManager.hpp"
+#include "core/Quality.hpp"
 #include "ui/AppContext.hpp"
 
 #include <QElapsedTimer>
@@ -41,6 +42,8 @@ public:
     MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* secret, QWidget* parent = nullptr);
     void setStatus(const QString& text); // the running job, in the header
     ~MainWindow() override;
+    // DEC-208: best picture of this machine, measured in the background
+    void measureQuality(bool asked = false);
     void checkUpdates(bool told); // DEC-195; told: also when nothing is new
 
 protected:
@@ -118,6 +121,8 @@ private:
     ProgressPage* progress_;
     LibraryPage* library_;
     SettingsPage* settings_;
+    QualityProbe* probe_ = nullptr;
+    void showQuality(const Quality& q);
     ModsPage* mods_;
     TrophyPage* trophies_;
 

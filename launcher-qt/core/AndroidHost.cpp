@@ -79,6 +79,18 @@ bool extractToolchain(const QString& dir, QString* error) {
     return true;
 }
 
+int measureMachine(const QString& out) {
+    void* h = dlopen((libDir() + QStringLiteral("/" LC_TOOL_GAME)).toUtf8().constData(), RTLD_NOW); // stays loaded
+    auto* run = h ? reinterpret_cast<int (*)(const char*)>(dlsym(h, "ps2_measure_run")) : nullptr;
+    if (!run) return 1;
+    // the game's own cache (GameRunner): the GPU's programs are prepared once
+    // (11 s the first time on a Galaxy S24 Ultra), here instead of in the game
+    qputenv("PS2_VK_CACHE", QFileInfo(out).absolutePath().toUtf8() + "/vulkan-cache.bin");
+    const int code = run(out.toUtf8().constData());
+    qunsetenv("PS2_VK_CACHE");
+    return code;
+}
+
 bool checkGameLibrary(const QString& gameLib, QString* error) {
     const QByteArray host = (libDir() + QStringLiteral("/" LC_TOOL_GAME)).toUtf8();
     // both stay loaded; the game itself starts in another process

@@ -12,6 +12,7 @@
 #include <QFileInfo>
 #include <QMessageBox>
 #include <QScreen>
+#include <QTimer>
 
 #ifdef Q_OS_ANDROID
 #include <QAbstractScrollArea>
@@ -201,6 +202,7 @@ int main(int argc, char** argv) {
     if (room.width() <= 1280 || room.height() <= 800) w.showMaximized();
     else w.show();
 #endif
+    QTimer::singleShot(500, &w, [&w] { w.measureQuality(); }); // DEC-208, once the window is drawn
     if (ctx.settings.boolValue(QStringLiteral("general/checkUpdates"))) w.checkUpdates(false); // DEC-195
     if (!libError.isEmpty())
         QMessageBox::warning(&w, QStringLiteral("Bibliothèque"), libError);

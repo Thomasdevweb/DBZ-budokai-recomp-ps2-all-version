@@ -75,6 +75,7 @@ class HomePage : public QWidget {
     Q_OBJECT
 public:
     explicit HomePage(QWidget* parent = nullptr);
+    void setQuality(const QString& name, const QString& detail); // DEC-208, empty: hidden
     void setGames(const QList<HomeGame>& games, const QString& selectedGameId);
     void setDetail(const HomeDetail& d);
     void focusCover();
@@ -116,6 +117,7 @@ private:
     QLabel* statusText_;
     QLabel* statusInfo_;
     ElidedLabel* hash_;
+    ElidedLabel* quality_;
     QPushButton* primary_;
     QPushButton* selectIso_;
     QString selectedGame_;

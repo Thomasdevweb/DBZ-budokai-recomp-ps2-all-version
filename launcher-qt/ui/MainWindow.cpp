@@ -3,6 +3,7 @@
 
 #include "ui/SiteWidgets.hpp"
 
+#include "core/Device.hpp"
 #include "core/GameRunner.hpp"
 #include "core/Logger.hpp"
 #include "ui/GamePage.hpp"
@@ -247,6 +248,14 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
         refreshAll();
     });
     connect(settings_, &SettingsPage::clearCacheRequested, this, &MainWindow::clearCache);
+    probe_ = new QualityProbe(ctx_.tools.game(), ctx_.layout.root(), this); // DEC-208
+    connect(probe_, &QualityProbe::finished, this, [this](const Quality& q, const QString& error) {
+        Logger::instance().log(error.isEmpty() ? LogLevel::Info : LogLevel::Warning, QStringLiteral("quality"),
+                               error.isEmpty() ? QStringLiteral("%1, %2 lignes, images lourdes %3 ms").arg(q.gpu).arg(q.lines).arg(q.frameMs, 0, 'f', 1) : error);
+        showQuality(q);
+    });
+    connect(settings_, &SettingsPage::measureRequested, this, [this] { measureQuality(true); });
+    showQuality(loadQuality(ctx_.layout.root()));
     connect(settings_, &SettingsPage::resetRequested, this, [this] {
         if (!confirm(this, QStringLiteral("Réinitialiser"),
                      QStringLiteral("Remettre tous les paramètres du lanceur à leur valeur par défaut ?\n"
@@ -336,6 +345,17 @@ void MainWindow::showTrophies() {
     trophies_->showGame(selectedGameId_);
     showPage(trophies_);
     trophies_->focusList();
+}
+
+void MainWindow::showQuality(const Quality& q) {
+    const QString text = q.valid() ? QStringLiteral("%1 — %2").arg(q.name(), q.gpu) : QString();
+    settings_->setQuality(text, false);
+    home_->setQuality(q.name(), text);
+}
+
+void MainWindow::measureQuality(bool asked) {
+    if (busy() || gameActive()) return; // the machine is not free: the measure would be wrong
+    if (probe_->start(device::screen(), asked)) settings_->setQuality({}, true);
 }
 
 void MainWindow::checkUpdates(bool told) { updateBar_->check(told); }

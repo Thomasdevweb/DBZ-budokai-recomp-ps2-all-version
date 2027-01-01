@@ -2849,3 +2849,15 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Mesure, démonstration de combat, sans pack HD :** échelle 100 % (1920 × 1440) : 20 images/s avant, 52 après au même instant ; 35 % en 16:9 : 48 à 54 avant, 57 à 60 après, GPU occupé 40 % au lieu de 67 %.
 - **DEC-170 (une seule passe) :** aucun gain mesurable en plus, reste éteint.
 - **Limites :** à 100 %, certains passages descendent encore à 38 images/s ; la toute première partie saccade pendant que les programmes se préparent (gardés ensuite dans `vulkan-cache.bin`).
+
+## DEC-208 — Le lanceur mesure la machine et choisit la qualité de l'image
+
+- **Date :** 2027-01-02, demande de l'utilisateur. **Statut :** Testé sous Windows (RTX 5060) ; Android : mesure essayée seule sur le S24 Ultra ; l'essai dans le lanceur et en jeu (720p, grosses attaques) est reporté à la demande de l'utilisateur ⚠.
+- **Mesure :** `ps2-game --measure FICHIER` (`engine/host/ps2_measure.c`) dessine pendant 1,5 s, sans fenêtre, des images entières texturées, filtrées, mélangées, avec test de profondeur, en 640 × 480 puis 1920 × 1440. Le lanceur la démarre en arrière-plan à son ouverture (processus à part sur PC, tâche à part sur Android) et garde le résultat dans `quality.ini`.
+- **Calcul (`launcher-qt/core/Quality.cpp`) :** temps des passages les plus lourds d'un combat, en 16:9, comparé à 10 ms sur PC et 8 ms sur téléphone (une image dure 16,7 ms). Tailles : PS2, 540p, 720p, 900p, 1080p, 1440p, 4K, 8K. La 4K et la 8K demandent aussi assez de mémoire. Un téléphone ne dépasse jamais son écran.
+- **Application :** `PS2_RUNNER_AUTO_LINES` ; l'échelle AUTO du jeu dessine ce nombre de lignes, même au-delà de l'écran, au plus 400 % et 7680 × 4320. Une échelle choisie par le joueur reste prioritaire. Sans mesure, le profil de DEC-122 décide comme avant.
+- **Calage :** RTX 5060, combat automatique : 5,6 ms par image à 2160 lignes, 14,2 à 3600 ; neuf fois le coût d'une image mesurée. Sans verrou de pixels, seul le coût par pixel sert (facteur 21, tiré du S24 ; la RTX forcée dans ce mode : 9 à 14).
+- **Résultats :** RTX 5060 : 4K, 59,9 images/s tenues. S24 Ultra : 720p.
+- **Machine occupée pendant la mesure :** la qualité déjà trouvée n'est pas baissée ; « Recalculer » (Paramètres, Performances) remplace toujours.
+- **Coût :** première ouverture sur téléphone environ 13 s en arrière-plan (programmes du GPU préparés et gardés pour le jeu).
+- **Limites :** ⚠ calage sur deux appareils seulement ; le processeur n'entre pas dans le calcul ; les packs de textures HD non plus.

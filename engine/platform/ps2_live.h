@@ -115,6 +115,10 @@ void ps2_live_menu(Ps2Live* l, const Ps2LiveMenu* m);
  * scale chosen by the player (x1..x4, OFF) is not limited.
  * FR : plafond de la resolution interne en mode auto (profil materiel). */
 void ps2_live_set_max_scale(Ps2Live* l, int max_scale);
+/* DEC-208: lines drawn by render_scale AUTO (0: none, the profile decides):
+ * the size measured for this machine by the launcher, in the picture's
+ * shape, never above 400 % of its size on the screen nor 7680 x 4320 */
+void ps2_live_set_auto_lines(Ps2Live* l, int lines);
 /* DEC-158: the size the native resolution draws at render_scale pct
  * (PS2_RENDER_SCALE_AUTO or 25..400) for the window as it is now; 0 x 0
  * when minimised; at least 640 x 448 (PAL 512 lines). Shown by the game's menu next to the percentage. */

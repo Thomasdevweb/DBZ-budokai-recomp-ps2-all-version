@@ -19,6 +19,7 @@ add_library(dbzlauncher_core STATIC
   core/Logger.cpp
   core/SettingsManager.cpp
   core/Device.cpp
+  core/Quality.cpp
   core/GameCatalog.cpp
   core/DiscImage.cpp
   core/PlatformDetector.cpp

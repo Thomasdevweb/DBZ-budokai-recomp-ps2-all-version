@@ -12,6 +12,7 @@ class QListWidget;
 class QStackedWidget;
 class QVBoxLayout;
 class QLabel;
+class QPushButton;
 class QComboBox;
 
 namespace dbzl {
@@ -26,6 +27,7 @@ public:
     explicit SettingsPage(SettingsManager& settings, QWidget* parent = nullptr);
     void reload(); // values from the manager (after a reset)
     void setDiagnostics(const QString& text);
+    void setQuality(const QString& text, bool measuring); // DEC-208
     void focusCategories();
     // DEC-128: the versions of the selected game (project id, label) and the
     // one JOUER starts; the combo is disabled with fewer than two
@@ -39,6 +41,7 @@ Q_SIGNALS:
     void openDataFolderRequested();
     void openLogsRequested();
     void checkUpdatesRequested(); // DEC-195
+    void measureRequested(); // DEC-208
     void versionChosen(const QString& projectId); // DEC-128
     void back();
 
@@ -59,6 +62,8 @@ private:
     QStackedWidget* stack_;
     QList<std::function<void()>> loaders_;
     QLabel* diagnostics_ = nullptr;
+    QLabel* quality_ = nullptr;
+    QPushButton* measure_ = nullptr;
     QLabel* versionsTitle_ = nullptr;
     QComboBox* versions_ = nullptr;
 };

@@ -2,6 +2,7 @@
 #include "core/GameRunner.hpp"
 
 #include "core/Device.hpp"
+#include "core/Quality.hpp"
 
 #include "core/VersionInstall.hpp"
 #include "launcher_core.h"
@@ -118,6 +119,9 @@ LaunchPlan GameRunner::plan(const Project& project) const {
     setDefault("PS2_RUNNER_THREADS", "1");
     setDefault("PS2_VK_HARDWARE", "1");
     setDefault("PS2_RUNNER_HOLD", "0");
+    // DEC-208: size drawn by the automatic setting, measured on this machine;
+    // a percentage chosen by the player in the game stays his
+    if (const Quality q = loadQuality(data); q.valid()) setDefault("PS2_RUNNER_AUTO_LINES", QByteArray::number(q.lines).constData());
     const QString padb = tools_.toolsDir + QStringLiteral("/gamecontrollerdb.txt");
     if (QFileInfo::exists(padb) && !env.contains(QStringLiteral("PS2_RUNNER_PAD_DB"))) env.insert(QStringLiteral("PS2_RUNNER_PAD_DB"), padb);
     const QString padu = data + QStringLiteral("/gamecontrollerdb.txt");

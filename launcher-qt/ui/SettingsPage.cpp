@@ -180,6 +180,17 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     // ---- Performances ---------------------------------------------------
     l = page(QStringLiteral("Performances"), QStringLiteral("Ressources utilisées par la décompilation et la compilation."));
     addHelp(l, QStringLiteral("Votre appareil : %1").arg(deviceSummary()));
+    {
+        quality_ = new QLabel;
+        quality_->setWordWrap(true);
+        measure_ = new SlantButton(QStringLiteral("Recalculer"));
+        l->addWidget(quality_);
+        l->addWidget(measure_, 0, Qt::AlignLeft);
+        addHelp(l, QStringLiteral("Le lanceur mesure la carte graphique à son ouverture et donne au jeu la meilleure image qu'elle tient, jusqu'à la 8K. "
+                                  "Une valeur choisie dans le jeu (Options, Vidéo, échelle) reste prioritaire ; AUTO reprend ce calcul."));
+        connect(measure_, &QPushButton::clicked, this, &SettingsPage::measureRequested);
+        setQuality({}, false);
+    }
     const SettingsManager automatic((QString())); // every value automatic: what this machine would get now
     addSpin(l, QStringLiteral("performance/threads"), QStringLiteral("Processus de compilation en parallèle"), 0, 64, 1,
             QStringLiteral("Automatique (%1)").arg(pipelineOptionsFrom(automatic).threads), {},
@@ -263,6 +274,12 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
 
     categories_->setCurrentRow(0);
     reload();
+}
+
+void SettingsPage::setQuality(const QString& text, bool measuring) {
+    quality_->setText(QStringLiteral("<b>Qualité d'image choisie :</b> %1")
+                          .arg(measuring ? QStringLiteral("mesure en cours…") : text.isEmpty() ? QStringLiteral("pas encore calculée") : text.toHtmlEscaped()));
+    measure_->setEnabled(!measuring);
 }
 
 void SettingsPage::setVersions(const QString& gameTitle, const QList<QPair<QString, QString>>& versions, const QString& currentId) {
