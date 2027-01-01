@@ -2670,4 +2670,14 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
   - images : 228 comparées, toutes identiques ;
   - son : les bibliothèques de Budokai 1 cherchent elles aussi la table des appels système, présente sur la console et absente de l'ancien moteur. Elles la trouvent maintenant : démarrage plus court (2 368 128 cycles sur la version européenne, une demi-image), son décalé ensuite de 512 échantillons (11 ms) au plus. Moteur reconstruit sans cette table : son identique au bit près sur les trois versions, combat japonais de 105 s compris.
 - **Pas vérifié :** le son des deux jeux n'a été écouté par personne (mesuré seulement : présent) ; versions européennes, autres modes, autres personnages ; Linux, Android, OpenGL, Direct3D 11.
-- **Limite :** Budokai 3 est lent (ISSUE-158).
+- **Limite :** Budokai 3 est lent (ISSUE-158, corrigé par DEC-188).
+
+## DEC-188 — Budokai 3 : ne compter que la région lue d'une texture
+
+- **Date :** 2027-01-01. **Statut :** Testé (Windows, RTX 5060, Vulkan ; tests unitaires aussi en OpenGL et sur processeur).
+- **Cause de la lenteur (ISSUE-158) :** Budokai 3 assemble son image par 16 dessins (8 bandes, deux fois) qui relisent le tampon dessiné : région de 512 × 448 d'une texture déclarée 1024 × 1024. Le moteur comptait la taille déclarée ; le tampon de profondeur, rangé juste après, semblait lu. Il était donc relu depuis la carte graphique et le lot coupé à chaque bande.
+- **Correction (`ps2_gpu.cpp`) :** quand la texture déclarée déborde sur un tampon en cours de dessin ou gardé sur la carte graphique, et que la région n'y va pas, seule la région compte (`texel_last`). Aucune copie décodée n'est alors faite, car elle couvre la texture entière.
+- **Essai écarté :** compter la région partout. Une copie décodée gardait alors des morceaux non envoyés (un œil faux dans un menu, 1 image sur 95). Test ajouté.
+- **Mesures, Budokai 3 jusqu'au combat (5 700 VBLANK) :** relectures 93 176 → 1 819, lots 232 455 → 147 072 ; 38 → 60 images/s en combat.
+- **Budokai 2 :** relectures 16 677 → 5 275.
+- **Comparaison avant/après :** images et son identiques sur Budokai 1 (228 images, trois versions), 2 et 3 (95 images chacun).

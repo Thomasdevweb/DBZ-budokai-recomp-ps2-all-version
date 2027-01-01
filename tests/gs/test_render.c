@@ -1433,6 +1433,96 @@ static void read_rect_test(void) {
            (unsigned long long)(stats().peeks - p0), (unsigned long long)(stats().resolves - r0));
     env();
 }
+/* DEC-188: the title and the fights of Budokai 3 put their picture together
+ * with strips that read the buffer just drawn: a region (REGION_CLAMP) of a
+ * 1024 x 1024 texture, the Z buffer right after the region in local memory.
+ * The strips read nothing of it: the same batches, read backs and picture as with
+ * a texture of the region's own size. A region that does reach the Z buffer
+ * gets the depths just drawn. */
+static void region_strips(int region, uint32_t* out, uint64_t* reads, uint64_t* cuts) {
+    clear();
+    tex_env();
+    rng = 0x3c6ef372fe94f82bull;
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | 1u << 17); /* ZTE, ALWAYS: Z written */
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, 32 | (uint64_t)FBW << 16); /* the picture read, then Z at ZBP = 64 */
+    for (uint32_t i = 0; i < 40; ++i) {
+        const uint32_t x = rnd() % 200, y = rnd() % 200;
+        sprite(0, x, y, x + 1 + rnd() % 56, y + 1 + rnd() % 56, rnd(), rnd());
+    }
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16);
+    ps2_gs_write(&gs, PS2_GS_TEX1_1, 1u << 5); /* bilinear */
+    ps2_gs_write(&gs, PS2_GS_ALPHA_1, 0x44);
+    const uint64_t size = region ? 10 : 8;
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, 32u * 32u | (uint64_t)FBW << 14 | size << 26 | size << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+    ps2_gs_write(&gs, PS2_GS_CLAMP_1, region ? 2 | 2 << 2 | (uint64_t)255 << 14 | (uint64_t)255 << 34 : 1 | 1 << 2);
+    const Ps2RenderStats a = stats();
+    for (uint32_t x = 0; x < 256; x += 32)
+        for (uint32_t k = 0; k < 2; ++k) {
+            ps2_gs_write(&gs, PS2_GS_PRIM, 6 | 1u << 4 | 1u << 8 | k << 6);
+            rgba(0x80808080u);
+            uv(x * 16 + 8, k * 16);
+            xyz(x << 4, 0, 0, 1);
+            uv((x + 32) * 16 + 8, (256 + k) * 16);
+            xyz((x + 32) << 4, 256 << 4, 0, 1);
+        }
+#ifndef PS2_TEST_SW
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, 200 | (uint64_t)FBW << 16); /* another buffer: the strips are drawn */
+    sprite(0, 0, 0, 1, 1, 0, 0);
+#endif
+    const Ps2RenderStats b = stats();
+    *reads = b.resolves - a.resolves;
+    *cuts = b.flushes - a.flushes;
+    flush();
+    for (uint32_t y = 0; y < 256; ++y)
+        for (uint32_t x = 0; x < 256; ++x) out[y * 256 + x] = *pix(x, y);
+}
+static void region_bound_test(void) {
+    static uint32_t img[2][65536];
+    uint64_t reads[2] = {0, 0}, cuts[2] = {0, 0};
+    for (int i = 0; i < 2; ++i) region_strips(i, img[i], &reads[i], &cuts[i]);
+    uint32_t lit = 0;
+    for (uint32_t i = 0; i < 65536; ++i) lit += (img[1][i] & 0xffffffu) != 0;
+    CHECK(lit > 10000);
+    CHECK_EQ(memcmp(img[0], img[1], sizeof img[0]), 0);
+    if (kVulkan) { CHECK_EQ(reads[1], reads[0]); CHECK_EQ(cuts[1], cuts[0]); }
+    printf("  strips of a region: %llu batches, %llu read backs\n", (unsigned long long)cuts[1], (unsigned long long)reads[1]);
+    /* a region down to line 287: its last lines are the Z buffer's */
+    clear();
+    tex_env();
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 1u << 16 | 1u << 17);
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, 32 | (uint64_t)FBW << 16);
+    sprite(0, 0, 0, 256, 64, 0x80102030u, 0x00aabbccu);
+    ps2_gs_write(&gs, PS2_GS_TEST_1, 0);
+    ps2_gs_write(&gs, PS2_GS_FRAME_1, (uint64_t)FBW << 16);
+    ps2_gs_write(&gs, PS2_GS_TEX0_1, 32u * 32u | (uint64_t)FBW << 14 | (uint64_t)10 << 26 | (uint64_t)10 << 30 | (uint64_t)1 << 34 | (uint64_t)1 << 35);
+    ps2_gs_write(&gs, PS2_GS_CLAMP_1, 2 | 2 << 2 | (uint64_t)255 << 14 | (uint64_t)287 << 34);
+    tsprite(0, 0, 64, 32, 0, 256 * 16, 64 * 16, 288 * 16, 0x80808080u);
+    flush();
+    int bad = 0;
+    for (uint32_t y = 0; y < 32; ++y)
+        for (uint32_t x = 0; x < 64; ++x) bad += *pix(x, y) != 0x00aabbccu;
+    CHECK_EQ(bad, 0);
+    /* two regions of one texture (an atlas: the eyes of a menu's character),
+     * read one after the other: the second must not come from a copy decoded
+     * for the first, before its own pages were sent */
+    bad = 0;
+    for (uint32_t n = 0; n < 4; ++n) {
+        tex_env();
+        ps2_gs_write(&gs, PS2_GS_TEX0_1, tex0v(PS2_PSMCT32, 2, 7, 7, 1, 1, 0, 0, 0));
+        for (uint32_t y = 0; y < 128; ++y)
+            for (uint32_t x = 0; x < 128; ++x) ps2_gs_write_pixel(vram, PS2_PSMCT32, TBP, 2, x, y, n << 24 | y << 8 | x);
+        for (uint32_t k = 0; k < 2; ++k) {
+            const uint32_t v0 = k ? 96 : 0;
+            ps2_gs_write(&gs, PS2_GS_CLAMP_1, 2 | 2 << 2 | (uint64_t)127 << 14 | (uint64_t)v0 << 24 | (uint64_t)(v0 + 31) << 34);
+            tsprite(0, k * 32, 128, k * 32 + 32, 0, v0 * 16, 128 * 16, (v0 + 32) * 16, 0x80808080u);
+            flush();
+        }
+        for (uint32_t y = 0; y < 64; ++y)
+            for (uint32_t x = 0; x < 128; ++x) bad += *pix(x, y) != (n << 24 | (y < 32 ? y : y + 64) << 8 | x);
+    }
+    CHECK_EQ(bad, 0);
+    env();
+}
 /* DEC-184: texture pages of local memory are sent to the GPU only when they
  * were written since. Random draws reading four textures (32-bit and 8-bit,
  * two pages each) while transfers, complete or stopped in the middle, local
@@ -3241,6 +3331,7 @@ int main(int argc, char** argv) {
         pick_pass_test();
         large_batch_test();
         read_rect_test();
+        region_bound_test();
         kept_pages_test();
         same_state_test();
         gpu_copy_test();

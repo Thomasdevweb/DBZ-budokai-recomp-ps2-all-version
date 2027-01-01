@@ -829,6 +829,14 @@ uint32_t texel_max(uint32_t mode, uint32_t size_log2, uint32_t mn, uint32_t mx) 
     if (mode == 3) return std::max(m, mn | mx);
     return m;
 }
+// DEC-188: the last texel really read by a primitive: a region ends at its
+// bounds, whatever the declared size (the shader's wrap()). texel_max also
+// counts the declared size, which the decoded copies (light_slot) cover.
+// FR : dernier texel vraiment lu ; une region s'arrete a ses bornes.
+uint32_t texel_last(uint32_t mode, uint32_t size_log2, uint32_t mn, uint32_t mx) {
+    return mode == 2 ? std::max(mn, mx) : mode == 3 ? mn | mx : (1u << size_log2) - 1u;
+}
+constexpr uint32_t kNoLight = UINT32_MAX - 1u; // PrimRec.ltex until the flush: never a decoded copy (light_prepare)
 BlockRange texture_blocks(uint32_t psm, uint32_t tbp, uint32_t tbw, uint32_t umax, uint32_t vmax) {
     // page geometry of the storage layout (as locate in ps2_gs.c): T8H, T4HL
     // and T4HH live in the 32-bit layout
@@ -1703,7 +1711,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     Ps2Gpu::SameState& kept = gp->same;
     const bool same = p->state && p->state == kept.state && p->type == 3 && !(gp->batch_prims && gp->prims.size() >= gp->batch_prims) &&
                       kept.clut_loads == gp->gs->clut_loads && (kept.nat && z24()) == gp->batch_native;
-    bool nat_state = false, target_apart = true;
+    bool nat_state = false, target_apart = true, region_only = false;
     BlockRange t{};
     if (same) nat = gp->batch_native;
     else {
@@ -1736,6 +1744,25 @@ void on_prim(void* user, const Ps2GsPrim* p) {
             t = texture_blocks(tpsm, field(p->tex0, 0, 14), field(p->tex0, 14, 6),
                                texel_max(field(p->clamp, 0, 2), tw, field(p->clamp, 4, 10), field(p->clamp, 14, 10)),
                                texel_max(field(p->clamp, 2, 2), th, field(p->clamp, 24, 10), field(p->clamp, 34, 10)));
+            // DEC-188: a region of a texture declared larger, over a buffer
+            // being drawn or kept on the GPU (Budokai 3: a 512 x 448 region
+            // of 1024 x 1024, the Z buffer right after it, read back for each
+            // strip of the picture): only the region counts, and no decoded
+            // copy is made, it would hold what is out of date past the region
+            if (field(p->clamp, 0, 2) >= 2u || field(p->clamp, 2, 2) >= 2u) {
+                const BlockRange in = texture_blocks(tpsm, field(p->tex0, 0, 14), field(p->tex0, 14, 6),
+                                                     texel_last(field(p->clamp, 0, 2), tw, field(p->clamp, 4, 10), field(p->clamp, 14, 10)),
+                                                     texel_last(field(p->clamp, 2, 2), th, field(p->clamp, 24, 10), field(p->clamp, 34, 10)));
+                auto drawn = [&](const BlockRange& b) {
+                    return targets_dirty_in(gp, b.lo, b.hi) ||
+                           (!gp->prims.empty() && (overlaps(b, target_blocks(gp->fbp * 32u, gp->fbw, gp->area)) ||
+                                                   (gp->uses_z && overlaps(b, target_blocks(gp->zbp * 32u, gp->fbw, gp->area)))));
+                };
+                if (in.hi < t.hi && drawn({in.hi, t.hi})) {
+                    t = in;
+                    region_only = true;
+                }
+            }
         }
         if (tme && !gp->prims.empty()) {
             // DEC-124: drawn only; the next draw reads back the buffers its
@@ -1793,7 +1820,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
     }
 
     PrimRec r = same ? kept.rec : PrimRec{};
-    r.ltex = UINT32_MAX; // DEC-155: set at the flush (light_prepare)
+    r.ltex = region_only && gp->light_on ? kNoLight : UINT32_MAX; // DEC-155: set at the flush (light_prepare)
     const Ps2GsVertex& last = p->v[n - 1]; // flat colour / sprite attributes: last vertex (to confirm)
     bool gouraud = p->type == 3 && (attr & (1u << 3));
     bool zinterp = p->type == 3 && !(p->v[0].z == p->v[1].z && p->v[1].z == p->v[2].z);
@@ -1824,7 +1851,8 @@ void on_prim(void* user, const Ps2GsPrim* p) {
             if (!gp->tex_page[q]) { gp->tex_page[q] = 1; gp->tex_pages.push_back(q); }
         }
         // texture pack (DEC-073); REGION_REPEAT keeps the original
-        if (!gp->page_gen.empty() && field(p->clamp, 0, 2) != 3 && field(p->clamp, 2, 2) != 3) {
+        // (DEC-188: region_only has a drawn buffer among its pages: never replaced)
+        if (!region_only && !gp->page_gen.empty() && field(p->clamp, 0, 2) != 3 && field(p->clamp, 2, 2) != 3) {
             uint64_t zone = prim_zone(p);
             uint64_t area = 0;
             int32_t ri = texture_rep(gp, p, first, lastp, zone, &area);
@@ -1878,7 +1906,7 @@ void on_prim(void* user, const Ps2GsPrim* p) {
             target_apart = !overlaps(t, target_blocks(gp->fbp * 32u, gp->fbw, most)) &&
                            !(gp->uses_z && overlaps(t, target_blocks(gp->zbp * 32u, gp->fbw, most)));
         }
-        const bool keep = gp->same_on && p->type == 3 && target_apart && (!tme || gp->page_gen.empty());
+        const bool keep = gp->same_on && p->type == 3 && target_apart && !region_only && (!tme || gp->page_gen.empty());
         kept.state = keep ? p->state : 0;
         kept.clut_loads = gp->gs->clut_loads;
         kept.rec = r;
@@ -3557,7 +3585,7 @@ void light_prepare(Ps2Gpu* gp) {
     // memory meanwhile, and a slot in use is not taken back)
     const PrimRec* last = nullptr;
     for (PrimRec& p : gp->prims) {
-        if (!light_eligible(p)) p.ltex = UINT32_MAX;
+        if (p.ltex == kNoLight || !light_eligible(p)) p.ltex = UINT32_MAX;
         else if (last && last->t0 == p.t0 && !((last->t1 ^ p.t1) & 0xff9fu) && last->texa == p.texa && last->clut == p.clut) p.ltex = last->ltex;
         else {
             p.ltex = light_slot(gp, p);
