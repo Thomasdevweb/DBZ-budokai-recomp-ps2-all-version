@@ -2756,7 +2756,7 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 ## DEC-196 — Flatpak construit par GitHub
 
-- **Date :** 2027-01-01, demandé par l'utilisateur (remplace le « Flatpak : écarté » de DEC-087). **Statut :** Implémenté, **jamais construit** ⚠ (pas de Linux sur cette machine ; premier essai au prochain lancement du workflow).
+- **Date :** 2027-01-01, demandé par l'utilisateur (remplace le « Flatpak : écarté » de DEC-087). **Statut :** Testé sur la machine de GitHub seulement (2027-01-01, commit 8ae567f : construit, 57 Mo, installé, chaîne de compilation OK, lanceur démarré sans écran). Aucun jeu lancé, jamais essayé sur un vrai PC Linux ni un Steam Deck ⚠.
 - **Contenu :** lanceur Qt Opendbzdc, ancien lanceur, moteur et Zig ; environnement KDE 6.10 de Flathub ; toutes les sources sont fixées par empreinte ou commit. `flatpak/io.github.thomasdevweb.Opendbzdc.yml`, job `flatpak` de `build.yml`, fichier `DBZ-Budokai-Native-Linux-x86_64.flatpak` à joindre aux releases.
 - **Droits demandés :** affichage, son, manettes, réseau (mises à jour), lecture seule du dossier personnel et des disques pour trouver l'ISO. Les sauvegardes sont dans `~/.var/app/io.github.thomasdevweb.Opendbzdc/data`, séparées de celles de l'AppImage.
 - **Contrôle dans GitHub :** paquet installé, chaîne de compilation essayée, lanceur démarré sans écran. Aucun jeu n'y est lancé.

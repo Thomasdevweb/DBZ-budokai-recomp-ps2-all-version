@@ -162,7 +162,7 @@
 | ISSUE-160 | Budokai 2 : ligne de pixels parasites sous la barre d'aide des menus (Japon et Europe) | Basse | image agrandie seulement (absente avec `internal_scale = off`) : sous le dernier pixel de la console, le dessin lit la ligne de texture suivante | Non commencé |
 | ISSUE-161 | Budokai 2 et 3 en 16:9 et 16:10 : barres de vie, textes et menus étirés en largeur ; la ligne ajoutée n'a pas de phrase d'aide dans Budokai 2 | Basse | la scène 3D, elle, est juste (DEC-193) ; aucun message du jeu ne convient dans Budokai 2 | Non commencé |
 | ISSUE-162 | Trophées (DEC-194) jamais gagnés en jouant ; aucun message dans la partie quand un trophée est obtenu | Moyenne | conditions vérifiées dans la mémoire seulement ; visibles dans la page « Trophées » du lanceur | Ouvert |
-| ISSUE-163 | Flatpak (DEC-196) jamais construit ni lancé | Moyenne | attend le prochain lancement du workflow GitHub | Ouvert |
+| ISSUE-163 | Flatpak (DEC-196) : aucun jeu préparé ni lancé dedans ; image, son et manettes non essayés | Moyenne | construit, installé et démarré sans écran sur GitHub ; demande un vrai PC Linux ou un Steam Deck | Ouvert |
 | ISSUE-150 | Tests Vulkan sur RTX 5060 : 7 échecs (`test_render.c` 1625, 1627, 1778 : mélange HD), 10 en mode tuiles ; déjà présents dans 67177c5 | Moyenne | 4 des 7 étaient des erreurs des tests (chemins différents comparés), corrigées ; les 3 autres : facteur du mélange réduit à 8 bits par la carte, corrigé par DEC-186 (0 échec) ; mode tuiles : ISSUE-157 | Testé |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 
