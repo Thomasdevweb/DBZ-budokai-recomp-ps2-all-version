@@ -72,6 +72,9 @@
  * PS2_RUNNER_GAMELIB (the game recompiled on the user's machine, DEC-063);
  * the executable exports the runtime the library calls (-rdynamic).
  * Exit status: the program's Exit() status, or 100 + fault kind. */
+#if defined(__linux__) && !defined(__ANDROID__)
+#define _POSIX_C_SOURCE 200809L /* strict C (Linux): fileno, refused by recent compilers otherwise */
+#endif
 #include "runtime/ps2_hw.h"
 #include "runtime/ps2_pipe.h"
 #include "platform/ps2_fiber.h"
