@@ -174,6 +174,17 @@ private Q_SLOTS:
         QVERIFY(jp->knownSha256.contains(QStringLiteral("9ca06c05b30f98e9d97ead5c77b1ec85cc9e43b82aa44197a886b36ff5a8c025")));
         int playable = 0;
         for (const auto& v : c.versions()) playable += v.support == SupportLevel::Playable;
+        // DEC-191: Budokai 2 and 3, tried on Windows only: never counted as playable
+        int experimental = 0;
+        for (const auto& v : c.versions()) {
+            if (v.support != SupportLevel::Experimental) continue;
+            ++experimental;
+            QVERIFY(GameCatalog::rebuilt(v.support));
+            QVERIFY2(v.gameId == QStringLiteral("budokai2") || v.gameId == QStringLiteral("budokai3"), qPrintable(v.serial));
+            QVERIFY2(!v.folder.isEmpty() && !v.windowTitle.isEmpty() && !v.knownSha256.isEmpty(), qPrintable(v.serial));
+        }
+        QCOMPARE(experimental, kExperimentalOffered ? 5 : 0);
+        QVERIFY(!GameCatalog::rebuilt(c.find(QStringLiteral("SLUS-20998"))->support));
         QCOMPARE(playable, 3); // the versions the engine really rebuilds: Budokai 1 JAP, EUR, USA (DEC-128)
         QCOMPARE(c.find(QStringLiteral("SLKA-25046"))->support, SupportLevel::Recognized);
         // DEC-128: each rebuilt version has its own folder and window title
@@ -462,6 +473,19 @@ private Q_SLOTS:
         // a playable version has at least one verified dump, or nobody could play it
         for (const CatalogVersion& v : GameCatalog::builtin().versions())
             if (v.support == SupportLevel::Playable) QVERIFY2(!v.knownSha256.isEmpty(), qPrintable(v.serial));
+    }
+    void inspectExperimental() { // DEC-191
+        QTemporaryDir dir;
+        const auto img = ps2Image("SLES_527.30");
+        const QString path = writeFile(dir.path(), QStringLiteral("b3.iso"), img);
+        GameCatalog cat = GameCatalog::builtin();
+        QVERIFY(cat.addKnownDump(QStringLiteral("SLES-52730"), QString::fromStdString(ps2::sha256_hex(img))));
+        const DiscReport r = IsoManager(cat, {}).inspect(path);
+        QCOMPARE(r.canDecompile(), kExperimentalOffered);
+        QVERIFY(r.check(QStringLiteral("support"))->state != CheckState::Passed);
+        if (kExperimentalOffered) QVERIFY(r.verdictMessage.contains(QStringLiteral("expérimentale")));
+        // still only the verified dumps
+        QVERIFY(!IsoManager(GameCatalog::builtin(), {}).inspect(path).canDecompile());
     }
     void inspectCacheInvalidatedByChange() {
         QTemporaryDir dir;

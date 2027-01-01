@@ -227,7 +227,7 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         // the versions of the same game the engine rebuilds (DEC-128: JAP, EUR, USA for Budokai 1)
         QStringList rebuilt;
         for (const CatalogVersion& v : catalog_.versions())
-            if (v.support == SupportLevel::Playable && (v.gameId == r.gameId || r.gameId.isEmpty())) rebuilt << v.serial;
+            if (GameCatalog::rebuilt(v.support) && (v.gameId == r.gameId || r.gameId.isEmpty())) rebuilt << v.serial;
         const QString m = QStringLiteral("%1 (%2, %3) est reconnu, mais le moteur ne reconstruit pour l'instant que %4 : "
                                          "le code de cette version est différent et n'a jamais été traduit ni testé.")
                               .arg(r.title, r.region, r.serial,
@@ -250,6 +250,12 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
                               .arg(r.title, r.region, r.serial, r.sha256);
         add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
+    }
+    if (r.support == SupportLevel::Experimental) { // DEC-191: offered, never presented as tested
+        add("support", QStringLiteral("Prise en charge"), CheckState::Warning, QStringLiteral("version expérimentale"));
+        return finish(Verdict::Ready, QStringLiteral("%1 (%2) : prêt pour la décompilation. Version expérimentale : essayée jusqu'aux combats, pas "
+                                                     "sur tout le jeu. Un arrêt ou un défaut d'image ou de son est possible.")
+                                          .arg(r.title, r.region));
     }
     add("support", QStringLiteral("Prise en charge"), CheckState::Passed, QStringLiteral("version reconstruite par ce moteur"));
     return finish(Verdict::Ready, QStringLiteral("%1 (%2) : prêt pour la décompilation.").arg(r.title, r.region));

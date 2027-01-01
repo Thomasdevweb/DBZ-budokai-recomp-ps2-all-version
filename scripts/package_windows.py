@@ -39,7 +39,9 @@ README = """Dragon Ball Z Budokai - moteur natif PS2 (Windows 10 / 11, x86-64)
 ===================================================================
 
 Le jeu n'est PAS fourni. Il te faut ta propre ISO de Dragon Ball Z Budokai
-(version japonaise, SLPS-25174).
+(Japon SLPS-25174, Europe SLES-51233, Etats-Unis SLUS-20591).
+EXPERIMENTAL : Budokai 2 et Budokai 3 (versions japonaises et europeennes)
+se lancent aussi, mais n'ont pas ete essayes sur tout le jeu.
 
 Rien n'est emule : au premier lancement, le code du jeu est lu dans ton ISO,
 traduit en C puis compile pour ta machine (1 a 5 minutes, une seule fois),

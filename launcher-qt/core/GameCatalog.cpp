@@ -67,6 +67,7 @@ std::optional<GameCatalog> GameCatalog::fromJson(const QByteArray& json, QString
                 return fail(QStringLiteral("catalogue : dossier en double %1").arg(cv.folder));
         const QString support = o.value(QStringLiteral("support")).toString();
         if (support == QStringLiteral("playable")) cv.support = SupportLevel::Playable;
+        else if (support == QStringLiteral("experimental")) cv.support = kExperimentalOffered ? SupportLevel::Experimental : SupportLevel::Recognized;
         else if (support == QStringLiteral("recognized")) cv.support = SupportLevel::Recognized;
         else return fail(QStringLiteral("catalogue : prise en charge inconnue pour %1").arg(cv.serial));
         for (const QJsonValue& h : o.value(QStringLiteral("sha256")).toArray()) {
@@ -135,6 +136,7 @@ QString GameCatalog::regionCode(const QString& serial) {
 QString GameCatalog::supportName(SupportLevel s) {
     switch (s) {
     case SupportLevel::Playable: return QStringLiteral("playable");
+    case SupportLevel::Experimental: return QStringLiteral("experimental");
     case SupportLevel::Recognized: return QStringLiteral("recognized");
     case SupportLevel::Unknown: return QStringLiteral("unknown");
     }

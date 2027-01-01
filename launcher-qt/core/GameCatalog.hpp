@@ -11,9 +11,17 @@ namespace dbzl {
 
 enum class SupportLevel {
     Playable,   // rebuilt by this engine and tested (Budokai 1: JAP, EUR, USA)
+    Experimental, // rebuilt, started on a test bench only: offered with that name (DEC-191, Windows)
     Recognized, // identified, not rebuilt: shown as "non pris en charge"
     Unknown     // serial not in the catalogue
 };
+
+// FR : versions expérimentales proposées là où elles ont été essayées (Windows).
+#ifdef Q_OS_WIN
+inline constexpr bool kExperimentalOffered = true;
+#else
+inline constexpr bool kExperimentalOffered = false;
+#endif
 
 struct CatalogVersion {
     QString serial;     // "SLPS-25174"
@@ -53,6 +61,8 @@ public:
     // short code used in image names: "jp", "us", "eu", "kr", "cn", "asia" (empty if unknown)
     static QString regionCode(const QString& serial);
     static QString supportName(SupportLevel s);
+    // the engine rebuilds it: playable or experimental
+    static bool rebuilt(SupportLevel s) { return s == SupportLevel::Playable || s == SupportLevel::Experimental; }
     // a version folder: 1 to 4 segments of letters, digits, '_' or '-', joined by '/'
     static bool validFolder(const QString& folder);
 

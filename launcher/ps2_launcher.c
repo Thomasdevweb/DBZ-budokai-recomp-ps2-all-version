@@ -999,14 +999,14 @@ static int check_iso(const char* iso, char* err, size_t err_size) {
     snprintf(err, err_size, "%s (%s) reconnu, mais non pris en charge.", g->title, g->serial);
     return 0;
 }
-/* "Versions jouables : SLPS-25174, SLES-51233, ..." */
+/* "Versions jouables : SLPS-25174, SLES-51233, ..."; (exp.): experimental */
 static const char* playable_list(void) {
-    static char l[200];
+    static char l[300];
     snprintf(l, sizeof l, "Versions jouables :");
     int k = 0;
     for (size_t i = 0; i < lc_game_count(); ++i) {
         const LcGame* g = lc_game_at(i);
-        if (g->playable) snprintf(l + strlen(l), sizeof l - strlen(l), "%s %s", k++ ? "," : "", g->serial);
+        if (g->playable) snprintf(l + strlen(l), sizeof l - strlen(l), "%s %s%s", k++ ? "," : "", g->serial, g->playable == 2 ? " (exp.)" : "");
     }
     return l;
 }
@@ -1703,7 +1703,7 @@ static void draw(Ui* u) {
         text(&p, 2, 5, cur ? "Jeu compile : pret" : "Jeu compile : a faire (1 a 5 minutes, une seule fois)");
         const LcGame* g = game_of(u->set.iso);
         char gl[200];
-        snprintf(gl, sizeof gl, "Jeu : %s (%s, %s)", g ? g->title : "", g ? g->region : "", g ? g->serial : "");
+        snprintf(gl, sizeof gl, "Jeu : %s (%s, %s)%s", g ? g->title : "", g ? g->region : "", g ? g->serial : "", g && g->playable == 2 ? " EXPERIMENTAL" : "");
         if (g) text_fit(&p, 2, 7, gl, cols);
         text(&p, 2, 6, u->paths.zig[0] ? "Compilateur : Zig embarque" : "Compilateur : celui du systeme (cc)");
         char padline[200];

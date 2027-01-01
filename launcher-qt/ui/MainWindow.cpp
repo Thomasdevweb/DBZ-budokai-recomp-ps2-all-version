@@ -449,6 +449,10 @@ void MainWindow::refreshAll() {
             d.primaryText = QStringLiteral("RÉESSAYER");
             break;
         }
+        if (const auto cv = ctx_.catalog.find(hp->serial); cv && cv->support == SupportLevel::Experimental) { // DEC-191
+            d.statusText += QStringLiteral(" · EXPÉRIMENTAL");
+            d.statusInfo += QStringLiteral(" Version essayée jusqu'aux combats seulement : un arrêt ou un défaut est possible.");
+        }
         if (!isoThere) {
             d.state = HomeDetail::State::Bad;
             d.statusText = QStringLiteral("ISO introuvable");
@@ -458,11 +462,12 @@ void MainWindow::refreshAll() {
         d.primaryEnabled = isoThere && !blocked;
     } else {
         // no ISO of this game: say plainly whether the engine can rebuild it
-        bool playable = false;
+        bool playable = false, experimental = false;
         for (const CatalogVersion& v : ctx_.catalog.versions())
-            if (v.gameId == selectedGameId_ && v.support == SupportLevel::Playable) {
+            if (v.gameId == selectedGameId_ && GameCatalog::rebuilt(v.support)) {
                 playable = true;
-                d.serialLine = QStringLiteral("Version prise en charge : %1 (%2)").arg(v.serial, v.region);
+                experimental = v.support == SupportLevel::Experimental;
+                d.serialLine = (experimental ? QStringLiteral("Version expérimentale : %1 (%2)") : QStringLiteral("Version prise en charge : %1 (%2)")).arg(v.serial, v.region);
                 d.coverPath = ctx_.assets.coverFor({}, v.serial, v.gameId);
                 d.regionBadge = GameCatalog::regionCode(v.serial).toUpper();
             }

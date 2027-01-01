@@ -43,6 +43,8 @@ function(ps2_games_table json out)
     set(playable 0)
     if(support STREQUAL "playable" AND platform STREQUAL "ps2")
       set(playable 1)
+    elseif(support STREQUAL "experimental" AND platform STREQUAL "ps2")
+      set(playable LC_EXPERIMENTAL) # DEC-191: launcher_games.h
     endif()
     set(legacy 0)
     if(legacyData)

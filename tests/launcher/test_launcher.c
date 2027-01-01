@@ -380,22 +380,25 @@ static int stop_at_once(void* user, unsigned long long done) { ++*(int*)user; (v
 static void games(void) {
     CHECK(lc_game_count() >= 19);
     CHECK(!lc_game_at(lc_game_count()));
-    int playable = 0, legacy = 0;
+    int playable = 0, experimental = 0, legacy = 0;
     for (size_t i = 0; i < lc_game_count(); ++i) {
         const LcGame* g = lc_game_at(i);
         CHECK(g->serial[0] && g->title[0] && g->region[0]);
         CHECK(strlen(g->sha256) % 65 == 0);
-        if (g->playable) { ++playable; CHECK(g->sha256[0] && g->folder[0] && g->window_title[0]); } /* a playable version has a verified dump */
+        if (g->playable) { ++*(g->playable == 2 ? &experimental : &playable); CHECK(g->sha256[0] && g->folder[0] && g->window_title[0]); } /* a playable version has a verified dump */
         legacy += g->legacy;
     }
     CHECK(playable == 3 && legacy == 1);
+    CHECK(experimental == (LC_EXPERIMENTAL ? 5 : 0)); /* DEC-191: Budokai 2 and 3, Windows only */
     const LcGame *jp = lc_game_by_boot("SLPS_251.74"), *eu = lc_game_by_boot("SLES_512.33"), *us = lc_game_by_boot("SLUS_205.91");
     CHECK(jp && eu && us && jp->legacy && !eu->legacy && !us->legacy);
     if (!jp || !eu || !us) return;
     CHECK_STR(eu->folder, "DBZ1/EUR");
     CHECK_STR(us->serial, "SLUS-20591");
     const LcGame* b3 = lc_game_by_boot("SLPS_254.60");
-    CHECK(b3 && !b3->playable);
+    CHECK(b3 && b3->playable == LC_EXPERIMENTAL);
+    const LcGame* b3us = lc_game_by_boot("SLUS_209.98"); /* never seen: recognized only */
+    CHECK(b3us && !b3us->playable);
     static const char ok[] = "9ca06c05b30f98e9d97ead5c77b1ec85cc9e43b82aa44197a886b36ff5a8c025";
     CHECK(lc_game_dump_known(jp, ok));
     CHECK(!lc_game_dump_known(eu, ok)); /* the dump of another version */

@@ -2702,3 +2702,12 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Compteur `hw 2` (TTE sur le canal GIF) :** environ 3,5 par VBLANK sur ces deux jeux, 1 en tout sur Budokai 1. L'indicateur est ignoré, sans effet visible sur les images.
 - **Outil :** `PS2_RUNNER_PRESS` connaît aussi le stick droit (`rup`, `rright`, `rdown`, `rleft`) ; sur la carte de Budokai 3, le stick gauche avance et le droit tourne.
 - **Pas vérifié :** deux joueurs, suite des histoires, rechargement d'une sauvegarde, 60 Hz, personnages à débloquer, comparaison avec une console ⚠.
+
+## DEC-191 — Budokai 2 et 3 proposés en « expérimental » sous Windows
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** lanceur SDL Testé (Windows) ; lanceur Qt Implémenté (pas encore compilé, la CI le fera).
+- **Décision :** troisième niveau dans `games.json`, `experimental`, entre `playable` et `recognized`. Il permet de préparer et de lancer le jeu, toujours avec la mention « expérimental ». Il ne vaut que sous Windows, seul système essayé ; ailleurs ces versions restent « non prises en charge ».
+- **Versions :** SLPS-25330, SLES-51839, SLPS-25460, SLES-52730, SLES-53346. Seules les copies vérifiées sont acceptées (DEC-177). Les autres versions (États-Unis, Corée, Chine) restent reconnues seulement.
+- **Dossiers :** sauvegardes et réglages dans `DBZ2/…` et `DBZ3/…`, séparés de ceux de Budokai 1.
+- **Essais :** paquet monté comme celui de distribution, dossier de données à part. Les cinq disques sont préparés par `Lancer.exe` ; Budokai 2 et 3 (Europe) lancés par « Jouer » : sauvegarde créée dans leur dossier ; pour Budokai 3, rechargée après un redémarrage (« Chargement réussi »), puis menu principal et Monde du Dragon.
+- **Pour passer à « jouable » :** une partie réelle à la manette, le son écouté, les histoires plus avancées.

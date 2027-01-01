@@ -166,7 +166,9 @@ void IsoPage::setReport(const DiscReport& r, const QString& existingProjectId, b
     fields_[Game]->setText(r.title.isEmpty() ? QStringLiteral("—") : r.title + (r.localTitle.isEmpty() ? QString() : QStringLiteral(" (") + r.localTitle + QLatin1Char(')')));
     fields_[Region]->setText(r.region.isEmpty() ? QStringLiteral("inconnue") : r.region + (r.videoMode.isEmpty() ? QString() : QStringLiteral(" · ") + r.videoMode));
     fields_[Serial]->setText(r.serial.isEmpty() ? QStringLiteral("non disponible") : r.serial);
-    const QString status = r.verdict == Verdict::Ready         ? (QStringLiteral("<b style='color:") + hex("success") + QStringLiteral("'>Valide et pris en charge</b>"))
+    const QString status = r.canDecompile() && r.support == SupportLevel::Experimental
+                               ? (QStringLiteral("<b style='color:") + hex("warning") + QStringLiteral("'>Valide, expérimental</b>"))
+                           : r.verdict == Verdict::Ready         ? (QStringLiteral("<b style='color:") + hex("success") + QStringLiteral("'>Valide et pris en charge</b>"))
                            : r.verdict == Verdict::Unsupported ? (QStringLiteral("<b style='color:") + hex("warning") + QStringLiteral("'>Valide, non pris en charge</b>"))
                            : r.verdict == Verdict::Cancelled   ? QStringLiteral("<b>Annulée</b>")
                                                                : (QStringLiteral("<b style='color:") + hex("danger") + QStringLiteral("'>Invalide</b>"));
@@ -195,8 +197,8 @@ void IsoPage::setReport(const DiscReport& r, const QString& existingProjectId, b
     if (!existingProjectId.isEmpty()) msg += QStringLiteral("<br>Ce disque est déjà dans votre bibliothèque : ses données et vos modifications sont conservées.");
     if (r.canDecompile() && !toolsError.isEmpty()) msg += (QStringLiteral("<br><span style='color:") + hex("danger") + QStringLiteral("'>%1</span>")).arg(toolsError.toHtmlEscaped());
     verdictText_->setText(msg);
-    verdict_->setObjectName(r.verdict == Verdict::Ready ? QStringLiteral("verdictOk")
-                            : r.verdict == Verdict::Unsupported ? QStringLiteral("verdictWarn")
+    verdict_->setObjectName(r.verdict == Verdict::Ready && r.support != SupportLevel::Experimental ? QStringLiteral("verdictOk")
+                            : r.verdict == Verdict::Unsupported || r.verdict == Verdict::Ready ? QStringLiteral("verdictWarn")
                                                                 : QStringLiteral("verdictBad"));
     verdict_->style()->unpolish(verdict_);
     verdict_->style()->polish(verdict_);

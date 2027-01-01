@@ -9,6 +9,14 @@
 extern "C" {
 #endif
 
+/* DEC-191: a version started on a test bench only, offered where it was
+ * tried (Windows) and named experimental; recognized only elsewhere. */
+#ifdef _WIN32
+#define LC_EXPERIMENTAL 2
+#else
+#define LC_EXPERIMENTAL 0
+#endif
+
 typedef struct LcGame {
     const char* serial;       /* "SLPS-25174" */
     const char* title;        /* UTF-8 */
@@ -16,7 +24,7 @@ typedef struct LcGame {
     const char* folder;       /* "DBZ1/EUR": save/<folder>, config/<folder>; "" if none */
     const char* window_title; /* UTF-8, "" for the default */
     const char* sha256;       /* the verified dumps, each followed by a space */
-    int playable;             /* rebuilt by this engine; 0: recognized only */
+    int playable;             /* 1: rebuilt by this engine and tested; 2: experimental; 0: recognized only */
     int legacy;               /* keeps the shared folders used before DEC-128 */
 } LcGame;
 
