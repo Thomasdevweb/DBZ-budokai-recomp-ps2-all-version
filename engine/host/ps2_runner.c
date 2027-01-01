@@ -1275,7 +1275,8 @@ static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) {
  * stay as they are ⚠). Lets a run that needs the player be repeated exactly.
  * button@vblank[+n]%period[~end]: the same press again every period VBLANKs
  * (until VBLANK end if given), for long scripted runs. lup lright ldown
- * lleft push the left stick to that edge (a rotation is the four in turn). */
+ * lleft push the left stick to that edge (a rotation is the four in turn),
+ * rup rright rdown rleft the right stick. */
 typedef struct RunnerPress { uint16_t button; uint8_t stick; uint64_t from, until, period, end; } RunnerPress;
 static RunnerPress presses[1024];
 static int npresses;
@@ -1288,7 +1289,7 @@ static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
     /* the host input rewrites the whole state each VBLANK; without it the
      * script owns the buttons, so a press must be released after n VBLANKs */
     if (press_inner) press_inner(press_inner_user, port, d);
-    else if (port == 0) { d->in.buttons = 0; d->in.lx = d->in.ly = 0x80; }
+    else if (port == 0) { d->in.buttons = 0; d->in.lx = d->in.ly = d->in.rx = d->in.ry = 0x80; }
     if (port != 0) return;
     uint64_t v = press_k->vblank_count;
     for (int i = 0; i < npresses; ++i)
@@ -1300,6 +1301,10 @@ static void runner_pad_script(void* user, int port, struct Ps2Ds2* d) {
             if (presses[i].stick == 2) d->in.lx = 0xff;
             if (presses[i].stick == 3) d->in.ly = 0xff;
             if (presses[i].stick == 4) d->in.lx = 0x00;
+            if (presses[i].stick == 5) d->in.ry = 0x00;
+            if (presses[i].stick == 6) d->in.rx = 0xff;
+            if (presses[i].stick == 7) d->in.ry = 0xff;
+            if (presses[i].stick == 8) d->in.rx = 0x00;
             ++presses_applied;
         }
 }
@@ -1329,7 +1334,7 @@ static int parse_presses(const char* spec) {
         {"down", PS2_DS2_DOWN}, {"left", PS2_DS2_LEFT}, {"l2", PS2_DS2_L2}, {"r2", PS2_DS2_R2}, {"l1", PS2_DS2_L1},
         {"r1", PS2_DS2_R1}, {"triangle", PS2_DS2_TRIANGLE}, {"circle", PS2_DS2_CIRCLE}, {"cross", PS2_DS2_CROSS},
         {"square", PS2_DS2_SQUARE}};
-    static const char* sticks[] = {"lup", "lright", "ldown", "lleft"};
+    static const char* sticks[] = {"lup", "lright", "ldown", "lleft", "rup", "rright", "rdown", "rleft"};
     static char buf[32768];
     snprintf(buf, sizeof buf, "%s", spec);
     for (char* tok = strtok(buf, ","); tok; tok = strtok(NULL, ",")) {
@@ -1340,7 +1345,7 @@ static int parse_presses(const char* spec) {
         uint8_t stick = 0;
         for (size_t j = 0; j < sizeof names / sizeof names[0]; ++j)
             if (!strcmp(tok, names[j].name)) bit = names[j].bit;
-        for (size_t j = 0; j < 4; ++j)
+        for (size_t j = 0; j < sizeof sticks / sizeof sticks[0]; ++j)
             if (!strcmp(tok, sticks[j])) stick = (uint8_t)(j + 1);
         if (!bit && !stick) return 0;
         char* end;

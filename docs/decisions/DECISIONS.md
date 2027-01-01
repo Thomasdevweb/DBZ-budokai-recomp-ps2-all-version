@@ -2692,3 +2692,13 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Effet :** relectures de Budokai 2 (Japon) 5 275 → 2 073, de Budokai 3 (Japon) 1 819 → 1 493.
 - **Comparaison avant/après :** images et son identiques sur Budokai 1 (trois versions) et les versions japonaises de Budokai 2 et 3.
 - **Pas vérifié :** option 60 Hz, autres langues que l'anglais et le français, autres modes.
+
+## DEC-190 — Tous les modes de Budokai 2 et 3 (Europe) essayés une fois
+
+- **Date :** 2027-01-01. **Statut :** Testé sur le banc (Windows, RTX 5060, Vulkan, appuis scriptés, en français). Aucune correction du moteur nécessaire.
+- **Budokai 2 :** histoire (introduction, carte, allié, combat contre un Saibaiman), tournoi jusqu'à la défaite et au retour au menu, entraînement, modification des techniques, options ; duels jusqu'au vainqueur. Combattants : Goku, Gohan, Goten, Trunks petit, Piccolo, Radditz. Trois décors.
+- **Budokai 3 :** histoire (introduction, technique gagnée, survol de la carte, combat contre Radditz), tournoi jusqu'à la fin du premier combat, entraînement, techniques, options ; duels ordinateur contre ordinateur. Combattants : Goku, Krilin, Yamcha, Gohan petit, Radditz. Trois décors.
+- **Résultat :** aucune faute. Cadence mesurée sans limite, un jeu à la fois : au moins 73 images/s à l'entraînement de Budokai 2 et 74 au combat d'histoire de Budokai 3, pour 50 demandées.
+- **Compteur `hw 2` (TTE sur le canal GIF) :** environ 3,5 par VBLANK sur ces deux jeux, 1 en tout sur Budokai 1. L'indicateur est ignoré, sans effet visible sur les images.
+- **Outil :** `PS2_RUNNER_PRESS` connaît aussi le stick droit (`rup`, `rright`, `rdown`, `rleft`) ; sur la carte de Budokai 3, le stick gauche avance et le droit tourne.
+- **Pas vérifié :** deux joueurs, suite des histoires, rechargement d'une sauvegarde, 60 Hz, personnages à débloquer, comparaison avec une console ⚠.
