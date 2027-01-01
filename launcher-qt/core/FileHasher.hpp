@@ -1,4 +1,4 @@
-// FR : SHA-256 d'un gros fichier (OpenSSL), par blocs, avec progression et annulation.
+// FR : SHA-256 d'un gros fichier (Sha256Stream), par blocs, avec progression et annulation.
 #pragma once
 
 #include <QString>

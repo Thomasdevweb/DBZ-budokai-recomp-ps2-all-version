@@ -1,12 +1,10 @@
-// FR : SHA-256 par OpenSSL (instructions SHA du processeur quand elles existent).
+// FR : SHA-256 d'un fichier (instructions SHA du processeur quand elles existent).
 #include "core/FileHasher.hpp"
+
+#include "core/Sha256Stream.hpp"
 
 #include <QByteArray>
 #include <QFile>
-
-#include <openssl/evp.h>
-
-#include <memory>
 
 namespace dbzl {
 
@@ -17,9 +15,9 @@ HashResult sha256File(const QString& path, const ProgressFn& progress, const std
         r.error = f.errorString();
         return r;
     }
-    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-    if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1) {
-        r.error = QStringLiteral("OpenSSL : SHA-256 indisponible");
+    Sha256Stream hash;
+    if (!hash.ok()) {
+        r.error = QStringLiteral("SHA-256 indisponible sur ce système");
         return r;
     }
     const qint64 total = f.size();
@@ -36,8 +34,8 @@ HashResult sha256File(const QString& path, const ProgressFn& progress, const std
             return r;
         }
         if (n == 0) break;
-        if (EVP_DigestUpdate(ctx.get(), buf.constData(), static_cast<size_t>(n)) != 1) {
-            r.error = QStringLiteral("OpenSSL : échec du calcul");
+        if (!hash.update(buf.constData(), static_cast<size_t>(n))) {
+            r.error = QStringLiteral("SHA-256 : échec du calcul");
             return r;
         }
         done += n;
@@ -49,13 +47,12 @@ HashResult sha256File(const QString& path, const ProgressFn& progress, const std
                       .arg(total);
         return r;
     }
-    unsigned char md[EVP_MAX_MD_SIZE];
-    unsigned int len = 0;
-    if (EVP_DigestFinal_ex(ctx.get(), md, &len) != 1 || len != 32) {
-        r.error = QStringLiteral("OpenSSL : échec du calcul");
+    const QByteArray md = hash.finish();
+    if (!hash.ok()) {
+        r.error = QStringLiteral("SHA-256 : échec du calcul");
         return r;
     }
-    r.sha256 = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(md), 32).toHex());
+    r.sha256 = QString::fromLatin1(md.toHex());
     r.status = HashResult::Status::Ok;
     return r;
 }

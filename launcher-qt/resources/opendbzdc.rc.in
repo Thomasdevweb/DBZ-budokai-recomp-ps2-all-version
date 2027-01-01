@@ -1,0 +1,24 @@
+// FR : icone (logo OpenDBZDC) et nom du programme sous Windows (DEC-192).
+#pragma code_page(65001)
+1 ICON "@CMAKE_CURRENT_SOURCE_DIR@/resources/opendbzdc.ico"
+1 VERSIONINFO
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040C04B0"
+    BEGIN
+      VALUE "FileDescription", "Opendbzdc"
+      VALUE "FileVersion", "@PS2_VERSION@"
+      VALUE "ProductName", "Opendbzdc"
+      VALUE "ProductVersion", "@PS2_VERSION@"
+      VALUE "InternalName", "Opendbzdc"
+      VALUE "OriginalFilename", "Opendbzdc.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x040C, 1200
+  END
+END

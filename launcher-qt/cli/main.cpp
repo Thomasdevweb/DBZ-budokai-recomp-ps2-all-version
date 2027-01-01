@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: dbz-launcher-cli inspect ISO | decompile ISO | build PROJET | play PROJET | list\n");
         return 2;
     }
-    const DataLayout layout = DataLayout::fromEnvironment();
+    const DataLayout layout = DataLayout::fromEnvironment(QCoreApplication::applicationDirPath());
     QString err;
     if (!layout.ensure(&err)) {
         std::fprintf(stderr, "%s\n", qPrintable(err));

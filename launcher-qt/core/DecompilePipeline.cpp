@@ -1,5 +1,6 @@
 // FR : Chaîne DÉCOMPILER / reconstruction avant JOUER.
 #include "core/DecompilePipeline.hpp"
+#include "core/Sha256Stream.hpp"
 
 #include "core/DiscImage.hpp"
 #include "core/FileHasher.hpp"
@@ -26,7 +27,6 @@
 #include <QStorageInfo>
 #include <QTextStream>
 
-#include <openssl/evp.h>
 
 #include <algorithm>
 #include <memory>
@@ -330,8 +330,7 @@ bool DecompilePipeline::stepExtract(Ctx& c) {
         QFile::remove(part); // only our own leftover
         QFile out(part);
         if (!out.open(QIODevice::WriteOnly)) return c.fail(QStringLiteral("%1 : %2").arg(part, out.errorString()));
-        std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> md(EVP_MD_CTX_new(), &EVP_MD_CTX_free);
-        EVP_DigestInit_ex(md.get(), EVP_sha256(), nullptr);
+        Sha256Stream md;
         std::uint64_t off = 0;
         while (off < e.size) {
             if (c.cancelled()) {
@@ -345,7 +344,7 @@ bool DecompilePipeline::stepExtract(Ctx& c) {
             } catch (const std::exception& ex) {
                 return c.fail(QStringLiteral("lecture de %1 dans l'ISO impossible : %2").arg(isoPath, QString::fromUtf8(ex.what())));
             }
-            EVP_DigestUpdate(md.get(), buf.constData(), n);
+            md.update(buf.constData(), n);
             if (out.write(buf.constData(), qint64(n)) != qint64(n))
                 return c.fail(QStringLiteral("écriture de %1 impossible : %2 (disque plein ?)").arg(part, out.errorString()));
             off += n;
@@ -354,10 +353,8 @@ bool DecompilePipeline::stepExtract(Ctx& c) {
         }
         if (!out.flush()) return c.fail(QStringLiteral("%1 : %2").arg(part, out.errorString()));
         out.close();
-        unsigned char dg[EVP_MAX_MD_SIZE];
-        unsigned int dl = 0;
-        EVP_DigestFinal_ex(md.get(), dg, &dl);
-        const QString sha = QString::fromLatin1(QByteArray(reinterpret_cast<const char*>(dg), int(dl)).toHex());
+        const QString sha = QString::fromLatin1(md.finish().toHex());
+        if (!md.ok()) return c.fail(QStringLiteral("SHA-256 indisponible sur ce système"));
         if (QFileInfo::exists(host)) {
             // a file we did not record (crash between rename and journal, or put there by someone else)
             if (fileSha(host) == sha) {

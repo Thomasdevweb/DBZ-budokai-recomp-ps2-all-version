@@ -62,7 +62,7 @@ void info(QWidget* parent, const QString& title, const QString& text, QMessageBo
 
 MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* secret, QWidget* parent)
     : QMainWindow(parent), ctx_(ctx), pad_(pad), secret_(secret) {
-    setWindowTitle(QStringLiteral("DBZ Launcher"));
+    setWindowTitle(QStringLiteral("Opendbzdc")); // DEC-192
     if (const QString icon = ctx_.assets.find({QStringLiteral("launcher_icon")}); !icon.isEmpty()) setWindowIcon(QIcon(icon));
     setMinimumSize(800, 560);
     resize(1280, 800); // Steam Deck screen
@@ -890,7 +890,14 @@ void MainWindow::launchLegacy() {
         return;
     }
     qint64 pid = 0;
-    if (!QProcess::startDetached(exe, {}, QFileInfo(exe).absolutePath(), &pid))
+    QProcess legacy;
+    legacy.setProgram(exe);
+    legacy.setWorkingDirectory(QFileInfo(exe).absolutePath());
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // the same saves and settings as here, also from a portable folder (DEC-192)
+    if (!env.contains(QStringLiteral("PS2_LAUNCHER_DATA"))) env.insert(QStringLiteral("PS2_LAUNCHER_DATA"), ctx_.layout.root());
+    legacy.setProcessEnvironment(env);
+    if (!legacy.startDetached(&pid))
         info(this, QStringLiteral("Ancien lanceur"), QStringLiteral("Impossible de démarrer %1").arg(exe), QMessageBox::Warning);
 }
 
@@ -969,7 +976,7 @@ bool MainWindow::setAutostart(bool on, QString* error) {
         if (error) *error = QStringLiteral("Écriture impossible : %1").arg(file);
         return false;
     }
-    f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=DBZ Launcher\nExec=%1\nTerminal=false\nX-DBZLauncher=true\n").arg(exec).toUtf8());
+    f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=Opendbzdc\nExec=%1\nTerminal=false\nX-DBZLauncher=true\n").arg(exec).toUtf8());
     if (!f.commit()) {
         if (error) *error = QStringLiteral("Écriture impossible : %1").arg(file);
         return false;

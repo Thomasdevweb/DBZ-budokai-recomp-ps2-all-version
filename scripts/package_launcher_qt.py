@@ -10,7 +10,7 @@ include/, toolchain/zig).
 
   linux:   dbz-launcher, qt.conf, qt-plugins/, the libraries it needs in
            lib/ (except those every desktop Linux has), DBZ-Launcher.sh
-  windows: DBZ-Launcher.exe, its DLLs (PE import tables read recursively),
+  windows: Opendbzdc.exe (DEC-192), its DLLs (PE import tables read recursively),
            platforms/, styles/, imageformats/
 
 Qt is used under the LGPL v3 and OpenSSL under the Apache 2.0 licence:
@@ -32,16 +32,25 @@ exec "$here/dbz-launcher" "$@"
 """
 
 NOTE = """
-DBZ Launcher (nouveau lanceur, Qt {qt})
----------------------------------------
+Opendbzdc (nouveau lanceur, Qt {qt})
+------------------------------------
 {launch}
 Plusieurs versions du jeu (japonaise SLPS-25174, européenne SLES-51233,
 américaine SLUS-20591) peuvent être installées côte à côte ; le choix se
 fait dans Paramètres > Jeux (DEC-128). L'ancien lanceur reste dans le
 paquet.
-Qt {qt} (LGPL v3, sources : https://download.qt.io/archive/qt/) et
-OpenSSL (Apache 2.0) : licences dans licenses/.
+Qt {qt} (LGPL v3, sources : https://download.qt.io/archive/qt/){ossl} :
+licences dans licenses/.
 """
+
+PORTABLE = """Opendbzdc portable : tant que ce fichier est la, les jeux prepares, les
+sauvegardes et les reglages restent dans le dossier data\\, a cote.
+Supprimez-le pour utiliser %APPDATA%\\dbz-budokai-recomp, comme Lancer.exe.
+"""
+
+PORTABLE_NOTE = """
+Version portable : rien n'est installé et tout reste dans le dossier data\\
+(voir portable.txt)."""
 
 
 def run(cmd):
@@ -59,7 +68,7 @@ def licenses(pkg, args):
 
 def note(pkg, args, launch):
     with open(os.path.join(pkg, "LISEZMOI.txt"), "a", encoding="utf-8") as f:
-        f.write(NOTE.format(qt=args.qt_version, launch=launch))
+        f.write(NOTE.format(qt=args.qt_version, launch=launch, ossl=" et\nOpenSSL (Apache 2.0)" if args.openssl_license else ""))
 
 
 def assets(pkg, args):
@@ -116,7 +125,7 @@ def windows(args):
     pkg = args.pkg
     if not os.path.isfile(os.path.join(pkg, "bin", "ps2-game.exe")):
         sys.exit("not a Windows player package: " + pkg)
-    exe = os.path.join(pkg, "DBZ-Launcher.exe")
+    exe = os.path.join(pkg, "Opendbzdc.exe")
     shutil.copy(args.exe, exe)
     run([args.strip, "--strip-all", exe])
     plug = os.path.join(args.qt, "plugins")
@@ -156,7 +165,10 @@ def windows(args):
         sys.exit("DLL not found (and not a Windows system DLL): " + ", ".join(sorted(unknown)))
     assets(pkg, args)
     licenses(pkg, args)
-    note(pkg, args, "Lancer : DBZ-Launcher.exe")
+    note(pkg, args, "Lancer : Opendbzdc.exe" + (PORTABLE_NOTE if args.portable else ""))
+    if args.portable:
+        with open(os.path.join(pkg, "portable.txt"), "w", encoding="utf-8", newline="\r\n") as f:
+            f.write(PORTABLE)
     print("bundled:", ", ".join(sorted(copied)))
 
 
@@ -172,6 +184,7 @@ def main():
     ap.add_argument("--assets")
     ap.add_argument("--extra-lib", action="append", default=[])
     ap.add_argument("--dll-dir", action="append", default=[])
+    ap.add_argument("--portable", action="store_true", help="windows: portable.txt, data kept in the package folder (DEC-192)")
     ap.add_argument("--objdump", default="objdump")
     ap.add_argument("--strip", default="strip")
     args = ap.parse_args()

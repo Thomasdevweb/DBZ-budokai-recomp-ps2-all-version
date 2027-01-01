@@ -338,6 +338,7 @@ void UiTests::pagesWithProjects() {
     QCOMPARE(stack->currentWidget(), home);
 
     struct Size { int w, h; const char* name; };
+    QCOMPARE(w.windowTitle(), QStringLiteral("Opendbzdc")); // DEC-192
     const Size sizes[] = {{800, 560, "min"}, {1280, 800, "deck"}, {1920, 1080, "fhd"}};
     const auto check = [&](QWidget* page, const QString& name) {
         for (const Size& s : sizes) {

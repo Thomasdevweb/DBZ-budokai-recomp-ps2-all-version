@@ -8,14 +8,34 @@
 #include "ui/Theme.hpp"
 
 #include <QApplication>
+#include <QFileInfo>
 #include <QMessageBox>
 
 #include <cstdio>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 using namespace dbzl;
 
+namespace {
+// the program's folder, known before QApplication exists (the data folder is needed first)
+QString exeDir(const char* argv0) {
+#ifdef Q_OS_WIN
+    Q_UNUSED(argv0);
+    wchar_t b[32768];
+    const DWORD n = GetModuleFileNameW(nullptr, b, 32768);
+    return n > 0 && n < 32768 ? QFileInfo(QString::fromWCharArray(b, int(n))).absolutePath() : QString();
+#else
+    const QString self = QFileInfo(QStringLiteral("/proc/self/exe")).canonicalFilePath();
+    return QFileInfo(self.isEmpty() ? QString::fromLocal8Bit(argv0) : self).absolutePath();
+#endif
+}
+} // namespace
+
 int main(int argc, char** argv) {
-    const DataLayout layout = DataLayout::fromEnvironment();
+    const DataLayout layout = DataLayout::fromEnvironment(exeDir(argv[0]));
     QString err;
     const bool dataOk = layout.ensure(&err);
 
@@ -29,12 +49,13 @@ int main(int argc, char** argv) {
     }
 
     QApplication app(argc, argv);
-    QApplication::setApplicationName(QStringLiteral("DBZ Launcher"));
+    QApplication::setApplicationName(QStringLiteral("Opendbzdc"));
+    QApplication::setApplicationDisplayName(QStringLiteral("Opendbzdc")); // DEC-192: also ends the title of every dialog
     QApplication::setApplicationVersion(QStringLiteral(DBZL_VERSION));
     QApplication::setDesktopFileName(QStringLiteral("dbz-launcher"));
 
     if (!dataOk) {
-        QMessageBox::critical(nullptr, QStringLiteral("DBZ Launcher"), QStringLiteral("Dossier de données inutilisable :\n%1").arg(err));
+        QMessageBox::critical(nullptr, QStringLiteral("Opendbzdc"), QStringLiteral("Dossier de données inutilisable :\n%1").arg(err));
         return 1;
     }
     Logger::instance().open(layout.logs());
@@ -44,7 +65,7 @@ int main(int argc, char** argv) {
     if (!ctx.settings.load(&settingsError))
         Logger::instance().warning(QStringLiteral("settings"), settingsError + QStringLiteral(" (valeurs par défaut utilisées, fichier conservé)"));
     Logger::instance().setLevel(Logger::levelFromName(ctx.settings.stringValue(QStringLiteral("advanced/logLevel"))));
-    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("DBZ Launcher %1, données %2").arg(QStringLiteral(DBZL_VERSION), layout.root()));
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("Opendbzdc %1, données %2").arg(QStringLiteral(DBZL_VERSION), layout.root()));
     ui::applyTheme(app, ctx.settings.stringValue(QStringLiteral("general/theme")), layout.library() + QStringLiteral("/theme/user.qss"));
 
     QString libError;

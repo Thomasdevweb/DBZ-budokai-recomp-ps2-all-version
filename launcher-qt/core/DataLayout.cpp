@@ -2,14 +2,16 @@
 #include "core/DataLayout.hpp"
 
 #include <QDir>
+#include <QFileInfo>
 
 namespace dbzl {
 
 DataLayout::DataLayout(QString root) : root_(QDir::cleanPath(std::move(root))) {}
 
-DataLayout DataLayout::fromEnvironment() {
+DataLayout DataLayout::fromEnvironment(const QString& appDir) {
     const QString forced = qEnvironmentVariable("DBZ_LAUNCHER_DATA");
     if (!forced.isEmpty()) return DataLayout(forced);
+    if (!appDir.isEmpty() && QFileInfo(appDir + QStringLiteral("/portable.txt")).isFile()) return DataLayout(appDir + QStringLiteral("/data"));
 #ifdef _WIN32
     // same folder as SDL_GetPrefPath("", "dbz-budokai-recomp") (roaming AppData)
     QString base = qEnvironmentVariable("APPDATA");

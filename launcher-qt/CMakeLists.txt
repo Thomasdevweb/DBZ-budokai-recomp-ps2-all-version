@@ -2,7 +2,13 @@
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 
-find_package(OpenSSL REQUIRED COMPONENTS Crypto) # SHA-256 (SHA-NI) and Ed25519 update signatures
+# SHA-256 (SHA-NI): the system's own on Windows (DEC-192), OpenSSL elsewhere
+if(WIN32)
+  set(DBZL_CRYPTO bcrypt)
+else()
+  find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+  set(DBZL_CRYPTO OpenSSL::Crypto)
+endif()
 
 # ---- core: no Qt Widgets, testable without a window -------------------------
 add_library(dbzlauncher_core STATIC
@@ -13,6 +19,7 @@ add_library(dbzlauncher_core STATIC
   core/GameCatalog.cpp
   core/DiscImage.cpp
   core/PlatformDetector.cpp
+  core/Sha256Stream.cpp
   core/FileHasher.cpp
   core/IsoManager.cpp
   core/GameManager.cpp
@@ -32,7 +39,7 @@ target_compile_definitions(dbzlauncher_core PRIVATE DBZL_SOURCE_DIR="${CMAKE_SOU
 # launcher_core.c: paths are cut on purpose by snprintf (same as the SDL launcher)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/launcher/launcher_core.c PROPERTIES COMPILE_OPTIONS
                             "$<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>")
-target_link_libraries(dbzlauncher_core PUBLIC Qt6::Core PRIVATE ps2engine ps2packformats ps2mods ps2texpack OpenSSL::Crypto)
+target_link_libraries(dbzlauncher_core PUBLIC Qt6::Core PRIVATE ps2engine ps2packformats ps2mods ps2texpack ${DBZL_CRYPTO})
 if(NOT PS2_VERSION)
   set(PS2_VERSION "dev")
 endif()
@@ -82,6 +89,13 @@ add_executable(dbz-launcher WIN32 ui/main.cpp)
 target_link_libraries(dbz-launcher PRIVATE dbzlauncher_ui)
 target_compile_definitions(dbz-launcher PRIVATE DBZL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 set_target_properties(dbz-launcher PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+ps2_win_app(dbz-launcher) # UTF-8 code page: ps2mods and launcher_core open UTF-8 paths
+ps2_win_app(dbz-launcher-cli)
+if(WIN32)
+  # DEC-192: the OpenDBZDC logo as the icon of the program, and its name
+  configure_file(resources/opendbzdc.rc.in ${CMAKE_CURRENT_BINARY_DIR}/opendbzdc.rc @ONLY)
+  target_sources(dbz-launcher PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/opendbzdc.rc)
+endif()
 
 # UI tests: offscreen platform, real pages, no window on screen
 add_executable(dbzlauncher-ui-tests tests/test_ui.cpp)

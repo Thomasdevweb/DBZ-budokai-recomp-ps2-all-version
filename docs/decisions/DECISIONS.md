@@ -2705,9 +2705,19 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 ## DEC-191 — Budokai 2 et 3 proposés en « expérimental » sous Windows
 
-- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** lanceur SDL Testé (Windows) ; lanceur Qt Implémenté (pas encore compilé, la CI le fera).
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** lanceur SDL Testé (Windows) ; lanceur Qt Testé (Windows, DEC-192).
 - **Décision :** troisième niveau dans `games.json`, `experimental`, entre `playable` et `recognized`. Il permet de préparer et de lancer le jeu, toujours avec la mention « expérimental ». Il ne vaut que sous Windows, seul système essayé ; ailleurs ces versions restent « non prises en charge ».
 - **Versions :** SLPS-25330, SLES-51839, SLPS-25460, SLES-52730, SLES-53346. Seules les copies vérifiées sont acceptées (DEC-177). Les autres versions (États-Unis, Corée, Chine) restent reconnues seulement.
 - **Dossiers :** sauvegardes et réglages dans `DBZ2/…` et `DBZ3/…`, séparés de ceux de Budokai 1.
 - **Essais :** paquet monté comme celui de distribution, dossier de données à part. Les cinq disques sont préparés par `Lancer.exe` ; Budokai 2 et 3 (Europe) lancés par « Jouer » : sauvegarde créée dans leur dossier ; pour Budokai 3, rechargée après un redémarrage (« Chargement réussi »), puis menu principal et Monde du Dragon.
 - **Pour passer à « jouable » :** une partie réelle à la manette, le son écouté, les histoires plus avancées.
+
+## DEC-192 — Lanceur Qt nommé « Opendbzdc », construit et essayé sous Windows, paquet portable
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (Windows 11, une machine).
+- **Nom :** toutes les fenêtres du lanceur Qt s'appellent « Opendbzdc » (les boîtes de dialogue finissent par ce nom) ; le programme du paquet Windows est `Opendbzdc.exe`, avec le logo comme icône. La disposition et les couleurs de DEC-093 ne changent pas. Les fenêtres des jeux gardent leur titre (`games.json`).
+- **Portable :** si `portable.txt` est à côté du programme, toutes les données vont dans `data/` à côté de lui ; sinon, le dossier habituel (DEC-092). L'ancien lanceur ouvert par la combinaison secrète reçoit le même dossier. `package_launcher_qt.py --portable` crée ce fichier.
+- **SHA-256 :** `Sha256Stream` utilise Windows (CNG) sous Windows et OpenSSL ailleurs. La bibliothèque OpenSSL officielle pour Windows demandait `VCRUNTIME140.dll`, absent de certains PC.
+- **Construction :** Qt 6.8.3 officiel (`win64_llvm_mingw`) et son compilateur llvm-mingw 17.0.6, puis ajout au paquet Windows de la CI. La CI ne construit toujours pas le lanceur Qt.
+- **Essais :** quatre séries de tests Qt réussies (64 cas, dont la vraie ISO SLPS-25174 ; un cas ignoré). Deux tests étaient faux (liste temporaire détruite, dossier absent) et ont été corrigés : ils n'avaient jamais tourné depuis DEC-174 et DEC-177. Paquet ouvert depuis un dossier avec espace et accents, sans les outils de développement : Budokai 3 (Europe) préparé en 106 s, reprise d'un travail interrompu, JOUER jusqu'à l'écran titre, lanceur fermé ensuite.
+- **Non essayé :** autre PC, Windows 10, manette dans le lanceur, paquet Linux depuis ce changement.

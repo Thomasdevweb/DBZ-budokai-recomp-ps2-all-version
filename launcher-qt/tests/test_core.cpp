@@ -11,6 +11,7 @@
 #include "core/JsonFile.hpp"
 #include "core/PlatformDetector.hpp"
 #include "core/SettingsManager.hpp"
+#include "core/Sha256Stream.hpp"
 #include "core/sha256.hpp"
 
 #include "../../tests/iso_builder.hpp"
@@ -471,8 +472,29 @@ private Q_SLOTS:
         QVERIFY(r.verdictMessage.contains(r.sha256));
         QCOMPARE(r.check(QStringLiteral("support"))->state, CheckState::Failed);
         // a playable version has at least one verified dump, or nobody could play it
-        for (const CatalogVersion& v : GameCatalog::builtin().versions())
+        const GameCatalog all = GameCatalog::builtin(); // named: a temporary would be gone inside the loop
+        for (const CatalogVersion& v : all.versions())
             if (v.support == SupportLevel::Playable) QVERIFY2(!v.knownSha256.isEmpty(), qPrintable(v.serial));
+    }
+    void sha256Stream() { // known answers (FIPS 180-4), in one piece and cut
+        QCOMPARE(Sha256Stream().finish().toHex(), QByteArray("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+        Sha256Stream a;
+        QVERIFY(a.update("a", 1) && a.update("bc", 2));
+        QCOMPARE(a.finish().toHex(), QByteArray("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        QVERIFY(a.ok());
+    }
+    void portableData() { // DEC-192: portable.txt next to the program keeps everything in data/
+        QTemporaryDir dir;
+        const QByteArray before = qgetenv("DBZ_LAUNCHER_DATA");
+        qunsetenv("DBZ_LAUNCHER_DATA");
+        const QString normal = DataLayout::fromEnvironment().root();
+        QCOMPARE(DataLayout::fromEnvironment(dir.path()).root(), normal);
+        writeFile(dir.path(), QStringLiteral("portable.txt"), QByteArray("x"));
+        QCOMPARE(DataLayout::fromEnvironment(dir.path()).root(), QDir::cleanPath(dir.path() + QStringLiteral("/data")));
+        qputenv("DBZ_LAUNCHER_DATA", "/elsewhere"); // the tests' own folder still wins
+        QCOMPARE(DataLayout::fromEnvironment(dir.path()).root(), QDir::cleanPath(QStringLiteral("/elsewhere")));
+        if (before.isNull()) qunsetenv("DBZ_LAUNCHER_DATA");
+        else qputenv("DBZ_LAUNCHER_DATA", before);
     }
     void inspectExperimental() { // DEC-191
         QTemporaryDir dir;
@@ -712,6 +734,7 @@ private Q_SLOTS:
         QTemporaryDir dir;
         QString warn;
         QCOMPARE(GameRunner::lastRun(dir.path(), &warn), QString()); // never started
+        QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("logs")));
         writeFile(dir.filePath(QStringLiteral("logs")), QStringLiteral("game.log"),
                   "runner: status renderer=vulkan asked=auto software=0 profile=high device=RTX 5060\n");
         QCOMPARE(GameRunner::lastRun(dir.path(), &warn), QStringLiteral("Vulkan · RTX 5060, profil performant"));

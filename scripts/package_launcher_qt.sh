@@ -63,7 +63,7 @@ EOF
         done
         # started for 10 s without a screen: it must find bin/, include/ and toolchain/zig of the package
         DBZ_LAUNCHER_DATA=/tmp/data QT_QPA_PLATFORM=offscreen timeout -k 3 10 $d/DBZ-Launcher.sh || true
-        grep -rq "DBZ Launcher" /tmp/data || { echo "launcher did not start"; exit 1; }
+        grep -rq "Opendbzdc" /tmp/data || { echo "launcher did not start"; exit 1; }
         if grep -rE "outil manquant|en-têtes du moteur" /tmp/data; then exit 1; fi
         echo "clean Ubuntu 22.04: OK"'
 }

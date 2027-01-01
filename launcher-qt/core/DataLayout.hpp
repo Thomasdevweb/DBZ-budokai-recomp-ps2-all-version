@@ -3,7 +3,9 @@
 // launcher already uses (DEC-092), so both launchers share saves and settings:
 //   Linux / Steam Deck : $XDG_DATA_HOME/dbz-budokai-recomp (~/.local/share/...)
 //   Windows            : %APPDATA%\dbz-budokai-recomp
-// DBZ_LAUNCHER_DATA overrides the root (tests, portable installs).
+// Portable package (DEC-192): with a file portable.txt next to the program,
+// the root is the folder data/ next to it.
+// DBZ_LAUNCHER_DATA overrides the root (tests).
 // The Qt launcher writes only below <root>/Library.
 #pragma once
 
@@ -14,7 +16,8 @@ namespace dbzl {
 class DataLayout {
 public:
     explicit DataLayout(QString root);
-    static DataLayout fromEnvironment();
+    // appDir: the program's folder, where portable.txt is looked for (empty: not portable)
+    static DataLayout fromEnvironment(const QString& appDir = {});
 
     const QString& root() const { return root_; }
     QString library() const;      // <root>/Library
