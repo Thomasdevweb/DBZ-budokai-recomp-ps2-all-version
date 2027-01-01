@@ -24,6 +24,7 @@
  * sprites are created; their pixels and palette are put back when the menu
  * is left. */
 #include "dbz_graft.h"
+#include "dbz_graft_page.h"
 #include "runtime/ps2_hw.h"
 
 #include <math.h>
@@ -391,8 +392,7 @@ static int letter_hit(char ch, float x, float y, float r) {
     }
 }
 
-static int drawn_hit(char ch, float x, float y, int label) {
-    const float r = 1.8f;
+static int drawn_hit(char ch, float x, float y, int label, float r) {
     if (label) { /* label size: 21 / 18 larger, the label font's thinner stroke */
         const float k = 18.0f / 21.0f;
         return letter_hit(ch, x * k, y * k, 1.25f);
@@ -406,6 +406,19 @@ static int drawn_hit(char ch, float x, float y, int label) {
     const Pt* lines[2] = {NULL, NULL};
     int n[2] = {0, 0};
     switch (ch) {
+    /* DEC-193: 0, 3, 4, 5, 6, 9 for the games that lack one of them */
+    case '0': return arc_hit(x, y, 7.0f, 9.0f, 4.7f, 7.4f, 0.0f, 360.0f, r);
+    case '6': return arc_hit(x, y, 7.0f, 11.8f, 4.6f, 4.6f, 0.0f, 360.0f, r) || arc_hit(x, y, 9.4f, 11.0f, 7.0f, 9.6f, 180.0f, 262.0f, r);
+    case '9': return arc_hit(x, y, 7.0f, 6.2f, 4.6f, 4.6f, 0.0f, 360.0f, r) || arc_hit(x, y, 4.6f, 7.0f, 7.0f, 9.6f, 0.0f, 82.0f, r);
+    case '3': return arc_hit(x, y, 6.2f, 5.2f, 4.2f, 3.6f, -160.0f, 90.0f, r) || arc_hit(x, y, 6.2f, 12.6f, 4.8f, 3.9f, -90.0f, 160.0f, r);
+    case '4': {
+        static const Pt four[] = {{9.4f, 16.4f}, {9.4f, 1.6f}, {1.9f, 12.0f}, {12.2f, 12.0f}};
+        return poly_hit(x, y, four, 4, r);
+    }
+    case '5': {
+        static const Pt five[] = {{11.0f, 1.6f}, {4.0f, 1.6f}, {3.0f, 8.2f}};
+        return poly_hit(x, y, five, 3, r) || arc_hit(x, y, 6.4f, 11.6f, 4.8f, 4.8f, -130.0f, 145.0f, r);
+    }
     case '1': lines[0] = one; n[0] = 2; lines[1] = one_flag; n[1] = 2; break;
     case '2': lines[0] = two; n[0] = 9; break;
     case '7': lines[0] = seven; n[0] = 4; break;
@@ -447,7 +460,7 @@ static int drawn(char ch, int x, int y, int label) {
     int hits = 0;
     for (int sy = 0; sy < 4; ++sy)
         for (int sx = 0; sx < 4; ++sx)
-            hits += drawn_hit(ch, (float)x + ((float)sx + 0.5f) / 4.0f, (float)y + ((float)sy + 0.5f) / 4.0f, label);
+            hits += drawn_hit(ch, (float)x + ((float)sx + 0.5f) / 4.0f, (float)y + ((float)sy + 0.5f) / 4.0f, label, 1.8f);
     return (hits * 15 + 8) / 16;
 }
 
@@ -894,7 +907,7 @@ static const char* value_text(int row, int v, char* s, size_t n) {
     switch (row) {
     case G_ASPECT: return aspects[v];
     case G_FPS: /* PAL at 50 Hz: 50 pictures per second, 25 (DEC-129); PAL 60 Hz as the others (DEC-130) */
-        if (B && B->region == DBZ_REGION_PAL && !pal60) return v ? "25" : "50";
+        if (have_host ? set.pal50 : B && B->region == DBZ_REGION_PAL && !pal60) return v ? "25" : "50";
         return v ? "30" : "60";
     case G_FULL:
     case G_DYNAMIC:
@@ -1018,6 +1031,29 @@ static void apply(void) {
     else aspect = set.aspect;
 }
 
+/* next (dir 1) or previous (-1) value of a row, in the settings; returns it */
+static int step_value(int row, int dir) {
+    int n = value_count(row), v = value_of(row), tries = 0;
+    do v = (v + dir + n) % n;
+    while (++tries < n && ((row == G_API && !renderer_offered(v)) || (row == G_SIZE && !size_offered(v))));
+    switch (row) {
+    case G_ASPECT: set.aspect = v; break;
+    case G_FPS: set.fps30 = v; break;
+    case G_FULL: set.fullscreen = v; break;
+    case G_SIZE: set.size = v; break;
+    case G_RENDER: /* DEC-158: AUTO, 25 % .. 400 %, OFF (DEC-105) */
+        set.scale = v == DBZ_SCALE_COUNT - 1 ? DBZ_SCALE_OFF : 0;
+        if (v < DBZ_SCALE_COUNT - 1) set.res_pct = v ? 25 + 5 * (v - 1) : 0;
+        break;
+    case G_DYNAMIC: set.dynamic = v; break;
+    case G_FILTER: set.filter = v; break;
+    case G_VSYNC: set.vsync = v; break;
+    case G_HDR: set.hdr = v; break;
+    default: set.renderer = v; break; /* used from the next start */
+    }
+    return v;
+}
+
 static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     if ((edge & BTN_BACK) || ((edge & BTN_OK) && gcur == G_EXIT)) {
         hide_page(c, gcur);
@@ -1035,24 +1071,7 @@ static void graphics_page(Ps2Ctx* c, unsigned edge, unsigned rep) {
     }
     int dir = (rep & BTN_RIGHT) ? 1 : (rep & BTN_LEFT) ? -1 : 0;
     if (!dir || gcur == G_EXIT) return;
-    int n = value_count(gcur), v = value_of(gcur), tries = 0;
-    do v = (v + dir + n) % n;
-    while (++tries < n && ((gcur == G_API && !renderer_offered(v)) || (gcur == G_SIZE && !size_offered(v))));
-    switch (gcur) {
-    case G_ASPECT: set.aspect = v; break;
-    case G_FPS: set.fps30 = v; break;
-    case G_FULL: set.fullscreen = v; break;
-    case G_SIZE: set.size = v; break;
-    case G_RENDER: /* DEC-158: AUTO, 25 % .. 400 %, OFF (DEC-105) */
-        set.scale = v == DBZ_SCALE_COUNT - 1 ? DBZ_SCALE_OFF : 0;
-        if (v < DBZ_SCALE_COUNT - 1) set.res_pct = v ? 25 + 5 * (v - 1) : 0;
-        break;
-    case G_DYNAMIC: set.dynamic = v; break;
-    case G_FILTER: set.filter = v; break;
-    case G_VSYNC: set.vsync = v; break;
-    case G_HDR: set.hdr = v; break;
-    default: set.renderer = v; break; /* used from the next start */
-    }
+    const int v = step_value(gcur, dir);
     (void)draw_value(c, gcur, v);
     sprite(c, VALUE_SLOT + gcur, 0x71 + (gcur < 2 ? gcur : 2), value_tex(gcur), A_ON, 0, 1, VALUE_X, ROW_Y(gcur));
     sound(c, 2);
@@ -1536,7 +1555,7 @@ static void fight_aid(Ps2Ctx* c) {
 #define F_FIGHT_INPUT (B->fight_input)
 static volatile uint64_t graft_vblanks, fight_vblank = UINT64_MAX;
 static uint64_t fight_calls;
-uint64_t dbz_graft_fight_vblanks(void) { return fight_calls; }
+uint64_t dbz_graft_fight_vblanks(void) { return table ? fight_calls : dbz23_fight_vblanks(); }
 static void fight_input(Ps2Ctx* c) {
     if (fight_vblank != graft_vblanks) ++fight_calls;
     fight_vblank = graft_vblanks;
@@ -1544,12 +1563,13 @@ static void fight_input(Ps2Ctx* c) {
 }
 
 int dbz_graft_in_fight(void) {
+    if (!table) return dbz23_in_fight();
     uint64_t f = fight_vblank;
     return table && f != UINT64_MAX && graft_vblanks - f <= 2;
 }
 
 void dbz_graft_vblank(Ps2Ctx* c) {
-    if (!table) return;
+    if (!table) { dbz23_vblank(c); return; }
     ++graft_vblanks;
     fight_aid(c);
     item4_watch(c);
@@ -1615,12 +1635,49 @@ uint32_t dbz_graft_late_read(Ps2Ctx* c) {
 }
 
 int dbz_graft_region(void) { return table && B ? B->region : -1; }
+int dbz_graft_game(void) { return table && B ? 1 : dbz23_game(); }
+
+/* ---- DEC-193: the page's settings, for dbz23_graft.c */
+void dbz_page_host(const DbzHost* h) {
+    have_host = h && h->get && h->set;
+    if (have_host) host = *h;
+}
+void dbz_page_open(void) {
+    if (have_host) host.get(host.user, &set);
+}
+const char* dbz_page_value(int row, char* s, size_t n, int* on) {
+    const int v = value_of(row);
+    *on = v != 0;
+    return value_text(row, v, s, n);
+}
+int dbz_page_change(int row, int dir) {
+    (void)step_value(row, dir);
+    apply();
+    dbz_page_open(); /* what the host made of it */
+    return row == G_ASPECT || row == G_FULL || row == G_SIZE || row == G_DYNAMIC;
+}
+int dbz_page_aspect(void) {
+    if (have_host) {
+        DbzSettings now;
+        host.get(host.user, &now);
+        return now.aspect;
+    }
+    return 0;
+}
+int dbz_page_stroke(char ch, float x, float y, float r) { return drawn_hit(ch, x, y, 0, r); }
+int dbz_page_stroke_width(char ch) {
+    if (ch == 'M') return 14;
+    if (ch == 'X') return 13;
+    const Glyph* g = value_glyph(ch);
+    if (!g) return 0;
+    return g->op == G_DRAWN ? g->x1 : ch == '0' || ch == '6' || ch == '9' ? 14 : 13;
+}
 
 int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
     const Build* b = NULL;
     for (size_t i = 0; i < sizeof builds / sizeof builds[0] && !b; ++i)
         if (build_matches(c, &builds[i])) b = &builds[i];
-    if (!b) return 0;
+    if (!b) return dbz23_install(c, h); /* DEC-193: Budokai 2 and 3 */
     const Build* was = B;
     B = b;
     /* the title menu's EXIT (DEC-097): JAP only (US and PAL title code not

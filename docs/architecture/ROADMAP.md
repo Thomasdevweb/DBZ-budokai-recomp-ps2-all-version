@@ -122,3 +122,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2026-12-31 : mélange exact sur NVIDIA sans dessin ordonné (DEC-186, ISSUE-150), 0 échec en Vulkan ; vitesse de ce chemin non mesurée ⚠
 - 2027-01-01 : Budokai 2 et 3 japonais vont du démarrage à un combat contre l'ordinateur sur le banc de test (DEC-187) ; pas encore proposés aux joueurs ⚠
 - 2027-01-01 : Budokai 2 et 3 « expérimental » dans les lanceurs Windows (DEC-191) ; lanceur Qt « Opendbzdc » compilé, testé et livré en paquet portable Windows (DEC-192).
+- 2027-01-01 : Budokai 2 et 3 ont la page « Vidéo » de Budokai 1 dans leurs propres options, et la scène 3D large en 16:9 et 16:10 (DEC-193) ; essai par un joueur à faire ⚠

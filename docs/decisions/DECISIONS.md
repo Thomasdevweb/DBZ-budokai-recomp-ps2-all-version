@@ -2721,3 +2721,16 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Construction :** Qt 6.8.3 officiel (`win64_llvm_mingw`) et son compilateur llvm-mingw 17.0.6, puis ajout au paquet Windows de la CI. La CI ne construit toujours pas le lanceur Qt.
 - **Essais :** quatre séries de tests Qt réussies (64 cas, dont la vraie ISO SLPS-25174 ; un cas ignoré). Deux tests étaient faux (liste temporaire détruite, dossier absent) et ont été corrigés : ils n'avaient jamais tourné depuis DEC-174 et DEC-177. Paquet ouvert depuis un dossier avec espace et accents, sans les outils de développement : Budokai 3 (Europe) préparé en 106 s, reprise d'un travail interrompu, JOUER jusqu'à l'écran titre, lanceur fermé ensuite.
 - **Non essayé :** autre PC, Windows 10, manette dans le lanceur, paquet Linux depuis ce changement.
+
+## DEC-193 — Page « Vidéo » et vraie image large dans Budokai 2 et 3
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (banc Windows, RTX 5060, Vulkan, appuis scriptés). Pas encore essayé par un joueur ⚠.
+- **Versions :** SLPS-25330, SLES-51839, SLPS-25460, SLES-52730, SLES-53346 (`dbz23_builds.inc`).
+- **Ce que voit le joueur :** une ligne de plus dans Options → Écran, qui ouvre les dix réglages de Budokai 1 (DEC-076, DEC-129). Budokai 2 : sur son ciel, sous la bannière « Options ». Budokai 3 : dans le radar, sous l'onglet « Écran », avec la barre de sélection du jeu. Les boutons sont ceux de chaque édition (rond et croix au Japon, croix et triangle en Europe).
+- **Lettres :** découpées pendant la partie dans les textures du jeu ; le dépôt ne contient que des coordonnées (`dbz23_letters.inc`, produit par `tools/dbz23_glyphs.py`). Les quelques caractères absents du jeu sont tracés dans le même style. Page dessinée dans les six langues.
+- **Dessin :** Budokai 3 trie ses images par profondeur ; la page est ajoutée à sa propre liste. Dessinée tout de suite, elle passait derrière le fond.
+- **Image large :** en 16:9 et 16:10, les trois caméras de chaque jeu montrent une scène plus large, personnages non déformés ; un combat en 16:9 regardé dans chaque version. Les barres de vie et les menus restent étirés (ISSUE-161).
+- **Code commun :** `dbz_graft_page.h` ; Budokai 1 passe par le même code.
+- **Comparaison avec v0.0.99, Budokai 1 :** images identiques, page ouverte et réglages changés, sur les trois versions (Japon : 100 images jusqu'au combat et 37 sur la page ; Europe 29 ; États-Unis 30).
+- **Non repris :** EXIT de l'écran titre (DEC-097), car Budokai 2 et 3 n'ont pas de menu à cet endroit ; échange des boutons de validation (DEC-110).
+- **Pas vérifié :** Linux, Android, une vraie manette, OpenGL sur ces pages.

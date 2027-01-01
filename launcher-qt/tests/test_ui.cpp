@@ -454,6 +454,8 @@ void UiTests::realIsoPlay() {
     QVERIFY(layout.ensure(nullptr));
     ui::AppContext ctx(layout);
     QVERIFY(ctx.settings.load());
+    // the test follows the game's process: the launcher must stay (DEC-143)
+    QVERIFY(ctx.settings.setValue(QStringLiteral("games/closeLauncherOnPlay"), false));
     QVERIFY(ctx.games.load());
     ctx.tools = Toolchain::locate(toolsDir, &ctx.toolsError);
     QVERIFY2(ctx.toolsError.isEmpty(), qPrintable(ctx.toolsError));

@@ -48,6 +48,7 @@ typedef struct DbzSettings {
     int hdr;        /* DEC-095: 0 / 1 (shown in HDR where the screen is) */
     int dynamic;    /* DEC-105: 0 / 1, the scale lowered while the pace is not kept */
     int res_pct;    /* DEC-158: NATIVE at 25..400 % (0: AUTO, the hardware profile's limit) */
+    int pal50;      /* DEC-193: the game runs at 50 Hz (read only): FPS shows 50 / 25 */
     int max_w, max_h; /* desktop size (0: unknown): larger sizes not offered */
 } DbzSettings;
 
@@ -89,6 +90,11 @@ uint32_t dbz_graft_late_read(Ps2Ctx* c);
 #define DBZ_REGION_US 1  /* SLUS-20591 */
 #define DBZ_REGION_PAL 2 /* SLES-51233 */
 int dbz_graft_region(void);
+/* DEC-193: 1, 2 or 3 (Budokai 2: SLES-51839, SLPS-25330; Budokai 3:
+ * SLES-52730, SLES-53346, SLPS-25460), 0: no graft installed. The region
+ * above is that of Budokai 1 only.
+ * FR : jeu reconnu par les greffes. */
+int dbz_graft_game(void);
 /* DEC-130: the PAL version runs at 60 Hz (code variant): the frame-rate row
  * shows 60 / 30 like the other versions. FR : PAL en 60 Hz. */
 void dbz_graft_set_pal60(int on);

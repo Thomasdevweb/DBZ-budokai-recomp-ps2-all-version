@@ -744,7 +744,11 @@ static void mods_load(void) {
 static int grafts;
 
 /* the game's own rate is 50 Hz: PAL version without its 60 Hz variant */
-static int pal50_rate(void) { return dbz_graft_region() == DBZ_REGION_PAL && !runner_pal60; }
+static int pal50_rate(void) {
+    /* DEC-193: Budokai 2 and 3 choose 50 or 60 Hz themselves (SetGsCrt) */
+    if (dbz_graft_game() > 1) return frames.k && frames.k->pal && !frames.k->pal60;
+    return dbz_graft_region() == DBZ_REGION_PAL && !runner_pal60;
+}
 static void graft_get(void* user, DbzSettings* s) {
     (void)user;
     Ps2DisplayOptions o;
@@ -765,6 +769,7 @@ static void graft_get(void* user, DbzSettings* s) {
     s->filter = o.filter >= 0 && o.filter < DBZ_FILTER_COUNT ? o.filter : 0;
     s->vsync = o.vsync != 0;
     s->hdr = o.hdr != 0;
+    s->pal50 = pal50_rate();
     s->max_w = s->max_h = 0;
 #ifdef PS2_RUNNER_WINDOW
     if (frames.live) ps2_live_desktop_size(frames.live, &s->max_w, &s->max_h);

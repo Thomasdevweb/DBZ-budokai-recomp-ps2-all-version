@@ -1,0 +1,40 @@
+/* FR : Ce que la page graphique de Budokai 1 partage avec celle de Budokai 2 et 3 (DEC-193). */
+/* DEC-193: the settings of the graphics page, shared by the three games:
+ * the rows, their values and what changing one does are those of
+ * dbz_graft.c; each game draws them with its own letters. Internal to
+ * games/dbz_budokai. */
+#ifndef DBZ_GRAFT_PAGE_H
+#define DBZ_GRAFT_PAGE_H
+
+#include "dbz_graft.h"
+
+/* ASPECT, FPS, FULL SCREEN, SIZE, SCALE, DYNAMIC, FILTER, VSYNC, HDR, API */
+#define DBZ_PAGE_ROWS 10
+#define DBZ_PAGE_SCALE 4
+
+/* the host whose settings the page changes (NULL: none) */
+void dbz_page_host(const DbzHost* h);
+/* reads the settings again */
+void dbz_page_open(void);
+/* the value of a row: its text, or NULL for a row shown as on / off (*on) */
+const char* dbz_page_value(int row, char* s, size_t n, int* on);
+/* next (dir 1) or previous (-1) value of a row, given to the host; 1 when
+ * the size SCALE shows may have changed too, 0 otherwise */
+int dbz_page_change(int row, int dir);
+/* the aspect chosen: 0 4:3, 1 16:9, 2 16:10 */
+int dbz_page_aspect(void);
+/* 1 when the point (x, y) is inside the character drawn by this program
+ * (capitals, digits, x : % !), 18 rows high, strokes of radius r; width of
+ * the character (0: not one of them) */
+int dbz_page_stroke(char ch, float x, float y, float r);
+int dbz_page_stroke_width(char ch);
+
+/* ---- dbz23_graft.c: Budokai 2 and 3 */
+int dbz23_install(Ps2Ctx* c, const DbzHost* h);
+int dbz23_game(void); /* 2, 3, or 0 when not installed */
+int dbz23_region(void);
+void dbz23_vblank(Ps2Ctx* c);
+int dbz23_in_fight(void);
+uint64_t dbz23_fight_vblanks(void);
+
+#endif /* DBZ_GRAFT_PAGE_H */
