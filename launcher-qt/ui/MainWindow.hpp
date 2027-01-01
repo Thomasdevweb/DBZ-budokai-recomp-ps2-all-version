@@ -122,6 +122,7 @@ private:
     LibraryPage* library_;
     SettingsPage* settings_;
     QualityProbe* probe_ = nullptr;
+    int probeTries_ = 0;
     void showQuality(const Quality& q);
     ModsPage* mods_;
     TrophyPage* trophies_;

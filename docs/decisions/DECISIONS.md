@@ -2858,6 +2858,6 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Application :** `PS2_RUNNER_AUTO_LINES` ; l'échelle AUTO du jeu dessine ce nombre de lignes, même au-delà de l'écran, au plus 400 % et 7680 × 4320. Une échelle choisie par le joueur reste prioritaire. Sans mesure, le profil de DEC-122 décide comme avant.
 - **Calage :** RTX 5060, combat automatique : 5,6 ms par image à 2160 lignes, 14,2 à 3600 ; neuf fois le coût d'une image mesurée. Sans verrou de pixels, seul le coût par pixel sert (facteur 21, tiré du S24 ; la RTX forcée dans ce mode : 9 à 14).
 - **Résultats :** RTX 5060 : 4K, 59,9 images/s tenues. S24 Ultra : 720p.
-- **Machine occupée pendant la mesure :** la qualité déjà trouvée n'est pas baissée ; « Recalculer » (Paramètres, Performances) remplace toujours.
+- **Machine occupée pendant la mesure :** une mesure où neuf fois plus de pixels ne coûtent presque rien de plus est refusée et refaite toutes les minutes, dix fois au plus (vu sur la RTX 5060 pendant une compilation : 448p trouvé au lieu de la 4K). Sinon la qualité déjà trouvée n'est pas baissée ; « Recalculer » (Paramètres, Performances) remplace toujours.
 - **Coût :** première ouverture sur téléphone environ 13 s en arrière-plan (programmes du GPU préparés et gardés pour le jeu).
 - **Limites :** ⚠ calage sur deux appareils seulement ; le processeur n'entre pas dans le calcul ; les packs de textures HD non plus.

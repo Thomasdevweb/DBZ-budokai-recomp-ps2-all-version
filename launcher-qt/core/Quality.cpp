@@ -199,7 +199,13 @@ bool QualityProbe::start(QSize screen, bool asked) {
 void QualityProbe::done(int code) {
     if (process_) process_.release()->deleteLater(); // called by it
     const Quality before = loadQuality(root_);
-    const Quality now = code == 0 ? bestQuality(MachineMeasure::parse(readAll(out_)), screen_,
+    const MachineMeasure m = code == 0 ? MachineMeasure::parse(readAll(out_)) : MachineMeasure{};
+    disturbed_ = m.disturbed();
+    if (disturbed_) {
+        Q_EMIT finished(before, QStringLiteral("machine occupée, mesure refusée (%1 et %2 µs)").arg(m.lowUs).arg(m.highUs));
+        return;
+    }
+    const Quality now = code == 0 ? bestQuality(m, screen_,
 #ifdef Q_OS_ANDROID
                                                 true
 #else

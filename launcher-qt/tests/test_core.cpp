@@ -1020,6 +1020,11 @@ void CoreTests::quality() {
     QCOMPARE(lines(text("integrated", 0, 3000, 20000)), 448);
     QCOMPARE(lines(text("software", 0, 1, 2)), 448);         // whatever it says
     QCOMPARE(lines(text("discrete", 24000, 12, 45), true, QSize(3120, 1440)), 1440); // a phone: its screen
+    // the same RTX 5060 while a compilation took the whole processor, measured
+    QVERIFY(MachineMeasure::parse(text("discrete", 8110, 1427.5, 1642.1)).disturbed());
+    QVERIFY(MachineMeasure::parse(text("discrete", 8110, 1913, 1645.9)).disturbed());
+    QVERIFY(!m.disturbed());
+    QVERIFY(!MachineMeasure::parse(text("integrated", 0, 3000, 20000)).disturbed());
     // Galaxy S24 Ultra, measured (no pixel interlock): 960x720 held 57 to 60 pictures/s, 1920x1440 did not
     const QString s24 = text("integrated", 15180, 527.84, 1023.79) + QStringLiteral("interlock = 0\n");
     QCOMPARE(lines(s24, true, QSize(3120, 1440)), 720);

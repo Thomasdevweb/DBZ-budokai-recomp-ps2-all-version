@@ -253,6 +253,7 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
         Logger::instance().log(error.isEmpty() ? LogLevel::Info : LogLevel::Warning, QStringLiteral("quality"),
                                error.isEmpty() ? QStringLiteral("%1, %2 lignes, images lourdes %3 ms").arg(q.gpu).arg(q.lines).arg(q.frameMs, 0, 'f', 1) : error);
         showQuality(q);
+        if (probe_->disturbed() && ++probeTries_ < 10) QTimer::singleShot(60000, this, [this] { measureQuality(); });
     });
     connect(settings_, &SettingsPage::measureRequested, this, [this] { measureQuality(true); });
     showQuality(loadQuality(ctx_.layout.root()));

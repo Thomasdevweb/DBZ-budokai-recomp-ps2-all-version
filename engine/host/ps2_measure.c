@@ -43,15 +43,17 @@ static double measure(Ps2Gpu* g, Ps2Gs* gs, uint32_t w, uint32_t h, unsigned war
         pictures(g, gs);
         ps2_gpu_forget(g); /* waits for the GPU */
     } while (ps2_live_now_ns() - t0 < warm_ms * 1000000ull);
-    uint64_t n = 0, t = 0;
-    t0 = ps2_live_now_ns();
+    /* the quickest group: the others also hold what other programs did */
+    uint64_t best = UINT64_MAX, now = ps2_live_now_ns();
+    t0 = now;
     do {
+        const uint64_t from = now;
         for (int i = 0; i < 4; ++i) pictures(g, gs);
         ps2_gpu_forget(g);
-        n += 4 * DRAWS;
-        t = ps2_live_now_ns() - t0;
-    } while (t < run_ms * 1000000ull);
-    return (double)t / 1000.0 / (double)n;
+        now = ps2_live_now_ns();
+        if (now - from < best) best = now - from;
+    } while (now - t0 < run_ms * 1000000ull);
+    return (double)best / 1000.0 / (4.0 * DRAWS);
 }
 
 int ps2_measure_run(const char* path) {

@@ -19,6 +19,9 @@ struct MachineMeasure {
     int vramMib = 0, ramMib = 0, cpuSpeed = 0;
     double lowPixels = 0, lowUs = 0, highPixels = 0, highUs = 0; // one whole picture drawn
     bool valid() const { return !gpu.isEmpty() && lowUs > 0 && highUs > 0 && highPixels > lowPixels && lowPixels > 0; }
+    // Nine times the pixels cost hardly more: the processor was busy with
+    // something else and held the GPU back, the figures say nothing about it.
+    bool disturbed() const { return valid() && !software && highUs < lowUs * (interlock ? 1.6 : 1.1); }
     static MachineMeasure parse(const QString& text);
 };
 
@@ -57,6 +60,7 @@ public:
     // asked: by the player, the result replaces the former one even if lower
     bool start(QSize screen, bool asked = false);
     bool running() const;
+    bool disturbed() const { return disturbed_; } // the last measure: refused, worth another try later
 
 Q_SIGNALS:
     void finished(const dbzl::Quality& quality, const QString& error); // error: nothing measured, the former choice is kept
@@ -65,7 +69,7 @@ private:
     void done(int code);
     QString program_, root_, out_;
     QSize screen_;
-    bool asked_ = false;
+    bool asked_ = false, disturbed_ = false;
     std::unique_ptr<QProcess> process_;
     QThread* thread_ = nullptr;
 };
