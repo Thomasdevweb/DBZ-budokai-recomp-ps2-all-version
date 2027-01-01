@@ -70,7 +70,7 @@ public class GameActivity extends SDLActivity {
     /** DEC-167: the launcher closed itself when the game started: back to it (still in front here, so allowed to). */
     @Override
     public void finish() {
-        if (!isFinishing()) startActivity(new Intent(this, LauncherActivity.class));
+        if (!isFinishing()) startActivity(new Intent(this, OpendbzdcActivity.class));
         super.finish();
     }
 

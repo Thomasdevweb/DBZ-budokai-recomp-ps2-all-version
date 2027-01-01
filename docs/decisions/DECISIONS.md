@@ -2804,3 +2804,48 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Commun aux lanceurs et au jeu seul :** le choix est fait par le jeu (`dbz_language.c`). `DBZ_LANGUAGE=en|fr|de|it|es` l'impose, `ask` remet l'écran.
 - **Essais :** français, espagnol et allemand au démarrage dans les versions ci-dessus ; changement dans les options puis relance (Budokai 3) ; `dbz-language-tests` : cinq langues, quatre versions, pays et langues inconnus, écran muet.
 - **Non essayé :** Linux, Android, un vrai Windows réglé sur un autre pays. Le lanceur lui-même n'existe qu'en français.
+
+## DEC-203 — Lanceur Opendbzdc (Qt) dans l'APK, dépôt suivi par son numéro
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (Galaxy S24 Ultra ; lanceur seulement sur Galaxy A20e) ; APK bêta.
+- **Application :** `OpendbzdcActivity` (Qt 6.8.3) est l'écran de départ. Le jeu garde son propre processus (`GameActivity`). L'ancien lanceur SDL reste accessible par la combinaison secrète (`LauncherActivity`).
+- **Outils :** traducteurs et Zig voyagent comme bibliothèques de l'APK, seul endroit d'où Android laisse lancer un programme. Les en-têtes et la bibliothèque de Zig sont copiés au premier usage.
+- **Choix de l'ISO :** liste de dossiers du lanceur (`PathChooser`), depuis la mémoire partagée.
+- **Fenêtre Android :** Qt décale deux fois les copies partielles de la fenêtre quand l'interface est agrandie ; le lanceur recopie la fenêtre entière (`WholeWindow`, `ui/main.cpp`).
+- **Mises à jour :** le dépôt s'appelle maintenant `Thomasdevweb/opendbzdc`. Le lanceur le demande par son numéro, qui ne change pas avec le nom. Les versions v0.0.101 et v0.0.102 déjà installées utilisent l'ancien nom (ISSUE-165).
+- **Limite :** GitHub ne fabrique pas l'APK (clé de signature à y déposer par l'utilisateur).
+
+## DEC-204 — Style du site OpenDBZ dans le lanceur
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé (tests d'interface, captures 975×450, 800×560, 1280×800 ; A20e).
+- **Repris du site :** couleurs, ciel, boutons penchés à bord noir, jauge de combat pour les barres de progression et les trophées, avis à bord coloré, polices Saiyan Sans (titres) et Kanit (`ui/SiteWidgets`, `ui/style/`). Les logos de gauche et la jaquette du milieu n'ont pas changé.
+- **Nom :** logo OPENDBZDC suivi de « Launcher ».
+- **Connexion :** l'entrée ouvre la page de connexion du site dans le navigateur. Une vraie connexion dans le lanceur demande une interface (API) côté site : il n'y en a pas de connue.
+- **Provenance :** Kanit vient de Google Fonts (licence OFL jointe), réduite aux lettres utiles. Saiyan Sans et les images du ciel et du logo viennent du site ; la licence de Saiyan Sans n'est pas connue ⚠.
+
+## DEC-205 — Le lanceur s'adapte à l'appareil
+
+- **Date :** 2027-01-01, demandé par l'utilisateur. **Statut :** Testé pour les calculs (`deviceFit`, tests d'interface) et l'A20e ; jamais essayé sur un vrai Steam Deck ni un écran 4K ⚠.
+- **Interface :** sa taille est calculée d'après l'écran (`core/Device.cpp`) : 100 % sur un PC ou un Steam Deck, agrandie sur un écran 4K laissé à 100 %, réduite sur un petit portable ; sur un téléphone, les pages tiennent toujours. Le réglage « Taille de l'interface » multiplie cette valeur.
+- **Fenêtre :** plein écran du bureau quand l'écran n'est pas plus grand qu'elle (Steam Deck).
+- **Jeu, premier lancement sur PC :** fenêtre 4:3 aux quatre cinquièmes de la hauteur de l'écran, au lieu de 1440×1080 pour tous. Un réglage déjà enregistré n'est pas changé.
+- **Compilation :** nombre de tâches d'après les cœurs et la mémoire libre (déjà en place).
+- **Paramètres → Performances :** montre processeur, mémoire et écran trouvés, et le nombre de tâches réellement choisi.
+- **Dans le jeu :** la résolution et les fils suivent toujours l'analyse du moteur (DEC-122, DEC-135).
+
+## DEC-206 — Deux Zig dans l'APK, choisis d'après le téléphone
+
+- **Date :** 2027-01-01, choix de l'utilisateur. **Statut :** Testé (Galaxy S24 Ultra ; compilation seulement sur Galaxy A20e).
+- **Cause :** sur l'A20e, la compilation s'arrêtait au premier fichier (« CacheCheckFailed »). Zig 0.14 lit l'état des fichiers avec `statx`, absent des noyaux Linux d'avant 4.11 ; l'A20e a un 4.4.
+- **Décision :** l'APK contient Zig 0.14.1 et 0.13.0. Le lanceur prend le 0.14.1 avec Android 11 ou plus et un noyau 4.19 ou plus (minimum annoncé par Zig), sinon le 0.13.0. Le noyau compte plus que la version d'Android : l'A20e est sous Android 11. Le choix est commun aux deux lanceurs (`lc_android_old_zig`, `launcher_core.c`).
+- **Coût :** l'APK passe de 98 à 171 Mo ; seule la bibliothèque du Zig utilisé est copiée sur le téléphone.
+- **Essais :** `launcher` (sept cas). S24 Ultra (Android 17, noyau 6.1) : 0.14.1, 6 tâches, Budokai 1 Japon préparé en 169 s. A20e : 0.13.0, 1 tâche (un gros module prend 400 Mo, 930 Mo libres), 25 unités sur 28 en 48 minutes ; arrêté là à la demande de l'utilisateur, le jeu n'y a pas été lancé ⚠.
+- **Version affichée :** en bas de la colonne JEUX, sur toutes les plateformes ; « bêta » sur Android.
+
+## DEC-207 — Programmes GPU spécialisés et mélange du GPU actifs sur Android
+
+- **Date :** 2027-01-01, ralentissements signalés par l'utilisateur pendant les attaques. **Statut :** Testé (Galaxy S24 Ultra, Adreno 750).
+- **Décision :** DEC-171 et DEC-172 sont actifs d'office sur Android avec un GPU Adreno (`PS2_VK_VARIANTS=0` les coupe) ; les autres GPU de téléphone gardent l'ancien chemin, `=1` les active, tant qu'aucune image n'y a été contrôlée. Ils étaient éteints faute d'avoir regardé l'image du combat sur un téléphone ; c'est fait. Sans effet sur PC.
+- **Mesure, démonstration de combat, sans pack HD :** échelle 100 % (1920 × 1440) : 20 images/s avant, 52 après au même instant ; 35 % en 16:9 : 48 à 54 avant, 57 à 60 après, GPU occupé 40 % au lieu de 67 %.
+- **DEC-170 (une seule passe) :** aucun gain mesurable en plus, reste éteint.
+- **Limites :** à 100 %, certains passages descendent encore à 38 images/s ; la toute première partie saccade pendant que les programmes se préparent (gardés ensuite dans `vulkan-cache.bin`).

@@ -3,6 +3,10 @@
 
 #include "launcher_core.h"
 
+#ifdef Q_OS_ANDROID
+#include "core/AndroidHost.hpp"
+#endif
+
 #include <QDir>
 #include <QFileInfo>
 
@@ -24,9 +28,10 @@ QString exeName(const QString& base) {
 
 QString gameLibName() { return QString::fromLatin1(LC_GAMELIB); }
 
-QString Toolchain::recomp() const { return toolsDir + QLatin1Char('/') + exeName(QStringLiteral("ps2-recomp")); }
-QString Toolchain::vurecomp() const { return toolsDir + QLatin1Char('/') + exeName(QStringLiteral("ps2-vurecomp")); }
-QString Toolchain::game() const { return toolsDir + QLatin1Char('/') + exeName(QStringLiteral("ps2-game")); }
+// the names of launcher_core.h: lib*.so on Android (DEC-109)
+QString Toolchain::recomp() const { return toolsDir + QStringLiteral("/" LC_TOOL_RECOMP); }
+QString Toolchain::vurecomp() const { return toolsDir + QStringLiteral("/" LC_TOOL_VURECOMP); }
+QString Toolchain::game() const { return toolsDir + QStringLiteral("/" LC_TOOL_GAME); }
 QString Toolchain::legacyLauncher() const {
     // packages: the old launcher keeps its place (Lancer.exe / ps2-launcher next to us or in bin/)
     // (the Windows package names it Lancer.exe, scripts/package_windows.py)
@@ -37,6 +42,35 @@ QString Toolchain::legacyLauncher() const {
         }
     return {};
 }
+
+#ifdef Q_OS_ANDROID
+// DEC-203: programs in the app's library folder; headers and Zig's library
+// copied from the APK by prepare() before the first use
+Toolchain Toolchain::locate(const QString& dataDir, QString* error) {
+    Toolchain t;
+    t.appDir = t.toolsDir = QDir::cleanPath(android::libDir());
+    t.zig = t.toolsDir + (lc_android_old_zig_here() ? QStringLiteral("/" LC_TOOL_ZIG_OLD) : QStringLiteral("/" LC_TOOL_ZIG)); // DEC-206
+    for (const QString& tool : {t.recomp(), t.vurecomp(), t.game(), t.zig})
+        if (!QFileInfo(tool).isFile()) {
+            if (error) *error = QStringLiteral("outil manquant : %1").arg(tool);
+            return t;
+        }
+    const QString tc = dataDir + QStringLiteral("/toolchain");
+    t.includeDir = tc + QStringLiteral("/include");
+    t.zigLib = tc + (lc_android_old_zig_here() ? QStringLiteral("/" LC_ZIG_LIB_OLD) : QStringLiteral("/" LC_ZIG_LIB));
+    t.hostLib = t.game(); // game.so needs libps2game.so by name
+    t.compilerPrefix = {t.zig, QStringLiteral("cc")};
+    t.compilerLabel = QStringLiteral("<apk>/%1 cc").arg(QFileInfo(t.zig).completeBaseName());
+    char cpu[256];
+    lc_host_cpu(cpu, sizeof cpu);
+    t.cpu = QString::fromUtf8(cpu);
+    if (error) error->clear();
+    return t;
+}
+
+bool Toolchain::prepare(QString* error) const { return android::extractToolchain(QFileInfo(includeDir).path(), error); }
+#else
+bool Toolchain::prepare(QString*) const { return true; }
 
 Toolchain Toolchain::locate(const QString& appDirIn, QString* error) {
     Toolchain t;
@@ -78,6 +112,7 @@ Toolchain Toolchain::locate(const QString& appDirIn, QString* error) {
     if (error) error->clear();
     return t;
 }
+#endif
 
 namespace {
 QStringList toList(const char* const* argv) {

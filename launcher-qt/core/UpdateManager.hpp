@@ -31,6 +31,7 @@ struct ReleaseInfo {
 class UpdateManager {
 public:
     static QString releasesUrl(); // GitHub API, last releases
+    static QString pageUrl();     // the same for a browser
     static QString assetName();   // "Opendbzdc-Windows-x86_64-portable.zip"
 
     // "v0.0.100", "0.0.100", "v0.0.100-3-gabc1234" -> {0, 0, 100}; nullopt for anything else ("dev")

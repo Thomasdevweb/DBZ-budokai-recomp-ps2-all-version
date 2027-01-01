@@ -1,60 +1,49 @@
-/* FR : Palette sombre (charte du dépôt de référence DBZ_Launcher_recompiled).
+/* FR : Palette sombre : couleurs du site OpenDBZDC (DEC-204).
    Variables façon SCSS, remplacées par Theme.cpp au chargement de launcher.qss.
    Format : une variable par ligne, "$nom: valeur;". */
 
+/* le site : ciel, nuit, encre, jaune « ki », orange « ball » */
+$sky: #4b4685;
+$skyPicture: #4b4685;
+$ink: #120e26;
+$inkText: #ffffff;
+$title: #ffe019;
+$focusRing: #ffffff;
+$gaugeEmpty: #6d1020;
+$gaugeLight: #fff3a0;
+$gaugeLow: #ff8c00;
+
 /* fonds et panneaux */
-$bg: #0f1116;
-$surface: #171a20;
-$surfaceAlt: #1d2129;
-$field: #242932;
-$fieldHover: #303640;
-$coverBg: #111319;
-$border: #282d36;
-$borderStrong: #3b414c;
+$bg: #4b4685;
+$surface: #2a2559;
+$surfaceAlt: #1d1940;
+$field: #ffffff;
+$fieldText: #120e26;
+$border: #120e26;
+$borderStrong: #120e26;
 
 /* texte */
-$text: #edf0f4;
-$textStrong: #f3f5f8;
-$muted: #929baa;
-$dim: #747d8d;
+$text: #ffffff;
+$textStrong: #ffffff;
+$muted: #d5d1f2;
+$dim: #c3bee8;
 
-/* action principale (bouton bleu "LANCER") */
-$primary: #00a9f4;
-$primaryBorder: #22c1ff;
-$primaryHover: #18b9ff;
-$onPrimary: #07121a;
+/* action principale */
+$primary: #ffe019;
+$primaryHover: #ffffff;
+$onPrimary: #120e26;
 
-/* sélection (liste des jeux, focus manette) */
-$accent: #ff8b24;
-$accentAlt: #ffb36b;
-$accentSoft: rgba(255,139,36,0.08);
-$accentHover: rgba(255,139,36,0.10);
-$onAccent: #1a0e02;
+/* sélection (liste des jeux, jaquette) */
+$accent: #ff8c00;
+$selected: #4b4685;
+$hover: rgba(255,255,255,0.08);
 
 /* états */
 $success: #52e37b;
-$successText: #68ed8d;
-$successBg: #14251b;
-$successBorder: #245d38;
-$warning: #f5c04e;
-$warningBg: #2a2414;
-$warningBorder: #6b5a24;
-$danger: #ff4f5e;
-$dangerText: #ff6872;
-$dangerBg: #281719;
-$dangerBorder: #713037;
-$info: #00a9f4;
+$warning: #ffe019;
+$danger: #ff5a5a;
+$dangerText: #ff9c9c;
+$info: #8fd3ff;
 
-/* badges */
-$badgeBg: #343942;
-$badgeBorder: #555c68;
-$badgeText: #e5e8ed;
-
-/* détails repris tels quels de la référence */
-$sectionText: #c8cdd6;
-$countText: #9ba4b4;
-$statusInfo: #899394;
-$statusInfoBad: #c08b90;
-$disabledBg: #292e37;
-$disabledBorder: #343a44;
-$disabledText: #6c7482;
+$disabledBg: #3b376b;
+$disabledText: #a49fd0;

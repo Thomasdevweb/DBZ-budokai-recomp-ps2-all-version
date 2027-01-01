@@ -51,3 +51,11 @@ without prior written authorization from the Gnome Foundation or Bitstream
 Inc., respectively. For further information, contact: fonts at gnome dot
 org.
 ```
+
+## Lanceur Opendbzdc
+
+- **Qt 6.8.3** (LGPL v3), bibliothèques séparées : textes dans `licenses/` des paquets et `assets/licenses/` de l'APK, sources : <https://download.qt.io/archive/qt/>.
+- **Kanit** (`launcher-qt/ui/style/fonts/`) : licence SIL OFL 1.1, `Kanit-OFL.txt` ; réduite aux lettres utiles.
+- **Saiyan Sans**, image du ciel et logo : repris du site OpenDBZ à la demande de l'utilisateur ; licence de la police non connue.
+- **Zig** 0.14.1 (tous les paquets) et 0.13.0 (APK, anciens téléphones) : licence MIT, `Zig.txt` dans l'APK.
+- **SDL 3** : licence zlib, `SDL3.txt` dans l'APK.

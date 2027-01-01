@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FR : Manifeste de l'APK bêta Android (DEC-109) : lanceur et jeu, deux activités SDL3. -->
-<!-- Android beta (DEC-109): the launcher (LauncherActivity, libps2launcher.so)
-     and the game (GameActivity, libps2game.so, in its own process ":game").
+<!-- FR : Manifeste de l'APK Android : lanceur Opendbzdc (Qt, DEC-203), jeu et ancien lanceur (SDL3, DEC-109). -->
+<!-- The launcher (OpendbzdcActivity, Qt, libopendbzdc_arm64-v8a.so), the game
+     (GameActivity, libps2game.so, process ":game") and the former SDL launcher
+     (LauncherActivity, process ":former", opened by the secret shortcut).
      Version code and name are given by scripts/package_android.sh (aapt2). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.ps2native.dbzbudokai">
@@ -17,7 +18,7 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <application
-        android:label="DBZ Budokai Recomp"
+        android:label="Opendbzdc"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
         android:extractNativeLibs="true"
@@ -26,16 +27,28 @@
         android:appCategory="game"
         android:hardwareAccelerated="true">
         <activity
-            android:name=".LauncherActivity"
+            android:name=".OpendbzdcActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|fontScale|density"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.lib_name" android:value="opendbzdc" />
+            <meta-data android:name="android.app.arguments" android:value="" />
+            <meta-data android:name="android.app.background_running" android:value="true" />
+        </activity>
+        <activity
+            android:name=".LauncherActivity"
+            android:process=":former"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
         </activity>
         <activity
             android:name=".GameActivity"

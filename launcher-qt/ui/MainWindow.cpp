@@ -1,6 +1,8 @@
 // FR : Fenêtre principale du DBZ Launcher.
 #include "ui/MainWindow.hpp"
 
+#include "ui/SiteWidgets.hpp"
+
 #include "core/GameRunner.hpp"
 #include "core/Logger.hpp"
 #include "ui/GamePage.hpp"
@@ -15,13 +17,13 @@
 #include "ui/Theme.hpp"
 #include "ui/TrophyPage.hpp"
 #include "ui/UpdateBar.hpp"
+#include "ui/PathChooser.hpp"
 #include "ui/Widgets.hpp"
 
 #include <QApplication>
 #include <QCloseEvent>
 #include <QDesktopServices>
 #include <QDir>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -40,6 +42,11 @@
 #include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QtMath>
+
+#ifdef Q_OS_ANDROID
+#include "core/AndroidHost.hpp"
+#endif
 
 namespace dbzl::ui {
 
@@ -66,42 +73,53 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     : QMainWindow(parent), ctx_(ctx), pad_(pad), secret_(secret) {
     setWindowTitle(QStringLiteral("Opendbzdc")); // DEC-192
     if (const QString icon = ctx_.assets.find({QStringLiteral("launcher_icon")}); !icon.isEmpty()) setWindowIcon(QIcon(icon));
-    setMinimumSize(800, 560);
+#ifndef Q_OS_ANDROID
+#ifndef Q_OS_ANDROID // there the system gives the window its size, and the screen may still turn
+    setMinimumSize(QSize(800, 560).boundedTo(screen()->availableGeometry().size()));
+#endif
+#endif
     resize(1280, 800); // Steam Deck screen
 
-    auto* root = new QWidget;
-    root->setObjectName(QStringLiteral("root"));
+    auto* root = new SkyWidget;
     auto* rl = new QVBoxLayout(root);
     rl->setContentsMargins(0, 0, 0, 0);
+#ifdef Q_OS_ANDROID
+    // the camera's notch, on either side (the screen may be turned over)
+    const int notch = qCeil(android::notch() / devicePixelRatioF());
+    rl->setContentsMargins(notch, 0, notch, 0);
+#endif
     rl->setSpacing(0);
 
     auto* top = new QWidget;
     top->setObjectName(QStringLiteral("topBar"));
     auto* tl = new QHBoxLayout(top);
+    topLayout_ = tl;
     tl->setContentsMargins(16, 14, 12, 10); // room for the Mods button at 800 px (DEC-136)
     tl->setSpacing(4);
-    // header of the reference: "DRAGON BALL Z: BUDOKAI LAUNCHER" + subtitle
-    auto* brandBox = new QVBoxLayout;
-    brandBox->setSpacing(1);
+    // header of the site: the logo, which carries the name (DEC-204)
+    logo_ = new QLabel;
+    logo_->setAccessibleName(QStringLiteral("Opendbzdc"));
     brand_ = new QLabel;
     brand_->setObjectName(QStringLiteral("appTitle"));
-    auto* brandSub = new QLabel(QStringLiteral("Reconstruction native des ISO PS2 · sans émulation"));
-    brandSub->setObjectName(QStringLiteral("appSubtitle"));
-    brandBox->addWidget(brand_);
-    brandBox->addWidget(brandSub);
-    navHome_ = new QPushButton(QStringLiteral("Accueil"));
-    navLibrary_ = new QPushButton(QStringLiteral("Mes jeux"));
-    navSettings_ = new QPushButton(QStringLiteral("Paramètres"));
-    navMods_ = new QPushButton(QStringLiteral("Mods"));
-    navTrophies_ = new QPushButton(QStringLiteral("Trophées"));
+    brand_->setText(QStringLiteral("Launcher"));
+    navHome_ = new SlantButton(QStringLiteral("Accueil"));
+    navLibrary_ = new SlantButton(QStringLiteral("Mes jeux"));
+    navSettings_ = new SlantButton(QStringLiteral("Paramètres"));
+    navMods_ = new SlantButton(QStringLiteral("Mods"));
+    navTrophies_ = new SlantButton(QStringLiteral("Trophées"));
+    auto* account = new SlantButton(QStringLiteral("Connexion"));
+    account->setObjectName(QStringLiteral("nav"));
+    account->setToolTip(QStringLiteral("Ouvrir la page de connexion du site dans le navigateur"));
     for (QPushButton* b : {navHome_, navLibrary_, navTrophies_, navMods_, navSettings_}) {
         b->setObjectName(QStringLiteral("nav"));
         b->setCheckable(true);
     }
-    status_ = new QPushButton;
+    status_ = new SlantButton;
     status_->setObjectName(QStringLiteral("nav"));
+    status_->setMinimumWidth(1); // never holds the window wider than asked (setStatus shortens it)
     status_->hide();
-    tl->addLayout(brandBox);
+    tl->addWidget(logo_);
+    tl->addWidget(brand_);
     tl->addStretch(1);
     tl->addWidget(status_);
     tl->addSpacing(4);
@@ -110,6 +128,7 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     tl->addWidget(navTrophies_);
     tl->addWidget(navMods_);
     tl->addWidget(navSettings_);
+    tl->addWidget(account);
     rl->addWidget(top);
     updateBar_ = new UpdateBar(QStringLiteral(DBZL_VERSION), QApplication::applicationDirPath(), ctx_.layout.temporary(), ctx_.layout.backups());
     updateBar_->setReady([this] {
@@ -127,6 +146,7 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     mods_ = new ModsPage(ctx_);
     trophies_ = new TrophyPage(ctx_.assets, ctx_.catalog, ctx_.layout);
     for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_, mods_, trophies_}) stack_->addWidget(w);
+    stack_->setMinimumHeight(200); // the tallest page does not stretch the others on a phone
     rl->addWidget(stack_, 1);
     setCentralWidget(root);
 
@@ -135,6 +155,7 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     connect(navLibrary_, &QPushButton::clicked, this, &MainWindow::showLibrary);
     connect(navSettings_, &QPushButton::clicked, this, &MainWindow::showSettings);
     connect(navMods_, &QPushButton::clicked, this, &MainWindow::showMods);
+    connect(account, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QStringLiteral("https://opendbz.hunterz-assaderie.com/login/"))); });
     connect(navTrophies_, &QPushButton::clicked, this, &MainWindow::showTrophies);
     connect(trophies_, &TrophyPage::back, this, &MainWindow::showHome);
     connect(settings_, &SettingsPage::checkUpdatesRequested, this, [this] { checkUpdates(true); });
@@ -142,6 +163,7 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
         if (QProcess::startDetached(program, {}, QFileInfo(program).absolutePath())) close();
     });
     connect(mods_, &ModsPage::back, this, &MainWindow::showHome);
+    connect(mods_, &ModsPage::openFolderRequested, this, &MainWindow::openPath);
     connect(status_, &QPushButton::clicked, this, [this] {
         if (job_ == Job::Inspect) showPage(iso_);
         else if (busy()) showPage(progress_);
@@ -462,7 +484,7 @@ void MainWindow::refreshAll() {
             d.state = HomeDetail::State::Ok;
             d.statusText = QStringLiteral("ISO vérifiée · prêt à jouer");
             d.statusInfo = QStringLiteral("Jeu reconstruit en code natif (sans émulation). JOUER recompile seulement les sources modifiées.");
-            d.primaryText = gameActive() ? QStringLiteral("JEU EN COURS…") : QStringLiteral("▶  JOUER");
+            d.primaryText = gameActive() ? QStringLiteral("JEU EN COURS…") : playLabel();
             break;
         case ProjectState::Registered:
             d.state = HomeDetail::State::Warn;
@@ -545,7 +567,7 @@ void MainWindow::chooseIso() {
     QString dir = lastIsoDir_;
     if (dir.isEmpty() || !QFileInfo(dir).isDir()) dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     // the filter only helps browsing; the format is identified from the content, never from the extension
-    const QString path = QFileDialog::getOpenFileName(this, QStringLiteral("Choisir l'ISO de votre jeu"), dir,
+    const QString path = chooseFile(this, QStringLiteral("Choisir l'ISO de votre jeu"), dir,
                                                       QStringLiteral("Images de disque (*.iso *.bin *.img);;Tous les fichiers (*)"));
     if (path.isEmpty()) return;
     lastIsoDir_ = QFileInfo(path).absolutePath();
@@ -741,7 +763,12 @@ void MainWindow::launchGame(const Project& p) {
         info(this, QStringLiteral("Lancement impossible"), plan.error, QMessageBox::Warning);
         return;
     }
-    if (ctx_.settings.boolValue(QStringLiteral("games/closeLauncherOnPlay"))) {
+#ifdef Q_OS_ANDROID
+    const bool detached = true; // the game is another screen: this one leaves (DEC-167)
+#else
+    const bool detached = ctx_.settings.boolValue(QStringLiteral("games/closeLauncherOnPlay"));
+#endif
+    if (detached) {
         launchDetached(p, plan);
         return;
     }
@@ -892,7 +919,7 @@ void MainWindow::removeProject(const QString& id) {
 void MainWindow::changeCover() {
     const auto p = currentProject();
     if (!p) return;
-    const QString img = QFileDialog::getOpenFileName(this, QStringLiteral("Choisir la jaquette"),
+    const QString img = chooseFile(this, QStringLiteral("Choisir la jaquette"),
                                                      QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
                                                      QStringLiteral("Images (*.png *.jpg *.jpeg *.webp);;Tous les fichiers (*)"));
     if (img.isEmpty()) return;
@@ -909,12 +936,22 @@ void MainWindow::openPath(const QString& path) {
         info(this, QStringLiteral("Dossier introuvable"), path, QMessageBox::Warning);
         return;
     }
+#ifdef Q_OS_ANDROID
+    info(this, QStringLiteral("Dossier de l'application"), QStringLiteral("Ce dossier est réservé à l'application, Android ne l'ouvre pas :\n%1").arg(path));
+#else
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+#endif
 }
 
 void MainWindow::launchLegacy() {
     // Easter egg: the former icon of the launcher comes back with the secret shortcut
     if (const QString egg = ctx_.assets.find({QStringLiteral("easter_egg")}); !egg.isEmpty()) setWindowIcon(QIcon(egg));
+#ifdef Q_OS_ANDROID
+    QString err;
+    Logger::instance().info(QStringLiteral("ui"), QStringLiteral("combinaison secrète : ancien lanceur"));
+    if (!android::startLegacyLauncher(&err)) info(this, QStringLiteral("Ancien lanceur"), err, QMessageBox::Warning);
+    return;
+#endif
     const QString exe = ctx_.tools.legacyLauncher();
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("combinaison secrète : ancien lanceur %1").arg(exe));
     if (exe.isEmpty() || !QFileInfo(exe).isExecutable()) {
@@ -1052,7 +1089,11 @@ QString MainWindow::diagnostics() const {
 
 // ================================================================ misc ==
 void MainWindow::setStatus(const QString& text) {
-    status_->setText(text);
+    statusText_ = text;
+    // a narrow screen keeps the percentage only: a longer text would push the
+    // window wider than a phone
+    status_->setText(width() >= 1100 ? text : text.contains(QLatin1Char('%')) ? text.section(QStringLiteral(" — "), -1) : text.isEmpty() ? text : QStringLiteral("…"));
+    status_->setToolTip(text);
     status_->setVisible(!text.isEmpty());
 }
 
@@ -1068,14 +1109,36 @@ void MainWindow::keyPressEvent(QKeyEvent* e) {
         isFullScreen() ? showNormal() : showFullScreen();
         return;
     }
+#ifdef Q_OS_ANDROID
+    // back key on a page that does not use it: the home page, then out of the app
+    if (e->key() == Qt::Key_Escape || e->key() == Qt::Key_Back) {
+        if (stack_->currentWidget() != home_) showHome();
+        else close();
+        return;
+    }
+#endif
     QMainWindow::keyPressEvent(e);
 }
 
 void MainWindow::resizeEvent(QResizeEvent* e) {
     QMainWindow::resizeEvent(e);
-    // small window: a shorter title leaves room for every page's button
-    brand_->setText((width() < 1000 ? QStringLiteral("BUDOKAI <span style='color:%1'>LAUNCHER</span>")
-                                    : QStringLiteral("DRAGON BALL Z: BUDOKAI <span style='color:%1'>LAUNCHER</span>")).arg(hex("dim")));
+    const bool low = height() < 540; // a phone: the header takes one line
+    brand_->setVisible(width() >= 1000);
+    setStatus(statusText_);
+    topLayout_->setContentsMargins(12, low ? 2 : 8, 8, low ? 2 : 8);
+    const qreal dpr = devicePixelRatioF();
+    QPixmap logo = QPixmap(QStringLiteral(":/dbzl/style/img/logo.png")).scaledToHeight(qRound((low ? 42 : 56) * dpr), Qt::SmoothTransformation);
+    logo.setDevicePixelRatio(dpr);
+    logo_->setPixmap(logo);
+    for (int i = 0; i < stack_->count(); ++i) { // the same pages, without their wide margins and explanations
+        QWidget* page = stack_->widget(i);
+        if (page == home_ || !page->layout()) continue; // the home page has its own phone layout
+        if (!page->property("margins").isValid()) page->setProperty("margins", QVariant::fromValue(page->layout()->contentsMargins()));
+        page->layout()->setContentsMargins(low ? QMargins(12, 6, 12, 6) : page->property("margins").value<QMargins>());
+        for (QLabel* l : page->findChildren<QLabel*>(QStringLiteral("muted"), Qt::FindDirectChildrenOnly))
+            if (l->wordWrap()) l->setVisible(!low);
+        for (QLabel* l : page->findChildren<QLabel*>(QStringLiteral("pageTitle"))) static_cast<PageTitle*>(l)->setSmall(low);
+    }
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {

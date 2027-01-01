@@ -60,6 +60,13 @@ struct PipelineOptions {
     bool reverifyExtracted = false; // recompute the SHA-256 of files already extracted
     qint64 bufferBytes = 4 * 1024 * 1024;
     bool useHashCache = true;
+#ifdef Q_OS_ANDROID
+    // DEC-203: the game reads the ISO itself; a second copy of its files would
+    // take 4 GB of the phone's storage. Nothing else uses them.
+    bool copyDiscFiles = false;
+#else
+    bool copyDiscFiles = true;
+#endif
     // Translation split (parallel compilation granularity). Measured on the
     // development PC (12 threads, gcc -O2): 16/6 -> 92 s, 16/12 -> 86 s,
     // 16/18 -> 85 s, 24/24 -> 88 s; one VU1 unit of 6 parts peaks at 0.94 GB

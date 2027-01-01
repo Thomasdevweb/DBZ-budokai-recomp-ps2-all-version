@@ -1,148 +1,114 @@
-/* FR : Feuille de style du DBZ Launcher (QSS = CSS de Qt Widgets).
+/* FR : Feuille de style du lanceur Opendbzdc (QSS = CSS de Qt Widgets), d'après le site (DEC-204).
    Les variables (préfixe dollar) viennent de palette-dark.qss / palette-light.qss.
    Personnalisation sans recompiler : <données>/Library/theme/user.qss est
    ajouté après cette feuille (mêmes variables disponibles).
-   Les sélecteurs #nom correspondent aux objectName() des widgets. */
+   Les sélecteurs #nom correspondent aux objectName() des widgets.
+   Boutons, barres de vie, titres et ciel : dessinés par ui/SiteWidgets.cpp
+   (le QSS ne sait pas incliner) ; seuls leur police et leurs marges sont ici. */
 
 /* ---------------------------------------------------------------- base -- */
 QWidget {
     color: $text;
-    font-family: "Segoe UI", "Noto Sans", Arial, sans-serif;
-    font-size: 10.5pt;
+    font-family: "Kanit", "Segoe UI", "Noto Sans", Arial, sans-serif;
+    font-size: 11pt;
 }
-QMainWindow, QWidget#root, QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget {
-    background: $bg;
-}
-QToolTip { background: $surface; color: $text; border: 1px solid $border; padding: 6px; }
-QMessageBox { background: $surface; }
+QMainWindow, QDialog, QMessageBox { background: $surface; }
+QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }
+QToolTip { background: $ink; color: $inkText; border: 2px solid $primary; padding: 6px; }
 
 /* -------------------------------------------------------------- en-tête -- */
-QWidget#topBar { background: $bg; border-bottom: 1px solid $border; }
-QLabel#appTitle { color: $textStrong; font-size: 17pt; font-weight: 700; }
-QLabel#appSubtitle { color: $dim; font-size: 9pt; }
+QWidget#topBar { background: $ink; }
+QLabel#appTitle { color: $title; font-size: 16pt; font-weight: 700; font-style: italic; }
 
-/* mise à jour disponible, onglets des trophées */
-QFrame#updateBar { background: $accentSoft; border-bottom: 1px solid $accent; }
-QPushButton#trophyTab { padding: 8px 18px; }
-QPushButton#trophyTab:checked { color: $accent; border: 1px solid $accent; background: $accentSoft; }
+/* mise à jour disponible */
+QFrame#updateBar { background: $ink; border-left: 8px solid $primary; }
+QFrame#updateBar QLabel { color: $inkText; }
 
 /* ------------------------------------------------------------- panneaux -- */
-QFrame#libraryFrame, QFrame#detailFrame, QFrame#card {
-    background: $surface;
-    border: 1px solid $border;
-    border-radius: 16px;
-}
-QLabel#sectionTitle { color: $sectionText; font-size: 9pt; font-weight: 700; letter-spacing: 1px; }
-QLabel#countBadge {
-    background: $border; color: $countText; border-radius: 9px;
-    padding: 2px 7px; font-size: 8.5pt; font-weight: 700;
-}
+QFrame#libraryFrame, QFrame#detailFrame, QFrame#card { background: $surface; border: 3px solid $ink; }
+QLabel#sectionTitle { color: $text; font-size: 11pt; font-weight: 600; }
+QLabel#countBadge { background: $primary; color: $onPrimary; padding: 0px 8px; font-size: 10pt; font-weight: 600; }
 
 /* logos des jeux (colonne de gauche) */
-QFrame#gameLogo { background: transparent; border: 2px solid transparent; border-radius: 12px; }
-QFrame#gameLogo:hover { background: $accentHover; }
-QFrame#gameLogo[selected="true"] { background: $accentSoft; border: 2px solid $accent; }
-QFrame#gameLogo:focus { border: 2px solid $accentAlt; }
-QLabel#logoText { color: $text; font-size: 12pt; font-weight: 800; letter-spacing: 1px; }
+QFrame#gameLogo { background: transparent; border: 3px solid transparent; }
+QFrame#gameLogo:hover { background: $hover; }
+QFrame#gameLogo[selected="true"] { background: $selected; border: 3px solid $ink; }
+QFrame#gameLogo:focus { border: 3px solid $primary; }
+QLabel#logoText { color: $text; font-size: 12pt; font-weight: 600; }
 QLabel#logoText[installed="false"] { color: $dim; }
 
 /* ---------------------------------------------------------------- textes -- */
-QLabel#pageTitle { color: $textStrong; font-size: 17pt; font-weight: 700; }
-QLabel#detailTitle, QLabel#gameTitle { color: $textStrong; font-size: 17pt; font-weight: 700; }
+QLabel#detailTitle, QLabel#gameTitle { color: $textStrong; font-size: 18pt; font-weight: 700; font-style: italic; }
 QLabel#meta, QLabel#subtitle, QLabel#muted { color: $muted; }
-QLabel#hint { color: $dim; font-size: 10pt; }
+QLabel#hint { color: $dim; font-size: 10.5pt; }
 QLabel#mono, QLabel#hashValue {
     font-family: Consolas, "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 8.5pt; color: $muted;
 }
-QLabel#regionBadge, QLabel#badge {
-    background: $badgeBg; color: $badgeText; border: 1px solid $badgeBorder;
-    border-radius: 8px; padding: 2px 11px; font-size: 8pt; font-weight: 700;
-}
+QLabel#regionBadge, QLabel#badge { background: $ink; color: $title; padding: 1px 12px; font-size: 9.5pt; font-weight: 600; }
 
 /* ------------------------------------------- bloc de vérification (ISO) -- */
-QFrame#statusPanel, QFrame#verdictOk { background: $successBg; border: 1px solid $successBorder; border-radius: 12px; }
-QFrame#statusPanel[state="bad"], QFrame#verdictBad { background: $dangerBg; border: 1px solid $dangerBorder; border-radius: 12px; }
-QFrame#statusPanel[state="warn"], QFrame#verdictWarn { background: $warningBg; border: 1px solid $warningBorder; border-radius: 12px; }
-QFrame#statusPanel[state="none"] { background: $surfaceAlt; border: 1px solid $border; border-radius: 12px; }
-QLabel#statusIcon { color: $success; font-size: 24pt; font-weight: 900; }
-QLabel#statusText { color: $successText; font-size: 13pt; font-weight: 800; }
-QLabel#statusInfo { color: $statusInfo; font-size: 8.5pt; }
-QFrame#statusPanel[state="bad"] QLabel#statusIcon { color: $danger; }
-QFrame#statusPanel[state="bad"] QLabel#statusText { color: $dangerText; }
-QFrame#statusPanel[state="bad"] QLabel#statusInfo { color: $statusInfoBad; }
+QFrame#statusPanel, QFrame#verdictOk, QFrame#verdictBad, QFrame#verdictWarn { background: $surfaceAlt; border: none; border-left: 8px solid $success; }
+QFrame#statusPanel[state="bad"], QFrame#verdictBad { border-left-color: $danger; }
+QFrame#statusPanel[state="warn"], QFrame#verdictWarn { border-left-color: $primary; }
+QFrame#statusPanel[state="none"] { border-left-color: $sky; }
+QLabel#statusIcon { color: $success; font-size: 24pt; font-weight: 700; }
+QLabel#statusText { color: $success; font-size: 13pt; font-weight: 600; }
+QLabel#statusInfo { color: $muted; font-size: 9.5pt; }
+QFrame#statusPanel[state="bad"] QLabel#statusIcon, QFrame#statusPanel[state="bad"] QLabel#statusText { color: $danger; }
 QFrame#statusPanel[state="warn"] QLabel#statusIcon, QFrame#statusPanel[state="warn"] QLabel#statusText { color: $warning; }
 QFrame#statusPanel[state="none"] QLabel#statusIcon, QFrame#statusPanel[state="none"] QLabel#statusText { color: $muted; }
 
 /* --------------------------------------------------------------- boutons -- */
+/* boîtes de dialogue (boutons de Qt) : mêmes couleurs, sans inclinaison */
 QPushButton {
-    min-height: 22px;
-    border-radius: 10px;
-    border: 1px solid $borderStrong;
-    background: $field;
-    color: $text;
-    font-size: 9.5pt;
-    font-weight: 700;
-    padding: 9px 16px;
-}
-QPushButton:hover { background: $fieldHover; }
-QPushButton:focus { border: 2px solid $accent; }
-QPushButton:pressed { background: $border; }
-QPushButton:disabled { color: $dim; border-color: $border; background: $surfaceAlt; }
-
-/* action principale : LANCER / JOUER / DÉCOMPILER (bleu, comme la référence) */
-QPushButton#primary, QPushButton#installLaunch {
-    min-height: 30px;
-    background: $primary;
-    border: 1px solid $primaryBorder;
-    color: $onPrimary;
+    min-height: 24px;
+    border: 3px solid $ink;
+    background: $ink;
+    color: $inkText;
     font-size: 11pt;
-    font-weight: 800;
-    letter-spacing: 1px;
-    padding: 12px 24px;
+    font-weight: 600;
+    padding: 6px 14px;
 }
-QPushButton#primary:hover, QPushButton#installLaunch:hover { background: $primaryHover; }
-QPushButton#primary:focus, QPushButton#installLaunch:focus { border: 2px solid $accent; }
-QPushButton#primary:disabled, QPushButton#installLaunch:disabled { background: $disabledBg; border-color: $disabledBorder; color: $disabledText; }
-
-QPushButton#secondary, QPushButton#selectIso { min-height: 30px; padding: 12px 20px; font-size: 10pt; }
-QPushButton#nav { background: transparent; border: none; border-radius: 8px; padding: 8px 12px; color: $muted; }
-QPushButton#nav:hover, QPushButton#nav:focus { color: $text; background: $surface; }
-QPushButton#nav:checked { color: $accent; background: $surface; }
-QPushButton#danger { color: $dangerText; }
-QPushButton#arrow { font-size: 16pt; padding: 4px 12px; border-radius: 20px; }
-
-/* ----------------------------------------------------- progression -- */
-QProgressBar {
-    background: $field; border: 1px solid $border; border-radius: 8px;
-    height: 16px; text-align: center; font-weight: 700; color: $text;
-}
-QProgressBar::chunk { border-radius: 7px; background: $primary; }
-QProgressBar#thin { max-height: 8px; min-height: 8px; }
-QProgressBar#thin::chunk { background: $accent; }
+QPushButton:hover { background: $primaryHover; color: $onPrimary; }
+QPushButton:focus { background: $primary; color: $onPrimary; }
+QPushButton#primary, QPushButton#installLaunch { min-height: 30px; font-size: 13pt; padding: 8px 20px; }
+QPushButton#secondary, QPushButton#selectIso { min-height: 30px; padding: 8px 14px; }
+QPushButton#nav { padding: 6px 9px; }
+QPushButton#trophyTab { padding: 6px 18px; }
+QPushButton#arrow { font-size: 16pt; padding: 2px 10px; }
 
 /* --------------------------------------------------------- listes -- */
-QListWidget { background: $surface; border: 1px solid $border; border-radius: 12px; padding: 6px; outline: none; }
-QListWidget::item { border-radius: 10px; padding: 4px; margin: 2px; border: 2px solid transparent; }
-QListWidget::item:selected { background: $accentSoft; border: 2px solid $accent; color: $text; }
-QListWidget::item:hover { background: $accentHover; }
-QListWidget#categories::item { padding: 10px 14px; font-weight: 700; }
+QListWidget { background: $surface; border: 3px solid $ink; padding: 4px; outline: none; }
+QListWidget::item { padding: 4px; margin: 2px; border: 3px solid transparent; }
+QListWidget::item:hover { background: $hover; }
+QListWidget::item:selected { background: $selected; border: 3px solid $primary; color: $text; }
+QListWidget#categories::item { padding: 8px 12px; }
+QListWidget#categories::item:selected { background: $primary; border: 3px solid $ink; color: $onPrimary; }
 
 /* ------------------------------------------------------ formulaires -- */
 QPlainTextEdit, QLineEdit, QSpinBox, QComboBox {
-    background: $field; border: 1px solid $borderStrong; border-radius: 8px;
-    padding: 6px 10px; selection-background-color: $primary; min-height: 22px;
+    background: $field; color: $fieldText; border: 3px solid $ink;
+    padding: 4px 10px; selection-background-color: $primary; selection-color: $onPrimary; min-height: 24px;
 }
-QComboBox:focus, QSpinBox:focus, QLineEdit:focus { border-color: $accent; }
-QComboBox QAbstractItemView { background: $surface; border: 1px solid $border; selection-background-color: $field; }
-QCheckBox { spacing: 10px; }
-QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid $borderStrong; background: $field; }
-QCheckBox::indicator:checked { background: $primary; border-color: $primaryBorder; }
-QCheckBox:focus { color: $accentAlt; }
+QComboBox:focus, QSpinBox:focus, QLineEdit:focus, QPlainTextEdit:focus { border-color: $primary; }
+QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled { background: $disabledBg; color: $disabledText; }
+QComboBox::drop-down { border: none; width: 30px; }
+QComboBox::down-arrow { image: url(:/dbzl/style/img/down.png); width: 18px; height: 18px; }
+QSpinBox::up-button, QSpinBox::down-button { border: none; background: transparent; width: 26px; }
+QSpinBox::up-arrow { image: url(:/dbzl/style/img/up.png); width: 14px; height: 14px; }
+QSpinBox::down-arrow { image: url(:/dbzl/style/img/down.png); width: 14px; height: 14px; }
+QComboBox QAbstractItemView { background: $ink; color: $inkText; border: 3px solid $inkText; selection-background-color: $primary; selection-color: $onPrimary; outline: none; }
+QCheckBox { spacing: 12px; }
+QCheckBox::indicator { width: 20px; height: 20px; border: 3px solid $ink; background: $field; }
+QCheckBox::indicator:checked { background: $primary; image: url(:/dbzl/style/img/check.png); }
+QCheckBox::indicator:focus { border-color: $focusRing; }
+QCheckBox:focus { text-decoration: underline; }
 
 /* -------------------------------------------------------- défilement -- */
-QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
-QScrollBar::handle:vertical { background: $borderStrong; border-radius: 4px; min-height: 30px; }
+QScrollBar:vertical { background: $ink; width: 10px; margin: 0; }
+QScrollBar::handle:vertical { background: $primary; min-height: 30px; margin: 2px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
-QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
-QScrollBar::handle:horizontal { background: $borderStrong; border-radius: 4px; min-width: 30px; }
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
+QScrollBar:horizontal { background: $ink; height: 10px; margin: 0; }
+QScrollBar::handle:horizontal { background: $primary; min-width: 30px; margin: 2px; }

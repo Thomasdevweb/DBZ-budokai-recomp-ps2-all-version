@@ -1,15 +1,10 @@
-// FR : Activité du lanceur Android (DEC-109) : dossiers donnés au code natif, accès aux fichiers, lancement du jeu.
+// FR : Activité de l'ancien lanceur (DEC-109, combinaison secrète depuis DEC-203) : dossiers donnés au code natif, accès aux fichiers, lancement du jeu.
 package org.ps2native.dbzbudokai;
 
-import android.Manifest;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
-import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.provider.Settings;
 import android.system.Os;
 import android.util.Log;
 
@@ -72,22 +67,7 @@ public class LauncherActivity extends SDLActivity {
             Log.e(TAG, "setenv: " + e);
         }
         super.onCreate(state);
-        if (testArguments().length == 0) askForFiles();
-    }
-
-    private void askForFiles() {
-        if (Build.VERSION.SDK_INT >= 30) {
-            if (Environment.isExternalStorageManager()) return;
-            try {
-                startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                         Uri.parse("package:" + getPackageName())));
-            } catch (Exception e) {
-                startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-            }
-        } else if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[] {Manifest.permission.READ_EXTERNAL_STORAGE,
-                                             Manifest.permission.WRITE_EXTERNAL_STORAGE}, 0x5053);
-        }
+        if (testArguments().length == 0) StorageAccess.ask(this);
     }
 
     /**

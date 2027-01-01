@@ -13,7 +13,7 @@
     <name>Opendbzdc</name>
   </developer>
   <launchable type="desktop-id">io.github.thomasdevweb.Opendbzdc.desktop</launchable>
-  <url type="homepage">https://github.com/Thomasdevweb/DBZ-budokai-recomp-ps2-all-version</url>
+  <url type="homepage">https://github.com/Thomasdevweb/opendbzdc</url>
   <content_rating type="oars-1.1">
     <content_attribute id="violence-fantasy">moderate</content_attribute>
   </content_rating>

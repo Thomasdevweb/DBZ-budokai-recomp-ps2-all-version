@@ -34,4 +34,8 @@ commun `logo_budokai2.png` est utilisé.
 `docs/images/opendbzdc_logo.jpg`), fond noir rendu transparent (DEC-197). L'ancienne icône du dépôt de référence (`launcher_icon.jpg`)
 s'appelle maintenant `easter_egg.jpg`.
 
+`launcher-qt/ui/style/` (DEC-204) : `fonts/Kanit-*.ttf` viennent de Google Fonts (licence OFL,
+`Kanit-OFL.txt`), réduites aux lettres utiles ; `fonts/Saiyan-Sans.ttf`, `img/sky.jpg` et
+`img/logo.png` viennent du site OpenDBZ de l'utilisateur. La licence de Saiyan Sans n'est pas connue.
+
 Une image placée par le joueur dans `<données>/Library/covers/` sous le même nom est prioritaire.

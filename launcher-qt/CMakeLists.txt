@@ -5,6 +5,8 @@ set(CMAKE_AUTORCC ON)
 # SHA-256 (SHA-NI): the system's own on Windows (DEC-192), OpenSSL elsewhere
 if(WIN32)
   set(DBZL_CRYPTO bcrypt)
+elseif(ANDROID)
+  set(DBZL_CRYPTO "") # DEC-203: the processor's instructions (Sha256Stream.cpp)
 else()
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
   set(DBZL_CRYPTO OpenSSL::Crypto)
@@ -16,6 +18,7 @@ add_library(dbzlauncher_core STATIC
   core/JsonFile.cpp
   core/Logger.cpp
   core/SettingsManager.cpp
+  core/Device.cpp
   core/GameCatalog.cpp
   core/DiscImage.cpp
   core/PlatformDetector.cpp
@@ -47,6 +50,12 @@ if(NOT PS2_VERSION)
 endif()
 target_compile_definitions(dbzlauncher_core PUBLIC QT_NO_KEYWORDS DBZL_VERSION="${PS2_VERSION}")
 
+if(ANDROID)
+  target_sources(dbzlauncher_core PRIVATE core/AndroidHost.cpp)
+  target_link_libraries(dbzlauncher_core PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if(NOT ANDROID)
 # ---- command line (headless decompile / build, diagnostics, tests) --------
 add_executable(dbz-launcher-cli cli/main.cpp)
 target_link_libraries(dbz-launcher-cli PRIVATE dbzlauncher_core ps2engine)
@@ -61,6 +70,7 @@ add_test(NAME launcher-qt-core COMMAND dbzlauncher-core-tests)
 add_executable(dbzlauncher-mods-tests tests/test_mods.cpp)
 target_link_libraries(dbzlauncher-mods-tests PRIVATE dbzlauncher_core ps2packformats Qt6::Test)
 add_test(NAME launcher-qt-mods COMMAND dbzlauncher-mods-tests)
+endif()
 
 # ---- graphical launcher -----------------------------------------------------
 # pages and widgets in a library so the UI tests use the real windows
@@ -68,6 +78,7 @@ add_library(dbzlauncher_ui STATIC
   ui/AppContext.cpp
   ui/Theme.cpp
   ui/Widgets.cpp
+  ui/SiteWidgets.cpp
   ui/HomePage.cpp
   ui/GamePage.cpp
   ui/IsoPage.cpp
@@ -77,18 +88,28 @@ add_library(dbzlauncher_ui STATIC
   ui/ModsPage.cpp
   ui/TrophyPage.cpp
   ui/UpdateBar.cpp
+  ui/PathChooser.cpp
   ui/SecretShortcut.cpp
   ui/GamepadNavigator.cpp
   ui/MainWindow.cpp
   ui/style/ui.qrc
 )
 target_link_libraries(dbzlauncher_ui PUBLIC dbzlauncher_core ps2engine Qt6::Widgets PRIVATE Qt6::Network)
-if(SDL3_FOUND)
+if(SDL3_FOUND AND NOT ANDROID) # Android: the activity reads the gamepad
   # gamepad navigation (Steam Deck); without SDL3 keyboard and mouse still work
-  target_link_libraries(dbzlauncher_ui PRIVATE SDL3::SDL3)
+  target_link_libraries(dbzlauncher_ui PRIVATE SDL3::SDL3 ps2hwprofile) # the engine's hardware scan (DEC-135)
   target_compile_definitions(dbzlauncher_ui PRIVATE DBZL_HAVE_SDL3)
 endif()
 
+if(ANDROID)
+  # DEC-203: a library, its main is called by Qt's activity
+  # (OpendbzdcActivity); Qt adds the name of the processor to the file name.
+  # Packaged by scripts/package_android_windows.py (no gradle).
+  add_library(dbz-launcher SHARED ui/main.cpp)
+  target_link_libraries(dbz-launcher PRIVATE dbzlauncher_ui)
+  set_target_properties(dbz-launcher PROPERTIES OUTPUT_NAME opendbzdc_${ANDROID_ABI} C_VISIBILITY_PRESET default CXX_VISIBILITY_PRESET default)
+  return()
+endif()
 add_executable(dbz-launcher WIN32 ui/main.cpp)
 target_link_libraries(dbz-launcher PRIVATE dbzlauncher_ui)
 target_compile_definitions(dbz-launcher PRIVATE DBZL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")

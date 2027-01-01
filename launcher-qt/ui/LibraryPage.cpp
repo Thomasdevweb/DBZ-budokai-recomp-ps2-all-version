@@ -1,6 +1,7 @@
 // FR : Page « Mes jeux ».
 #include "ui/LibraryPage.hpp"
 
+#include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 
 #include <QFileInfo>
@@ -61,8 +62,7 @@ LibraryPage::LibraryPage(QWidget* parent) : QWidget(parent) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(40, 28, 40, 28);
     root->setSpacing(14);
-    auto* title = new QLabel(QStringLiteral("Mes jeux"));
-    title->setObjectName(QStringLiteral("pageTitle"));
+    auto* title = new PageTitle(QStringLiteral("Mes jeux"));
     auto* sub = new QLabel(QStringLiteral("Chaque ISO a son propre projet. Retirer un projet le déplace dans les sauvegardes : rien n'est effacé."));
     sub->setObjectName(QStringLiteral("muted"));
     sub->setWordWrap(true);
@@ -82,14 +82,14 @@ LibraryPage::LibraryPage(QWidget* parent) : QWidget(parent) {
     root->addWidget(empty_, 1);
 
     auto* buttons = new QHBoxLayout;
-    open_ = new QPushButton(QStringLiteral("Ouvrir"));
+    open_ = new SlantButton(QStringLiteral("Ouvrir"));
     open_->setObjectName(QStringLiteral("secondary"));
-    add_ = new QPushButton(QStringLiteral("AJOUTER UNE ISO"));
+    add_ = new SlantButton(QStringLiteral("AJOUTER UNE ISO"));
     add_->setObjectName(QStringLiteral("secondary"));
-    folder_ = new QPushButton(QStringLiteral("Ouvrir le dossier"));
-    remove_ = new QPushButton(QStringLiteral("Retirer…"));
+    folder_ = new SlantButton(QStringLiteral("Ouvrir le dossier"));
+    remove_ = new SlantButton(QStringLiteral("Retirer…"));
     remove_->setObjectName(QStringLiteral("danger"));
-    back_ = new QPushButton(QStringLiteral("Retour"));
+    back_ = new SlantButton(QStringLiteral("Retour"));
     buttons->addWidget(open_);
     buttons->addWidget(add_);
     buttons->addWidget(folder_);

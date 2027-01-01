@@ -41,6 +41,7 @@ public:
     bool busy() const { return job_ != nullptr; }
 
 Q_SIGNALS:
+    void openFolderRequested(const QString& path);
     void back();
 
 protected:

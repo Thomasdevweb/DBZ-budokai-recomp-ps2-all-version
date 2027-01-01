@@ -6,6 +6,10 @@
 #include <QFileInfo>
 #include <QProcess>
 
+#ifdef Q_OS_ANDROID
+#include "core/AndroidHost.hpp"
+#endif
+
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -53,6 +57,19 @@ bool DetachedGame::start(const LaunchPlan& plan, const QString& workingDir, QStr
         }
     }
 
+#ifdef Q_OS_ANDROID
+    // DEC-203: the game is another activity, in its own process; it opens the
+    // launcher again when the player leaves it (DEC-167)
+    Q_UNUSED(workingDir);
+    QProcessEnvironment genv = plan.environment;
+    genv.insert(QStringLiteral("PS2_ANDROID_LOG"), log_);
+    if (!android::startGame(plan.arguments, genv, error)) {
+        state_ = State::Exited;
+        return false;
+    }
+    state_ = State::Starting;
+    return true;
+#else
     QProcess p;
     p.setProgram(plan.program);
     p.setArguments(plan.arguments); // separate arguments, never a shell
@@ -83,6 +100,7 @@ bool DetachedGame::start(const LaunchPlan& plan, const QString& workingDir, QStr
 #endif
     state_ = State::Starting;
     return true;
+#endif
 }
 
 bool DetachedGame::alive() {
@@ -103,6 +121,10 @@ bool DetachedGame::alive() {
 
 DetachedGame::State DetachedGame::poll(qint64 elapsedMs) {
     if (state_ != State::Starting) return state_;
+#ifdef Q_OS_ANDROID
+    // the memory is for the game: the launcher leaves as soon as Android has the request
+    return elapsedMs < 400 ? state_ : state_ = State::Ready;
+#endif
     QFile f(log_);
     if (f.open(QIODevice::ReadOnly)) {
         if (f.size() < logPos_) logPos_ = 0; // truncated by the game when it opened it

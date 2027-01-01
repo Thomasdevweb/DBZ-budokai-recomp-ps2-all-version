@@ -12,6 +12,7 @@
 #include "ui/IsoPage.hpp"
 #include "ui/LibraryPage.hpp"
 #include "ui/MainWindow.hpp"
+#include "ui/ModsPage.hpp"
 #include "ui/ProgressPage.hpp"
 #include "ui/SecretShortcut.hpp"
 #include "ui/SettingsPage.hpp"
@@ -240,8 +241,8 @@ void UiTests::themeVariables() {
     QVERIFY(!qss.isEmpty());
     const auto dark = ui::parseVariables(read(QStringLiteral(":/dbzl/style/palette-dark.qss")));
     const auto light = ui::parseVariables(read(QStringLiteral(":/dbzl/style/palette-light.qss")));
-    QCOMPARE(dark.value(QStringLiteral("bg")), QStringLiteral("#0f1116"));     // reference background
-    QCOMPARE(dark.value(QStringLiteral("primary")), QStringLiteral("#00a9f4")); // reference "LANCER" blue
+    QCOMPARE(dark.value(QStringLiteral("bg")), QStringLiteral("#4b4685"));     // the site (DEC-204)
+    QCOMPARE(dark.value(QStringLiteral("primary")), QStringLiteral("#ffe019")); // the site (DEC-204)
     QCOMPARE(QSet<QString>(dark.keyBegin(), dark.keyEnd()), QSet<QString>(light.keyBegin(), light.keyEnd()));
     for (const auto* vars : {&dark, &light}) {
         const QString out = ui::resolveVariables(qss, *vars);
@@ -341,12 +342,14 @@ void UiTests::pagesWithProjects() {
 
     struct Size { int w, h; const char* name; };
     QCOMPARE(w.windowTitle(), QStringLiteral("Opendbzdc")); // DEC-192
-    const Size sizes[] = {{800, 560, "min"}, {1280, 800, "deck"}, {1920, 1080, "fhd"}};
+    const Size sizes[] = {{975, 450, "phone"}, {893, 451, "phonenotch"}, {800, 560, "min"}, {1280, 800, "deck"}, {1920, 1080, "fhd"}};
     const auto check = [&](QWidget* page, const QString& name) {
         for (const Size& s : sizes) {
+            w.setMinimumSize(0, 0); // Android has no minimum (DEC-203)
             w.resize(s.w, s.h);
             settle();
             QCOMPARE(stack->currentWidget(), page);
+            QCOMPARE(w.size(), QSize(s.w, s.h)); // no page is taller or wider than the screen
             const QStringList clipped = clippedTexts(&w);
             QVERIFY2(clipped.isEmpty(), qPrintable(QStringLiteral("%1 @ %2 :\n").arg(name, QString::fromLatin1(s.name)) + clipped.join(QLatin1Char('\n'))));
             shoot(&w, name + QLatin1Char('-') + QString::fromLatin1(s.name));
@@ -354,6 +357,18 @@ void UiTests::pagesWithProjects() {
     };
 
     check(home, QStringLiteral("home"));
+    bool version = false; // the installed version is on the first page
+    for (QLabel* l : home->findChildren<QLabel*>())
+        if (l->property("version").toBool()) version = l->isVisible() && l->toolTip().contains(QStringLiteral(DBZL_VERSION));
+    QVERIFY(version);
+    const auto nav = [&](const QString& text) {
+        for (QPushButton* b : w.findChildren<QPushButton*>(QStringLiteral("nav")))
+            if (b->text() == text) b->click();
+        settle();
+    };
+    nav(QStringLiteral("Mods"));
+    check(w.findChild<ui::ModsPage*>(), QStringLiteral("mods"));
+    nav(QStringLiteral("Accueil"));
     Q_EMIT home->nextProject();
     settle();
     check(home, QStringLiteral("home-2"));
@@ -376,6 +391,7 @@ void UiTests::pagesWithProjects() {
 
     // progress page in the middle of the compilation step
     progress->start(QStringLiteral("Dragon Ball Z"), false);
+    w.setStatus(QStringLiteral("Compilation native — 52 %"));
     PipelineProgress p;
     p.step = 6;
     p.stepTitle = QStringLiteral("Compilation native");
@@ -445,7 +461,7 @@ void UiTests::pagesWithProjects() {
     QVERIFY(!bar->isVisible());
     bar->answer({}, QStringLiteral("pas de réseau"), false);
     QVERIFY(!bar->isVisible()); // silent when the player asked nothing
-    bar->answer("[{\"tag_name\":\"v9.0.0\",\"html_url\":\"https://github.com/Thomasdevweb/DBZ-budokai-recomp-ps2-all-version/releases/tag/v9.0.0\",\"assets\":[]}]", {}, false);
+    bar->answer("[{\"tag_name\":\"v9.0.0\",\"html_url\":\"https://github.com/Thomasdevweb/opendbzdc/releases/tag/v9.0.0\",\"assets\":[]}]", {}, false);
     if (UpdateManager::parseVersion(QStringLiteral(DBZL_VERSION))) {
         QVERIFY(bar->isVisible());
         check(home, QStringLiteral("update"));

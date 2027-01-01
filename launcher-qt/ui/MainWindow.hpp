@@ -39,6 +39,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* secret, QWidget* parent = nullptr);
+    void setStatus(const QString& text); // the running job, in the header
     ~MainWindow() override;
     void checkUpdates(bool told); // DEC-195; told: also when nothing is new
 
@@ -94,7 +95,6 @@ private:
     QString diagnostics() const;
 
     bool busy() const { return job_ != Job::None; }
-    void setStatus(const QString& text);
     void notify(const QString& message);
 
     AppContext& ctx_;
@@ -107,8 +107,11 @@ private:
     QPushButton* navMods_;
     QPushButton* navTrophies_;
     QLabel* brand_;
+    QLabel* logo_;
+    QLayout* topLayout_;
     UpdateBar* updateBar_;
     QPushButton* status_;
+    QString statusText_;
     HomePage* home_;
     GamePage* game_;
     IsoPage* iso_;

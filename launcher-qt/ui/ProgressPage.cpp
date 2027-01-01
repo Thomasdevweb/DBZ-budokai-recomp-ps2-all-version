@@ -1,6 +1,7 @@
 // FR : Page de progression : 7 étapes, barres globale et d'étape, détail, temps, vitesse, annulation.
 #include "ui/ProgressPage.hpp"
 
+#include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
@@ -12,6 +13,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
@@ -37,9 +39,7 @@ ProgressPage::ProgressPage(QWidget* parent) : QWidget(parent) {
     root->setContentsMargins(40, 28, 40, 28);
     root->setSpacing(14);
 
-    title_ = new QLabel;
-    title_->setObjectName(QStringLiteral("pageTitle"));
-    title_->setWordWrap(true);
+    title_ = new PageTitle;
     subtitle_ = new QLabel;
     subtitle_->setObjectName(QStringLiteral("muted"));
     subtitle_->setWordWrap(true);
@@ -62,7 +62,6 @@ ProgressPage::ProgressPage(QWidget* parent) : QWidget(parent) {
         sg->addWidget(stepIcons_[i], i, 0);
         sg->addWidget(stepNames_[i], i, 1);
     }
-    root->addWidget(stepsCard);
 
     auto* cur = new QFrame;
     cur->setObjectName(QStringLiteral("card"));
@@ -71,11 +70,11 @@ ProgressPage::ProgressPage(QWidget* parent) : QWidget(parent) {
     cl->setSpacing(8);
     auto* gl = new QLabel(QStringLiteral("Progression totale"));
     gl->setObjectName(QStringLiteral("muted"));
-    global_ = new QProgressBar;
+    global_ = new GaugeBar;
     global_->setRange(0, 1000);
     stepTitle_ = new QLabel;
     stepTitle_->setWordWrap(true);
-    step_ = new QProgressBar;
+    step_ = new GaugeBar;
     step_->setObjectName(QStringLiteral("thin"));
     step_->setRange(0, 1000);
     step_->setTextVisible(false);
@@ -90,7 +89,8 @@ ProgressPage::ProgressPage(QWidget* parent) : QWidget(parent) {
     cl->addWidget(step_);
     cl->addWidget(detail_);
     cl->addWidget(stats_);
-    root->addWidget(cur);
+    root->addWidget(cur); // first: visible without scrolling on a phone
+    root->addWidget(stepsCard);
 
     result_ = new QLabel;
     result_->setWordWrap(true);
@@ -104,13 +104,13 @@ ProgressPage::ProgressPage(QWidget* parent) : QWidget(parent) {
     root->addWidget(warnings_);
 
     auto* buttons = new QHBoxLayout;
-    cancel_ = new QPushButton(QStringLiteral("Annuler"));
+    cancel_ = new SlantButton(QStringLiteral("Annuler"));
     cancel_->setObjectName(QStringLiteral("danger"));
-    cont_ = new QPushButton(QStringLiteral("CONTINUER"));
+    cont_ = new SlantButton(QStringLiteral("CONTINUER"));
     cont_->setObjectName(QStringLiteral("primary"));
-    retry_ = new QPushButton(QStringLiteral("Réessayer"));
-    log_ = new QPushButton(QStringLiteral("Ouvrir le journal"));
-    back_ = new QPushButton(QStringLiteral("Retour"));
+    retry_ = new SlantButton(QStringLiteral("Réessayer"));
+    log_ = new SlantButton(QStringLiteral("Ouvrir le journal"));
+    back_ = new SlantButton(QStringLiteral("Retour"));
     buttons->addWidget(log_);
     buttons->addStretch(1);
     buttons->addWidget(cancel_);
@@ -215,7 +215,8 @@ void ProgressPage::setFinished(const PipelineResult& r, const QString& logPath) 
     }
     if (!r.modifiedSources.isEmpty())
         html += QStringLiteral("<br>✎ Sources modifiées conservées : %1").arg(r.modifiedSources.join(QStringLiteral(", ")).toHtmlEscaped());
-    result_->setText(html);
+    // a path has no space to be cut at: it made the page wider than a phone
+    result_->setText(html.replace(QRegularExpression(QStringLiteral("(?<!<)/")), QStringLiteral("/\u200B")));
     result_->show();
     fadeIn(result_);
     if (!r.warnings.isEmpty()) {

@@ -1,6 +1,8 @@
 // FR : Page « Trophées ».
 #include "ui/TrophyPage.hpp"
 
+#include "ui/SiteWidgets.hpp"
+
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
@@ -161,7 +163,7 @@ QPixmap trophyPixmap(const Trophy& t, const QString& image, bool obtained, int s
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.scale(size / 100.0, size / 100.0);
         QPainterPath clip;
-        clip.addRoundedRect(QRectF(3, 3, 94, 94), 14, 14);
+        clip.addRect(QRectF(3, 3, 94, 94));
         p.save();
         p.setClipPath(clip);
         const QPixmap own = image.isEmpty() ? QPixmap() : QPixmap(image);
@@ -174,9 +176,11 @@ QPixmap trophyPixmap(const Trophy& t, const QString& image, bool obtained, int s
             p.drawPixmap(QRectF(50 - s.width() / 2, 50 - s.height() / 2, s.width(), s.height()), own, QRectF(own.rect()));
         }
         p.restore();
-        p.setPen(QPen(gradeColor(t.grade), 5));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(QRectF(3, 3, 94, 94), 14, 14);
+        p.setBrush(Qt::NoBrush); // flat frame of the grade's colour between two ink lines (DEC-204)
+        p.setPen(QPen(QColor(0x120e26), 12, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+        p.drawRect(QRectF(6, 6, 88, 88));
+        p.setPen(QPen(gradeColor(t.grade), 5, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin));
+        p.drawRect(QRectF(6, 6, 88, 88));
     }
     if (obtained) return QPixmap::fromImage(im);
     for (int y = 0; y < size; ++y) {
@@ -194,8 +198,7 @@ TrophyPage::TrophyPage(const AssetManager& assets, const GameCatalog& catalog, c
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(40, 24, 40, 20);
     root->setSpacing(10);
-    auto* title = new QLabel(QStringLiteral("Trophées"));
-    title->setObjectName(QStringLiteral("pageTitle"));
+    auto* title = new PageTitle(QStringLiteral("Trophées"));
     root->addWidget(title);
     auto* tabs = new QHBoxLayout;
     for (const QString& id : trophies_.games()) {
@@ -206,7 +209,7 @@ TrophyPage::TrophyPage(const AssetManager& assets, const GameCatalog& catalog, c
                 break;
             }
         name.remove(QStringLiteral("Dragon Ball Z: "));
-        auto* b = new QPushButton(name == QStringLiteral("Budokai") ? QStringLiteral("Budokai 1") : name);
+        auto* b = new SlantButton(name == QStringLiteral("Budokai") ? QStringLiteral("Budokai 1") : name);
         b->setObjectName(QStringLiteral("trophyTab"));
         b->setProperty("game", id);
         b->setCheckable(true);
@@ -219,8 +222,8 @@ TrophyPage::TrophyPage(const AssetManager& assets, const GameCatalog& catalog, c
     auto* head = new QHBoxLayout;
     summary_ = new QLabel;
     summary_->setWordWrap(true);
-    bar_ = new QProgressBar;
-    bar_->setMaximumWidth(260);
+    bar_ = new GaugeBar;
+    bar_->setMinimumWidth(320);
     head->addWidget(summary_, 1);
     head->addWidget(bar_);
     root->addLayout(head);
@@ -236,8 +239,9 @@ TrophyPage::TrophyPage(const AssetManager& assets, const GameCatalog& catalog, c
     auto* note = new QLabel(QStringLiteral("Le jeu enregistre les trophées pendant la partie, toutes versions d'un même jeu réunies."));
     note->setObjectName(QStringLiteral("muted"));
     note->setWordWrap(true);
-    auto* back = new QPushButton(QStringLiteral("Retour"));
+    auto* back = new SlantButton(QStringLiteral("Retour"));
     bottom->addWidget(note, 1);
+    bottom->addStretch();
     bottom->addWidget(back);
     root->addLayout(bottom);
     connect(back, &QPushButton::clicked, this, &TrophyPage::back);

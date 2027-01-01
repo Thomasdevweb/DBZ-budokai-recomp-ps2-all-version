@@ -1,6 +1,7 @@
 // FR : Écran principal (disposition de la référence).
 #include "ui/HomePage.hpp"
 
+#include "ui/SiteWidgets.hpp"
 #include "ui/Widgets.hpp"
 
 #include <QComboBox>
@@ -154,6 +155,18 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     logos_->addStretch(1);
     lscroll->setWidget(lw);
     ll->addWidget(lscroll, 1);
+    // the installed version, as on the releases page; a build in between says which commits
+    QString version = QStringLiteral("Launcher %1").arg(QStringLiteral(DBZL_VERSION));
+#ifdef Q_OS_ANDROID
+    version += QStringLiteral(" bêta"); // the APK, until it is played on more phones
+#endif
+    auto* versionLabel = new ElidedLabel;
+    versionLabel->setFullText(version);
+    versionLabel->setObjectName(QStringLiteral("muted"));
+    versionLabel->setProperty("version", true);
+    versionLabel->setAlignment(Qt::AlignCenter);
+    versionLabel->setToolTip(version);
+    ll->addWidget(versionLabel);
 
     // ---- right: detail -------------------------------------------------
     auto* right = new QFrame;
@@ -168,9 +181,16 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     rOuter->addWidget(rscroll);
     detailContent_ = new QWidget;
     rscroll->setWidget(detailContent_);
-    auto* r = new QVBoxLayout(detailContent_);
-    r->setContentsMargins(20, 20, 20, 20);
-    r->setSpacing(9);
+    columns_ = new QHBoxLayout(detailContent_);
+    columns_->setContentsMargins(20, 10, 20, 10);
+    columns_->setSpacing(0);
+    side_ = new QVBoxLayout; // phone (setCompact): the cover beside the text
+    side_->setSpacing(9);
+    columns_->addLayout(side_);
+    main_ = new QVBoxLayout;
+    main_->setSpacing(9);
+    columns_->addLayout(main_, 1);
+    QVBoxLayout* r = main_;
 
     auto* titleRow = new QHBoxLayout;
     title_ = new QLabel;
@@ -230,9 +250,9 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     r->addWidget(status_);
 
     auto* buttons = new QHBoxLayout;
-    primary_ = new QPushButton;
+    primary_ = new SlantButton;
     primary_->setObjectName(QStringLiteral("installLaunch"));
-    selectIso_ = new QPushButton(QStringLiteral("SÉLECTIONNER ISO"));
+    selectIso_ = new SlantButton(QStringLiteral("SÉLECTIONNER ISO"));
     selectIso_->setObjectName(QStringLiteral("selectIso"));
     selectIso_->setToolTip(QStringLiteral("Ajouter ou remplacer une ISO : chaque disque a son propre projet, rien n'est écrasé"));
     buttons->addWidget(primary_, 3);
@@ -311,12 +331,38 @@ void HomePage::setDetail(const HomeDetail& d) {
     fitCover();
 }
 
+void HomePage::setCompact(bool on) {
+    if (on == compact_) return;
+    compact_ = on;
+    layout()->setContentsMargins(on ? QMargins(10, 8, 10, 10) : QMargins(24, 18, 24, 24));
+    columns_->setContentsMargins(on ? QMargins(12, 12, 12, 12) : QMargins(20, 10, 20, 10));
+    columns_->setSpacing(on ? 16 : 0);
+    for (QWidget* w : std::initializer_list<QWidget*>{cover_, badge_}) (on ? main_ : side_)->removeWidget(w);
+    if (on) {
+        side_->addWidget(cover_, 0, Qt::AlignHCenter);
+        side_->addWidget(badge_, 0, Qt::AlignHCenter);
+        side_->addStretch(1);
+    } else {
+        delete side_->takeAt(0); // the stretch
+        const int at = main_->indexOf(banner_) + 1;
+        main_->insertWidget(at, badge_, 0, Qt::AlignHCenter);
+        main_->insertWidget(at, cover_, 0, Qt::AlignHCenter);
+    }
+}
+
 void HomePage::fitCover() {
+    setCompact(height() < 480 && width() >= 840); // a phone, or a very low window
+    if (compact_) {
+        const int ch = std::clamp(height() - 90, 160, 380);
+        cover_->setFixedSize(int(ch / 1.414), ch);
+        banner_->hide();
+        return;
+    }
     // the cover takes what is left of the panel's height (reference: at least 300 px at 720 px);
     // the banner is shown only when there is room for both
     const QPixmap b = bannerPath_.isEmpty() ? QPixmap() : QPixmap(bannerPath_);
     const bool withBanner = !b.isNull() && height() >= 880;
-    const int fixed = 360 + (versions_->isVisible() ? 44 : 0) + (withBanner ? 110 : 0);
+    const int fixed = 392 + (versions_->isVisible() ? 44 : 0) + (withBanner ? 110 : 0);
     const int h = std::clamp(height() - fixed, 220, 560);
     cover_->setFixedSize(int(h / 1.414), h);
     if (!withBanner) {

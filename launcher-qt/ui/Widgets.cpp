@@ -4,13 +4,13 @@
 #include "ui/Theme.hpp"
 
 #include <QEnterEvent>
-#include <QGraphicsOpacityEffect>
 #include <QImageReader>
 #include <QKeyEvent>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
+#include <QVariantAnimation>
 
 namespace dbzl::ui {
 
@@ -206,15 +206,36 @@ void ElidedLabel::refresh() { setText(fontMetrics().elidedText(full_, mode_, std
 
 void fadeIn(QWidget* w, int ms) {
     if (!animationsEnabled() || !w) return;
-    auto* eff = new QGraphicsOpacityEffect(w);
-    w->setGraphicsEffect(eff);
-    auto* a = new QPropertyAnimation(eff, "opacity", w);
+    // a veil over the page, not QGraphicsOpacityEffect: with an interface size
+    // that is not a whole number, that one cuts the page's left and top edges
+    class Veil : public QWidget {
+    public:
+        using QWidget::QWidget;
+        qreal alpha = 0.7;
+
+    protected:
+        void paintEvent(QPaintEvent*) override {
+            QColor c = current().background;
+            c.setAlphaF(float(alpha));
+            QPainter(this).fillRect(rect(), c);
+        }
+    };
+    auto* veil = new Veil(w);
+    veil->setAttribute(Qt::WA_TransparentForMouseEvents);
+    veil->resize(w->size());
+    veil->show();
+    veil->raise();
+    auto* a = new QVariantAnimation(veil);
     a->setDuration(ms);
-    a->setStartValue(0.0);
-    a->setEndValue(1.0);
+    a->setStartValue(0.7);
+    a->setEndValue(0.0);
     a->setEasingCurve(QEasingCurve::OutCubic);
-    QObject::connect(a, &QPropertyAnimation::finished, w, [w] { w->setGraphicsEffect(nullptr); });
-    a->start(QAbstractAnimation::DeleteWhenStopped);
+    QObject::connect(a, &QVariantAnimation::valueChanged, veil, [veil](const QVariant& v) {
+        veil->alpha = v.toReal();
+        veil->update();
+    });
+    QObject::connect(a, &QVariantAnimation::finished, veil, &QObject::deleteLater);
+    a->start();
 }
 
 } // namespace dbzl::ui

@@ -22,6 +22,10 @@ public:
     QString status() const;
     void setPaused(bool paused);
 
+    // Android (DEC-203): buttons and directions read by the activity
+    // (button 0 A, 1 B or the phone's back key, 2 LB, 3 RB; -1: dx, dy is the held direction)
+    void androidInput(int button, int dx, int dy);
+
     // Moves the focus to the nearest focusable widget in that direction (dx, dy in -1..1).
     static bool moveFocus(int dx, int dy);
 
@@ -31,6 +35,7 @@ Q_SIGNALS:
 
 private:
     void poll();
+    void hold(int dx, int dy);
     void direction(int dx, int dy);
     void press(int button);
 

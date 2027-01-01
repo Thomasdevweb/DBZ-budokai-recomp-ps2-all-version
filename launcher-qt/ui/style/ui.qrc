@@ -4,5 +4,15 @@
     <file>launcher.qss</file>
     <file>palette-dark.qss</file>
     <file>palette-light.qss</file>
+    <file>fonts/Kanit-Regular.ttf</file>
+    <file>fonts/Kanit-SemiBold.ttf</file>
+    <file>fonts/Kanit-BoldItalic.ttf</file>
+    <file>fonts/Kanit-OFL.txt</file>
+    <file>fonts/Saiyan-Sans.ttf</file>
+    <file>img/sky.jpg</file>
+    <file>img/logo.png</file>
+    <file>img/check.png</file>
+    <file>img/down.png</file>
+    <file>img/up.png</file>
   </qresource>
 </RCC>

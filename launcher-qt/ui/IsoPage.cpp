@@ -1,6 +1,7 @@
 // FR : Page de vérification de l'ISO.
 #include "ui/IsoPage.hpp"
 
+#include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
@@ -35,8 +36,7 @@ IsoPage::IsoPage(QWidget* parent) : QWidget(parent) {
     root->setContentsMargins(40, 28, 40, 28);
     root->setSpacing(14);
 
-    title_ = new QLabel(QStringLiteral("Vérification de l'ISO"));
-    title_->setObjectName(QStringLiteral("pageTitle"));
+    title_ = new PageTitle(QStringLiteral("Vérification de l'ISO"));
     root->addWidget(title_);
 
     // ---- checking -------------------------------------------------------
@@ -45,12 +45,12 @@ IsoPage::IsoPage(QWidget* parent) : QWidget(parent) {
     auto* cl = new QVBoxLayout(checking_);
     cl->setContentsMargins(20, 18, 20, 18);
     checkingFile_ = new ElidedLabel;
-    hashBar_ = new QProgressBar;
+    hashBar_ = new GaugeBar;
     hashBar_->setRange(0, 1000);
     hashInfo_ = new QLabel;
     hashInfo_->setObjectName(QStringLiteral("muted"));
     hashInfo_->setWordWrap(true);
-    cancel_ = new QPushButton(QStringLiteral("Annuler"));
+    cancel_ = new SlantButton(QStringLiteral("Annuler"));
     cl->addWidget(checkingFile_);
     cl->addWidget(hashBar_);
     cl->addWidget(hashInfo_);
@@ -107,17 +107,17 @@ IsoPage::IsoPage(QWidget* parent) : QWidget(parent) {
     vl->addWidget(verdictText_);
     rl->addWidget(verdict_);
 
-    decompile_ = new QPushButton(QStringLiteral("DÉCOMPILER"));
+    decompile_ = new SlantButton(QStringLiteral("DÉCOMPILER"));
     decompile_->setObjectName(QStringLiteral("primary"));
-    openExisting_ = new QPushButton(QStringLiteral("OUVRIR CE JEU"));
+    openExisting_ = new SlantButton(QStringLiteral("OUVRIR CE JEU"));
     openExisting_->setObjectName(QStringLiteral("primary"));
     rl->addWidget(decompile_);
     rl->addWidget(openExisting_);
     root->addWidget(result_);
 
     auto* nav = new QHBoxLayout;
-    another_ = new QPushButton(QStringLiteral("Choisir une autre ISO"));
-    back_ = new QPushButton(QStringLiteral("Retour"));
+    another_ = new SlantButton(QStringLiteral("Choisir une autre ISO"));
+    back_ = new SlantButton(QStringLiteral("Retour"));
     nav->addWidget(another_);
     nav->addStretch(1);
     nav->addWidget(back_);

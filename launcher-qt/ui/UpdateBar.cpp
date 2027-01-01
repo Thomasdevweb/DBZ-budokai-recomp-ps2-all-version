@@ -1,6 +1,8 @@
 // FR : Bandeau de mise à jour du lanceur.
 #include "ui/UpdateBar.hpp"
 
+#include "ui/SiteWidgets.hpp"
+
 #include "core/Logger.hpp"
 
 #include <QApplication>
@@ -43,11 +45,11 @@ UpdateBar::UpdateBar(QString version, QString appDir, QString temporaryDir, QStr
     l->setContentsMargins(16, 6, 12, 6);
     text_ = new QLabel;
     text_->setWordWrap(true);
-    progress_ = new QProgressBar;
+    progress_ = new GaugeBar;
     progress_->setMaximumWidth(220);
-    update_ = new QPushButton(QStringLiteral("Mettre à jour"));
-    page_ = new QPushButton(QStringLiteral("Voir la page"));
-    close_ = new QPushButton(QStringLiteral("Plus tard"));
+    update_ = new SlantButton(QStringLiteral("Mettre à jour"));
+    page_ = new SlantButton(QStringLiteral("Voir la page"));
+    close_ = new SlantButton(QStringLiteral("Plus tard"));
     l->addWidget(text_, 1);
     l->addWidget(progress_);
     l->addWidget(update_);
@@ -92,6 +94,11 @@ void UpdateBar::say(const QString& text, bool update, bool progress) {
 }
 
 void UpdateBar::check(bool told) {
+#ifdef Q_OS_ANDROID
+    // DEC-203: the app has no network permission; the phone's browser shows the page
+    if (told) QDesktopServices::openUrl(QUrl(UpdateManager::pageUrl()));
+    return;
+#endif
     if (reply_ || worker_) return;
     if (!net_) net_ = new QNetworkAccessManager(this);
     if (told) {

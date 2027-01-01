@@ -28,6 +28,9 @@
 #define LC_TOOL_VURECOMP "libps2vurecomp.so"
 #define LC_TOOL_GAME "libps2game.so"
 #define LC_TOOL_ZIG "libzig.so"
+#define LC_TOOL_ZIG_OLD "libzigold.so" /* for the older phones (lc_android_old_zig) */
+#define LC_ZIG_LIB "zig-lib"           /* their libraries, in assets/toolchain */
+#define LC_ZIG_LIB_OLD "zig-lib-old"
 #else
 #define LC_TOOL_RECOMP "ps2-recomp" LC_EXE
 #define LC_TOOL_VURECOMP "ps2-vurecomp" LC_EXE
@@ -80,6 +83,13 @@ uint64_t lc_ram_avail_mib(void);
 /* Jobs that fit: floor((avail - reserve) / per_job), between 1 and cpu_jobs;
  * avail_mib 0 (unknown) or per_job_mib 0: cpu_jobs. Pure (tests). */
 int lc_jobs_for_memory(int cpu_jobs, uint64_t avail_mib, uint64_t per_job_mib, uint64_t reserve_mib);
+/* DEC-206: the APK holds two Zig. The current one (0.14) reads every file's
+ * state with statx(): it needs a recent Linux kernel, and Android 11, which
+ * lets the apps use it. 1: this phone needs the older one (0.13), which runs
+ * everywhere. kernel: uname's release ("4.4.177-22723052"), unreadable: 1.
+ * lc_android_old_zig_here: this machine, sdk = ro.build.version.sdk. */
+int lc_android_old_zig(const char* kernel, int sdk);
+int lc_android_old_zig_here(void);
 /* 1 if one more job may start now: nothing runs yet, or the memory is
  * unknown, or avail >= reserve + per_job. Pure (tests). */
 int lc_memory_allows_job(int running, uint64_t avail_mib, uint64_t per_job_mib, uint64_t reserve_mib);

@@ -338,6 +338,14 @@ static void memory_jobs(void) {
     CHECK(lc_jobs_for_memory(7, 0, 450, 768) == 7);     /* unknown memory: unchanged */
     CHECK(lc_jobs_for_memory(0, 60000, 450, 768) == 1);
     CHECK(lc_jobs_for_memory(4, 5000, 0, 768) == 4);
+    /* DEC-206: the Zig an Android phone can run */
+    CHECK(lc_android_old_zig("4.4.177-22723052", 30) == 1); /* Galaxy A20e */
+    CHECK(lc_android_old_zig("4.14.186-perf", 31) == 1);
+    CHECK(lc_android_old_zig("4.19.0", 30) == 0);
+    CHECK(lc_android_old_zig("6.1.75-android14-11", 35) == 0);
+    CHECK(lc_android_old_zig("5.4.0", 29) == 1); /* Android 10 */
+    CHECK(lc_android_old_zig(NULL, 35) == 1);
+    CHECK(lc_android_old_zig("?", 35) == 1);
     CHECK(lc_memory_allows_job(0, 10, 450, 768));       /* the first job always starts */
     CHECK(!lc_memory_allows_job(1, 1217, 450, 768));
     CHECK(lc_memory_allows_job(1, 1218, 450, 768));

@@ -1,17 +1,24 @@
 // FR : Page Paramètres.
 #include "ui/SettingsPage.hpp"
 
+#include "ui/SiteWidgets.hpp"
+#include "ui/PathChooser.hpp"
+
+#include "core/DecompilePipeline.hpp"
+#include "core/Device.hpp"
 #include "core/SettingsManager.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFileDialog>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QPushButton>
+#include <QScreen>
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QStackedWidget>
@@ -20,14 +27,47 @@
 
 #include <functional>
 
+#ifdef DBZL_HAVE_SDL3
+#include "platform/ps2_hwprofile.h"
+#endif
+#ifdef Q_OS_ANDROID
+#include <unistd.h>
+#endif
+
 namespace dbzl::ui {
+
+namespace {
+// what the launcher and the game adapt to (DEC-205)
+QString deviceSummary() {
+    QStringList parts;
+    QString cpu;
+    quint64 ram = 0;
+#ifdef DBZL_HAVE_SDL3
+    Ps2HwScan s{};
+    ps2_hw_scan_system(&s, 0); // the game's own scan (DEC-135)
+    cpu = QString::fromUtf8(s.cpu_model).simplified();
+    ram = s.ram_total_mib;
+    if (s.steam_deck) parts << QStringLiteral("Steam Deck");
+#elif defined(Q_OS_ANDROID)
+    parts << qEnvironmentVariable("PS2_ANDROID_DEVICE");
+    ram = quint64(sysconf(_SC_PHYS_PAGES)) * quint64(sysconf(_SC_PAGE_SIZE)) / (1024 * 1024);
+#endif
+    const QString cores = QStringLiteral("%1 cœurs logiques").arg(QThread::idealThreadCount());
+    parts << (cpu.isEmpty() ? cores : QStringLiteral("%1 (%2)").arg(cpu, cores));
+    if (ram) parts << QStringLiteral("%1 Go de mémoire").arg(QLocale(QLocale::French).toString(double(ram) / 1024.0, 'f', 1));
+    if (const QSize px = device::screen(); !px.isEmpty()) {
+        const QScreen* sc = QGuiApplication::primaryScreen();
+        parts << QStringLiteral("écran %1 × %2 à %3 Hz").arg(px.width()).arg(px.height()).arg(sc ? qRound(sc->refreshRate()) : 0);
+    }
+    return parts.join(QStringLiteral(" · "));
+}
+} // namespace
 
 SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget(parent), s_(settings) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(40, 28, 40, 20);
     root->setSpacing(12);
-    auto* title = new QLabel(QStringLiteral("Paramètres"));
-    title->setObjectName(QStringLiteral("pageTitle"));
+    auto* title = new PageTitle(QStringLiteral("Paramètres"));
     root->addWidget(title);
 
     auto* body = new QHBoxLayout;
@@ -43,7 +83,7 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     auto* bottom = new QHBoxLayout;
     auto* note = new QLabel(QStringLiteral("Les changements sont enregistrés immédiatement."));
     note->setObjectName(QStringLiteral("muted"));
-    auto* back = new QPushButton(QStringLiteral("Retour"));
+    auto* back = new SlantButton(QStringLiteral("Retour"));
     bottom->addWidget(note, 1);
     bottom->addWidget(back);
     root->addLayout(bottom);
@@ -56,14 +96,18 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
              QStringLiteral("Seul le français est disponible pour l'instant."));
     addCombo(l, QStringLiteral("general/theme"), QStringLiteral("Thème"),
              {{QStringLiteral("Sombre"), QStringLiteral("dark")}, {QStringLiteral("Clair"), QStringLiteral("light")}}, {});
+#ifndef Q_OS_ANDROID
     addCheck(l, QStringLiteral("general/startWithSystem"), QStringLiteral("Démarrer avec le système"),
              QStringLiteral("Linux : fichier ~/.config/autostart/dbz-launcher.desktop. Windows : clé « Run » de l'utilisateur. Aucun droit administrateur."));
+#endif
     addCheck(l, QStringLiteral("general/notifications"), QStringLiteral("Notifications"),
              QStringLiteral("Signale la fin d'une décompilation quand la fenêtre n'est pas au premier plan."));
+#ifndef Q_OS_ANDROID // no network permission there: the button opens the page
     addCheck(l, QStringLiteral("general/checkUpdates"), QStringLiteral("Rechercher les mises à jour"),
              QStringLiteral("Compare votre version aux releases GitHub du projet à l'ouverture du lanceur. Rien n'est téléchargé sans votre accord."));
+#endif
     {
-        auto* b = new QPushButton(QStringLiteral("Vérifier maintenant"));
+        auto* b = new SlantButton(QStringLiteral("Vérifier maintenant"));
         l->addWidget(b, 0, Qt::AlignLeft);
         connect(b, &QPushButton::clicked, this, &SettingsPage::checkUpdatesRequested);
     }
@@ -100,8 +144,8 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
         auto* row = new QHBoxLayout;
         auto* edit = new QLineEdit;
         edit->setPlaceholderText(QStringLiteral("Aucun (dernier dossier utilisé)"));
-        auto* browse = new QPushButton(QStringLiteral("Parcourir…"));
-        auto* clear = new QPushButton(QStringLiteral("Effacer"));
+        auto* browse = new SlantButton(QStringLiteral("Parcourir…"));
+        auto* clear = new SlantButton(QStringLiteral("Effacer"));
         row->addWidget(edit, 1);
         row->addWidget(browse);
         row->addWidget(clear);
@@ -111,7 +155,7 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
         loaders_ << [this, edit, key] { edit->setText(s_.stringValue(key)); };
         connect(edit, &QLineEdit::editingFinished, this, [this, edit, key] { set(key, edit->text().trimmed()); });
         connect(browse, &QPushButton::clicked, this, [this, edit, key] {
-            const QString d = QFileDialog::getExistingDirectory(this, QStringLiteral("Dossier des ISO"), edit->text());
+            const QString d = chooseFolder(this, QStringLiteral("Dossier des ISO"), edit->text());
             if (d.isEmpty()) return;
             edit->setText(d);
             set(key, d);
@@ -123,20 +167,23 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     }
     addCheck(l, QStringLiteral("games/verifyBeforePlay"), QStringLiteral("Vérifier l'ISO avant de jouer"),
              QStringLiteral("Recalcule l'empreinte SHA-256 de l'ISO avant JOUER (instantané si le fichier n'a pas changé et que le cache est actif)."));
+#ifndef Q_OS_ANDROID // always closed there
     addCheck(l, QStringLiteral("games/closeLauncherOnPlay"), QStringLiteral("Fermer le lanceur quand le jeu démarre"),
              QStringLiteral("Le jeu tourne seul : le lanceur se ferme dès que la fenêtre du jeu est ouverte et libère sa mémoire. "
                             "En cas d'échec du démarrage, l'erreur est affichée avant."));
     addCheck(l, QStringLiteral("games/reverifyExtracted"), QStringLiteral("Revérifier les fichiers extraits lors d'une reprise"),
              QStringLiteral("Plus sûr après un plantage, mais relit tous les fichiers déjà extraits."));
+#endif
     addHelp(l, QStringLiteral("Les ISO ne sont jamais copiées ni modifiées : chaque projet garde son chemin et son empreinte SHA-256."));
     l->addStretch(1);
 
     // ---- Performances ---------------------------------------------------
-    const int cpus = QThread::idealThreadCount();
     l = page(QStringLiteral("Performances"), QStringLiteral("Ressources utilisées par la décompilation et la compilation."));
+    addHelp(l, QStringLiteral("Votre appareil : %1").arg(deviceSummary()));
+    const SettingsManager automatic((QString())); // every value automatic: what this machine would get now
     addSpin(l, QStringLiteral("performance/threads"), QStringLiteral("Processus de compilation en parallèle"), 0, 64, 1,
-            QStringLiteral("Automatique (%1)").arg(std::max(1, cpus - 1)), {},
-            QStringLiteral("Automatique = nombre de processeurs logiques moins un, pour garder l'ordinateur réactif."));
+            QStringLiteral("Automatique (%1)").arg(pipelineOptionsFrom(automatic).threads), {},
+            QStringLiteral("Automatique = autant que le processeur et la mémoire libre de cet appareil le permettent."));
     addSpin(l, QStringLiteral("performance/memoryLimitMiB"), QStringLiteral("Limite de mémoire"), 0, 262144, 512, QStringLiteral("Aucune"),
             QStringLiteral(" Mio"), QStringLiteral("Limite le nombre de compilations simultanées (une par 600 Mio environ) et la taille des tampons de lecture."));
     addCheck(l, QStringLiteral("performance/lowPriority"), QStringLiteral("Priorité basse"),
@@ -144,7 +191,7 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     addCheck(l, QStringLiteral("performance/cacheEnabled"), QStringLiteral("Cache des empreintes et de la compilation"),
              QStringLiteral("Évite de relire une ISO inchangée et de recompiler les unités inchangées."));
     {
-        auto* b = new QPushButton(QStringLiteral("Vider le cache…"));
+        auto* b = new SlantButton(QStringLiteral("Vider le cache…"));
         l->addWidget(b, 0, Qt::AlignLeft);
         connect(b, &QPushButton::clicked, this, &SettingsPage::clearCacheRequested);
     }
@@ -154,7 +201,7 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     l = page(QStringLiteral("Interface"), QStringLiteral("Apparence de la fenêtre."));
     addCheck(l, QStringLiteral("interface/animations"), QStringLiteral("Animations"), {});
     addCombo(l, QStringLiteral("interface/scalePercent"), QStringLiteral("Taille de l'interface"),
-             {{QStringLiteral("75 %"), 75}, {QStringLiteral("100 %"), 100}, {QStringLiteral("125 %"), 125}, {QStringLiteral("150 %"), 150},
+             {{QStringLiteral("75 %"), 75}, {QStringLiteral("100 % (adaptée à l'écran)"), 100}, {QStringLiteral("125 %"), 125}, {QStringLiteral("150 %"), 150},
               {QStringLiteral("175 %"), 175}, {QStringLiteral("200 %"), 200}},
              QStringLiteral("Appliquée au prochain démarrage du lanceur."));
     addCheck(l, QStringLiteral("interface/showTechnicalInfo"), QStringLiteral("Afficher les informations techniques"),
@@ -191,9 +238,9 @@ SettingsPage::SettingsPage(SettingsManager& settings, QWidget* parent) : QWidget
     }
     {
         auto* row = new QHBoxLayout;
-        auto* dataBtn = new QPushButton(QStringLiteral("Ouvrir le dossier des données"));
-        auto* logs = new QPushButton(QStringLiteral("Ouvrir les journaux"));
-        auto* reset = new QPushButton(QStringLiteral("Réinitialiser les paramètres…"));
+        auto* dataBtn = new SlantButton(QStringLiteral("Ouvrir le dossier des données"));
+        auto* logs = new SlantButton(QStringLiteral("Ouvrir les journaux"));
+        auto* reset = new SlantButton(QStringLiteral("Réinitialiser les paramètres…"));
         reset->setObjectName(QStringLiteral("danger"));
         row->addWidget(dataBtn);
         row->addWidget(logs);

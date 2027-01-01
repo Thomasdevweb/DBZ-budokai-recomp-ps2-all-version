@@ -1,6 +1,9 @@
 // FR : Chaîne DÉCOMPILER / reconstruction avant JOUER.
 #include "core/DecompilePipeline.hpp"
 #include "core/Sha256Stream.hpp"
+#ifdef Q_OS_ANDROID
+#include "core/AndroidHost.hpp"
+#endif
 
 #include "core/DiscImage.hpp"
 #include "core/FileHasher.hpp"
@@ -241,7 +244,7 @@ bool DecompilePipeline::stepFilesystem(Ctx& c) {
 
     // free space for what is not extracted yet
     qint64 already = 0;
-    if (c.stepDone(2)) already = bytes;
+    if (c.stepDone(2) || !opt_.copyDiscFiles) already = bytes;
     const QStorageInfo st(c.ws);
     const qint64 need = (bytes - already) + kSpaceMargin;
     if (st.isValid() && st.bytesAvailable() < need)
@@ -260,6 +263,11 @@ bool DecompilePipeline::stepFilesystem(Ctx& c) {
 // ------------------------------------------------------- 3. extraction ---
 bool DecompilePipeline::stepExtract(Ctx& c) {
     c.begin(2);
+    if (!opt_.copyDiscFiles) {
+        c.p.skipped = true;
+        c.update(1.0, QStringLiteral("les fichiers restent dans l'ISO (pas de copie sur cet appareil)"));
+        return true; // not recorded: another device may copy them
+    }
     const QString root = c.extracted + QStringLiteral("/files");
     const QString journalPath = c.extracted + QStringLiteral("/.journal");
     QDir().mkpath(root);
@@ -497,8 +505,15 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
     QDir().mkpath(objDir);
     const QString unitsPath = c.build + QStringLiteral("/units.json");
     QJsonObject known = readJsonObject(unitsPath).value_or(QJsonObject{});
-    // what an object depends on besides its source: compiler, processor, engine headers (ps2-game changes with them)
-    const QString common = QStringLiteral("%1|%2|%3|%4").arg(tools_.compilerLabel, tools_.cpu, QStringLiteral(DBZL_VERSION), fileStamp(tools_.game()));
+    if (!tools_.prepare(&err)) return c.fail(err); // Android: headers and Zig's library out of the APK
+    // what an object depends on besides its source: compiler, processor, engine
+    // headers. Their content, not the version or ps2-game's date (DEC-203): an
+    // update that does not touch them keeps the objects (20 minutes on a phone)
+    QCryptographicHash headers(QCryptographicHash::Sha256);
+    const QDir hd(tools_.includeDir + QStringLiteral("/runtime"));
+    for (const QString& h : hd.entryList({QStringLiteral("*.h")}, QDir::Files, QDir::Name)) headers.addData((h + fileSha(hd.filePath(h))).toUtf8());
+    const QString common = QStringLiteral("%1|%2|%3|%4").arg(tools_.compilerLabel, tools_.cpu, QString::fromLatin1(headers.result().toHex()))
+                               .arg(tools_.zig.isEmpty() ? 0 : QFileInfo(tools_.zig).size());
 
     std::vector<Job> jobs;
     QStringList jobUnits, keys;
@@ -591,7 +606,9 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
     // the library is relinked only if something changed or it is missing
     const QString unitsKey = QString::fromLatin1(QCryptographicHash::hash(keys.join(QLatin1Char(',')).toUtf8(), QCryptographicHash::Sha256).toHex());
     const auto stamp = readJsonObject(c.build + QStringLiteral("/build.json"));
+    // a new ps2-game: linked and checked again (a few seconds), not compiled
     c.linkNeeded = !(stamp && stamp->value(QStringLiteral("units")).toString() == unitsKey &&
+                     stamp->value(QStringLiteral("host")).toString() == fileStamp(tools_.game()) &&
                      QFileInfo::exists(c.build + QLatin1Char('/') + gameLibName()));
     c.manifest.insert(QStringLiteral("unitsKey"), unitsKey);
     QJsonObject d;
@@ -606,7 +623,7 @@ bool DecompilePipeline::stepFinal(Ctx& c) {
     c.begin(6);
     QString err;
     const QString lib = c.build + QLatin1Char('/') + gameLibName();
-    if (!QFileInfo::exists(c.extracted + QStringLiteral("/manifest.json")))
+    if (opt_.copyDiscFiles && !QFileInfo::exists(c.extracted + QStringLiteral("/manifest.json")))
         return c.fail(QStringLiteral("extraction incomplète : extracted/manifest.json absent"));
     for (const char* f : {"image.bin", "recomp.json"})
         if (!QFileInfo::exists(c.source + QLatin1Char('/') + QString::fromLatin1(f)))
@@ -633,10 +650,14 @@ bool DecompilePipeline::stepFinal(Ctx& c) {
     if (!o.ok) return c.fail(o.error);
     c.p.itemsDone = 1;
     c.update(0.6, QStringLiteral("ps2-game --check-lib : chaque symbole du jeu doit être résolu"));
+#ifdef Q_OS_ANDROID
+    if (!android::checkGameLibrary(fresh, &err)) return c.fail(err);
+#else
     ProcessRunner check(env, c.log.get(), false);
     o = check.run({{QStringLiteral("vérification de %1").arg(gameLibName()), {tools_.game(), QStringLiteral("--check-lib")}, {}}}, 1, c.cancel);
     if (o.cancelled) return c.cancelNow();
     if (!o.ok) return c.fail(o.error);
+#endif
     // keep the previous library until the new one is in place
     const QString prev = lib + QStringLiteral(".prev");
     QFile::remove(prev);
@@ -649,6 +670,7 @@ bool DecompilePipeline::stepFinal(Ctx& c) {
     stamp.insert(QStringLiteral("units"), c.manifest.value(QStringLiteral("unitsKey")).toString());
     stamp.insert(QStringLiteral("compiler"), tools_.compilerLabel);
     stamp.insert(QStringLiteral("cpu"), tools_.cpu);
+    stamp.insert(QStringLiteral("host"), fileStamp(tools_.game()));
     stamp.insert(QStringLiteral("version"), QStringLiteral(DBZL_VERSION));
     stamp.insert(QStringLiteral("isoSha256"), c.project.sha256);
     stamp.insert(QStringLiteral("built"), now());
@@ -708,6 +730,7 @@ PipelineResult DecompilePipeline::execute(bool full, bool verifyIso, const Progr
     const QString zc = games_.layout().cache() + QStringLiteral("/zig");
     c.env.insert(QStringLiteral("ZIG_GLOBAL_CACHE_DIR"), zc);
     c.env.insert(QStringLiteral("ZIG_LOCAL_CACHE_DIR"), zc);
+    if (!tools_.zigLib.isEmpty()) c.env.insert(QStringLiteral("ZIG_LIB_DIR"), tools_.zigLib); // Android
     c.total.start();
     c.stepTimer.start();
     QString err;
@@ -716,7 +739,7 @@ PipelineResult DecompilePipeline::execute(bool full, bool verifyIso, const Progr
         games_.setState(pr->id, ProjectState::Decompiling, &err);
         ok = runSteps(c, 0, 6);
     } else {
-        for (int i = 2; i <= 4 && ok; ++i)
+        for (int i = opt_.copyDiscFiles ? 2 : 3; i <= 4 && ok; ++i)
             if (!c.stepDone(i))
                 ok = c.fail(QStringLiteral("La décompilation n'est pas terminée (étape %1/7) : relancez DÉCOMPILER.").arg(i + 1));
         if (ok && verifyIso) ok = runSteps(c, 0, 0);

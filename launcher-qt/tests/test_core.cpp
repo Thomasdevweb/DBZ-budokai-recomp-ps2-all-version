@@ -1,5 +1,6 @@
 // FR : Tests du cœur du DBZ Launcher : catalogue, paramètres, détection de plateforme, vérification ISO, projets.
 #include "core/DataLayout.hpp"
+#include "core/Device.hpp"
 #include "core/DetachedGame.hpp"
 #include "core/DiscImage.hpp"
 #include "core/GameCatalog.hpp"
@@ -101,6 +102,7 @@ class CoreTests : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    void deviceFit();
     // DEC-194
     void trophies() {
         const TrophyManager m = TrophyManager::builtin();
@@ -166,7 +168,7 @@ private Q_SLOTS:
         QVERIFY(UpdateManager::parseVersion(QStringLiteral("0.0.100-3-gabc1234")) == V({0, 0, 100}));
         QVERIFY(!UpdateManager::parseVersion(QStringLiteral("dev")));
         QVERIFY(!UpdateManager::parseVersion(QStringLiteral("v1.2")));
-        const QByteArray site = "https://github.com/Thomasdevweb/DBZ-budokai-recomp-ps2-all-version/releases/";
+        const QByteArray site = "https://github.com/Thomasdevweb/opendbzdc/releases/";
         auto rel = [&](const QByteArray& tag, const QByteArray& more, const QByteArray& url, const QByteArray& digest) {
             return "{\"tag_name\":\"" + tag + "\",\"html_url\":\"" + site + "tag/" + tag + "\"," + more + "\"prerelease\":true,\"assets\":[{\"name\":\"" +
                    UpdateManager::assetName().toLatin1() + "\",\"size\":5,\"browser_download_url\":\"" + url + "\",\"digest\":\"" + digest + "\"}]}";
@@ -992,6 +994,25 @@ private Q_SLOTS:
         qInfo("second inspection (cache): %lld ms", static_cast<long long>(t2.elapsed()));
     }
 };
+
+// DEC-205: the interface and the game's first window for real screens
+void CoreTests::deviceFit() {
+    using namespace device;
+    QCOMPARE(autoScalePercent({1920, 1040}, false), 100);
+    QCOMPARE(autoScalePercent({1280, 800}, false), 100);  // Steam Deck
+    QCOMPARE(autoScalePercent({2560, 1400}, false), 100);
+    QCOMPARE(autoScalePercent({3840, 2160}, false), 200); // television left at 100 %
+    QCOMPARE(autoScalePercent({1092, 574}, false), 89);   // small laptop at 125 %
+    QCOMPARE(autoScalePercent({}, false), 100);
+    QCOMPARE(autoScalePercent({780, 360}, true), 80);     // A20e, S24
+    QCOMPARE(autoScalePercent({360, 780}, true), 80);     // held upright
+    QCOMPARE(autoScalePercent({640, 360}, true), 71);
+    QCOMPARE(autoScalePercent({1280, 800}, true), 100);   // tablet
+    QCOMPARE(gameWindow({}), QSize(1440, 1080));
+    QCOMPARE(gameWindow({1920, 1080}), QSize(1152, 864));
+    QCOMPARE(gameWindow({1366, 768}), QSize(800, 600));
+    QCOMPARE(gameWindow({3840, 2160}), QSize(2304, 1728));
+}
 
 QTEST_GUILESS_MAIN(CoreTests)
 #include "test_core.moc"

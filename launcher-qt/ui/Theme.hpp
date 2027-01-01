@@ -15,7 +15,7 @@ namespace dbzl::ui {
 
 // Colours the C++ code needs (painted widgets, rich text), read from the palette.
 struct Palette {
-    QColor background, surface, surfaceAlt, border, text, muted, accent, accentAlt, onAccent, success, warning, danger, info, primary;
+    QColor background, surface, surfaceAlt, border, text, muted, accent, primary;
 };
 
 QHash<QString, QString> parseVariables(const QString& text); // "$name: value;" -> {name: value}

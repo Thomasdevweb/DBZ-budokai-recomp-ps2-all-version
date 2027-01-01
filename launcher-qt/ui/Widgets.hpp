@@ -51,6 +51,15 @@ private:
     QPropertyAnimation* anim_ = nullptr;
 };
 
+// The play button's text; the arrow is in no font of an Android phone
+inline QString playLabel() {
+#ifdef Q_OS_ANDROID
+    return QStringLiteral("JOUER");
+#else
+    return QStringLiteral("►  JOUER");
+#endif
+}
+
 // One-line label that elides in the middle instead of being cut (paths, hashes);
 // the full text is in the tooltip.
 class ElidedLabel : public QLabel {

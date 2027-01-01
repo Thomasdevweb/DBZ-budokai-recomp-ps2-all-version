@@ -1,6 +1,7 @@
 // FR : Menu du jeu.
 #include "ui/GamePage.hpp"
 
+#include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 #include "ui/Theme.hpp"
 #include "ui/Widgets.hpp"
@@ -79,22 +80,22 @@ GamePage::GamePage(QWidget* parent) : QWidget(parent) {
     notice_->setObjectName(QStringLiteral("muted"));
     right->addWidget(notice_);
 
-    primary_ = new QPushButton;
+    primary_ = new SlantButton;
     primary_->setObjectName(QStringLiteral("primary"));
     primary_->setMinimumHeight(56);
-    addIso_ = new QPushButton(QStringLiteral("AJOUTER / REMPLACER VOTRE ISO"));
+    addIso_ = new SlantButton(QStringLiteral("AJOUTER / REMPLACER VOTRE ISO"));
     addIso_->setObjectName(QStringLiteral("secondary"));
     right->addSpacing(6);
     right->addWidget(primary_);
     right->addWidget(addIso_);
 
     auto* tools = new QHBoxLayout;
-    cover2_ = new QPushButton(QStringLiteral("Changer la jaquette"));
-    folderBtn_ = new QPushButton(QStringLiteral("Ouvrir le dossier"));
-    library_ = new QPushButton(QStringLiteral("Mes jeux"));
-    rebuild_ = new QPushButton(QStringLiteral("Reconstruire seulement"));
+    cover2_ = new SlantButton(QStringLiteral("Changer la jaquette"));
+    folderBtn_ = new SlantButton(QStringLiteral("Ouvrir le dossier"));
+    library_ = new SlantButton(QStringLiteral("Mes jeux"));
+    rebuild_ = new SlantButton(QStringLiteral("Reconstruire seulement"));
     rebuild_->setToolTip(QStringLiteral("Mode développeur : recompile les sources modifiées sans lancer le jeu"));
-    back_ = new QPushButton(QStringLiteral("Retour"));
+    back_ = new SlantButton(QStringLiteral("Retour"));
     for (QPushButton* b : {cover2_, folderBtn_, library_}) tools->addWidget(b);
     tools->addStretch(1);
     right->addLayout(tools);
@@ -145,7 +146,7 @@ void GamePage::setProject(const Project& p, const QString& coverPath, const QStr
     switch (p.state) {
     case ProjectState::Decompiled:
         stateHtml = (QStringLiteral("<b style='color:") + hex("success") + QStringLiteral("'>● Prêt à jouer</b> — décompilé et vérifié"));
-        primary_->setText(info.gameRunning ? QStringLiteral("JEU EN COURS…") : QStringLiteral("▶  JOUER"));
+        primary_->setText(info.gameRunning ? QStringLiteral("JEU EN COURS…") : playLabel());
         action_ = Action::Play;
         break;
     case ProjectState::Decompiling:

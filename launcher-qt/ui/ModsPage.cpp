@@ -1,6 +1,9 @@
 // FR : Page « Mods » : liste des mods, interrupteur [ ON ] / [ OFF ], priorité, conflits, import, restauration (DEC-136).
 #include "ui/ModsPage.hpp"
 
+#include "ui/SiteWidgets.hpp"
+#include "ui/PathChooser.hpp"
+
 #include "ui/AppContext.hpp"
 
 #include <QApplication>
@@ -9,7 +12,6 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
-#include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -72,8 +74,7 @@ ModsPage::ModsPage(AppContext& ctx, QWidget* parent)
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(40, 28, 40, 20);
     root->setSpacing(12);
-    auto* title = new QLabel(QStringLiteral("Mods"));
-    title->setObjectName(QStringLiteral("pageTitle"));
+    auto* title = new PageTitle(QStringLiteral("Mods"));
     auto* sub = new QLabel(QStringLiteral("Les mods remplacent des textures, des fichiers ou des valeurs au lancement du jeu, sans jamais modifier l'ISO. "
                                           "Le mod le plus haut dans la liste a la priorité quand deux mods changent la même chose."));
     sub->setObjectName(QStringLiteral("muted"));
@@ -108,7 +109,9 @@ ModsPage::ModsPage(AppContext& ctx, QWidget* parent)
     scroll->setWidget(rowsHost_);
     body->addWidget(scroll, 3);
 
-    auto* side = new QVBoxLayout;
+    auto* sideHost = new QWidget; // scrolls on a phone
+    auto* side = new QVBoxLayout(sideHost);
+    side->setContentsMargins(0, 0, 8, 0);
     details_ = new QLabel;
     details_->setWordWrap(true);
     details_->setTextFormat(Qt::RichText);
@@ -119,21 +122,28 @@ ModsPage::ModsPage(AppContext& ctx, QWidget* parent)
     ct->setObjectName(QStringLiteral("sectionTitle"));
     conflicts_ = new QListWidget;
     conflicts_->setWordWrap(true);
+    conflicts_->setMinimumHeight(44);
     conflicts_->setSelectionMode(QAbstractItemView::SingleSelection);
     side->addWidget(details_, 2);
     side->addWidget(ct);
     side->addWidget(conflicts_, 3);
-    body->addLayout(side, 2);
+    auto* sideScroll = new QScrollArea;
+    sideScroll->setWidgetResizable(true);
+    sideScroll->setFrameShape(QFrame::NoFrame);
+    sideScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    sideScroll->setFocusPolicy(Qt::NoFocus);
+    sideScroll->setWidget(sideHost);
+    body->addWidget(sideScroll, 2);
     root->addLayout(body, 1);
 
     auto* jobRow = new QHBoxLayout;
     jobText_ = new QLabel;
     jobText_->setObjectName(QStringLiteral("muted"));
-    progress_ = new QProgressBar;
+    progress_ = new GaugeBar;
     progress_->setRange(0, 1000);
     progress_->setTextVisible(false);
     progress_->setMaximumHeight(8);
-    cancel_ = new QPushButton(QStringLiteral("Annuler"));
+    cancel_ = new SlantButton(QStringLiteral("Annuler"));
     jobRow->addWidget(jobText_, 1);
     jobRow->addWidget(progress_, 1);
     jobRow->addWidget(cancel_);
@@ -144,16 +154,16 @@ ModsPage::ModsPage(AppContext& ctx, QWidget* parent)
     // two rows: they fit the smallest window (800 px)
     auto* buttons = new QHBoxLayout;
     auto* buttons2 = new QHBoxLayout;
-    importDir_ = new QPushButton(QStringLiteral("Importer un dossier…"));
+    importDir_ = new SlantButton(QStringLiteral("Importer un dossier…"));
     importDir_->setObjectName(QStringLiteral("secondary"));
-    importZip_ = new QPushButton(QStringLiteral("Importer une archive (.zip)…"));
+    importZip_ = new SlantButton(QStringLiteral("Importer une archive (.zip)…"));
     importZip_->setObjectName(QStringLiteral("secondary"));
-    openDir_ = new QPushButton(QStringLiteral("Ouvrir le dossier des mods"));
-    remove_ = new QPushButton(QStringLiteral("Retirer le mod (.zip)…"));
+    openDir_ = new SlantButton(QStringLiteral("Ouvrir le dossier des mods"));
+    remove_ = new SlantButton(QStringLiteral("Retirer le mod (.zip)…"));
     remove_->setObjectName(QStringLiteral("danger"));
-    restore_ = new QPushButton(QStringLiteral("Restaurer l'état d'origine…"));
+    restore_ = new SlantButton(QStringLiteral("Restaurer l'état d'origine…"));
     restore_->setObjectName(QStringLiteral("danger"));
-    back_ = new QPushButton(QStringLiteral("Retour"));
+    back_ = new SlantButton(QStringLiteral("Retour"));
     buttons->addWidget(importDir_);
     buttons->addWidget(importZip_);
     buttons->addWidget(openDir_);
@@ -173,7 +183,7 @@ ModsPage::ModsPage(AppContext& ctx, QWidget* parent)
     connect(importZip_, &QPushButton::clicked, this, &ModsPage::importArchive);
     connect(openDir_, &QPushButton::clicked, this, [this] {
         QDir().mkpath(mods_.modsDir());
-        QDesktopServices::openUrl(QUrl::fromLocalFile(mods_.modsDir()));
+        Q_EMIT openFolderRequested(mods_.modsDir());
     });
     connect(remove_, &QPushButton::clicked, this, [this] {
         if (!selected_.isEmpty()) removeMod(selected_);
@@ -327,7 +337,7 @@ void ModsPage::rebuildRows() {
         row->setProperty("modRow", true);
         auto* h = new QHBoxLayout(row);
         h->setContentsMargins(12, 8, 12, 8);
-        auto* tog = new QPushButton(m.enabled ? QStringLiteral("[ ON ]") : QStringLiteral("[ OFF ]"));
+        auto* tog = new SlantButton(m.enabled ? QStringLiteral("[ ON ]") : QStringLiteral("[ OFF ]"));
         tog->setCheckable(true);
         tog->setChecked(m.enabled);
         tog->setObjectName(m.enabled ? QStringLiteral("primary") : QStringLiteral("secondary"));
@@ -351,8 +361,8 @@ void ModsPage::rebuildRows() {
         text->addWidget(name);
         text->addWidget(line);
         if (!m.description.isEmpty()) text->addWidget(desc);
-        auto* up = new QPushButton(QStringLiteral("▲"));
-        auto* down = new QPushButton(QStringLiteral("▼"));
+        auto* up = new SlantButton(QStringLiteral("▲"));
+        auto* down = new SlantButton(QStringLiteral("▼"));
         up->setToolTip(QStringLiteral("Priorité plus haute"));
         down->setToolTip(QStringLiteral("Priorité plus basse"));
         up->setEnabled(i > 0);
@@ -468,7 +478,7 @@ void ModsPage::moveMod(const QString& id, int delta) {
 
 void ModsPage::importFolder() {
     if (job_) return;
-    const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Choisir le dossier du mod (avec son mod.json)"),
+    const QString dir = chooseFolder(this, QStringLiteral("Choisir le dossier du mod (avec son mod.json)"),
                                                           QStandardPaths::writableLocation(QStandardPaths::DownloadLocation));
     if (dir.isEmpty()) return;
     const QString serial = currentSerial();
@@ -494,7 +504,7 @@ void ModsPage::importFolder() {
 void ModsPage::importArchive() {
     if (job_) return;
     // the filter only helps browsing; the content is checked (zip directory, mod.json)
-    const QString zip = QFileDialog::getOpenFileName(this, QStringLiteral("Choisir l'archive du mod"),
+    const QString zip = chooseFile(this, QStringLiteral("Choisir l'archive du mod"),
                                                      QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
                                                      QStringLiteral("Archives (*.zip);;Tous les fichiers (*)"));
     if (zip.isEmpty()) return;

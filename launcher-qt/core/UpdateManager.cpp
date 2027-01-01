@@ -16,7 +16,9 @@
 namespace dbzl {
 
 namespace {
-const QString kRepo = QStringLiteral("Thomasdevweb/DBZ-budokai-recomp-ps2-all-version");
+// the repository by its number: GitHub keeps it when the project is renamed
+// (DEC-203: v0.0.102 compared the addresses with the former name)
+const QString kRepo = QStringLiteral("1341752309"); // Thomasdevweb/opendbzdc
 
 using Moves = QList<QPair<QString, QString>>; // from, to, in the order done
 
@@ -48,7 +50,8 @@ bool put(const QString& from, const QString& to, const QString& keep, Moves& don
 }
 } // namespace
 
-QString UpdateManager::releasesUrl() { return QStringLiteral("https://api.github.com/repos/%1/releases?per_page=10").arg(kRepo); }
+QString UpdateManager::releasesUrl() { return QStringLiteral("https://api.github.com/repositories/%1/releases?per_page=10").arg(kRepo); }
+QString UpdateManager::pageUrl() { return QStringLiteral("https://github.com/Thomasdevweb/opendbzdc/releases"); }
 QString UpdateManager::assetName() { return QStringLiteral("Opendbzdc-Windows-x86_64-portable.zip"); }
 
 std::optional<std::array<int, 3>> UpdateManager::parseVersion(const QString& s) {
@@ -70,14 +73,15 @@ std::optional<ReleaseInfo> UpdateManager::newer(const QByteArray& json, const QS
         if (error) *error = QStringLiteral("version de développement (%1) : pas de comparaison possible").arg(current);
         return std::nullopt;
     }
-    const QString site = QStringLiteral("https://github.com/%1/releases/").arg(kRepo);
+    // releases of this owner only, whatever the project is called now
+    static const QRegularExpression site(QStringLiteral("^https://github\\.com/Thomasdevweb/[A-Za-z0-9._-]+/releases/"));
     auto best = *mine;
     std::optional<ReleaseInfo> out;
     for (const QJsonValue& v : doc.array()) {
         const QJsonObject o = v.toObject();
         const auto ver = parseVersion(o.value(QStringLiteral("tag_name")).toString());
         const QString page = o.value(QStringLiteral("html_url")).toString();
-        if (o.value(QStringLiteral("draft")).toBool() || !ver || *ver <= best || !page.startsWith(site)) continue;
+        if (o.value(QStringLiteral("draft")).toBool() || !ver || *ver <= best || !site.match(page).hasMatch()) continue;
         best = *ver;
         ReleaseInfo r;
         r.version = QStringLiteral("v%1.%2.%3").arg((*ver)[0]).arg((*ver)[1]).arg((*ver)[2]);
@@ -87,7 +91,7 @@ std::optional<ReleaseInfo> UpdateManager::newer(const QByteArray& json, const QS
             const QString url = a.value(QStringLiteral("browser_download_url")).toString();
             const QString digest = a.value(QStringLiteral("digest")).toString();
             static const QRegularExpression sha(QStringLiteral("^sha256:[0-9a-f]{64}$"));
-            if (a.value(QStringLiteral("name")).toString() != assetName() || !url.startsWith(site + QStringLiteral("download/")) || !sha.match(digest).hasMatch())
+            if (a.value(QStringLiteral("name")).toString() != assetName() || !site.match(url).hasMatch() || !url.contains(QStringLiteral("/releases/download/")) || !sha.match(digest).hasMatch())
                 continue;
             r.assetUrl = url;
             r.sha256 = digest.mid(7);

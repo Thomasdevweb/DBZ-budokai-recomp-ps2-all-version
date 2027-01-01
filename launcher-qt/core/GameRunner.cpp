@@ -1,8 +1,14 @@
 // FR : Préparation du lancement du jeu (repris de game_launch dans launcher/ps2_launcher.c).
 #include "core/GameRunner.hpp"
 
+#include "core/Device.hpp"
+
 #include "core/VersionInstall.hpp"
 #include "launcher_core.h"
+
+#ifdef Q_OS_ANDROID
+#include "core/AndroidHost.hpp"
+#endif
 
 #include <QDir>
 #include <QFile>
@@ -82,8 +88,14 @@ LaunchPlan GameRunner::plan(const Project& project) const {
         const bool deck = qEnvironmentVariable("SteamDeck") == QStringLiteral("1");
         QSaveFile f(display);
         if (f.open(QIODevice::WriteOnly)) {
-            f.write(deck ? "window = 1280x800\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\n"
-                         : "window = 1440x1080\nfullscreen = 0\nfilter = sharp\ninteger_scale = 0\n");
+#ifdef Q_OS_ANDROID
+            Q_UNUSED(deck);
+            f.write("window = 1280x720\nfullscreen = 1\nfilter = sharp\ninteger_scale = 0\ndynamic_scale = 0\n"); // DEC-109
+#else
+            const QSize win = deck ? QSize(1280, 800) : device::gameWindow(device::screen()); // DEC-205
+            f.write(QStringLiteral("window = %1x%2\nfullscreen = %3\nfilter = sharp\ninteger_scale = 0\n")
+                        .arg(win.width()).arg(win.height()).arg(deck ? 1 : 0).toLatin1());
+#endif
             f.commit();
         }
     }
@@ -130,6 +142,16 @@ LaunchPlan GameRunner::plan(const Project& project) const {
         QDir().mkpath(tex);
         env.insert(QStringLiteral("PS2_RUNNER_TEXTURE_EXPORT"), tex);
     }
+#ifdef Q_OS_ANDROID
+    // DEC-203, as the SDL launcher does on Android: the driver's pipelines are
+    // kept between two games (DEC-169), the journal is copied where the player
+    // can read it (DEC-116), the diagnostic panel has its folder (DEC-148)
+    env.insert(QStringLiteral("PS2_VK_CACHE"), data + QStringLiteral("/vulkan-cache.bin"));
+    const QString shared = android::storageDir() + QStringLiteral("/Download/DBZ-Budokai");
+    if (QDir().mkpath(shared)) env.insert(QStringLiteral("PS2_ANDROID_LOG_EXPORT"), shared + QStringLiteral("/game-log.txt"));
+    setDefault("PS2_DEBUG", "light");
+    env.insert(QStringLiteral("PS2_DEBUG_DIR"), data + QStringLiteral("/diagnostic"));
+#endif
     p.program = tools_.game();
     p.arguments = {image, QString::fromLatin1(entry), lastPicture};
     p.environment = env;

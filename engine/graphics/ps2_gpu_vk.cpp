@@ -3164,7 +3164,13 @@ bool VkDev::init(const DevOptions& opt, char* err, size_t err_size) {
     if (!interlock_ && lset_ && pipeline_d_) { // DEC-171 (their textures: the decoded ones)
         const char* pv = std::getenv("PS2_VK_VARIANTS");
         variants_sync_ = pv && std::strcmp(pv, "sync") == 0;
+#if defined(__ANDROID__)
+        // DEC-207: 2.5 times faster in a fight at 1440p (Galaxy S24 Ultra);
+        // only where the pictures were checked (Qualcomm), =1 elsewhere
+        variants_on_ = variants_sync_ || (pv && pv[0] ? pv[0] != '0' : vendor_id_ == 0x5143u);
+#else
         variants_on_ = variants_sync_ || (pv && pv[0] == '1');
+#endif
         const char* ph = std::getenv("PS2_VK_HW"); // DEC-172
         if (variants_on_ && dual_src_ && pipeline_n_ && blend() && !(ph && ph[0] == '0')) {
             pipeline_zo_ = graphics_pipeline(gs_zconv_vert, sizeof gs_zconv_vert, gs_zconv_frag_depth, sizeof gs_zconv_frag_depth, layout_z_, false, false, 1);

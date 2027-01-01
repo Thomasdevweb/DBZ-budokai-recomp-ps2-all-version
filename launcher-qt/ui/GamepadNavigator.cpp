@@ -57,6 +57,12 @@ GamepadNavigator::GamepadNavigator(const QStringList& mappingFiles, QObject* par
     timer_->start();
 #else
     Q_UNUSED(mappingFiles);
+#ifdef Q_OS_ANDROID
+    available_ = true;
+    timer_ = new QTimer(this); // repeats a held direction
+    timer_->setInterval(30);
+    connect(timer_, &QTimer::timeout, this, [this] { hold(heldDx_, heldDy_); });
+#endif
 #endif
 }
 
@@ -67,7 +73,9 @@ GamepadNavigator::~GamepadNavigator() {
 }
 
 QString GamepadNavigator::status() const {
-#ifdef DBZL_HAVE_SDL3
+#ifdef Q_OS_ANDROID
+    return QStringLiteral("manette : gérée par Android");
+#elif defined(DBZL_HAVE_SDL3)
     if (!available_) return QStringLiteral("manette : SDL indisponible");
     return QStringLiteral("manettes connectées : %1").arg(pads_);
 #else
@@ -129,6 +137,23 @@ void GamepadNavigator::poll() {
     }
     SDL_free(ids);
     if (dx != 0 && dy != 0) dy = 0;
+    hold(dx, dy);
+#endif
+}
+
+void GamepadNavigator::androidInput(int button, int dx, int dy) {
+    if (paused_ || !QApplication::activeWindow()) return;
+    if (button >= 0) {
+        press(button);
+        return;
+    }
+    hold(dx, dx != 0 ? 0 : dy);
+    if (!timer_) return;
+    if (dx || dy) timer_->start();
+    else timer_->stop();
+}
+
+void GamepadNavigator::hold(int dx, int dy) {
     if (dx != heldDx_ || dy != heldDy_) {
         heldDx_ = dx;
         heldDy_ = dy;
@@ -139,7 +164,6 @@ void GamepadNavigator::poll() {
         lastRepeat_ = heldSince_.elapsed();
         direction(dx, dy);
     }
-#endif
 }
 
 void GamepadNavigator::press(int button) {

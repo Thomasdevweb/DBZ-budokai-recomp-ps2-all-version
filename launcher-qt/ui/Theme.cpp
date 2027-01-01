@@ -5,6 +5,7 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QFontDatabase>
 #include <QPalette>
 #include <QRegularExpression>
 
@@ -56,14 +57,19 @@ QString resolveVariables(QString qss, const QHash<QString, QString>& vars) {
 
 void applyTheme(QApplication& app, const QString& theme, const QString& userQss) {
     dbzlInitUiResources();
+    static const bool fonts = [] { // the site's letters (DEC-204)
+        bool ok = true;
+        for (const char* f : {"Kanit-Regular", "Kanit-SemiBold", "Kanit-BoldItalic", "Saiyan-Sans"})
+            ok = QFontDatabase::addApplicationFont(QStringLiteral(":/dbzl/style/fonts/%1.ttf").arg(QLatin1String(f))) >= 0 && ok;
+        return ok;
+    }();
+    if (!fonts) Logger::instance().warning(QStringLiteral("theme"), QStringLiteral("police du lanceur illisible, police du système utilisée"));
     const QString name = theme == QStringLiteral("light") ? QStringLiteral("light") : QStringLiteral("dark");
     g_vars = parseVariables(readText(QStringLiteral(":/dbzl/style/palette-%1.qss").arg(name)));
     const QHash<QString, QString>& v = g_vars;
-    g_current = {color(v, "bg", "#0f1116"),      color(v, "surface", "#171a20"), color(v, "surfaceAlt", "#1d2129"),
-                 color(v, "border", "#282d36"),  color(v, "text", "#edf0f4"),    color(v, "muted", "#929baa"),
-                 color(v, "accent", "#ff8b24"),  color(v, "accentAlt", "#ffb36b"), color(v, "onAccent", "#1a0e02"),
-                 color(v, "success", "#52e37b"), color(v, "warning", "#f5c04e"), color(v, "danger", "#ff4f5e"),
-                 color(v, "info", "#00a9f4"),    color(v, "primary", "#00a9f4")};
+    g_current = {color(v, "bg", "#4b4685"),      color(v, "surface", "#2a2559"), color(v, "surfaceAlt", "#1d1940"),
+                 color(v, "border", "#120e26"),  color(v, "text", "#ffffff"),    color(v, "muted", "#d5d1f2"),
+                 color(v, "accent", "#ff8c00"),  color(v, "primary", "#ffe019")};
 
     QString qss = readText(QStringLiteral(":/dbzl/style/launcher.qss"));
     if (!userQss.isEmpty()) {
@@ -85,6 +91,12 @@ void applyTheme(QApplication& app, const QString& theme, const QString& userQss)
     qp.setColor(QPalette::HighlightedText, g_current.background);
     qp.setColor(QPalette::PlaceholderText, g_current.muted);
     app.setPalette(qp);
+#ifdef Q_OS_ANDROID
+    // a point is 1 pixel there, 4/3 on a PC (72 and 96 dots per inch)
+    static const QRegularExpression pt(QStringLiteral("([0-9.]+)pt\\b"));
+    for (auto m = pt.match(qss); m.hasMatch(); m = pt.match(qss, m.capturedStart()))
+        qss.replace(m.capturedStart(), m.capturedLength(), QString::number(m.captured(1).toDouble() * 4.0 / 3.0, 'f', 1) + QStringLiteral("px"));
+#endif
     app.setStyleSheet(resolveVariables(qss, g_vars));
 }
 

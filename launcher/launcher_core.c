@@ -10,6 +10,11 @@
 
 #include "formats/ps2_zip.h"
 
+#if defined(__ANDROID__)
+#include <sys/system_properties.h>
+#include <sys/utsname.h>
+#endif
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -149,6 +154,23 @@ int lc_jobs_for_memory(int cpu_jobs, uint64_t avail_mib, uint64_t per_job_mib, u
     const uint64_t fit = avail_mib > reserve_mib ? (avail_mib - reserve_mib) / per_job_mib : 0;
     if (fit < 1) return 1;
     return fit < (uint64_t)cpu_jobs ? (int)fit : cpu_jobs;
+}
+
+int lc_android_old_zig(const char* kernel, int sdk) {
+    int major = 0, minor = 0;
+    if (sdk < 30 || !kernel || sscanf(kernel, "%d.%d", &major, &minor) != 2) return 1;
+    return major < 4 || (major == 4 && minor < 19); /* 4.19: the oldest kernel Zig 0.14 is made for */
+}
+
+int lc_android_old_zig_here(void) {
+#if defined(__ANDROID__)
+    struct utsname u;
+    char sdk[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.build.version.sdk", sdk);
+    return lc_android_old_zig(uname(&u) == 0 ? u.release : NULL, atoi(sdk));
+#else
+    return 0;
+#endif
 }
 
 int lc_memory_allows_job(int running, uint64_t avail_mib, uint64_t per_job_mib, uint64_t reserve_mib) {

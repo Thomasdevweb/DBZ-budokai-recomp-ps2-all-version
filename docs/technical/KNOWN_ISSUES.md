@@ -164,6 +164,8 @@
 | ISSUE-162 | Trophées (DEC-194) jamais gagnés en jouant à la manette | Moyenne | conditions vérifiées dans la mémoire seulement ; message et son dans la partie ajoutés par DEC-199 | Ouvert |
 | ISSUE-163 | Flatpak (DEC-196) : aucun jeu préparé ni lancé dedans ; image, son et manettes non essayés | Moyenne | construit, installé et démarré sans écran sur GitHub ; demande un vrai PC Linux ou un Steam Deck | Ouvert |
 | ISSUE-164 | Test `window` en échec sur un PC Windows (RTX 5060) : « Surface already associated with window » quand le HDR est changé pendant le jeu | Moyenne | même échec avec les programmes construits le 2026-12-31, donc antérieur à DEC-197 ; changer le HDR dans le jeu peut donc échouer sur ce PC | Non commencé |
+| ISSUE-165 | Les lanceurs v0.0.101 et v0.0.102 ne verront aucune nouvelle version | Haute | ils comparent l'adresse du dépôt avec son ancien nom (renommé `opendbzdc`) ; corrigé dans le code (DEC-203), mais ces joueurs doivent télécharger la prochaine version à la main | Ouvert |
+| ISSUE-166 | APK : bibliothèques Qt 6.8.3 alignées sur 4 Ko | Basse | un téléphone à pages de 16 Ko ne lancera pas le lanceur ; l'A20e et le S24 ont des pages de 4 Ko. Demande un Qt plus récent ou recompilé | Ouvert |
 | ISSUE-150 | Tests Vulkan sur RTX 5060 : 7 échecs (`test_render.c` 1625, 1627, 1778 : mélange HD), 10 en mode tuiles ; déjà présents dans 67177c5 | Moyenne | 4 des 7 étaient des erreurs des tests (chemins différents comparés), corrigées ; les 3 autres : facteur du mélange réduit à 8 bits par la carte, corrigé par DEC-186 (0 échec) ; mode tuiles : ISSUE-157 | Testé |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 

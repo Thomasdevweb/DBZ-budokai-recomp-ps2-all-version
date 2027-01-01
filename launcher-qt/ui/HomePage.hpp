@@ -14,6 +14,7 @@
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QHBoxLayout;
 class QVBoxLayout;
 
 namespace dbzl::ui {
@@ -93,6 +94,7 @@ protected:
 
 private:
     void fitCover();
+    void setCompact(bool on);
     QLabel* count_;
     QVBoxLayout* logos_;
     QList<GameLogo*> logoWidgets_;
@@ -104,6 +106,10 @@ private:
     QLabel* banner_;
     QString bannerPath_;
     CoverWidget* cover_;
+    QHBoxLayout* columns_;
+    QVBoxLayout* side_;
+    QVBoxLayout* main_;
+    bool compact_ = false;
     QLabel* badge_;
     QFrame* status_;
     QLabel* statusIcon_;

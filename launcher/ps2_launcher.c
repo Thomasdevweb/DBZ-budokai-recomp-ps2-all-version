@@ -196,10 +196,11 @@ static void remove_tree(const char* path, int depth) {
  * and date in toolchain/.stamp). Names are checked (ps2_zip_safe_name). */
 static int extract_toolchain(const char* apk, const char* dir, char* err, size_t err_size) {
     static const char prefix[] = "assets/toolchain/";
+    const char* unused = lc_android_old_zig_here() ? LC_ZIG_LIB "/" : LC_ZIG_LIB_OLD "/"; /* the other Zig's library */
     SDL_PathInfo ai;
     if (!SDL_GetPathInfo(apk, &ai)) { snprintf(err, err_size, "APK introuvable: %s", apk); return 0; }
     char want[160], sf[LC_PATH];
-    snprintf(want, sizeof want, "%s %llu %lld\n", PS2_VERSION, (unsigned long long)ai.size, (long long)ai.modify_time);
+    snprintf(want, sizeof want, "%s %llu %lld %s\n", PS2_VERSION, (unsigned long long)ai.size, (long long)ai.modify_time, unused);
     lc_join(sf, sizeof sf, dir, ".stamp");
     char* have = load_text(sf);
     int same = have && strcmp(have, want) == 0;
@@ -213,6 +214,7 @@ static int extract_toolchain(const char* apk, const char* dir, char* err, size_t
         const Ps2ZipEntry* e = &z.entries[i];
         if (strncmp(e->name, prefix, sizeof prefix - 1) != 0 || e->is_dir) continue;
         const char* rel = e->name + sizeof prefix - 1;
+        if (strncmp(rel, unused, strlen(unused)) == 0) continue;
         char out[LC_PATH], parent[LC_PATH];
         if (!ps2_zip_safe_name(rel) || !lc_join(out, sizeof out, dir, rel)) { ok = 0; break; }
         snprintf(parent, sizeof parent, "%s", out);
@@ -240,14 +242,14 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     snprintf(p->tools, sizeof p->tools, "%s", libdir);
     strip_slash(p->tools);
     snprintf(p->base, sizeof p->base, "%s", p->tools);
-    static const char* const need[] = {LC_TOOL_RECOMP, LC_TOOL_VURECOMP, LC_TOOL_GAME, LC_TOOL_ZIG};
+    static const char* const need[] = {LC_TOOL_RECOMP, LC_TOOL_VURECOMP, LC_TOOL_GAME, LC_TOOL_ZIG, LC_TOOL_ZIG_OLD};
     char t[LC_PATH];
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         lc_join(t, sizeof t, p->tools, need[i]);
         if (!is_file(t)) { snprintf(err, err_size, "outil manquant: %s", t); return 0; }
     }
     lc_join(p->host_lib, sizeof p->host_lib, p->tools, LC_TOOL_GAME); /* game.so needs libps2game.so by name */
-    lc_join(p->zig, sizeof p->zig, p->tools, LC_TOOL_ZIG);
+    lc_join(p->zig, sizeof p->zig, p->tools, lc_android_old_zig_here() ? LC_TOOL_ZIG_OLD : LC_TOOL_ZIG); /* DEC-206 */
     char* d = SDL_GetPrefPath("", "dbz-budokai-recomp"); /* the app's own storage: game.so may be loaded from it */
     if (!d) { snprintf(err, err_size, "dossier de donnees: %s", SDL_GetError()); return 0; }
     snprintf(p->data, sizeof p->data, "%s", d);
@@ -257,7 +259,7 @@ static int find_paths(Paths* p, char* err, size_t err_size) {
     lc_join(tc, sizeof tc, p->data, "toolchain");
     if (!extract_toolchain(apk, tc, err, err_size)) return 0;
     lc_join(p->include, sizeof p->include, tc, "include");
-    lc_join(p->zig_lib, sizeof p->zig_lib, tc, "zig-lib");
+    lc_join(p->zig_lib, sizeof p->zig_lib, tc, lc_android_old_zig_here() ? LC_ZIG_LIB_OLD : LC_ZIG_LIB);
     lc_join(t, sizeof t, p->include, "runtime/ps2_runtime.h");
     if (!is_file(t)) { snprintf(err, err_size, "en-tetes du moteur introuvables: %s", p->include); return 0; }
     return 1;
