@@ -54,6 +54,19 @@ static SDL_JoystickID attach2(void) {
     desc.Rumble = on_rumble2;
     return SDL_AttachVirtualJoystick(&desc);
 }
+static SDL_JoystickID attach_touchpad(void) { /* DEC-222 */
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = PS2_HOST_BUTTONS + 1;
+    desc.button_mask = ((1u << PS2_HOST_BUTTONS) - 1u) | 1u << SDL_GAMEPAD_BUTTON_TOUCHPAD;
+    desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
+    desc.name = "pad with a touchpad";
+    desc.vendor_id = 0x1209;
+    desc.product_id = 0x0003;
+    return SDL_AttachVirtualJoystick(&desc);
+}
 static SDL_JoystickID attach_unknown(void) {
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
@@ -120,6 +133,7 @@ int main(void) {
     CHECK_EQ(h.axis[PS2_HOST_RY], 0x4000);
     CHECK_EQ(h.axis[PS2_HOST_RT], 32767);
     CHECK_EQ(h.axis[PS2_HOST_LT], 0);
+    CHECK_EQ(h.touchpad, 0);
 
     /* the whole chain: host -> DualShock 2 input */
     Ps2InputMap m;
@@ -249,6 +263,26 @@ int main(void) {
 
     SDL_CloseJoystick(vj3);
     SDL_DetachVirtualJoystick(id3);
+    /* DEC-222: a pad with a touchpad says so, and its press is seen, never
+     * as a button of the DualShock 2 */
+    {
+        ps2_host_input_sample(in, &h);
+        SDL_JoystickID id4 = attach_touchpad();
+        SDL_Joystick* vj4 = SDL_OpenJoystick(id4);
+        CHECK(vj4 != NULL);
+        ps2_host_input_sample(in, &h);
+        SDL_SetJoystickVirtualButton(vj4, PS2_HOST_BUTTONS, true);
+        ps2_host_input_sample(in, &h);
+        CHECK_EQ(h.touchpad, 1);
+        CHECK_EQ(h.buttons, 1u << PS2_HOST_TOUCHPAD);
+        ps2_input_apply(&m, &h, &o);
+        CHECK_EQ(o.buttons, 0);
+        SDL_SetJoystickVirtualButton(vj4, PS2_HOST_BUTTONS, false);
+        ps2_host_input_sample(in, &h);
+        CHECK_EQ(h.buttons, 0);
+        SDL_CloseJoystick(vj4);
+        SDL_DetachVirtualJoystick(id4);
+    }
     SDL_CloseJoystick(vj2);
     SDL_DetachVirtualJoystick(id2);
     SDL_CloseJoystick(vj);

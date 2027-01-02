@@ -744,7 +744,8 @@ static void stop_all(Build* b) {
     b->running = 0;
 }
 
-/* DEC-177: is this ISO one of the verified dumps? Its SHA-256 is read once
+/* DEC-177, DEC-220: is this ISO one of the verified dumps? Another copy is
+ * translated too, and the journal says so. Its SHA-256 is read once
  * per file (path, size and date kept in iso-sha256.txt). */
 static int hash_step(void* user, unsigned long long done) {
     Build* b = user;
@@ -771,12 +772,9 @@ static int hash_kept(const Paths* p, Build* b) {
     SDL_free(t);
     return ok;
 }
-/* 1 if the ISO may be translated; else the build stops with the reason */
-static int hash_accepted(Build* b) {
-    if (lc_game_dump_known(b->game, b->sha)) return 1;
-    fail(b, "ISO refusee : son contenu n'est pas une copie verifiee de %s.%s", b->game ? b->game->serial : "?", "");
-    snprintf(b->status, sizeof b->status, "SHA-256 %s", b->sha);
-    return 0;
+static void hash_said(const Build* b) {
+    if (!lc_game_dump_known(b->game, b->sha))
+        fprintf(stderr, "launcher: another copy of %s than the verified one (SHA-256 %s)\n", b->game ? b->game->serial : "?", b->sha);
 }
 
 static void start_recomp(const Paths* p, Build* b);
@@ -806,7 +804,8 @@ static void build_start(const Paths* p, Build* b, const char* iso) {
     SDL_SetEnvironmentVariable(b->env, "ZIG_LOCAL_CACHE_DIR", zc, true);
     if (p->zig_lib[0]) SDL_SetEnvironmentVariable(b->env, "ZIG_LIB_DIR", p->zig_lib, true); /* DEC-109 */
     if (hash_kept(p, b)) {
-        if (hash_accepted(b)) start_recomp(p, b);
+        hash_said(b);
+        start_recomp(p, b);
         return;
     }
     b->hasher = SDL_CreateThread(hash_main, "iso-sha256", b);
@@ -907,7 +906,8 @@ static void build_tick(const Paths* p, Build* b) {
         hash_line(b, l, sizeof l);
         snprintf(l + strlen(l), sizeof l - strlen(l), "%s\n", b->sha);
         save_text(f, l);
-        if (hash_accepted(b)) start_recomp(p, b);
+        hash_said(b);
+        start_recomp(p, b);
         return;
     }
     if (b->state == B_RECOMP && b->running == 0) {
@@ -2100,8 +2100,7 @@ static int run_ui(const Paths* paths, const char* iso_arg) {
 #else
                 data_path(&u.paths, lf, sizeof lf, "build.log");
 #endif
-                if (u.b.sha[0] && !lc_game_dump_known(u.b.game, u.b.sha)) message(&u, S_HOME, "Cette ISO est refusee.", u.b.error, u.b.status); /* DEC-177 */
-                else message(&u, S_HOME, "La compilation a echoue.", u.b.error, lf);
+                message(&u, S_HOME, "La compilation a echoue.", u.b.error, lf);
             }
         }
         if (u.screen == S_GAME) {

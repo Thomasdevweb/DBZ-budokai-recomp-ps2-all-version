@@ -33,7 +33,8 @@ struct CatalogVersion {
     QString edition;    // may be empty
     SupportLevel support = SupportLevel::Unknown;
     bool verified = false;     // serial checked on a real disc by this project
-    QStringList knownSha256;   // verified dumps: a playable version is accepted only if its ISO is one of them (DEC-177)
+    QStringList knownSha256;   // verified dumps (DEC-177)
+    QString program;           // SHA-256 of their boot executable: another copy may hold the same game (DEC-220)
     // multi-version install: folder below the data root ("DBZ1/JAP"), used for
     // the installed game, save/<folder> and config/<folder>; empty: the old
     // shared layout. FR : dossier de la version (installation, sauvegardes, réglages).

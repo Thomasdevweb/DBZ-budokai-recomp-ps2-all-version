@@ -49,6 +49,7 @@ struct DiscReport {
     QString sha256;
     bool sha256Known = false; // equals a known good dump of the catalogue
     bool sha256FromCache = false;
+    bool programKnown = false; // another copy, but the game's program is the verified one (DEC-220)
 
     QList<ValidationCheck> checks;
     Verdict verdict = Verdict::Invalid;

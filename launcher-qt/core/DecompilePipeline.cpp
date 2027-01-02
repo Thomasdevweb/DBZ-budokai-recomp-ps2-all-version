@@ -706,7 +706,8 @@ bool DecompilePipeline::runSteps(Ctx& c, int first, int last) {
 
 bool translationOutdated(const Project& project, const GameCatalog& catalog) {
     const auto cv = catalog.find(project.serial);
-    if (!cv || cv->variants.isEmpty()) return false;
+    // another copy may hold a program that never gets the variant (DEC-220): no endless question
+    if (!cv || cv->variants.isEmpty() || !cv->knownSha256.contains(project.sha256)) return false;
     const auto report = readJsonObject(project.dir + QStringLiteral("/source/recomp.json"));
     if (!report || !report->value(QStringLiteral("code_variants")).isArray()) return false;
     QStringList has;

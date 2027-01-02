@@ -2,6 +2,7 @@
 #include "core/IsoManager.hpp"
 
 #include "core/Lang.hpp"
+#include "core/sha256.hpp"
 
 #include "core/JsonFile.hpp"
 #include "core/Logger.hpp"
@@ -187,6 +188,11 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         r.support = v->support;
         r.serialVerified = v->verified;
         r.sha256Known = v->knownSha256.contains(r.sha256);
+        if (!r.sha256Known && !v->program.isEmpty() && disc->iso()) try {
+            const auto e = disc->iso()->find(det.best->facts.value(QStringLiteral("bootPath")).toStdString());
+            if (e && !e->is_directory && e->size <= (32u << 20))
+                r.programKnown = QString::fromStdString(ps2::sha256_hex(disc->iso()->open(*e).read_vec(0, e->size))) == v->program;
+        } catch (const std::exception&) {} // unreadable: told as different
     } else {
         r.region = GameCatalog::regionFromSerial(r.serial);
         r.support = SupportLevel::Unknown;
@@ -244,23 +250,25 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         add("support", TR("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }
-    // DEC-177: the right game, but not one of the verified dumps (modified, translated, badly copied)
-    // FR : le bon jeu, mais pas une copie vérifiée : refusée, avec son empreinte
+    // DEC-220: another copy of the right game is accepted, and the player told how far it is the verified one
+    // FR : une autre copie du bon jeu est acceptée, en disant si son programme est celui qui a été vérifié
+    QString copy, copyNote;
     if (!r.sha256Known) {
-        const QString m = TR("%1 (%2, %3) est pris en charge, mais cette ISO n'est pas une copie vérifiée : elle est modifiée, "
-                                         "traduite, abîmée ou jamais répertoriée. Refaites une copie de votre disque original. Empreinte SHA-256 : %4")
-                              .arg(r.title, translated(r.region), r.serial, r.sha256);
-        add("support", TR("Prise en charge"), CheckState::Failed, m);
-        return finish(Verdict::Unsupported, m);
+        copy = QLatin1Char(' ') + (r.programKnown ? TR("Cette copie n'est pas celle que nous avons vérifiée, mais le programme du jeu est identique.")
+                                                  : TR("Le programme de cette copie est différent de celui que nous avons vérifié (autre édition, traduction ou "
+                                                       "modification) : il n'a jamais été essayé, et nos ajouts (page Vidéo, 60 images/s) peuvent manquer."));
+        copyNote = r.programKnown ? TR("autre copie, même programme de jeu") : TR("autre copie, programme de jeu différent, jamais essayé");
     }
     if (r.support == SupportLevel::Experimental) { // DEC-191: offered, never presented as tested
-        add("support", TR("Prise en charge"), CheckState::Warning, TR("version expérimentale"));
+        add("support", TR("Prise en charge"), CheckState::Warning,
+            copyNote.isEmpty() ? TR("version expérimentale") : TR("version expérimentale") + QStringLiteral(" · ") + copyNote);
         return finish(Verdict::Ready, TR("%1 (%2) : prêt pour la décompilation. Version expérimentale : essayée jusqu'aux combats, pas "
                                                      "sur tout le jeu. Un arrêt ou un défaut d'image ou de son est possible.")
-                                          .arg(r.title, translated(r.region)));
+                                          .arg(r.title, translated(r.region)) + copy);
     }
-    add("support", TR("Prise en charge"), CheckState::Passed, TR("version reconstruite par ce moteur"));
-    return finish(Verdict::Ready, TR("%1 (%2) : prêt pour la décompilation.").arg(r.title, translated(r.region)));
+    add("support", TR("Prise en charge"), r.sha256Known || r.programKnown ? CheckState::Passed : CheckState::Warning,
+        copyNote.isEmpty() ? TR("version reconstruite par ce moteur") : copyNote);
+    return finish(Verdict::Ready, TR("%1 (%2) : prêt pour la décompilation.").arg(r.title, translated(r.region)) + copy);
 }
 
 } // namespace dbzl

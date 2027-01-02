@@ -33,13 +33,15 @@ extern "C" {
 enum {
     PS2_HOST_SOUTH, PS2_HOST_EAST, PS2_HOST_WEST, PS2_HOST_NORTH, PS2_HOST_BACK, PS2_HOST_GUIDE,
     PS2_HOST_START, PS2_HOST_LSTICK, PS2_HOST_RSTICK, PS2_HOST_LSHOULDER, PS2_HOST_RSHOULDER,
-    PS2_HOST_DPAD_UP, PS2_HOST_DPAD_DOWN, PS2_HOST_DPAD_LEFT, PS2_HOST_DPAD_RIGHT, PS2_HOST_BUTTONS
+    PS2_HOST_DPAD_UP, PS2_HOST_DPAD_DOWN, PS2_HOST_DPAD_LEFT, PS2_HOST_DPAD_RIGHT, PS2_HOST_BUTTONS,
+    PS2_HOST_TOUCHPAD = 20 /* pressed; no button of the DualShock 2, for our own panels (DEC-222) */
 };
 enum { PS2_HOST_LX, PS2_HOST_LY, PS2_HOST_RX, PS2_HOST_RY, PS2_HOST_LT, PS2_HOST_RT, PS2_HOST_AXES };
 
 typedef struct Ps2HostState {
     uint8_t key[PS2_HOST_KEYS]; /* 1 = held */
     uint8_t gamepad;            /* a gamepad is open */
+    uint8_t touchpad;           /* it has a touchpad that can be pressed */
     uint32_t buttons;           /* 1 << PS2_HOST_* */
     int16_t axis[PS2_HOST_AXES];/* sticks -32768..32767 (up / left negative), triggers 0..32767 */
 } Ps2HostState;

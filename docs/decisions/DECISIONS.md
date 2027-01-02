@@ -2522,6 +2522,8 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 ## DEC-177 — Empreintes SHA-256 vérifiées, autres ISO refusées
 
+*Refus des autres copies remplacé par DEC-220.*
+
 - **Date :** 2026-12-31. **Statut :** Testé pour le lanceur SDL ; lanceur Qt écrit avec ses tests, non compilé ici ⚠.
 - **Demande de l'utilisateur :** « Base SHA-256 et refus des ISO inconnues ». Remplace le choix de DEC-093 (empreinte informative).
 - **Décision :** une version jouable n'est acceptée que si l'empreinte complète de son ISO est dans `games.json`. Sinon : refus avant toute traduction, avec l'empreinte affichée. Lanceur SDL : lecture dans un fil à part au début de la préparation, résultat gardé (`iso-sha256.txt`, par chemin, taille et date).
@@ -2898,6 +2900,8 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 ## DEC-214 — Panneau « Manette PC » dans les options des trois jeux
 
+*Bouton L1 remplacé par DEC-222.*
+
 - **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (banc, huit éditions ; vraie Xbox 360 reconnue, panneau non conduit avec elle ⚠).
 - **Ce que voit le joueur :** Options > Manette, puis L1 : type de manette (Auto par défaut, avec le nom de celle trouvée, ou un des neuf types), techniques dans la manette (désactivé, 10 à 100 %), radar dans la manette (Budokai 3 seulement). Dans la langue du jeu ; celle du PC dans les éditions japonaises et américaine, l'anglais sur un PC en japonais.
 - **Méthode :** la fonction de cette page du jeu est enveloppée, contrôlée par empreinte ; le panneau n'existe donc que là. Le jeu ne reçoit aucun bouton pendant qu'il est ouvert. Réglages dans `pad-options.ini`, à côté de `display.ini`, communs aux trois jeux. L1 et non SELECT : SELECT sert déjà à cette page dans Budokai 2.
@@ -2935,9 +2939,30 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 
 ## DEC-219 — Steam Deck : choix de l'ISO dans le lanceur, manette vivante, bouton pour quitter
 
-- **Date :** 2027-01-02, signalé par l'utilisateur (Steam Deck, version non précisée : bloqué au choix de l'ISO, aucune fenêtre, impossible de fermer). **Statut :** Testé sous Windows (tests automatiques) ; ⚠ pas encore essayé sous Linux ni sur un Steam Deck.
+- **Date :** 2027-01-02, signalé par l'utilisateur (Steam Deck, version non précisée : bloqué au choix de l'ISO, aucune fenêtre, impossible de fermer). **Statut :** Testé sous Windows (tests automatiques) et sous Linux (les deux mêmes tests, dans la construction du Flatpak) ; ⚠ pas encore essayé sur un Steam Deck.
 - **Cause prouvée :** une fenêtre ouverte par le bouton A l'était pendant la lecture de la manette ; celle-ci restait alors muette jusqu'à la fermeture de la fenêtre. Un test avec une manette virtuelle échoue avec l'ancien code et passe avec le nouveau (les boutons sont traités après la lecture).
 - **Cause probable, non reproduite :** sous Linux la fenêtre de choix venait d'un autre programme (portail du système), que le mode Jeu peut ne jamais montrer ; le lanceur l'attendait sans fin.
 - **Décision :** sous Linux, la liste de fichiers du lanceur (celle d'Android, DEC-203) remplace celle du système, avec le dossier personnel et la carte SD ; plus aucune fenêtre de dialogue du système ; pages web et dossiers ouverts par `xdg-open`, lancé à part. Windows garde sa fenêtre de choix.
 - **Quitter :** croix en haut à droite, et B sur l'accueil, avec confirmation. B sur une autre page ramène à l'accueil.
 - **Contrôle sous Linux :** la construction du Flatpak lance maintenant les deux tests.
+
+## DEC-220 — Les autres copies d'un disque pris en charge sont acceptées
+
+- **Date :** 2027-01-02, demandé par l'utilisateur (édition européenne de Budokai 1 refusée, SHA-256 `3ff26f73…`, 8 Kio de moins que la copie vérifiée). **Statut :** Testé (copies modifiées pour l'essai) ; ⚠ la copie refusée elle-même n'a pas été essayée. Remplace le refus de DEC-177.
+- **Décision :** le SHA-256 de l'image entière ne sert plus à refuser. Le lanceur compare le programme du jeu (fichier `SLES_…`) à celui de la copie vérifiée : identique, c'est dit ; différent, un avertissement prévient que cette copie n'a jamais été essayée et que nos ajouts peuvent manquer, car ils sont reconnus par empreinte du code.
+- **Toujours refusé :** image coupée, système de fichiers abîmé, fichier qui dépasse du disque, édition jamais reconstruite (Budokai 2 et 3 américains, Corée) : aucune ISO de ces éditions n'est disponible pour l'essayer.
+- **Ancien lanceur (SDL) :** même choix, noté dans son journal.
+
+## DEC-221 — Page « Vidéo » de retour dans Budokai 2 et 3
+
+- **Date :** 2027-01-02, signalé par l'utilisateur. **Statut :** Testé (banc, cinq éditions, menu de départ puis Options > Écran).
+- **Cause prouvée :** depuis la v0.0.105, l'entrée EXIT du menu de départ (DEC-209) écrit dans une petite zone que la page « Vidéo » contrôlait ensuite : elle la croyait prise par le jeu et s'effaçait. La v0.0.107 perd la ligne dans Budokai 2 et 3, la version corrigée la garde.
+- **Correction :** la zone commune est contrôlée une seule fois, avant notre première écriture.
+- **Leçon :** nos essais ouvraient cette page sans refaire le chemin complet du joueur ; l'essai part maintenant du menu de départ.
+
+## DEC-222 — « Manette PC » : pavé tactile, sinon Start
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (banc, manettes virtuelles) ; ⚠ pas sur une vraie DualShock 4 ou DualSense. Remplace L1 (DEC-214).
+- **Manette avec pavé tactile :** un clic sur le pavé ouvre et ferme le panneau. Start garde son rôle dans le jeu.
+- **Autres manettes et clavier :** Start, nommé comme sur la manette (Menu, +, START, Entrée).
+- **Budokai 1 et 2 :** Start est le seul bouton qui quitte cette page. Il ouvre donc le panneau, et un second appui quitte la page ; l'écran l'indique (« 2 fois : quitter »). Dans Budokai 3, le bouton retour quitte la page comme avant.

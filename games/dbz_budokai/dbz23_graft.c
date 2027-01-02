@@ -379,6 +379,17 @@ enum { T_ROWS, T_VALUES, T_LINE, T_COUNT };
 enum { PITCH = 25, ROW_BASE = 19, ROW_CAP = 14, ROWS_W = 168, VALUES_W = 196 };
 static const int tex_h[T_COUNT] = {256, 256, 32};
 static int copy_used, mem_ok; /* 0 not checked, 1 ours, -1 in use */
+/* the small area shared with the EXIT entry of the start menu: looked at once,
+ * before our first write (DEC-221: looked at again, our own writes hid the page) */
+static int scratch_ok;
+static int scratch_free(const Ps2Ctx* c) {
+    if (!scratch_ok) {
+        scratch_ok = 1;
+        for (uint32_t a = OUR_SCRATCH; a < OUR_END; ++a)
+            if (c->ram[a]) { scratch_ok = -1; break; }
+    }
+    return scratch_ok > 0;
+}
 static uint32_t picture_id = 0x7a000000u;
 static uint8_t pixels[T_COUNT][PIC_W * 256 / 2];
 static Look looks[2]; /* rows, values */
@@ -481,8 +492,8 @@ static int ready(Ps2Ctx* c) {
     Tex23 t;
     if (!tex_of(c, arc, B->game == 2 ? 50 : 24, &t)) return 0;
     if (!mem_ok) {
-        mem_ok = 1;
-        for (uint32_t a = OUR_MEM; a < OUR_END; a += 4)
+        mem_ok = scratch_free(c) ? 1 : -1;
+        for (uint32_t a = OUR_MEM; a < OUR_SCRATCH; a += 4)
             if (rd32(c, a)) { mem_ok = -1; break; }
         if (mem_ok < 0) fprintf(stderr, "dbz graft: memory for the graphics page in use, menu left as the game's\n");
     }
@@ -857,10 +868,8 @@ static int title_ready(Ps2Ctx* c, uint32_t arc) {
     const uint32_t lang = B->region == DBZ_REGION_JAP ? 5u : (uint32_t)(dbz_language_shown(c) < 0 ? 0 : dbz_language_shown(c));
     if (title_arc_ == arc && title_lang == lang) return title_mem > 0;
     if (!title_mem) {
-        title_mem = 1;
+        title_mem = scratch_free(c) ? 1 : -1;
         for (uint32_t a = TITLE_MEM; a < TITLE_END; a += 4)
-            if (rd32(c, a)) title_mem = -1;
-        for (uint32_t a = OUR_SCRATCH; a < OUR_END && !mem_ok; a += 4)
             if (rd32(c, a)) title_mem = -1;
         if (title_mem < 0) fprintf(stderr, "dbz graft: memory for EXIT in use, start menu left as the game's\n");
     }

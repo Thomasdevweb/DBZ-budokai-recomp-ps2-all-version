@@ -638,21 +638,33 @@ private Q_SLOTS:
         QVERIFY(again.sha256FromCache);
         QCOMPARE(again.sha256, r.sha256);
     }
-    void inspectUnknownDumpRefused() { // DEC-177
+    void inspectOtherCopyAccepted() { // DEC-220
         QTemporaryDir dir;
         const QString path = writeFile(dir.path(), QStringLiteral("g.iso"), ps2Image("SLPS_251.74", true, 8, "one byte changed"));
-        IsoManager m(catalogKnowing({ps2Image()}), {});
-        const DiscReport r = m.inspect(path);
-        QCOMPARE(r.verdict, Verdict::Unsupported);
-        QVERIFY(!r.canDecompile());
-        QCOMPARE(r.support, SupportLevel::Playable); // the right game, the wrong copy
-        QVERIFY(!r.sha256Known);
-        QVERIFY(r.verdictMessage.contains(r.sha256));
-        QCOMPARE(r.check(QStringLiteral("support"))->state, CheckState::Failed);
+        // another program than the verified one: offered, and said
+        const DiscReport r = IsoManager(catalogKnowing({ps2Image()}), {}).inspect(path);
+        QVERIFY(r.canDecompile());
+        QVERIFY(!r.sha256Known && !r.programKnown);
+        QCOMPARE(r.check(QStringLiteral("support"))->state, CheckState::Warning);
+        QVERIFY(r.verdictMessage.contains(QStringLiteral("différent")));
+        // the same program in another image
+        QFile games(QStringLiteral(":/dbzl/games.json"));
+        QVERIFY(games.open(QIODevice::ReadOnly));
+        const auto cat = GameCatalog::fromJson(QByteArray(games.readAll()).replace("fedbdb1a7257b98f7d9d13f7e7da002e3b4576fa521293b45ad83881444e65e0",
+                                                                                   QByteArray::fromStdString(ps2::sha256_hex(mipsElf()))));
+        QVERIFY(cat.has_value());
+        const DiscReport same = IsoManager(*cat, {}).inspect(path);
+        QVERIFY(same.canDecompile() && !same.sha256Known && same.programKnown);
+        QCOMPARE(same.check(QStringLiteral("support"))->state, CheckState::Passed);
+        QVERIFY(same.verdictMessage.contains(QStringLiteral("identique")));
+        // cut short: still refused
+        auto cut = ps2Image("SLPS_251.74", true, 8, "one byte changed");
+        cut.resize(cut.size() - 2048);
+        QVERIFY(!IsoManager(*cat, {}).inspect(writeFile(dir.path(), QStringLiteral("cut.iso"), cut)).canDecompile());
         // a playable version has at least one verified dump, or nobody could play it
         const GameCatalog all = GameCatalog::builtin(); // named: a temporary would be gone inside the loop
         for (const CatalogVersion& v : all.versions())
-            if (v.support == SupportLevel::Playable) QVERIFY2(!v.knownSha256.isEmpty(), qPrintable(v.serial));
+            if (GameCatalog::rebuilt(v.support)) QVERIFY2(!v.knownSha256.isEmpty() && v.program.size() == 64, qPrintable(v.serial));
     }
     void sha256Stream() { // known answers (FIPS 180-4), in one piece and cut
         QCOMPARE(Sha256Stream().finish().toHex(), QByteArray("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
@@ -684,8 +696,7 @@ private Q_SLOTS:
         QCOMPARE(r.canDecompile(), kExperimentalOffered);
         QVERIFY(r.check(QStringLiteral("support"))->state != CheckState::Passed);
         if (kExperimentalOffered) QVERIFY(r.verdictMessage.contains(QStringLiteral("expérimentale")));
-        // still only the verified dumps
-        QVERIFY(!IsoManager(GameCatalog::builtin(), {}).inspect(path).canDecompile());
+        QCOMPARE(IsoManager(GameCatalog::builtin(), {}).inspect(path).canDecompile(), kExperimentalOffered); // DEC-220: any copy
     }
     void inspectCacheInvalidatedByChange() {
         QTemporaryDir dir;
@@ -835,11 +846,15 @@ private Q_SLOTS:
         const GameCatalog cat = GameCatalog::builtin();
         for (const char* s : {"SLES-51233", "SLES-51839", "SLES-52730", "SLES-53346"}) QCOMPARE(cat.find(QLatin1String(s))->variants, QStringList{QStringLiteral("pal60")});
         QVERIFY(cat.find(QStringLiteral("SLPS-25330"))->variants.isEmpty());
-        const Project p = fakeProject(dir.path(), QStringLiteral("SLES-51839"), "lib");
+        Project p = fakeProject(dir.path(), QStringLiteral("SLES-51839"), "lib");
+        p.sha256 = cat.find(p.serial)->knownSha256.first();
         const auto report = [&](const QByteArray& json) { writeFile(p.dir + QStringLiteral("/source"), QStringLiteral("recomp.json"), json); };
         QVERIFY(!translationOutdated(p, cat)); // the report does not say: never a false alarm
         report(R"({"code_variants":[]})");
         QVERIFY(translationOutdated(p, cat));
+        Project other = p;
+        other.sha256 = QString(64, QLatin1Char('0')); // DEC-220: another copy may never get the variant
+        QVERIFY(!translationOutdated(other, cat));
         report(R"({"code_variants":[{"name":"pal60","bit":1,"words":9}]})");
         QVERIFY(!translationOutdated(p, cat));
         const Project jp = fakeProject(dir.path(), QStringLiteral("SLPS-25330"), "lib");

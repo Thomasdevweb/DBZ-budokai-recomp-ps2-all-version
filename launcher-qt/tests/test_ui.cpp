@@ -705,6 +705,7 @@ void UiTests::languages() {
         QVERIFY(gm.load());
         DiscReport r = fakeReport(iso, QStringLiteral("SLES-51233"), QStringLiteral("Dragon Ball Z"), 'd');
         r.region = QStringLiteral("Europe");
+        r.sha256 = GameCatalog::builtin().find(r.serial)->knownSha256.first();
         const RegisterResult a = gm.registerDisc(r);
         QVERIFY2(a.project, qPrintable(a.error));
         QVERIFY(gm.setState(a.project->id, ProjectState::Decompiled));

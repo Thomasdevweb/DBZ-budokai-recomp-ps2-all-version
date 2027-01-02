@@ -130,3 +130,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2027-01-02 : lanceur relié au site (connexion par code, mods, trophées ; sauvegardes en local seulement) (DEC-217)
 - 2027-01-02 : v0.0.105 publiée ; préparation ancienne signalée et refaite, chemin personnel absent du lanceur (DEC-218)
 - 2027-01-02 : v0.0.106 publiée ; blocage sur Steam Deck au choix de l'ISO corrigé dans le code, à essayer sur un vrai Steam Deck ⚠ (DEC-219)
+- 2027-01-02 : v0.0.107 publiée ; autres copies des ISO acceptées, page « Vidéo » de retour dans Budokai 2 et 3, panneau « Manette PC » au pavé tactile ou à Start (DEC-220 à DEC-222)

@@ -16,7 +16,7 @@ _Static_assert(S(PS2_HOST_SOUTH, SDL_GAMEPAD_BUTTON_SOUTH) && S(PS2_HOST_EAST, S
                S(PS2_HOST_RSTICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK) && S(PS2_HOST_LSHOULDER, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) &&
                S(PS2_HOST_RSHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) && S(PS2_HOST_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_UP) &&
                S(PS2_HOST_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN) && S(PS2_HOST_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT) &&
-               S(PS2_HOST_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+               S(PS2_HOST_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) && S(PS2_HOST_TOUCHPAD, SDL_GAMEPAD_BUTTON_TOUCHPAD),
                "gamepad button numbering");
 _Static_assert(S(PS2_HOST_LX, SDL_GAMEPAD_AXIS_LEFTX) && S(PS2_HOST_LY, SDL_GAMEPAD_AXIS_LEFTY) &&
                S(PS2_HOST_RX, SDL_GAMEPAD_AXIS_RIGHTX) && S(PS2_HOST_RY, SDL_GAMEPAD_AXIS_RIGHTY) &&
@@ -172,6 +172,7 @@ void ps2_host_input_sample(Ps2HostInput* in, Ps2HostState* out) {
         uint32_t b = 0;
         for (int k = 0; k < PS2_HOST_BUTTONS; ++k)
             if (SDL_GetGamepadButton(in->pad[i], (SDL_GamepadButton)k)) b |= 1u << k;
+        if (SDL_GetGamepadButton(in->pad[i], SDL_GAMEPAD_BUTTON_TOUCHPAD)) b |= 1u << PS2_HOST_TOUCHPAD;
         int used = (b & ~in->prev_buttons[i]) != 0;
         for (int a = 0; a < PS2_HOST_AXES; ++a) {
             int16_t v = SDL_GetGamepadAxis(in->pad[i], (SDL_GamepadAxis)a);
@@ -188,6 +189,7 @@ void ps2_host_input_sample(Ps2HostInput* in, Ps2HostState* out) {
     if (in->active < 0) return;
     SDL_Gamepad* gp = in->pad[in->active];
     out->gamepad = 1;
+    out->touchpad = SDL_GamepadHasButton(gp, SDL_GAMEPAD_BUTTON_TOUCHPAD);
     out->buttons = in->prev_buttons[in->active];
     for (int a = 0; a < PS2_HOST_AXES; ++a) out->axis[a] = SDL_GetGamepadAxis(gp, (SDL_GamepadAxis)a);
 }

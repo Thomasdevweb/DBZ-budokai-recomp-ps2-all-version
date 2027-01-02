@@ -426,7 +426,8 @@ typedef struct RunnerInput {
     DbzPad pad;     /* DEC-211: whose buttons the game shows */
     uint8_t keyboard; /* the keyboard was used last */
     uint8_t icons;  /* 0: the game's own pictures */
-    char l1;        /* letter of the key for L1 */
+    char start;     /* letter of the key for START, 0: Enter */
+    uint8_t touch;  /* DEC-222: bit 0 the pad has a touchpad, bit 1 it is pressed */
     uint8_t found;  /* DEC-214: DBZ_PAD_* recognised */
     int speaker_of; /* DEC-215: 4 DualShock 4, 5 DualSense, 0 none */
     uint8_t* ram;
@@ -452,7 +453,8 @@ static void pad_icons(RunnerInput* r, const Ps2HostState* h) {
     const int family = ps2_host_input_family(r->host);
     r->found = r->keyboard ? DBZ_PAD_KEYBOARD : kind[family];
     r->speaker_of = h->gamepad && family == PS2_PAD_PS4 ? 4 : h->gamepad && family == PS2_PAD_PS5 ? 5 : 0;
-    r->l1 = (char)ps2_host_input_key_letter(r->map.key[10]);
+    r->start = (char)ps2_host_input_key_letter(r->map.key[3]);
+    r->touch = r->keyboard || !h->touchpad ? 0 : (uint8_t)(1u | (h->buttons >> PS2_HOST_TOUCHPAD & 1u) << 1);
     p.kind = dbz_padpage_type() < 0 ? r->found : (uint8_t)dbz_padpage_type(); /* DEC-214 */
     for (int b = 0; p.kind == DBZ_PAD_KEYBOARD && b < DBZ_BTN_COUNT; ++b) {
         const int k = r->map.key[bit_of[b]];
@@ -1268,7 +1270,7 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
 #ifdef PS2_RUNNER_PAD_SPEAKER
         on = ps2_pad_speaker_poll(pad_page_input && dbz_padpage_speaker_wanted() ? pad_page_input->speaker_of : 0, n);
 #endif
-        dbz_padpage_vblank(c, pad_page_input ? pad_page_input->found : DBZ_PAD_ORIGINAL, on, pad_page_input ? pad_page_input->l1 : 0);
+        dbz_padpage_vblank(c, pad_page_input ? pad_page_input->found : DBZ_PAD_ORIGINAL, on, pad_page_input ? pad_page_input->touch & 1 : 0, pad_page_input ? pad_page_input->start : 0);
     }
 #endif
     ps2_toast_aspect(dbz_page_aspect());
@@ -1454,7 +1456,7 @@ static void runner_pad_page(void* user, int port, struct Ps2Ds2* d) {
     if (pad_page_inner) pad_page_inner(pad_page_inner_user, port, d);
     if (port != 0) return;
     real = d->in.buttons;
-    d->in.buttons = given = dbz_padpage_pad(real, d->in.lx, d->in.ly, &ours);
+    d->in.buttons = given = dbz_padpage_pad(real, pad_page_input ? pad_page_input->touch & 2 : 0, d->in.lx, d->in.ly, &ours);
     if (ours) d->in.lx = d->in.ly = d->in.rx = d->in.ry = 0x80;
 }
 #ifdef PS2_RUNNER_PAD_SPEAKER

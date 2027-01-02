@@ -59,7 +59,9 @@ static DbzPadPageHost host;
 static char path[1024];
 static int since = 1000, open_, row, pc_lang = DBZ_LANG_EN, game, seen_kind, language;
 static uint16_t held, hidden;
-static char l1_key;
+static char start_key;
+static int has_touch, touch_was;
+static int leaving; /* START goes to the game until released */
 static int repeat;
 /* settings */
 static int type_, techniques = 60, radar = 1;
@@ -132,21 +134,31 @@ static const char* kind_name(int k) {
         default: return "PlayStation 2 / 3";
     }
 }
-/* L1: free on the page of the three games (SELECT is theirs in 2 and 3) */
+/* DEC-222: what opens the panel. The touchpad where there is one; START
+ * elsewhere, by its name on the pad */
 static const char* open_name(int k) {
+    static const char* const touchpad[DBZ_LANG_COUNT] = {[DBZ_LANG_EN] = "Touchpad", [DBZ_LANG_FR] = "Pavé tactile", [DBZ_LANG_DE] = "Touchpad",
+                                                         [DBZ_LANG_IT] = "Touchpad", [DBZ_LANG_ES] = "Panel táctil"};
+    static const char* const enter[DBZ_LANG_COUNT] = {[DBZ_LANG_EN] = "Enter", [DBZ_LANG_FR] = "Entrée", [DBZ_LANG_DE] = "Enter",
+                                                      [DBZ_LANG_IT] = "Invio", [DBZ_LANG_ES] = "Intro"};
+    static char letter[2];
+    if (has_touch) return touchpad[language];
     switch (k) {
-        case DBZ_PAD_XBOX360:
-        case DBZ_PAD_XBOX:
-        case DBZ_PAD_ABXY: return "LB";
-        case DBZ_PAD_SWITCH: return "L";
-        default: return "L1";
+        case DBZ_PAD_XBOX: return "Menu";
+        case DBZ_PAD_SWITCH: return "+";
+        case DBZ_PAD_KEYBOARD: letter[0] = start_key; return start_key ? letter : enter[language];
+        default: return "START";
     }
 }
+/* in Budokai 1 and 2 START is the only way out of the page: the panel takes
+ * the first press, the second one leaves (DEC-222) */
+static int start_leaves(void) { return !has_touch && game < 3; }
 static int rows(void) { return game == 3 ? ROWS : ROWS - 1; }
 
-void dbz_padpage_vblank(const Ps2Ctx* c, int detected, int speaker, char l1) {
+void dbz_padpage_vblank(const Ps2Ctx* c, int detected, int speaker, int touch, char start) {
     ++now;
-    l1_key = l1;
+    has_touch = touch;
+    start_key = start;
     if (dial_gp) {
         dial = c->ram + (((uint32_t)c->gpr[28][0] + (uint32_t)dial_gp) & (PS2_RAM_SIZE - 4));
         uint32_t v;
@@ -166,10 +178,10 @@ void dbz_padpage_vblank(const Ps2Ctx* c, int detected, int speaker, char l1) {
     const int l = dbz_language_shown(c);
     language = l >= 0 && l < DBZ_LANG_COUNT ? l : pc_lang;
     const char* const* t = texts[language];
-    char title[96], kind[96], level[16], key[8];
-    snprintf(key, sizeof key, "%s", open_name(seen_kind));
-    if (seen_kind == DBZ_PAD_KEYBOARD && l1_key) snprintf(key, sizeof key, "%c", l1_key);
-    snprintf(title, sizeof title, language == DBZ_LANG_FR ? "%s : %s" : "%s: %s", key, t[T_HINT]);
+    static const char* const twice[DBZ_LANG_COUNT] = {[DBZ_LANG_EN] = "   (twice: exit)", [DBZ_LANG_FR] = "   (2 fois : quitter)", [DBZ_LANG_DE] = "   (2x: beenden)",
+                                                      [DBZ_LANG_IT] = "   (2 volte: esci)", [DBZ_LANG_ES] = "   (2 veces: salir)"};
+    char title[96], kind[96], level[16];
+    snprintf(title, sizeof title, language == DBZ_LANG_FR ? "%s : %s%s" : "%s: %s%s", open_name(detected), t[T_HINT], start_leaves() ? twice[language] : "");
     if (!open_) {
         host.menu(title, NULL, NULL, 0, 0, NULL);
         return;
@@ -182,8 +194,10 @@ void dbz_padpage_vblank(const Ps2Ctx* c, int detected, int speaker, char l1) {
     host.menu(t[T_TITLE], label, value, rows(), row, t[speaker ? T_SPEAKER : T_NONE]);
 }
 
-uint16_t dbz_padpage_pad(uint16_t b, int lx, int ly, int* ours) {
+uint16_t dbz_padpage_pad(uint16_t b, int touch, int lx, int ly, int* ours) {
     *ours = 0;
+    const int touched = touch && !touch_was;
+    touch_was = touch != 0;
     uint16_t dir = b;
     if (ly < 0x40) dir |= PS2_DS2_UP;
     if (ly > 0xc0) dir |= PS2_DS2_DOWN;
@@ -193,17 +207,24 @@ uint16_t dbz_padpage_pad(uint16_t b, int lx, int ly, int* ours) {
     repeat = dir && dir == held ? repeat + 1 : 0;
     if (repeat > 24 && repeat % 6 == 0) edge |= dir & (PS2_DS2_LEFT | PS2_DS2_RIGHT | PS2_DS2_UP | PS2_DS2_DOWN);
     held = dir;
+    if (!(b & PS2_DS2_START)) leaving = 0;
     hidden &= b; /* what closed the panel stays hidden until released */
     if (!orig || since > 6) return b & (uint16_t)~hidden;
     if (!open_) {
-        if (edge & PS2_DS2_L1) { open_ = 1; row = 0; *ours = 1; return 0; }
-        return b & (uint16_t)~(hidden | PS2_DS2_L1);
+        if (touched || (!has_touch && (edge & PS2_DS2_START))) { open_ = 1; row = 0; *ours = 1; return 0; }
+        return b & (uint16_t)~(hidden | (has_touch || leaving ? 0 : PS2_DS2_START));
     }
     *ours = 1;
-    if (edge & (PS2_DS2_L1 | PS2_DS2_START | PS2_DS2_SELECT | PS2_DS2_TRIANGLE | PS2_DS2_CROSS | PS2_DS2_CIRCLE)) {
+    if (touched || edge & (PS2_DS2_START | PS2_DS2_SELECT | PS2_DS2_TRIANGLE | PS2_DS2_CROSS | PS2_DS2_CIRCLE)) {
         open_ = 0;
         hidden = b;
         save();
+        if ((edge & PS2_DS2_START) && start_leaves()) {
+            leaving = 1;
+            hidden &= (uint16_t)~PS2_DS2_START;
+            *ours = 0;
+            return PS2_DS2_START;
+        }
         return 0;
     }
     if (edge & PS2_DS2_UP) row = (row + rows() - 1) % rows();

@@ -77,6 +77,7 @@ std::optional<GameCatalog> GameCatalog::fromJson(const QByteArray& json, QString
                 return fail(QStringLiteral("catalogue : SHA-256 invalide pour %1").arg(cv.serial));
             cv.knownSha256 << hex;
         }
+        cv.program = o.value(QStringLiteral("program")).toString().toLower();
         cat.versions_ << cv;
     }
     return cat;

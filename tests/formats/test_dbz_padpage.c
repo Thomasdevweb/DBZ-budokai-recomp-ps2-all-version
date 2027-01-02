@@ -20,8 +20,8 @@ static void menu(const char* title, const char* const* label, const char* const*
 static void none(Ps2Ctx* c) { (void)c; }
 static uint16_t press(uint16_t b) {
     int ours;
-    const uint16_t r = dbz_padpage_pad(b, 0x80, 0x80, &ours);
-    (void)dbz_padpage_pad(0, 0x80, 0x80, &ours);
+    const uint16_t r = dbz_padpage_pad(b, 0, 0x80, 0x80, &ours);
+    (void)dbz_padpage_pad(0, 0, 0x80, 0x80, &ours);
     return r;
 }
 
@@ -42,14 +42,31 @@ int main(void) {
     orig = none;
     host = h;
     page(&c);
-    dbz_padpage_vblank(&c, DBZ_PAD_XBOX360, 0, 0);
-    CHECK(!strcmp(m_title, "LB : Manette PC") && m_rows == 0);
-    dbz_padpage_vblank(&c, DBZ_PAD_KEYBOARD, 0, 'Q');
+    dbz_padpage_vblank(&c, DBZ_PAD_XBOX360, 0, 0, 0);
+    CHECK(!strcmp(m_title, "START : Manette PC") && m_rows == 0);
+    dbz_padpage_vblank(&c, DBZ_PAD_KEYBOARD, 0, 0, 'Q');
     CHECK(!strcmp(m_title, "Q : Manette PC"));
     CHECK(press(PS2_DS2_CROSS) == PS2_DS2_CROSS);
-    CHECK(press(PS2_DS2_L1) == 0 && open_);
+    CHECK(press(PS2_DS2_L1) == PS2_DS2_L1 && !open_); /* DEC-222: L1 is the game's again */
+    dbz_padpage_vblank(&c, DBZ_PAD_KEYBOARD, 0, 0, 0);
+    CHECK(!strcmp(m_title, "Entrée : Manette PC"));
+    dbz_padpage_vblank(&c, DBZ_PAD_XBOX, 0, 0, 0);
+    CHECK(!strcmp(m_title, "Menu : Manette PC"));
+    /* a touchpad: it opens and closes, START stays the game's */
+    dbz_padpage_vblank(&c, DBZ_PAD_PS5, 0, 1, 0);
+    CHECK(!strcmp(m_title, "Pavé tactile : Manette PC"));
+    CHECK(press(PS2_DS2_START) == PS2_DS2_START && !open_);
+    CHECK(dbz_padpage_pad(0, 1, 0x80, 0x80, &ours) == 0 && ours && open_);
+    CHECK(dbz_padpage_pad(0, 1, 0x80, 0x80, &ours) == 0 && open_); /* held: once */
+    (void)dbz_padpage_pad(0, 0, 0x80, 0x80, &ours);
+    (void)dbz_padpage_pad(0, 1, 0x80, 0x80, &ours);
+    CHECK(!open_);
+    (void)dbz_padpage_pad(0, 0, 0x80, 0x80, &ours);
+    /* without: START */
+    dbz_padpage_vblank(&c, DBZ_PAD_XBOX, 0, 0, 0);
+    CHECK(press(PS2_DS2_START) == 0 && open_);
     page(&c);
-    dbz_padpage_vblank(&c, DBZ_PAD_PS5, 1, 0);
+    dbz_padpage_vblank(&c, DBZ_PAD_PS5, 1, 1, 0);
     CHECK(m_rows == 3 && m_cur == 0 && !strcmp(m_value[0], "Auto (DualSense)") && !strcmp(m_value[1], "60 %"));
     for (int i = 0; i < 3; ++i) CHECK(press(PS2_DS2_RIGHT) == 0);
     CHECK(dbz_padpage_type() == DBZ_PAD_PS4);
@@ -64,15 +81,30 @@ int main(void) {
     press(PS2_DS2_LEFT);
     CHECK(dbz_padpage_radar() == 0 && !dbz_padpage_speaker_wanted());
     /* the button that closes is not seen by the game before its release */
-    CHECK(dbz_padpage_pad(PS2_DS2_TRIANGLE, 0x80, 0x80, &ours) == 0 && ours && !open_);
-    CHECK(dbz_padpage_pad(PS2_DS2_TRIANGLE, 0x80, 0x80, &ours) == 0 && !ours);
-    CHECK(dbz_padpage_pad(0, 0x80, 0x80, &ours) == 0 && press(PS2_DS2_TRIANGLE) == PS2_DS2_TRIANGLE);
+    CHECK(dbz_padpage_pad(PS2_DS2_TRIANGLE, 0, 0x80, 0x80, &ours) == 0 && ours && !open_);
+    CHECK(dbz_padpage_pad(PS2_DS2_TRIANGLE, 0, 0x80, 0x80, &ours) == 0 && !ours);
+    CHECK(dbz_padpage_pad(0, 0, 0x80, 0x80, &ours) == 0 && press(PS2_DS2_TRIANGLE) == PS2_DS2_TRIANGLE);
     /* kept */
     techniques = 60; radar = 1; type_ = 0;
     load();
     CHECK(techniques == 0 && radar == 0 && type_ == 0);
+    /* Budokai 1 and 2: START is their only way out of the page: the second press gives it */
+    game = 2;
+    open_ = 0;
+    page(&c);
+    dbz_padpage_vblank(&c, DBZ_PAD_XBOX360, 0, 0, 0);
+    CHECK(!strcmp(m_title, "START : Manette PC   (2 fois : quitter)"));
+    CHECK(press(PS2_DS2_START) == 0 && open_);
+    CHECK(dbz_padpage_pad(PS2_DS2_START, 0, 0x80, 0x80, &ours) == PS2_DS2_START && !ours && !open_);
+    CHECK(dbz_padpage_pad(PS2_DS2_START, 0, 0x80, 0x80, &ours) == PS2_DS2_START && !open_); /* held: still the game's */
+    (void)dbz_padpage_pad(0, 0, 0x80, 0x80, &ours);
+    CHECK(press(PS2_DS2_START) == 0 && open_); /* opens again */
+    CHECK(press(PS2_DS2_TRIANGLE) == 0 && !open_); /* closes, the page stays */
+    dbz_padpage_vblank(&c, DBZ_PAD_PS4, 0, 1, 0);
+    CHECK(!strcmp(m_title, "Pavé tactile : Manette PC"));
+    game = 3;
     /* the page left: no panel */
-    for (int i = 0; i < 9; ++i) dbz_padpage_vblank(&c, 0, 0, 0);
+    for (int i = 0; i < 9; ++i) dbz_padpage_vblank(&c, 0, 0, 0, 0);
     CHECK(!m_title[0]);
 
     /* damaged file: the values stay in their range */
@@ -94,10 +126,10 @@ int main(void) {
     /* radar: only while its dial is drawn */
     c.gpr[28][0] = 0x500000u;
     dial_gp = -0x7438;
-    for (int i = 0; i < 20; ++i) dbz_padpage_vblank(&c, 0, 0, 0);
+    for (int i = 0; i < 20; ++i) dbz_padpage_vblank(&c, 0, 0, 0, 0);
     CHECK(!dbz_padpage_note(1, 10, &mark, &cut));
     c.ram[0x500000 - 0x7438] = 1;
-    dbz_padpage_vblank(&c, 0, 0, 0);
+    dbz_padpage_vblank(&c, 0, 0, 0, 0);
     CHECK(dbz_padpage_note(1, 10, &mark, &cut) == 2 && !cut);
     CHECK(dbz_padpage_note(10, 17, &mark, &cut) == 2 && cut == 2);
     radar = 0;

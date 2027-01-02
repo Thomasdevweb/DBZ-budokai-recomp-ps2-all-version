@@ -1,5 +1,6 @@
 /* FR : Page « Manette PC » dans les reglages de manette des trois Budokai, et sons envoyes au haut-parleur de la manette (DEC-214, DEC-215, DEC-216). */
-/* DEC-214: on the game's own controller settings page, L1 opens a small
+/* DEC-214: on the game's own controller settings page, the touchpad (DualShock 4,
+ * DualSense) or START on the other pads (DEC-222) opens a small
  * panel: type of controller (Auto, or one of the list: the pictures of
  * buttons follow), sound of the techniques in the controller's speaker, and
  * for Budokai 3 the sound of the Dragon Ball radar. The function of that
@@ -22,11 +23,12 @@ typedef struct DbzPadPageHost {
  * file are still read and used). */
 int dbz_padpage_install(Ps2Ctx* c, const DbzPadPageHost* h, const char* version, const char* file, int lang);
 /* each VBLANK. detected: DBZ_PAD_* of the pad in use; speaker: 1 when the
- * speaker of a DualShock 4 /  DualSense is open; l1: letter of the key for L1, 0: unknown */
-void dbz_padpage_vblank(const Ps2Ctx* c, int detected, int speaker, char l1);
-/* buttons held (PS2_DS2_*), left stick; what the game must get. *ours: 1
+ * speaker of a DualShock 4 / DualSense is open; touch: 1 when the pad has a
+ * touchpad; start: letter of the key for START, 0: Enter */
+void dbz_padpage_vblank(const Ps2Ctx* c, int detected, int speaker, int touch, char start);
+/* buttons held (PS2_DS2_*), touchpad pressed, left stick; what the game must get. *ours: 1
  * when the sticks must be centred too */
-uint16_t dbz_padpage_pad(uint16_t buttons, int lx, int ly, int* ours);
+uint16_t dbz_padpage_pad(uint16_t buttons, int touch, int lx, int ly, int* ours);
 
 int dbz_padpage_type(void);       /* DBZ_PAD_*, -1: automatic */
 int dbz_padpage_techniques(void); /* 0..100 % */
