@@ -3,5 +3,6 @@
   <qresource prefix="/dbzl">
     <file>games.json</file>
     <file>trophies.json</file>
+    <file>lang.tsv</file>
   </qresource>
 </RCC>

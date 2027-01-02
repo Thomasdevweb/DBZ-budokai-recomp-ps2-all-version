@@ -23,7 +23,8 @@ static int play(Ps2Ctx* c, const BuildL* b, unsigned from) {
         if (edge & PAD_DOWN) cur = (cur + 1) % 5;
         put32(b->cursor, cur);
         if (edge & PAD_CROSS) {
-            put32(b->chosen, cur + (uint32_t)b->base);
+            if (b == &builds[0]) memcpy(ram + b->chosen, names1[cur], 4); /* ISSUE-168 */
+            else put32(b->chosen, cur + (uint32_t)b->base);
             for (int i = 0; i < 200; ++i) dbz_language_vblank(c);
             CHECK(!dbz_language_busy() && dbz_language_buttons() == 0);
             return (int)cur;

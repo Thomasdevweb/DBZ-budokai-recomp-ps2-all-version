@@ -1,6 +1,8 @@
 // FR : Page de vérification de l'ISO.
 #include "ui/IsoPage.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 #include "ui/Theme.hpp"
@@ -36,7 +38,7 @@ IsoPage::IsoPage(QWidget* parent) : QWidget(parent) {
     root->setContentsMargins(40, 28, 40, 28);
     root->setSpacing(14);
 
-    title_ = new PageTitle(QStringLiteral("Vérification de l'ISO"));
+    title_ = new PageTitle(TR("Vérification de l'ISO"));
     root->addWidget(title_);
 
     // ---- checking -------------------------------------------------------
@@ -50,7 +52,7 @@ IsoPage::IsoPage(QWidget* parent) : QWidget(parent) {
     hashInfo_ = new QLabel;
     hashInfo_->setObjectName(QStringLiteral("muted"));
     hashInfo_->setWordWrap(true);
-    cancel_ = new SlantButton(QStringLiteral("Annuler"));
+    cancel_ = new SlantButton(TR("Annuler"));
     cl->addWidget(checkingFile_);
     cl->addWidget(hashBar_);
     cl->addWidget(hashInfo_);
@@ -77,9 +79,9 @@ IsoPage::IsoPage(QWidget* parent) : QWidget(parent) {
         grid->addWidget(w, row++, 1);
     };
     fileName_ = new ElidedLabel;
-    addRow(QStringLiteral("Fichier"), fileName_);
-    const QString labels[7] = {QStringLiteral("Taille"), QStringLiteral("Format"), QStringLiteral("Plateforme détectée"),
-                               QStringLiteral("Jeu"), QStringLiteral("Région"), QStringLiteral("Serial"), QStringLiteral("Validation")};
+    addRow(TR("Fichier"), fileName_);
+    const QString labels[7] = {TR("Taille"), TR("Format"), TR("Plateforme détectée"),
+                               TR("Jeu"), TR("Région"), TR("Serial"), TR("Validation")};
     for (int i = 0; i < 7; ++i) {
         fields_[i] = new QLabel;
         fields_[i]->setWordWrap(true);
@@ -107,17 +109,17 @@ IsoPage::IsoPage(QWidget* parent) : QWidget(parent) {
     vl->addWidget(verdictText_);
     rl->addWidget(verdict_);
 
-    decompile_ = new SlantButton(QStringLiteral("DÉCOMPILER"));
+    decompile_ = new SlantButton(TR("DÉCOMPILER"));
     decompile_->setObjectName(QStringLiteral("primary"));
-    openExisting_ = new SlantButton(QStringLiteral("OUVRIR CE JEU"));
+    openExisting_ = new SlantButton(TR("OUVRIR CE JEU"));
     openExisting_->setObjectName(QStringLiteral("primary"));
     rl->addWidget(decompile_);
     rl->addWidget(openExisting_);
     root->addWidget(result_);
 
     auto* nav = new QHBoxLayout;
-    another_ = new SlantButton(QStringLiteral("Choisir une autre ISO"));
-    back_ = new SlantButton(QStringLiteral("Retour"));
+    another_ = new SlantButton(TR("Choisir une autre ISO"));
+    back_ = new SlantButton(TR("Retour"));
     nav->addWidget(another_);
     nav->addStretch(1);
     nav->addWidget(back_);
@@ -135,9 +137,9 @@ void IsoPage::startChecking(const QString& path) {
     checking_->show();
     result_->hide();
     another_->setEnabled(false);
-    checkingFile_->setFullText(QStringLiteral("Lecture de %1").arg(QFileInfo(path).fileName()));
+    checkingFile_->setFullText(TR("Lecture de %1").arg(QFileInfo(path).fileName()));
     hashBar_->setValue(0);
-    hashInfo_->setText(QStringLiteral("Calcul de l'empreinte SHA-256 : le fichier est lu en entier une seule fois "
+    hashInfo_->setText(TR("Calcul de l'empreinte SHA-256 : le fichier est lu en entier une seule fois "
                                       "(le résultat est ensuite mémorisé tant que le fichier ne change pas)."));
     cancel_->setEnabled(true);
     cancel_->setFocus();
@@ -148,7 +150,7 @@ void IsoPage::setHashProgress(qint64 done, qint64 total, double bps) {
     hashBar_->setFormat(QStringLiteral("%1 / %2").arg(humanSize(done), humanSize(total)));
     if (bps > 0) {
         const double left = double(total - done) / bps;
-        hashInfo_->setText(QStringLiteral("Empreinte SHA-256 : %1/s, environ %2 s restantes").arg(humanSize(qint64(bps))).arg(int(left + 0.5)));
+        hashInfo_->setText(TR("Empreinte SHA-256 : %1/s, environ %2 s restantes").arg(humanSize(qint64(bps))).arg(int(left + 0.5)));
     }
 }
 
@@ -160,20 +162,20 @@ void IsoPage::setReport(const DiscReport& r, const QString& existingProjectId, b
     existingId_ = existingProjectId;
     fileName_->setFullText(showTechnical ? r.path : r.fileName);
     fileName_->setToolTip(r.path);
-    fields_[Size]->setText(r.size > 0 ? QStringLiteral("%1 (%2 octets)").arg(humanSize(r.size)).arg(r.size) : QStringLiteral("—"));
+    fields_[Size]->setText(r.size > 0 ? TR("%1 (%2 octets)").arg(humanSize(r.size)).arg(r.size) : QStringLiteral("—"));
     fields_[Format]->setText(containerName(r.container));
-    fields_[Platform]->setText(r.platformName.isEmpty() ? QStringLiteral("non déterminée") : r.platformName);
+    fields_[Platform]->setText(r.platformName.isEmpty() ? TR("non déterminée") : r.platformName);
     fields_[Game]->setText(r.title.isEmpty() ? QStringLiteral("—") : r.title + (r.localTitle.isEmpty() ? QString() : QStringLiteral(" (") + r.localTitle + QLatin1Char(')')));
-    fields_[Region]->setText(r.region.isEmpty() ? QStringLiteral("inconnue") : r.region + (r.videoMode.isEmpty() ? QString() : QStringLiteral(" · ") + r.videoMode));
-    fields_[Serial]->setText(r.serial.isEmpty() ? QStringLiteral("non disponible") : r.serial);
+    fields_[Region]->setText(r.region.isEmpty() ? TR("inconnue") : translated(r.region) + (r.videoMode.isEmpty() ? QString() : QStringLiteral(" · ") + r.videoMode));
+    fields_[Serial]->setText(r.serial.isEmpty() ? TR("non disponible") : r.serial);
     const QString status = r.canDecompile() && r.support == SupportLevel::Experimental
-                               ? (QStringLiteral("<b style='color:") + hex("warning") + QStringLiteral("'>Valide, expérimental</b>"))
-                           : r.verdict == Verdict::Ready         ? (QStringLiteral("<b style='color:") + hex("success") + QStringLiteral("'>Valide et pris en charge</b>"))
-                           : r.verdict == Verdict::Unsupported ? (QStringLiteral("<b style='color:") + hex("warning") + QStringLiteral("'>Valide, non pris en charge</b>"))
-                           : r.verdict == Verdict::Cancelled   ? QStringLiteral("<b>Annulée</b>")
-                                                               : (QStringLiteral("<b style='color:") + hex("danger") + QStringLiteral("'>Invalide</b>"));
+                               ? (QStringLiteral("<b style='color:") + hex("warning") + TR("'>Valide, expérimental</b>"))
+                           : r.verdict == Verdict::Ready         ? (QStringLiteral("<b style='color:") + hex("success") + TR("'>Valide et pris en charge</b>"))
+                           : r.verdict == Verdict::Unsupported ? (QStringLiteral("<b style='color:") + hex("warning") + TR("'>Valide, non pris en charge</b>"))
+                           : r.verdict == Verdict::Cancelled   ? TR("<b>Annulée</b>")
+                                                               : (QStringLiteral("<b style='color:") + hex("danger") + TR("'>Invalide</b>"));
     fields_[Status]->setTextFormat(Qt::RichText);
-    fields_[Status]->setText(status + (r.sha256Known ? QStringLiteral(" — copie de référence connue") : QString()));
+    fields_[Status]->setText(status + (r.sha256Known ? TR(" — copie de référence connue") : QString()));
     sha_->setFullText(r.sha256.isEmpty() ? QStringLiteral("—") : r.sha256);
 
     while (QLayoutItem* it = checks_->takeAt(0)) {
@@ -194,7 +196,7 @@ void IsoPage::setReport(const DiscReport& r, const QString& existingProjectId, b
     }
 
     QString msg = r.verdictMessage.toHtmlEscaped();
-    if (!existingProjectId.isEmpty()) msg += QStringLiteral("<br>Ce disque est déjà dans votre bibliothèque : ses données et vos modifications sont conservées.");
+    if (!existingProjectId.isEmpty()) msg += TR("<br>Ce disque est déjà dans votre bibliothèque : ses données et vos modifications sont conservées.");
     if (r.canDecompile() && !toolsError.isEmpty()) msg += (QStringLiteral("<br><span style='color:") + hex("danger") + QStringLiteral("'>%1</span>")).arg(toolsError.toHtmlEscaped());
     verdictText_->setText(msg);
     verdict_->setObjectName(r.verdict == Verdict::Ready && r.support != SupportLevel::Experimental ? QStringLiteral("verdictOk")

@@ -1,4 +1,5 @@
 // FR : Image disque : conteneur reconnu par son contenu.
+#include "core/Lang.hpp"
 #include "core/DiscImage.hpp"
 
 #include "core/error.hpp"
@@ -77,11 +78,11 @@ QString gameCubeRegionName(const GameCubeHeader& h) {
 
 QString containerName(ContainerFormat f) {
     switch (f) {
-    case ContainerFormat::Iso2048: return QStringLiteral("ISO 9660 (secteurs de 2048 octets)");
-    case ContainerFormat::RawCd2352: return QStringLiteral("image CD brute BIN/IMG (secteurs de 2352 octets)");
-    case ContainerFormat::Unknown: return QStringLiteral("format inconnu");
+    case ContainerFormat::Iso2048: return TR("ISO 9660 (secteurs de 2048 octets)");
+    case ContainerFormat::RawCd2352: return TR("image CD brute BIN/IMG (secteurs de 2352 octets)");
+    case ContainerFormat::Unknown: return TR("format inconnu");
     }
-    return QStringLiteral("format inconnu");
+    return TR("format inconnu");
 }
 
 RawCdSource::RawCdSource(const ps2::Source& raw, std::uint32_t dataOffset)
@@ -107,7 +108,7 @@ std::unique_ptr<DiscImage> DiscImage::open(const QString& path, QString* error) 
     try {
         d->file_ = std::make_unique<ps2::ReadOnlyFile>(std::filesystem::path(path.toStdU16String()));
     } catch (const std::exception& e) {
-        if (error) *error = QStringLiteral("ouverture impossible : %1").arg(QString::fromUtf8(e.what()));
+        if (error) *error = TR("ouverture impossible : %1").arg(QString::fromUtf8(e.what()));
         return nullptr;
     }
     const ps2::Source& f = *d->file_;
@@ -155,7 +156,7 @@ const ps2::IsoImage* DiscImage::iso() const {
                 isoError_ = QString::fromUtf8(e.what());
             }
         } else {
-            isoError_ = QStringLiteral("pas de système de fichiers ISO 9660");
+            isoError_ = TR("pas de système de fichiers ISO 9660");
         }
     }
     return iso_.get();

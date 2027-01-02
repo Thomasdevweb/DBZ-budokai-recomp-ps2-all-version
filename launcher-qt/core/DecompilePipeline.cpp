@@ -1,5 +1,7 @@
 // FR : Chaîne DÉCOMPILER / reconstruction avant JOUER.
 #include "core/DecompilePipeline.hpp"
+
+#include "core/Lang.hpp"
 #include "core/Sha256Stream.hpp"
 #ifdef Q_OS_ANDROID
 #include "core/AndroidHost.hpp"
@@ -123,8 +125,8 @@ struct DecompilePipeline::Ctx {
     }
     bool cancelNow() {
         result.status = PipelineResult::Status::Cancelled;
-        result.message = QStringLiteral("Opération annulée. Le travail déjà fait est conservé et sera repris.");
-        say(QStringLiteral("annulé"));
+        result.message = TR("Opération annulée. Le travail déjà fait est conservé et sera repris.");
+        say(TR("annulé"));
         return false;
     }
     void begin(int step) {
@@ -178,10 +180,10 @@ PipelineOptions pipelineOptionsFrom(const SettingsManager& s) {
 }
 
 QStringList DecompilePipeline::stepTitles() {
-    return {QStringLiteral("Vérification de l'ISO"),       QStringLiteral("Analyse du système de fichiers"),
-            QStringLiteral("Extraction des données"),      QStringLiteral("Analyse des exécutables et des formats"),
-            QStringLiteral("Traduction statique du code"), QStringLiteral("Compilation native"),
-            QStringLiteral("Vérification finale")};
+    return {TR("Vérification de l'ISO"),       TR("Analyse du système de fichiers"),
+            TR("Extraction des données"),      TR("Analyse des exécutables et des formats"),
+            TR("Traduction statique du code"), TR("Compilation native"),
+            TR("Vérification finale")};
 }
 
 DecompilePipeline::DecompilePipeline(GameManager& games, QString projectId, Toolchain tools, PipelineOptions options)
@@ -191,22 +193,22 @@ DecompilePipeline::DecompilePipeline(GameManager& games, QString projectId, Tool
 bool DecompilePipeline::stepVerify(Ctx& c) {
     c.begin(0);
     if (!QFileInfo::exists(c.project.isoPath))
-        return c.fail(QStringLiteral("ISO introuvable : %1\nRebranchez le disque qui la contient, ou ajoutez-la à nouveau "
+        return c.fail(TR("ISO introuvable : %1\nRebranchez le disque qui la contient, ou ajoutez-la à nouveau "
                                      "(AJOUTER / REMPLACER) si elle a été déplacée.")
                           .arg(c.project.isoPath));
     IsoManager im(GameCatalog::builtin(), opt_.useHashCache ? games_.layout().cache() + QStringLiteral("/sha256.json") : QString());
     const DiscReport r = im.inspect(c.project.isoPath, [&](qint64 done, qint64 total) {
         c.p.bytesDone = done;
         c.p.bytesTotal = total;
-        c.update(total > 0 ? double(done) / double(total) : 1.0, QStringLiteral("Empreinte SHA-256 de %1").arg(c.project.isoFileName));
+        c.update(total > 0 ? double(done) / double(total) : 1.0, TR("Empreinte SHA-256 de %1").arg(c.project.isoFileName));
     }, c.cancel);
     if (r.verdict == Verdict::Cancelled) return c.cancelNow();
     if (r.sha256 != c.project.sha256)
-        return c.fail(QStringLiteral("L'ISO %1 a changé depuis son ajout (SHA-256 %2 au lieu de %3). Elle n'est pas utilisée : "
+        return c.fail(TR("L'ISO %1 a changé depuis son ajout (SHA-256 %2 au lieu de %3). Elle n'est pas utilisée : "
                                      "ajoutez-la comme nouveau projet si c'est voulu.")
                           .arg(c.project.isoPath, r.sha256, c.project.sha256));
     if (!r.canDecompile()) return c.fail(r.verdictMessage);
-    c.update(1.0, r.sha256FromCache ? QStringLiteral("empreinte connue (fichier inchangé)") : QStringLiteral("empreinte vérifiée"));
+    c.update(1.0, r.sha256FromCache ? TR("empreinte connue (fichier inchangé)") : TR("empreinte vérifiée"));
     return true;
 }
 
@@ -215,7 +217,7 @@ bool DecompilePipeline::stepFilesystem(Ctx& c) {
     c.begin(1);
     QString err;
     auto disc = DiscImage::open(c.project.isoPath, &err);
-    if (!disc || !disc->iso()) return c.fail(QStringLiteral("système de fichiers illisible : %1").arg(disc ? disc->isoError() : err));
+    if (!disc || !disc->iso()) return c.fail(TR("système de fichiers illisible : %1").arg(disc ? disc->isoError() : err));
     const ps2::IsoImage& iso = *disc->iso();
     QJsonArray arr;
     c.files.clear();
@@ -248,12 +250,12 @@ bool DecompilePipeline::stepFilesystem(Ctx& c) {
     const QStorageInfo st(c.ws);
     const qint64 need = (bytes - already) + kSpaceMargin;
     if (st.isValid() && st.bytesAvailable() < need)
-        return c.fail(QStringLiteral("Espace disque insuffisant sur %1 : %2 Go nécessaires, %3 Go disponibles.")
+        return c.fail(TR("Espace disque insuffisant sur %1 : %2 Go nécessaires, %3 Go disponibles.")
                           .arg(st.rootPath())
                           .arg(double(need) / 1e9, 0, 'f', 1)
                           .arg(double(st.bytesAvailable()) / 1e9, 0, 'f', 1));
     c.p.itemsDone = c.p.itemsTotal = int(c.files.size());
-    c.update(1.0, QStringLiteral("%1 fichiers, %2 Mo").arg(c.files.size()).arg(bytes / 1048576));
+    c.update(1.0, TR("%1 fichiers, %2 Mo").arg(c.files.size()).arg(bytes / 1048576));
     QJsonObject d;
     d.insert(QStringLiteral("files"), qint64(c.files.size()));
     d.insert(QStringLiteral("bytes"), bytes);
@@ -265,7 +267,7 @@ bool DecompilePipeline::stepExtract(Ctx& c) {
     c.begin(2);
     if (!opt_.copyDiscFiles) {
         c.p.skipped = true;
-        c.update(1.0, QStringLiteral("les fichiers restent dans l'ISO (pas de copie sur cet appareil)"));
+        c.update(1.0, TR("les fichiers restent dans l'ISO (pas de copie sur cet appareil)"));
         return true; // not recorded: another device may copy them
     }
     const QString root = c.extracted + QStringLiteral("/files");
@@ -309,7 +311,7 @@ bool DecompilePipeline::stepExtract(Ctx& c) {
         try {
             hostFs = ps2::safe_output_path(std::filesystem::path(root.toStdU16String()), e.path);
         } catch (const std::exception& ex) {
-            c.warn(QStringLiteral("chemin refusé (%1) : %2").arg(isoPath, QString::fromUtf8(ex.what())));
+            c.warn(TR("chemin refusé (%1) : %2").arg(isoPath, QString::fromUtf8(ex.what())));
             continue;
         }
         const QString host = QString::fromStdU16String(hostFs.u16string());
@@ -350,11 +352,11 @@ bool DecompilePipeline::stepExtract(Ctx& c) {
             try {
                 src.read_at(e.byte_offset() + off, std::span(reinterpret_cast<std::uint8_t*>(buf.data()), n));
             } catch (const std::exception& ex) {
-                return c.fail(QStringLiteral("lecture de %1 dans l'ISO impossible : %2").arg(isoPath, QString::fromUtf8(ex.what())));
+                return c.fail(TR("lecture de %1 dans l'ISO impossible : %2").arg(isoPath, QString::fromUtf8(ex.what())));
             }
             md.update(buf.constData(), n);
             if (out.write(buf.constData(), qint64(n)) != qint64(n))
-                return c.fail(QStringLiteral("écriture de %1 impossible : %2 (disque plein ?)").arg(part, out.errorString()));
+                return c.fail(TR("écriture de %1 impossible : %2 (disque plein ?)").arg(part, out.errorString()));
             off += n;
             c.p.bytesDone += qint64(n);
             c.update(total ? double(c.p.bytesDone) / double(total) : 1.0, isoPath);
@@ -362,19 +364,19 @@ bool DecompilePipeline::stepExtract(Ctx& c) {
         if (!out.flush()) return c.fail(QStringLiteral("%1 : %2").arg(part, out.errorString()));
         out.close();
         const QString sha = QString::fromLatin1(md.finish().toHex());
-        if (!md.ok()) return c.fail(QStringLiteral("SHA-256 indisponible sur ce système"));
+        if (!md.ok()) return c.fail(TR("SHA-256 indisponible sur ce système"));
         if (QFileInfo::exists(host)) {
             // a file we did not record (crash between rename and journal, or put there by someone else)
             if (fileSha(host) == sha) {
                 QFile::remove(part);
             } else {
                 const QString keep = host + QStringLiteral(".conflit-") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
-                if (!QFile::rename(host, keep)) return c.fail(QStringLiteral("impossible de mettre de côté %1").arg(host));
-                c.warn(QStringLiteral("%1 existait avec un autre contenu : conservé sous %2").arg(rel, QFileInfo(keep).fileName()));
+                if (!QFile::rename(host, keep)) return c.fail(TR("impossible de mettre de côté %1").arg(host));
+                c.warn(TR("%1 existait avec un autre contenu : conservé sous %2").arg(rel, QFileInfo(keep).fileName()));
                 ++conflicts;
             }
         }
-        if (QFileInfo::exists(part) && !QFile::rename(part, host)) return c.fail(QStringLiteral("renommage de %1 impossible").arg(part));
+        if (QFileInfo::exists(part) && !QFile::rename(part, host)) return c.fail(TR("renommage de %1 impossible").arg(part));
         journalOut.write(QStringLiteral("%1\t%2\t%3\n").arg(sha).arg(e.size).arg(isoPath).toUtf8());
         journalOut.flush();
         record(sha);
@@ -400,7 +402,7 @@ bool DecompilePipeline::stepAnalysis(Ctx& c) {
     QString err;
     try {
         const ps2::ReadOnlyFile img(std::filesystem::path(c.project.isoPath.toStdU16String()));
-        c.update(0.1, QStringLiteral("ELF, modules IOP, archives AFS"));
+        c.update(0.1, TR("ELF, modules IOP, archives AFS"));
         const ps2::GameReport rep = ps2::analyze_image(img, c.project.isoPath.toStdString(), {});
         const std::string json = ps2::report_to_json(rep);
         if (!writeText(c.reports + QStringLiteral("/analysis.json"), QByteArray::fromStdString(json), &err)) return c.fail(err);
@@ -418,7 +420,7 @@ bool DecompilePipeline::stepAnalysis(Ctx& c) {
             }
         }
         QJsonObject u;
-        u.insert(QStringLiteral("note"), QStringLiteral("Formats non reconnus par l'analyseur : fichiers conservés tels quels dans extracted/, "
+        u.insert(QStringLiteral("note"), TR("Formats non reconnus par l'analyseur : fichiers conservés tels quels dans extracted/, "
                                                         "ni convertis ni remplacés."));
         u.insert(QStringLiteral("files"), unknown);
         if (!writeJsonAtomic(c.reports + QStringLiteral("/unknown_formats.json"), u, &err)) return c.fail(err);
@@ -427,10 +429,10 @@ bool DecompilePipeline::stepAnalysis(Ctx& c) {
         d.insert(QStringLiteral("unknown"), unknown.size());
         d.insert(QStringLiteral("afsArchives"), qint64(rep.archives.size()));
         d.insert(QStringLiteral("iopModules"), qint64(rep.iop_modules.size()));
-        c.update(1.0, QStringLiteral("%1 format(s) non reconnu(s), conservé(s) tel(s) quel(s)").arg(unknown.size()));
+        c.update(1.0, TR("%1 format(s) non reconnu(s), conservé(s) tel(s) quel(s)").arg(unknown.size()));
         return c.markDone(3, d, &err) || c.fail(err);
     } catch (const std::exception& e) {
-        return c.fail(QStringLiteral("analyse impossible : %1").arg(QString::fromUtf8(e.what())));
+        return c.fail(TR("analyse impossible : %1").arg(QString::fromUtf8(e.what())));
     }
 }
 
@@ -440,15 +442,15 @@ bool DecompilePipeline::stepTranslate(Ctx& c) {
     QString err;
     const QString tmp = games_.layout().temporary() + QStringLiteral("/translate-") + c.project.id;
     QDir(tmp).removeRecursively(); // only our own leftover
-    if (!QDir().mkpath(tmp)) return c.fail(QStringLiteral("impossible de créer %1").arg(tmp));
+    if (!QDir().mkpath(tmp)) return c.fail(TR("impossible de créer %1").arg(tmp));
     const QString P = QString::number(opt_.moduleParts), V = QString::number(opt_.vuParts);
     std::vector<Job> jobs = {
-        {QStringLiteral("traduction du code EE (ps2-recomp)"),
+        {TR("traduction du code EE (ps2-recomp)"),
          {tools_.recomp(), c.project.isoPath, QStringLiteral("--select"), QStringLiteral("all"), QStringLiteral("--out"),
           tmp + QStringLiteral("/module.c"), QStringLiteral("--split"), P, QStringLiteral("--image-out"), tmp + QStringLiteral("/image.bin"),
           QStringLiteral("--report"), tmp + QStringLiteral("/recomp.json")},
          {}},
-        {QStringLiteral("traduction des microprogrammes VU1 (ps2-vurecomp)"),
+        {TR("traduction des microprogrammes VU1 (ps2-vurecomp)"),
          {tools_.vurecomp(), c.project.isoPath, QStringLiteral("--out"), tmp + QStringLiteral("/vu1.c"), QStringLiteral("--split"), V,
           QStringLiteral("--report"), tmp + QStringLiteral("/vu1.json")},
          {}},
@@ -457,7 +459,7 @@ bool DecompilePipeline::stepTranslate(Ctx& c) {
     ProcessRunner runner(c.env, c.log.get(), opt_.lowPriority);
     const JobOutcome o = runner.run(jobs, 2, c.cancel, [&](std::size_t i, qint64) {
         ++c.p.itemsDone;
-        c.update(double(c.p.itemsDone) / 2.0, jobs[i].label + QStringLiteral(" : terminé"));
+        c.update(double(c.p.itemsDone) / 2.0, jobs[i].label + TR(" : terminé"));
     });
     if (o.cancelled) {
         QDir(tmp).removeRecursively();
@@ -467,12 +469,12 @@ bool DecompilePipeline::stepTranslate(Ctx& c) {
 
     const QStringList produced = QDir(tmp).entryList(QDir::Files, QDir::Name);
     if (!produced.contains(QStringLiteral("image.bin")) || !produced.contains(QStringLiteral("recomp.json")))
-        return c.fail(QStringLiteral("la traduction n'a pas produit image.bin / recomp.json"));
+        return c.fail(TR("la traduction n'a pas produit image.bin / recomp.json"));
     // a source/ left by an unfinished earlier run is kept aside, never overwritten
     if (!QDir(c.source).isEmpty()) {
         const QString keep = games_.layout().backups() + QLatin1Char('/') + c.project.id + QStringLiteral("-source-") +
                              QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
-        if (!QDir().rename(c.source, keep)) return c.fail(QStringLiteral("impossible de mettre de côté %1").arg(c.source));
+        if (!QDir().rename(c.source, keep)) return c.fail(TR("impossible de mettre de côté %1").arg(c.source));
         c.warn(QStringLiteral("ancien dossier source/ conservé dans %1").arg(keep));
         QDir().mkpath(c.source);
     }
@@ -480,7 +482,7 @@ bool DecompilePipeline::stepTranslate(Ctx& c) {
     for (const QString& f : produced) {
         const QString sha = fileSha(tmp + QLatin1Char('/') + f);
         if (!QFile::rename(tmp + QLatin1Char('/') + f, c.source + QLatin1Char('/') + f))
-            return c.fail(QStringLiteral("impossible de placer %1 dans source/").arg(f));
+            return c.fail(TR("impossible de placer %1 dans source/").arg(f));
         sources.insert(f, sha);
     }
     QDir(tmp).removeRecursively();
@@ -500,7 +502,7 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
     for (auto it = generated.begin(); it != generated.end(); ++it)
         if (it.key().endsWith(QStringLiteral(".c"))) units << it.key();
     units.sort();
-    if (units.isEmpty()) return c.fail(QStringLiteral("aucune source C : la traduction (étape 5) n'est pas faite"));
+    if (units.isEmpty()) return c.fail(TR("aucune source C : la traduction (étape 5) n'est pas faite"));
     const QString objDir = c.build + QStringLiteral("/obj");
     QDir().mkpath(objDir);
     const QString unitsPath = c.build + QStringLiteral("/units.json");
@@ -520,7 +522,7 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
     c.result.modifiedSources.clear();
     for (const QString& u : units) {
         const QString src = c.source + QLatin1Char('/') + u;
-        if (!QFileInfo::exists(src)) return c.fail(QStringLiteral("source manquante : %1").arg(src));
+        if (!QFileInfo::exists(src)) return c.fail(TR("source manquante : %1").arg(src));
         const QString sha = fileSha(src);
         if (sha != generated.value(u).toString()) c.result.modifiedSources << u;
         const QString key = QString::fromLatin1(QCryptographicHash::hash((sha + QLatin1Char('|') + common).toUtf8(), QCryptographicHash::Sha256).toHex());
@@ -530,7 +532,7 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
             ++c.result.unitsReused;
             continue;
         }
-        jobs.push_back({QStringLiteral("compilation de %1").arg(u), tools_.compileArgs(src, obj + QStringLiteral(".new")), {}});
+        jobs.push_back({TR("compilation de %1").arg(u), tools_.compileArgs(src, obj + QStringLiteral(".new")), {}});
         if (jobs.back().argv.isEmpty()) return c.fail(QStringLiteral("arguments du compilateur trop longs pour %1").arg(u));
         jobUnits << u;
     }
@@ -556,10 +558,10 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
         jobUnits = sortedUnits;
     }
     if (!c.result.modifiedSources.isEmpty())
-        c.say(QStringLiteral("sources modifiées depuis la traduction : %1").arg(c.result.modifiedSources.join(QStringLiteral(", "))));
+        c.say(TR("sources modifiées depuis la traduction : %1").arg(c.result.modifiedSources.join(QStringLiteral(", "))));
     c.p.itemsTotal = int(jobs.size());
-    c.update(jobs.empty() ? 1.0 : 0.0, jobs.empty() ? QStringLiteral("aucune unité à recompiler")
-                                                    : QStringLiteral("%1 unité(s) à compiler avec %2 tâche(s) (%3)")
+    c.update(jobs.empty() ? 1.0 : 0.0, jobs.empty() ? TR("aucune unité à recompiler")
+                                                    : TR("%1 unité(s) à compiler avec %2 tâche(s) (%3)")
                                                           .arg(jobs.size())
                                                           .arg(opt_.threads)
                                                           .arg(tools_.compilerLabel));
@@ -577,21 +579,21 @@ bool DecompilePipeline::stepCompile(Ctx& c) {
         writeJsonAtomic(unitsPath, known); // progress survives a crash
         ++c.result.unitsCompiled;
         ++c.p.itemsDone;
-        c.update(double(c.p.itemsDone) / double(jobs.size()), QStringLiteral("%1 compilé").arg(u));
+        c.update(double(c.p.itemsDone) / double(jobs.size()), TR("%1 compilé").arg(u));
     };
     JobOutcome o = runner.run(jobs, opt_.threads, c.cancel, finished);
     if (!o.ok && !o.cancelled && !lc_generic_cpu() && c.result.modifiedSources.isEmpty()) {
         // DEC-180, as the SDL launcher (DEC-119): once more for a generic
         // processor, the units still to do. Not with sources the player
         // edited: the error is then most likely theirs.
-        c.warn(QStringLiteral("compilation impossible pour ce processeur précis, nouvel essai pour un processeur générique (%1)").arg(o.error));
+        c.warn(TR("compilation impossible pour ce processeur précis, nouvel essai pour un processeur générique (%1)").arg(o.error));
         lc_use_generic_cpu();
         std::vector<Job> left;
         QStringList leftUnits;
         for (const QString& u : jobUnits) {
             const QString obj = objDir + QLatin1Char('/') + u + QStringLiteral(".o");
             if (known.value(u).toObject().value(QStringLiteral("key")).toString() == keys[units.indexOf(u)] && QFileInfo::exists(obj)) continue;
-            left.push_back({QStringLiteral("compilation de %1").arg(u),
+            left.push_back({TR("compilation de %1").arg(u),
                             tools_.compileArgs(c.source + QLatin1Char('/') + u, obj + QStringLiteral(".new")), {}});
             leftUnits << u;
         }
@@ -624,12 +626,12 @@ bool DecompilePipeline::stepFinal(Ctx& c) {
     QString err;
     const QString lib = c.build + QLatin1Char('/') + gameLibName();
     if (opt_.copyDiscFiles && !QFileInfo::exists(c.extracted + QStringLiteral("/manifest.json")))
-        return c.fail(QStringLiteral("extraction incomplète : extracted/manifest.json absent"));
+        return c.fail(TR("extraction incomplète : extracted/manifest.json absent"));
     for (const char* f : {"image.bin", "recomp.json"})
         if (!QFileInfo::exists(c.source + QLatin1Char('/') + QString::fromLatin1(f)))
-            return c.fail(QStringLiteral("fichier nécessaire au jeu absent : source/%1").arg(QString::fromLatin1(f)));
+            return c.fail(TR("fichier nécessaire au jeu absent : source/%1").arg(QString::fromLatin1(f)));
     if (!c.linkNeeded) {
-        c.update(1.0, QStringLiteral("bibliothèque du jeu à jour"));
+        c.update(1.0, TR("bibliothèque du jeu à jour"));
         return c.markDone(6, {}, &err) || c.fail(err);
     }
     const QJsonObject generated = c.stepData(4).value(QStringLiteral("sources")).toObject();
@@ -641,10 +643,10 @@ bool DecompilePipeline::stepFinal(Ctx& c) {
     QFile::remove(fresh);
     QProcessEnvironment env = c.env;
     env.insert(QStringLiteral("PS2_RUNNER_GAMELIB"), fresh);
-    std::vector<Job> jobs = {{QStringLiteral("édition de liens de %1").arg(gameLibName()), tools_.linkArgs(objs, fresh), {}}};
+    std::vector<Job> jobs = {{TR("édition de liens de %1").arg(gameLibName()), tools_.linkArgs(objs, fresh), {}}};
     ProcessRunner link(c.env, c.log.get(), opt_.lowPriority);
     c.p.itemsTotal = 2;
-    c.update(0.1, QStringLiteral("édition de liens"));
+    c.update(0.1, TR("édition de liens"));
     JobOutcome o = link.run(jobs, 1, c.cancel);
     if (o.cancelled) return c.cancelNow();
     if (!o.ok) return c.fail(o.error);
@@ -654,17 +656,17 @@ bool DecompilePipeline::stepFinal(Ctx& c) {
     if (!android::checkGameLibrary(fresh, &err)) return c.fail(err);
 #else
     ProcessRunner check(env, c.log.get(), false);
-    o = check.run({{QStringLiteral("vérification de %1").arg(gameLibName()), {tools_.game(), QStringLiteral("--check-lib")}, {}}}, 1, c.cancel);
+    o = check.run({{TR("vérification de %1").arg(gameLibName()), {tools_.game(), QStringLiteral("--check-lib")}, {}}}, 1, c.cancel);
     if (o.cancelled) return c.cancelNow();
     if (!o.ok) return c.fail(o.error);
 #endif
     // keep the previous library until the new one is in place
     const QString prev = lib + QStringLiteral(".prev");
     QFile::remove(prev);
-    if (QFileInfo::exists(lib) && !QFile::rename(lib, prev)) return c.fail(QStringLiteral("impossible de remplacer %1").arg(lib));
+    if (QFileInfo::exists(lib) && !QFile::rename(lib, prev)) return c.fail(TR("impossible de remplacer %1").arg(lib));
     if (!QFile::rename(fresh, lib)) {
         QFile::rename(prev, lib);
-        return c.fail(QStringLiteral("impossible de placer %1").arg(lib));
+        return c.fail(TR("impossible de placer %1").arg(lib));
     }
     QJsonObject stamp;
     stamp.insert(QStringLiteral("units"), c.manifest.value(QStringLiteral("unitsKey")).toString());
@@ -676,7 +678,7 @@ bool DecompilePipeline::stepFinal(Ctx& c) {
     stamp.insert(QStringLiteral("built"), now());
     if (!writeJsonAtomic(c.build + QStringLiteral("/build.json"), stamp, &err)) return c.fail(err);
     c.p.itemsDone = 2;
-    c.update(1.0, QStringLiteral("%1 vérifiée").arg(gameLibName()));
+    c.update(1.0, TR("%1 vérifiée").arg(gameLibName()));
     return c.markDone(6, {}, &err) || c.fail(err);
 }
 
@@ -694,7 +696,7 @@ bool DecompilePipeline::runSteps(Ctx& c, int first, int last) {
         if (resumable && c.stepDone(i)) {
             c.begin(i);
             c.p.skipped = true;
-            c.update(1.0, QStringLiteral("déjà fait"));
+            c.update(1.0, TR("déjà fait"));
             continue;
         }
         if (!(this->*steps[i])(c)) return false;
@@ -706,7 +708,7 @@ PipelineResult DecompilePipeline::execute(bool full, bool verifyIso, const Progr
     Ctx c;
     const auto pr = games_.find(id_);
     if (!pr) {
-        c.result.message = QStringLiteral("projet inconnu : %1").arg(id_);
+        c.result.message = TR("projet inconnu : %1").arg(id_);
         return c.result;
     }
     c.project = *pr;
@@ -721,7 +723,7 @@ PipelineResult DecompilePipeline::execute(bool full, bool verifyIso, const Progr
     for (const QString& d : {c.extracted, c.source, c.build, c.reports, c.logs}) QDir().mkpath(d);
     c.manifest = readJsonObject(pr->dir + QStringLiteral("/manifest.json")).value_or(QJsonObject{});
     if (c.manifest.value(QStringLiteral("sha256")).toString() != pr->sha256) {
-        c.result.message = QStringLiteral("manifest.json absent ou d'un autre disque : rien n'est fait");
+        c.result.message = TR("manifest.json absent ou d'un autre disque : rien n'est fait");
         return c.result;
     }
     c.log = std::make_unique<QFile>(c.logs + (full ? QStringLiteral("/decompile.log") : QStringLiteral("/build.log")));
@@ -741,14 +743,14 @@ PipelineResult DecompilePipeline::execute(bool full, bool verifyIso, const Progr
     } else {
         for (int i = opt_.copyDiscFiles ? 2 : 3; i <= 4 && ok; ++i)
             if (!c.stepDone(i))
-                ok = c.fail(QStringLiteral("La décompilation n'est pas terminée (étape %1/7) : relancez DÉCOMPILER.").arg(i + 1));
+                ok = c.fail(TR("La décompilation n'est pas terminée (étape %1/7) : relancez DÉCOMPILER.").arg(i + 1));
         if (ok && verifyIso) ok = runSteps(c, 0, 0);
         if (ok) ok = runSteps(c, 5, 6);
     }
     if (ok) {
         c.result.status = PipelineResult::Status::Succeeded;
-        c.result.message = full ? QStringLiteral("Décompilation terminée et vérifiée en %1 s.").arg(double(c.total.elapsed()) / 1000.0, 0, 'f', 1)
-                                : QStringLiteral("Jeu prêt : %1 unité(s) recompilée(s), %2 réutilisée(s).")
+        c.result.message = full ? TR("Décompilation terminée et vérifiée en %1 s.").arg(double(c.total.elapsed()) / 1000.0, 0, 'f', 1)
+                                : TR("Jeu prêt : %1 unité(s) recompilée(s), %2 réutilisée(s).")
                                       .arg(c.result.unitsCompiled)
                                       .arg(c.result.unitsReused);
         c.say(c.result.message);

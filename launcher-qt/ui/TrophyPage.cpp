@@ -1,6 +1,8 @@
 // FR : Page « Trophées ».
 #include "ui/TrophyPage.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 
 #include <QHBoxLayout>
@@ -146,10 +148,10 @@ void drawn(QPainter& p, const Trophy& t, int number) {
 
 QString gradeLabel(TrophyGrade g) {
     switch (g) {
-    case TrophyGrade::Bronze: return QStringLiteral("Bronze");
-    case TrophyGrade::Silver: return QStringLiteral("Argent");
-    case TrophyGrade::Gold: return QStringLiteral("Or");
-    case TrophyGrade::Platinum: return QStringLiteral("Platine");
+    case TrophyGrade::Bronze: return TR("Bronze");
+    case TrophyGrade::Silver: return TR("Argent");
+    case TrophyGrade::Gold: return TR("Or");
+    case TrophyGrade::Platinum: return TR("Platine");
     }
     return {};
 }
@@ -198,7 +200,7 @@ TrophyPage::TrophyPage(const AssetManager& assets, const GameCatalog& catalog, c
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(40, 24, 40, 20);
     root->setSpacing(10);
-    auto* title = new PageTitle(QStringLiteral("Trophées"));
+    auto* title = new PageTitle(TR("Trophées"));
     root->addWidget(title);
     auto* tabs = new QHBoxLayout;
     for (const QString& id : trophies_.games()) {
@@ -236,10 +238,10 @@ TrophyPage::TrophyPage(const AssetManager& assets, const GameCatalog& catalog, c
     list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     root->addWidget(list_, 1);
     auto* bottom = new QHBoxLayout;
-    auto* note = new QLabel(QStringLiteral("Le jeu enregistre les trophées pendant la partie, toutes versions d'un même jeu réunies."));
+    auto* note = new QLabel(TR("Le jeu enregistre les trophées pendant la partie, toutes versions d'un même jeu réunies."));
     note->setObjectName(QStringLiteral("muted"));
     note->setWordWrap(true);
-    auto* back = new SlantButton(QStringLiteral("Retour"));
+    auto* back = new SlantButton(TR("Retour"));
     bottom->addWidget(note, 1);
     bottom->addStretch();
     bottom->addWidget(back);
@@ -264,13 +266,13 @@ void TrophyPage::showGame(const QString& gameId) {
         const QDateTime when = won.value(t.id);
         ++total[int(t.grade)];
         count[int(t.grade)] += when.isValid();
-        const QString state = when.isValid() ? QStringLiteral("Obtenu le %1").arg(QLocale(QLocale::French).toString(when, QStringLiteral("d MMMM yyyy à HH:mm")))
-                                             : QStringLiteral("À obtenir");
+        const QString state = when.isValid() ? TR("Obtenu le %1").arg(languageLocale().toString(when, TR("d MMMM yyyy à HH:mm")))
+                                             : TR("À obtenir");
         const QPixmap pm = trophyPixmap(t, assets_.trophyIcon(t.id), when.isValid(), kIcon);
         QIcon icon(pm);
         icon.addPixmap(pm, QIcon::Selected); // not tinted when selected
         auto* it = new QListWidgetItem(icon,
-                                       QStringLiteral("%1\n%2\n%3 · %4").arg(t.name, t.text, gradeLabel(t.grade), state));
+                                       QStringLiteral("%1\n%2\n%3 · %4").arg(translated(t.name), translated(t.text), gradeLabel(t.grade), state));
         it->setData(Qt::UserRole, t.id);
         if (!when.isValid()) it->setForeground(palette().placeholderText());
         list_->addItem(it);

@@ -1,6 +1,8 @@
 // FR : Widgets de l'interface : jaquette cliquable animée, texte élidé sans coupure, ligne d'information.
 #pragma once
 
+#include "core/Lang.hpp"
+
 #include <QLabel>
 #include <QPixmap>
 #include <QWidget>
@@ -54,9 +56,9 @@ private:
 // The play button's text; the arrow is in no font of an Android phone
 inline QString playLabel() {
 #ifdef Q_OS_ANDROID
-    return QStringLiteral("JOUER");
+    return TR("JOUER");
 #else
-    return QStringLiteral("►  JOUER");
+    return TR("►  JOUER");
 #endif
 }
 

@@ -23,6 +23,8 @@ int dbz_language_pick(const char* country, const char* locales);
  * the screen will be answered; 0: nothing to do for this version. */
 int dbz_language_install(const char* version, const char* dir, const char* country, const char* locales);
 void dbz_language_vblank(const Ps2Ctx* c);
+/* the language in use (DBZ_LANG_*), -1 when this version has only one */
+int dbz_language_shown(const Ps2Ctx* c);
 /* 1 while the screen is being answered: no picture, no sound, and the first
  * pad holds only dbz_language_buttons (PS2_DS2_*) */
 int dbz_language_busy(void);

@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "dbz_graft.h"
+#include "dbz_graft_page.h"
 
 enum { TITLE, START, MAIN, SCREENS };
 typedef struct Func {
@@ -83,7 +83,16 @@ static void without_buttons(Ps2Ctx* c, int i) {
 }
 
 static void screen(Ps2Ctx* c, int i) {
-    if (i == START && dbz_graft_title_exit()) { /* the menu has its own entry */
+    /* the start menu has its own entry (DEC-209): nothing on the other two */
+    if (i == START && dbz23_has_title()) {
+        const int r = dbz23_title(c, orig[i]);
+        if (r == 2) {
+            fprintf(stderr, "dbz exit: chosen (DEC-209)\n");
+            host.quit(host.user); /* does not return */
+        }
+        if (r) return;
+    }
+    if (i == START ? dbz_graft_title_exit() : dbz_graft_has_exit() || dbz23_has_title()) {
         asking = 0;
         orig[i](c);
         return;

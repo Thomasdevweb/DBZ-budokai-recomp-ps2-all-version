@@ -1,6 +1,8 @@
 // FR : Bibliothèque des projets et espaces de travail.
 #include "core/GameManager.hpp"
 
+#include "core/Lang.hpp"
+
 #include "core/JsonFile.hpp"
 #include "core/Logger.hpp"
 
@@ -160,7 +162,7 @@ std::optional<Project> GameManager::findBySha256(const QString& sha256) const {
 RegisterResult GameManager::registerDisc(const DiscReport& report) {
     RegisterResult r;
     if (!report.canDecompile()) {
-        r.error = QStringLiteral("disque non accepté : %1").arg(report.verdictMessage);
+        r.error = TR("disque non accepté : %1").arg(report.verdictMessage);
         return r;
     }
     if (auto existing = findBySha256(report.sha256)) {
@@ -177,7 +179,7 @@ RegisterResult GameManager::registerDisc(const DiscReport& report) {
         const auto meta = readJsonObject(p.dir + QStringLiteral("/metadata.json"));
         const auto other = meta ? Project::fromJson(*meta) : std::nullopt;
         if (!other || other->sha256 != report.sha256) {
-            r.error = QStringLiteral("le dossier %1 existe déjà et ne correspond pas à ce disque : il n'est ni réutilisé ni écrasé")
+            r.error = TR("le dossier %1 existe déjà et ne correspond pas à ce disque : il n'est ni réutilisé ni écrasé")
                           .arg(p.dir);
             return r;
         }
@@ -214,7 +216,7 @@ RegisterResult GameManager::registerDisc(const DiscReport& report) {
     QDir(tmp).removeRecursively(); // only our own leftover from an interrupted registration
     for (const char* sub : kSubdirs) {
         if (!QDir().mkpath(tmp + QLatin1Char('/') + QString::fromLatin1(sub))) {
-            r.error = QStringLiteral("impossible de créer %1").arg(tmp);
+            r.error = TR("impossible de créer %1").arg(tmp);
             return r;
         }
     }
@@ -230,7 +232,7 @@ RegisterResult GameManager::registerDisc(const DiscReport& report) {
     }
     if (!QDir().rename(tmp, p.dir)) {
         QDir(tmp).removeRecursively();
-        r.error = QStringLiteral("impossible de placer l'espace de travail dans %1").arg(p.dir);
+        r.error = TR("impossible de placer l'espace de travail dans %1").arg(p.dir);
         return r;
     }
     projects_ << p;
@@ -256,7 +258,7 @@ bool GameManager::setState(const QString& id, ProjectState state, QString* error
         }
         return true;
     }
-    if (error) *error = QStringLiteral("projet inconnu : %1").arg(id);
+    if (error) *error = TR("projet inconnu : %1").arg(id);
     return false;
 }
 
@@ -273,7 +275,7 @@ bool GameManager::relocateIso(const QString& id, const QString& newPath, QString
         }
         return true;
     }
-    if (error) *error = QStringLiteral("projet inconnu : %1").arg(id);
+    if (error) *error = TR("projet inconnu : %1").arg(id);
     return false;
 }
 
@@ -283,7 +285,7 @@ bool GameManager::removeProject(const QString& id, QString* error) {
         const QString dest = layout_.backups() + QLatin1Char('/') + id + QLatin1Char('-') +
                              QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss"));
         if (QFileInfo::exists(projects_[i].dir) && !QDir().rename(projects_[i].dir, dest)) {
-            if (error) *error = QStringLiteral("impossible de déplacer %1 vers %2").arg(projects_[i].dir, dest);
+            if (error) *error = TR("impossible de déplacer %1 vers %2").arg(projects_[i].dir, dest);
             return false;
         }
         const Project removed = projects_.takeAt(i);
@@ -294,7 +296,7 @@ bool GameManager::removeProject(const QString& id, QString* error) {
         Logger::instance().info(log(), QStringLiteral("projet %1 retiré, données conservées dans %2").arg(id, dest));
         return true;
     }
-    if (error) *error = QStringLiteral("projet inconnu : %1").arg(id);
+    if (error) *error = TR("projet inconnu : %1").arg(id);
     return false;
 }
 

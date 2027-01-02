@@ -38,6 +38,11 @@ public:
     // else = off), written next to the game's log in logs/diagnostic. A
     // PS2_DEBUG already in the environment (set by hand) is kept.
     static void applyDiagnostics(LaunchPlan& plan, const QString& mode);
+    // DEC-212: a European game with the Japanese opening: taken from the
+    // player's Japanese disc of the same game, when both are decompiled.
+    // The Japanese project used, nullopt if there is none.
+    static std::optional<Project> japaneseOf(const Project& project, const QList<Project>& all);
+    static void applyOpening(LaunchPlan& plan, const Project& project, const QList<Project>& all, bool on);
     // DEC-174: what the last game drew with, from its journal: a sentence
     // for the player ("" before the first game), and a warning ("" if none)
     static QString lastRun(const QString& projectDir, QString* warning);

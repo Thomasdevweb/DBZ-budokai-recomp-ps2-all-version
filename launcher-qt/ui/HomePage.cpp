@@ -1,6 +1,8 @@
 // FR : Écran principal (disposition de la référence).
 #include "ui/HomePage.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 #include "ui/Widgets.hpp"
 
@@ -60,7 +62,7 @@ GameLogo::GameLogo(QWidget* parent) : QFrame(parent) {
 void GameLogo::setGame(const HomeGame& g) {
     id_ = g.gameId;
     setAccessibleName(g.title);
-    setToolTip(g.installed ? g.title : g.title + QStringLiteral(" — aucune ISO ajoutée"));
+    setToolTip(g.installed ? g.title : g.title + TR(" — aucune ISO ajoutée"));
     const QPixmap logo = g.logoPath.isEmpty() ? QPixmap() : QPixmap(g.logoPath);
     text_->setProperty("installed", g.installed);
     repolish(text_);
@@ -134,7 +136,7 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     ll->setContentsMargins(14, 14, 14, 14);
     ll->setSpacing(7);
     auto* lh = new QHBoxLayout;
-    auto* gamesLabel = new QLabel(QStringLiteral("JEUX"));
+    auto* gamesLabel = new QLabel(TR("JEUX"));
     gamesLabel->setObjectName(QStringLiteral("sectionTitle"));
     count_ = new QLabel;
     count_->setObjectName(QStringLiteral("countBadge"));
@@ -158,7 +160,7 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     // the installed version, as on the releases page; a build in between says which commits
     QString version = QStringLiteral("Launcher %1").arg(QStringLiteral(DBZL_VERSION));
 #ifdef Q_OS_ANDROID
-    version += QStringLiteral(" bêta"); // the APK, until it is played on more phones
+    version += TR(" bêta"); // the APK, until it is played on more phones
 #endif
     auto* versionLabel = new ElidedLabel;
     versionLabel->setFullText(version);
@@ -221,7 +223,7 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     r->addWidget(banner_);
 
     cover_ = new CoverWidget;
-    cover_->setToolTip(QStringLiteral("Ouvrir le menu du jeu"));
+    cover_->setToolTip(TR("Ouvrir le menu du jeu"));
     r->addWidget(cover_, 0, Qt::AlignHCenter);
 
     badge_ = new QLabel;
@@ -257,9 +259,9 @@ HomePage::HomePage(QWidget* parent) : QWidget(parent) {
     auto* buttons = new QHBoxLayout;
     primary_ = new SlantButton;
     primary_->setObjectName(QStringLiteral("installLaunch"));
-    selectIso_ = new SlantButton(QStringLiteral("SÉLECTIONNER ISO"));
+    selectIso_ = new SlantButton(TR("SÉLECTIONNER ISO"));
     selectIso_->setObjectName(QStringLiteral("selectIso"));
-    selectIso_->setToolTip(QStringLiteral("Ajouter ou remplacer une ISO : chaque disque a son propre projet, rien n'est écrasé"));
+    selectIso_->setToolTip(TR("Ajouter ou remplacer une ISO : chaque disque a son propre projet, rien n'est écrasé"));
     buttons->addWidget(primary_, 3);
     buttons->addWidget(selectIso_, 2);
     r->addLayout(buttons);
@@ -290,7 +292,7 @@ void HomePage::setGames(const QList<HomeGame>& games, const QString& selectedGam
         installed += games[i].installed ? 1 : 0;
     }
     count_->setText(QString::number(games.size()));
-    count_->setToolTip(QStringLiteral("%1 jeu(x) avec une ISO ajoutée").arg(installed));
+    count_->setToolTip(TR("%1 jeu(x) avec une ISO ajoutée").arg(installed));
 }
 
 void HomePage::setDetail(const HomeDetail& d) {
@@ -357,7 +359,7 @@ void HomePage::setCompact(bool on) {
 
 void HomePage::setQuality(const QString& name, const QString& detail) {
     quality_->setVisible(!name.isEmpty());
-    quality_->setFullText(QStringLiteral("Image : %1").arg(name));
+    quality_->setFullText(TR("Image : %1").arg(name));
     quality_->setToolTip(detail);
 }
 

@@ -210,6 +210,46 @@ static void one_shot(void) {
     CHECK(out[2 * 60] > 2400);
 }
 
+/* DEC-215: the second output has the chosen voices only, the first is unchanged */
+static int16_t aux_out[1024];
+static uint32_t aux_n, aux_port;
+static int aux_tag;
+static int aux_pick(void* u, Ps2Hsyn* s, uint32_t port, uint32_t d1) { (void)u; (void)s; (void)d1; aux_port = port; return aux_tag; }
+static void aux_give(void* u, const int16_t* m, uint32_t n) { (void)u; for (uint32_t i = 0; i < n && aux_n < 1024; ++i) aux_out[aux_n++] = m[i]; }
+static void second_output(void) {
+    const Ps2HsynAux a = {NULL, aux_pick, aux_give};
+    int16_t first[200];
+    for (aux_tag = 0; aux_tag < 2; ++aux_tag) {
+        reset();
+        aux_n = 0;
+        ps2_hsyn_aux(&a);
+        note(3, 0x90, 4, 100, 0x40, 0, 0x11);
+        ps2_hsyn_tick(&h, 1000);
+        mix(1100, 100, unity);
+        CHECK_EQ(aux_n, 100);
+        CHECK_EQ(aux_port, 3);
+        if (!aux_tag) { memcpy(first, out, sizeof first); for (int i = 0; i < 100; ++i) CHECK_EQ(aux_out[i], 0); }
+        else {
+            CHECK(!memcmp(first, out, sizeof first));
+            for (int i = 10; i < 50; ++i) CHECK(aux_out[i] > 1000 && aux_out[i] <= 1250);
+            for (int i = 60; i < 100; ++i) CHECK_EQ(aux_out[i], 0);
+        }
+    }
+    /* a sounding voice taken out */
+    reset();
+    aux_n = 0;
+    aux_tag = 2;
+    note(3, 0x90, 5, 100, 0x40, 0, 0x21);
+    ps2_hsyn_tick(&h, 1000);
+    mix(1100, 100, unity);
+    CHECK(aux_out[90] != 0);
+    ps2_hsyn_aux_tag(&h, -1, 2, 0, NULL);
+    mix(1200, 100, unity);
+    CHECK_EQ(aux_out[190], 0);
+    CHECK(out[2 * 90] != 0);
+    ps2_hsyn_aux(NULL);
+}
+
 static void loop_and_offs(void) {
     reset();
     note(3, 0x90, 5, 100, 0x40, 0, 0x21);
@@ -1352,6 +1392,7 @@ int main(void) {
     adpcm();
     pitch();
     one_shot();
+    second_output();
     loop_and_offs();
     pan_phase_volume();
     output_mode();

@@ -73,7 +73,7 @@ enum {
 #define PS2_PSMZ16 0x32u
 #define PS2_PSMZ16S 0x3au
 
-#define PS2_GS_OVERLAYS 2
+#define PS2_GS_OVERLAYS 3
 
 /* Reasons counted in Ps2Gs.unsupported[] (never silently approximated). */
 enum {

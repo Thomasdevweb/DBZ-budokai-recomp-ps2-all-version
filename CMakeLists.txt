@@ -604,6 +604,11 @@ if(NOT MSVC)
   target_link_libraries(dbz-language-tests PRIVATE m)
 endif()
 add_test(NAME dbz-language COMMAND dbz-language-tests)
+# DEC-214 to DEC-216: PC panel of the controller page, sounds for the controller's speaker
+add_executable(dbz-padpage-tests tests/formats/test_dbz_padpage.c)
+target_include_directories(dbz-padpage-tests PRIVATE games)
+target_link_libraries(dbz-padpage-tests PRIVATE ps2runtime)
+add_test(NAME dbz-padpage COMMAND dbz-padpage-tests)
 # DEC-153: the game's model program done natively (synthetic batches)
 add_executable(dbz-draw3d-tests tests/formats/test_dbz_draw3d.c games/dbz_budokai/dbz_draw3d.c)
 target_include_directories(dbz-draw3d-tests PRIVATE games games/dbz_budokai)
@@ -685,12 +690,14 @@ if(SDL3_FOUND)
   add_test(NAME host-input COMMAND ps2-host-input-tests)
   set_tests_properties(host-input PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
   # Phase 5.28: host sound output (DEC-041), tested with SDL's dummy audio driver.
-  add_library(ps2audio STATIC engine/platform/ps2_audio.c engine/platform/ps2_stretch.c)
+  add_library(ps2audio STATIC engine/platform/ps2_audio.c engine/platform/ps2_pad_speaker.c engine/platform/ps2_stretch.c)
   target_include_directories(ps2audio PUBLIC engine)
   target_link_libraries(ps2audio PUBLIC SDL3::SDL3)
   if(NOT WIN32)
     target_link_libraries(ps2audio PUBLIC m)
   endif()
+  target_compile_definitions(dbz-padpage-tests PRIVATE TEST_PAD_SPEAKER)
+  target_link_libraries(dbz-padpage-tests PRIVATE ps2audio)
   add_executable(ps2-audio-tests tests/gs/test_audio.c)
   target_link_libraries(ps2-audio-tests PRIVATE ps2audio)
   add_test(NAME audio COMMAND ps2-audio-tests)
@@ -712,8 +719,8 @@ endif()
 # ps2-game.exe exports its symbols and ships the import library
 # ps2-game.dll.a that game.dll is linked against.
 if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
-  set(PS2_GAME_SOURCES engine/host/ps2_runner.c engine/host/ps2_measure.c engine/host/ps2_toast.c games/dbz_budokai/dbz_graft.c games/dbz_budokai/dbz23_graft.c games/dbz_budokai/dbz_texplaces.c
-      games/dbz_budokai/dbz_draw3d.c games/dbz_budokai/dbz_trophies.c games/dbz_budokai/dbz_exit.c games/dbz_budokai/dbz_language.c)
+  set(PS2_GAME_SOURCES engine/host/ps2_runner.c engine/host/ps2_measure.c engine/host/ps2_toast.c games/dbz_budokai/dbz_graft.c games/dbz_budokai/dbz23_graft.c games/dbz_budokai/dbz_texplaces.c games/dbz_budokai/dbz_pctext.c games/dbz_budokai/dbz_padicons.c games/dbz_budokai/dbz_opening.c
+      games/dbz_budokai/dbz_draw3d.c games/dbz_budokai/dbz_trophies.c games/dbz_budokai/dbz_exit.c games/dbz_budokai/dbz_language.c games/dbz_budokai/dbz_padpage.c)
   if(ANDROID)
     # DEC-109: libps2game.so, its main is SDL_main (GameActivity); game.so
     # needs it by name (DT_NEEDED) and takes the runtime from it
@@ -724,7 +731,7 @@ if(((UNIX AND NOT APPLE) OR WIN32) AND SDL3_FOUND AND TARGET ps2gpu)
   endif()
   target_include_directories(ps2-game PRIVATE games)
   target_compile_definitions(ps2-game PRIVATE PS2_RUNNER_GAMELIB PS2_RUNNER_DISC PS2_RUNNER_VU1 PS2_RUNNER_WINDOW
-                             PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_VK PS2_RUNNER_GRAFTS PS2_RUNNER_MODS)
+                             PS2_RUNNER_INPUT PS2_RUNNER_AUDIO PS2_RUNNER_PAD_SPEAKER PS2_RUNNER_VK PS2_RUNNER_GRAFTS PS2_RUNNER_MODS)
   target_link_libraries(ps2-game PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,ps2runtime>" ps2engine ps2gpu ps2live ps2hwprofile ps2sampler ps2debug
                         ps2hostinput ps2audio ps2modsscan dbzassets ${CMAKE_DL_LIBS})
   if(UNIX)

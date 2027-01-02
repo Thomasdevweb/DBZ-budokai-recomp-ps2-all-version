@@ -114,6 +114,9 @@
 #include "dbz_budokai/dbz_graft.h" /* native grafts of SLPS-25174 (DEC-076) */
 #ifdef PS2_RUNNER_DISC
 #include "dbz_budokai/dbz_texplaces.h"
+#include "dbz_budokai/dbz_pctext.h" /* DEC-210 */
+#include "dbz_budokai/dbz_opening.h" /* DEC-212 */
+#include "dbz_budokai/dbz_padpage.h" /* DEC-214 */
 #include "dbz_budokai/dbz_draw3d.h" /* native 3D drawing (DEC-145) */ /* pack PNGs named by their place on the disc (ISSUE-119) */
 #endif
 #endif
@@ -133,6 +136,7 @@
 #endif
 #ifdef PS2_RUNNER_AUDIO
 #include "platform/ps2_audio.h" /* host sound output (DEC-041) */
+#include "platform/ps2_pad_speaker.h" /* DEC-215 */
 #endif
 #include <setjmp.h>
 #include <stdio.h>
@@ -418,8 +422,45 @@ typedef struct RunnerInput {
     Ps2HostInput* host; /* NULL: no SDL gamepad subsystem (keyboard state still read) */
     Ps2InputMap map;
     uint64_t samples;
+#ifdef PS2_RUNNER_DISC
+    DbzPad pad;     /* DEC-211: whose buttons the game shows */
+    uint8_t keyboard; /* the keyboard was used last */
+    uint8_t icons;  /* 0: the game's own pictures */
+    char l1;        /* letter of the key for L1 */
+    uint8_t found;  /* DEC-214: DBZ_PAD_* recognised */
+    int speaker_of; /* DEC-215: 4 DualShock 4, 5 DualSense, 0 none */
+    uint8_t* ram;
+#endif
 } RunnerInput;
+#ifdef PS2_RUNNER_DISC
+static RunnerInput* pad_page_input; /* DEC-214 */
+#endif
 /* pad driver VBLANK: motors of the previous poll to the rumble, then a new sample */
+#ifdef PS2_RUNNER_DISC
+static int pad_swapped(void);
+/* DEC-211: gamepad or keyboard, the last one used */
+static void pad_icons(RunnerInput* r, const Ps2HostState* h) {
+    static const uint8_t kind[] = {DBZ_PAD_ORIGINAL, DBZ_PAD_XBOX360, DBZ_PAD_XBOX, DBZ_PAD_PS4, DBZ_PAD_PS5, DBZ_PAD_SWITCH, DBZ_PAD_ABXY, DBZ_PAD_GENERIC, DBZ_PAD_ORIGINAL};
+    static const uint8_t bit_of[DBZ_BTN_COUNT] = {14, 13, 15, 12, 10, 11, 8, 9, 3, 0}; /* bits of the DualShock 2's buttons */
+    if (h->buttons) r->keyboard = 0;
+    for (int i = 0; i < 16; ++i) if (r->map.key[i] && h->key[r->map.key[i]]) r->keyboard = 1;
+#ifndef __ANDROID__
+    if (!h->gamepad) r->keyboard = 1;
+#endif
+    DbzPad p = {0};
+    p.swapped = (uint8_t)pad_swapped();
+    const int family = ps2_host_input_family(r->host);
+    r->found = r->keyboard ? DBZ_PAD_KEYBOARD : kind[family];
+    r->speaker_of = h->gamepad && family == PS2_PAD_PS4 ? 4 : h->gamepad && family == PS2_PAD_PS5 ? 5 : 0;
+    r->l1 = (char)ps2_host_input_key_letter(r->map.key[10]);
+    p.kind = dbz_padpage_type() < 0 ? r->found : (uint8_t)dbz_padpage_type(); /* DEC-214 */
+    for (int b = 0; p.kind == DBZ_PAD_KEYBOARD && b < DBZ_BTN_COUNT; ++b) {
+        const int k = r->map.key[bit_of[b]];
+        p.key[b] = (uint8_t)(b == DBZ_BTN_START ? DBZ_KEY_ENTER : b == DBZ_BTN_SELECT ? DBZ_KEY_BACK : ps2_host_input_key_letter(k));
+    }
+    r->pad = p;
+}
+#endif
 typedef struct PadCall { RunnerInput* r; struct Ps2Ds2* d; } PadCall;
 static void pad_input_fn(void* p) {
     RunnerInput* r = ((PadCall*)p)->r;
@@ -434,6 +475,9 @@ static void pad_input_fn(void* p) {
     ps2_window_touch_gamepad(ps2_host_input_count(r->host) > 0);
     ps2_touch_merge(ps2_window_touch_state(), &h);
 #endif
+#ifdef PS2_RUNNER_DISC
+    if (r->icons) pad_icons(r, &h);
+#endif
     ps2_input_apply(&r->map, &h, &d->in);
     ++r->samples;
 }
@@ -441,6 +485,9 @@ static void runner_pad_input(void* user, int port, struct Ps2Ds2* d) {
     PadCall a = {(RunnerInput*)user, d};
     if (port != 0 || !a.r->host) return;
     RUNNER_ON_MAIN(pad_input_fn, &a);
+#ifdef PS2_RUNNER_DISC
+    if (a.r->icons) dbz_pctext_pad(&a.r->pad, a.r->ram, PS2_RAM_SIZE);
+#endif
 }
 #endif
 /* Picture of each VBLANK: read out where the GS is (EE thread, or the GS
@@ -1215,6 +1262,15 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
     dbz_trophies_vblank(c);
     dbz_exit_vblank();
     dbz_language_vblank(c);
+#if defined(PS2_RUNNER_INPUT) && defined(PS2_RUNNER_DISC)
+    {
+        int on = 0;
+#ifdef PS2_RUNNER_PAD_SPEAKER
+        on = ps2_pad_speaker_poll(pad_page_input && dbz_padpage_speaker_wanted() ? pad_page_input->speaker_of : 0, n);
+#endif
+        dbz_padpage_vblank(c, pad_page_input ? pad_page_input->found : DBZ_PAD_ORIGINAL, on, pad_page_input ? pad_page_input->l1 : 0);
+    }
+#endif
     ps2_toast_aspect(dbz_page_aspect());
 #endif
 #ifdef PS2_RUNNER_DISC
@@ -1290,10 +1346,10 @@ static void runner_vblank(Ps2Ctx* c, void* user) {
 static int env_off(const char* name) { const char* v = getenv(name); return v && v[0] == '0'; }
 #endif
 #ifdef PS2_RUNNER_DISC
-static int disc_find(void* u, const char* path, uint32_t* lsn, uint32_t* size) { return ps2_disc_find((Ps2Disc*)u, path, lsn, size); }
+static int disc_find(void* u, const char* path, uint32_t* lsn, uint32_t* size) { return dbz_opening_find((Ps2Disc*)u, path, lsn, size); }
 static int disc_read(void* u, uint32_t lsn, uint32_t n, uint8_t* out) {
     const uint64_t t0 = ps2_now_ns();
-    const int r = ps2_disc_read((Ps2Disc*)u, lsn, n, out);
+    const int r = dbz_opening_read((Ps2Disc*)u, lsn, n, out); /* with the texts of DEC-210 */
     const uint64_t d = ps2_now_ns() - t0;
     disc_ns += d;
     disc_sectors += n;
@@ -1350,6 +1406,9 @@ static void (*confirm_inner)(void* user, int port, struct Ps2Ds2* d);
 static void* confirm_inner_user;
 static uint64_t confirm_swapped;
 static uint8_t confirm_was[2]; /* the state left swapped at the last call, per port */
+#if defined(PS2_RUNNER_INPUT) && defined(PS2_RUNNER_DISC)
+static int pad_swapped(void) { return confirm_inner != NULL; }
+#endif
 static void runner_pad_confirm(void* user, int port, struct Ps2Ds2* d) {
     (void)user;
     int p = port & 1;
@@ -1382,6 +1441,42 @@ static void runner_pad_language(void* user, int port, struct Ps2Ds2* d) {
         if (!language_inner) d->in.buttons = 0;
     }
 }
+#endif
+#ifdef PS2_RUNNER_GRAFTS
+/* DEC-214: the panel of the controller settings page */
+static void (*pad_page_inner)(void* user, int port, struct Ps2Ds2* d);
+static void* pad_page_inner_user;
+static void runner_pad_page(void* user, int port, struct Ps2Ds2* d) {
+    (void)user;
+    static int ours;
+    static uint16_t given, real;
+    if (port == 0 && d->in.buttons == given) d->in.buttons = real; /* an inner callback that leaves the state as it is */
+    if (pad_page_inner) pad_page_inner(pad_page_inner_user, port, d);
+    if (port != 0) return;
+    real = d->in.buttons;
+    d->in.buttons = given = dbz_padpage_pad(real, d->in.lx, d->in.ly, &ours);
+    if (ours) d->in.lx = d->in.ly = d->in.rx = d->in.ry = 0x80;
+}
+#ifdef PS2_RUNNER_PAD_SPEAKER
+/* DEC-215: the chosen sound effects, to the controller's speaker */
+static int speaker_effect(uint32_t d1) { return !dbz_padpage_common(d1); }
+static int speaker_pick(void* user, Ps2Hsyn* h, uint32_t port, uint32_t d1) {
+    (void)user;
+    int mark, cut;
+    const int tag = dbz_padpage_note(port, d1, &mark, &cut);
+    static int say = -1; /* PS2_PAD_SPEAKER_WAV: the notes taken, told too */
+    if (say < 0) say = getenv("PS2_PAD_SPEAKER_WAV") != NULL;
+    if (say && tag) fprintf(stderr, "runner: speaker: frame %llu port %u note %u: %s\n", (unsigned long long)h->rendered, port, d1, tag == 1 ? "technique" : "radar");
+    if (cut) ps2_hsyn_aux_tag(h, -1, cut, 0, NULL);
+    if (mark) ps2_hsyn_aux_tag(h, 11, 0, 1, speaker_effect);
+    return tag;
+}
+static void speaker_out(void* user, const int16_t* mono, uint32_t n) {
+    (void)user;
+    const int v = dbz_padpage_techniques();
+    ps2_pad_speaker_push(mono, n, v ? v : 60); /* the radar alone: its own usual level */
+}
+#endif
 #endif
 static int parse_presses(const char* spec) {
     static const struct { const char* name; uint16_t bit; } names[] = {
@@ -1608,6 +1703,21 @@ static int runner_main(int argc, char** argv) {
             return 2;
         }
         iop.disc = (Ps2IopDisc){disc, disc_find, disc_read};
+        /* DEC-210: the texts about the PS2 memory card say PC (DBZ_PC_TEXT=0: as on the disc) */
+        const char* pt = getenv("DBZ_PC_TEXT");
+        if (!(pt && *pt == '0')) fprintf(stderr, "runner: PC texts: %s\n", dbz_pctext_open(disc) ? "on" : "edition not known, texts of the disc");
+        const char* ic = getenv("DBZ_PAD_ICONS");
+        if (ic && atoi(ic) > 0 && atoi(ic) < DBZ_PAD_KINDS) {
+            const DbzPad p = {(uint8_t)atoi(ic), 0, {'X', 'C', 'Z', 'S', 'Q', 'E', '1', '3', DBZ_KEY_ENTER, DBZ_KEY_BACK}};
+            dbz_pctext_pad(&p, NULL, 0);
+        }
+        /* DEC-212: the Japanese opening in a European edition: PS2_RUNNER_OPENING = the player's Japanese image */
+        const char* op = getenv("PS2_RUNNER_OPENING");
+        if (op && *op) {
+            const int on = dbz_opening_open(disc, op, derr, sizeof derr);
+            fprintf(stderr, "runner: Japanese opening: %s%s\n", on ? "on" : "off, ", on ? "" : derr);
+            if (on && !dbz_opening_program(c.ram, PS2_RAM_SIZE)) fprintf(stderr, "runner: Japanese opening: list of demos not known\n");
+        }
     }
 #ifdef PS2_RUNNER_MODS
     /* DEC-101: files of the enabled mods replace AFS entries of the disc
@@ -1618,7 +1728,7 @@ static int runner_main(int argc, char** argv) {
     for (uint32_t i = runner_nmods; i-- > 0;) {
         Ps2Mod* m = &runner_mods[i];
         for (uint32_t fk = 0; m->enabled && fk < m->files; ++fk) {
-            if (!mod_disc && !(mod_disc = ps2_mod_disc_new(disc, disc_find, disc_read, ps2_disc_sectors(disc)))) break;
+            if (!mod_disc && !(mod_disc = ps2_mod_disc_new(disc, disc_find, disc_read, dbz_opening_sectors(disc)))) break;
             size_t sz = 0;
             uint8_t* data = ps2_mod_read(m, m->file[fk].file, (size_t)512 << 20, &sz);
             char merr[300];
@@ -1704,6 +1814,9 @@ static int runner_main(int argc, char** argv) {
     }
 #ifdef PS2_RUNNER_INPUT
     static RunnerInput rin;
+#ifdef PS2_RUNNER_DISC
+    pad_page_input = &rin;
+#endif
     {
         /* PS2_RUNNER_INPUT=0: no host input (reproducible comparisons with a
          * gamepad plugged in); scripted presses still apply */
@@ -1717,6 +1830,12 @@ static int runner_main(int argc, char** argv) {
             ps2_input_map_default(&rin.map);
             iop.pad_input = runner_pad_input;
             iop.pad_input_user = &rin;
+#ifdef PS2_RUNNER_DISC
+            /* DEC-211: DBZ_PAD_ICONS=0: the game's own buttons; 1..8: always this kind (dbz_padicons.h) */
+            const char* ic = getenv("DBZ_PAD_ICONS");
+            rin.ram = c.ram;
+            rin.icons = !(ic && *ic);
+#endif
         }
     }
 #endif
@@ -2144,6 +2263,28 @@ static int runner_main(int argc, char** argv) {
             iop.pad_input = runner_pad_language;
             iop.pad_input_user = NULL;
         }
+        /* DEC-214: pad-options.ini beside the display settings, one for the three games */
+        static const DbzPadPageHost menu = {ps2_toast_menu};
+        char file[1024] = "";
+        const char* dcfg = getenv("PS2_RUNNER_DISPLAY");
+        if (dcfg && strlen(dcfg) < sizeof file - 20) {
+            strcpy(file, dcfg);
+            char *a = strrchr(file, '/'), *b = strrchr(file, '\\');
+            if (b > a) a = b;
+            strcpy(a ? a + 1 : file, "pad-options.ini");
+        }
+        const int page = dbz_padpage_install(&c, &menu, dbz_exit_version(), file[0] ? file : NULL, dbz_language_pick(country, languages));
+        fprintf(stderr, "runner: controller page: %s (DEC-214)\n", page ? "on" : "not known in this version");
+        if (page) {
+            pad_page_inner = iop.pad_input;
+            pad_page_inner_user = iop.pad_input_user;
+            iop.pad_input = runner_pad_page;
+            iop.pad_input_user = NULL;
+        }
+#ifdef PS2_RUNNER_PAD_SPEAKER
+        static const Ps2HsynAux speaker = {NULL, speaker_pick, speaker_out};
+        ps2_hsyn_aux(&speaker);
+#endif
     }
     {
         /* DEC-110 (Android for now): cross confirms and circle cancels in
@@ -2363,6 +2504,9 @@ static int runner_main(int argc, char** argv) {
             const char* gp = rin.host ? ps2_host_input_gamepad(rin.host) : NULL;
             fprintf(stderr, "runner: input samples=%llu rumbles=%llu gamepad=%s\n", (unsigned long long)rin.samples,
                     (unsigned long long)(rin.host ? ps2_host_input_rumbles(rin.host) : 0), gp ? gp : "none");
+#ifdef PS2_RUNNER_PAD_SPEAKER
+            ps2_pad_speaker_close();
+#endif
             ps2_host_input_destroy(rin.host);
             rin.host = NULL;
             iop.pad_input = NULL;
@@ -2509,6 +2653,8 @@ static int runner_main(int argc, char** argv) {
     ps2_kernel_free(&k);
     ps2_iop_free(&iop);
 #ifdef PS2_RUNNER_DISC
+    dbz_opening_close();
+    dbz_pctext_close();
     ps2_disc_close(disc);
     if (rcard.attached && rcard.slot[rcard.cur].raw && rcard.slot[rcard.cur].dirty) runner_mcard_changed(&rcard, 0);
     if (rcard.kept || rcard.swaps || rcard.removals)

@@ -1,6 +1,8 @@
 // FR : JSON lu en entier, écrit par fichier temporaire puis renommage.
 #include "core/JsonFile.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonParseError>
@@ -19,13 +21,13 @@ std::optional<QJsonObject> readJsonObject(const QString& path, QString* error) {
         return std::nullopt;
     }
     if (f.size() > kMaxJsonBytes) {
-        if (error) *error = QStringLiteral("%1 : fichier trop grand").arg(path);
+        if (error) *error = TR("%1 : fichier trop grand").arg(path);
         return std::nullopt;
     }
     QJsonParseError pe{};
     const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &pe);
     if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-        if (error) *error = QStringLiteral("%1 : JSON invalide (%2)").arg(path, pe.errorString());
+        if (error) *error = TR("%1 : JSON invalide (%2)").arg(path, pe.errorString());
         return std::nullopt;
     }
     return doc.object();
@@ -39,7 +41,7 @@ bool writeJsonAtomic(const QString& path, const QJsonObject& object, QString* er
     }
     const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Indented);
     if (f.write(bytes) != bytes.size() || !f.commit()) {
-        if (error) *error = QStringLiteral("%1 : écriture impossible (%2)").arg(path, f.errorString());
+        if (error) *error = TR("%1 : écriture impossible (%2)").arg(path, f.errorString());
         f.cancelWriting();
         return false;
     }

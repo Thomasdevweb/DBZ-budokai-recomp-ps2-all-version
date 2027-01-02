@@ -40,6 +40,7 @@ QLabel#logoText[installed="false"] { color: $dim; }
 /* ---------------------------------------------------------------- textes -- */
 QLabel#detailTitle, QLabel#gameTitle { color: $textStrong; font-size: 18pt; font-weight: 700; font-style: italic; }
 QLabel#meta, QLabel#subtitle, QLabel#muted { color: $muted; }
+QLabel#siteCode { color: $title; font-size: 34pt; font-weight: 700; }
 QLabel#hint { color: $dim; font-size: 10.5pt; }
 QLabel#mono, QLabel#hashValue {
     font-family: Consolas, "JetBrains Mono", "DejaVu Sans Mono", monospace;

@@ -1,6 +1,8 @@
 // FR : Petites fonctions d'affichage partagées.
 #include "ui/AppContext.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QLocale>
 
 namespace dbzl::ui {
@@ -14,16 +16,16 @@ QString humanSize(qint64 bytes) {
         v /= 1024.0;
         ++u;
     }
-    return u == 0 ? QStringLiteral("%1 o").arg(bytes)
-                  : QStringLiteral("%1 %2").arg(QLocale(QLocale::French).toString(v, 'f', v < 10 ? 2 : 1), QString::fromLatin1(units[u]));
+    return u == 0 ? TR("%1 o").arg(bytes)
+                  : QStringLiteral("%1 %2").arg(languageLocale().toString(v, 'f', v < 10 ? 2 : 1), translated(QString::fromLatin1(units[u])));
 }
 
 QString stateLabel(ProjectState s) {
     switch (s) {
-    case ProjectState::Registered: return QStringLiteral("ISO vérifiée, à décompiler");
-    case ProjectState::Decompiling: return QStringLiteral("décompilation interrompue");
-    case ProjectState::Decompiled: return QStringLiteral("prêt à jouer");
-    case ProjectState::Failed: return QStringLiteral("échec de la décompilation");
+    case ProjectState::Registered: return TR("ISO vérifiée, à décompiler");
+    case ProjectState::Decompiling: return TR("décompilation interrompue");
+    case ProjectState::Decompiled: return TR("prêt à jouer");
+    case ProjectState::Failed: return TR("échec de la décompilation");
     }
     return {};
 }

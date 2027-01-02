@@ -1,6 +1,8 @@
 // FR : Recherche des outils, arguments du compilateur repris de launcher_core.c (mêmes options que l'ancien lanceur).
 #include "core/Toolchain.hpp"
 
+#include "core/Lang.hpp"
+
 #include "launcher_core.h"
 
 #ifdef Q_OS_ANDROID
@@ -36,7 +38,7 @@ QString Toolchain::legacyLauncher() const {
     // packages: the old launcher keeps its place (Lancer.exe / ps2-launcher next to us or in bin/)
     // (the Windows package names it Lancer.exe, scripts/package_windows.py)
     for (const QString& d : {appDir, toolsDir})
-        for (const QString& name : {QStringLiteral("ps2-launcher"), QStringLiteral("Lancer")}) {
+        for (const QString& name : {QStringLiteral("ps2-launcher"), TR("Lancer")}) {
             const QString p = d + QLatin1Char('/') + exeName(name);
             if (QFileInfo(p).isFile()) return p;
         }
@@ -52,7 +54,7 @@ Toolchain Toolchain::locate(const QString& dataDir, QString* error) {
     t.zig = t.toolsDir + (lc_android_old_zig_here() ? QStringLiteral("/" LC_TOOL_ZIG_OLD) : QStringLiteral("/" LC_TOOL_ZIG)); // DEC-206
     for (const QString& tool : {t.recomp(), t.vurecomp(), t.game(), t.zig})
         if (!QFileInfo(tool).isFile()) {
-            if (error) *error = QStringLiteral("outil manquant : %1").arg(tool);
+            if (error) *error = TR("outil manquant : %1").arg(tool);
             return t;
         }
     const QString tc = dataDir + QStringLiteral("/toolchain");
@@ -81,20 +83,20 @@ Toolchain Toolchain::locate(const QString& appDirIn, QString* error) {
     if (!forced.isEmpty()) t.toolsDir = QDir::cleanPath(forced);
     for (const QString& tool : {t.recomp(), t.vurecomp(), t.game()}) {
         if (!QFileInfo(tool).isFile()) {
-            if (error) *error = QStringLiteral("outil manquant : %1").arg(tool);
+            if (error) *error = TR("outil manquant : %1").arg(tool);
             return t;
         }
     }
     t.includeDir = t.appDir + QStringLiteral("/include");
     if (!QFileInfo(t.includeDir).isDir()) t.includeDir = QStringLiteral(DBZL_SOURCE_DIR "/engine");
     if (!QFileInfo(t.includeDir + QStringLiteral("/runtime/ps2_runtime.h")).isFile()) {
-        if (error) *error = QStringLiteral("en-têtes du moteur introuvables : %1").arg(t.includeDir);
+        if (error) *error = TR("en-têtes du moteur introuvables : %1").arg(t.includeDir);
         return t;
     }
 #ifdef _WIN32
     t.hostLib = t.toolsDir + QStringLiteral("/" LC_HOST_IMPLIB);
     if (!QFileInfo(t.hostLib).isFile()) {
-        if (error) *error = QStringLiteral("bibliothèque d'import manquante : %1").arg(t.hostLib);
+        if (error) *error = TR("bibliothèque d'import manquante : %1").arg(t.hostLib);
         return t;
     }
 #endif

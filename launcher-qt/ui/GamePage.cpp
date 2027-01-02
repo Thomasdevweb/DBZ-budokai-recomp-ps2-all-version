@@ -1,6 +1,8 @@
 // FR : Menu du jeu.
 #include "ui/GamePage.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 #include "ui/Theme.hpp"
@@ -67,11 +69,11 @@ GamePage::GamePage(QWidget* parent) : QWidget(parent) {
     sha_ = new ElidedLabel(nullptr, Qt::ElideRight);
     sha_->setObjectName(QStringLiteral("mono"));
     folder_ = new ElidedLabel;
-    addRow(QStringLiteral("Plateforme"), platform_);
+    addRow(TR("Plateforme"), platform_);
     addRow(QStringLiteral("ISO"), iso_);
-    addRow(QStringLiteral("Taille"), size_);
+    addRow(TR("Taille"), size_);
     addRow(QStringLiteral("SHA-256"), sha_);
-    addRow(QStringLiteral("Dossier du projet"), folder_);
+    addRow(TR("Dossier du projet"), folder_);
     right->addWidget(card);
 
     notice_ = new QLabel;
@@ -83,19 +85,19 @@ GamePage::GamePage(QWidget* parent) : QWidget(parent) {
     primary_ = new SlantButton;
     primary_->setObjectName(QStringLiteral("primary"));
     primary_->setMinimumHeight(56);
-    addIso_ = new SlantButton(QStringLiteral("AJOUTER / REMPLACER VOTRE ISO"));
+    addIso_ = new SlantButton(TR("AJOUTER / REMPLACER VOTRE ISO"));
     addIso_->setObjectName(QStringLiteral("secondary"));
     right->addSpacing(6);
     right->addWidget(primary_);
     right->addWidget(addIso_);
 
     auto* tools = new QHBoxLayout;
-    cover2_ = new SlantButton(QStringLiteral("Changer la jaquette"));
-    folderBtn_ = new SlantButton(QStringLiteral("Ouvrir le dossier"));
-    library_ = new SlantButton(QStringLiteral("Mes jeux"));
-    rebuild_ = new SlantButton(QStringLiteral("Reconstruire seulement"));
-    rebuild_->setToolTip(QStringLiteral("Mode développeur : recompile les sources modifiées sans lancer le jeu"));
-    back_ = new SlantButton(QStringLiteral("Retour"));
+    cover2_ = new SlantButton(TR("Changer la jaquette"));
+    folderBtn_ = new SlantButton(TR("Ouvrir le dossier"));
+    library_ = new SlantButton(TR("Mes jeux"));
+    rebuild_ = new SlantButton(TR("Reconstruire seulement"));
+    rebuild_->setToolTip(TR("Mode développeur : recompile les sources modifiées sans lancer le jeu"));
+    back_ = new SlantButton(TR("Retour"));
     for (QPushButton* b : {cover2_, folderBtn_, library_}) tools->addWidget(b);
     tools->addStretch(1);
     right->addLayout(tools);
@@ -127,10 +129,10 @@ void GamePage::addRow(const QString& label, QWidget* value) {
 }
 
 void GamePage::setProject(const Project& p, const QString& coverPath, const QString& logoPath, const GamePageInfo& info) {
-    cover_->setCover(coverPath, p.title, QStringLiteral("%1 · %2").arg(p.region, p.serial), logoPath);
+    cover_->setCover(coverPath, p.title, QStringLiteral("%1 · %2").arg(translated(p.region), p.serial), logoPath);
     title_->setText(p.title + (p.edition.isEmpty() ? QString() : QStringLiteral(" — ") + p.edition));
     badges_->setText(QStringLiteral("<span>%1</span> &nbsp;·&nbsp; <b>%2</b> &nbsp;·&nbsp; %3 %4")
-                         .arg(p.platformName.toHtmlEscaped(), p.region.toHtmlEscaped(), p.serial.toHtmlEscaped(),
+                         .arg(p.platformName.toHtmlEscaped(), translated(p.region).toHtmlEscaped(), p.serial.toHtmlEscaped(),
                               p.localTitle.isEmpty() ? QString() : QStringLiteral("&nbsp;·&nbsp; ") + p.localTitle.toHtmlEscaped()));
     platform_->setText(p.platformName);
     iso_->setFullText(p.isoPath);
@@ -145,34 +147,34 @@ void GamePage::setProject(const Project& p, const QString& coverPath, const QStr
     primary_->setEnabled(true);
     switch (p.state) {
     case ProjectState::Decompiled:
-        stateHtml = (QStringLiteral("<b style='color:") + hex("success") + QStringLiteral("'>● Prêt à jouer</b> — décompilé et vérifié"));
-        primary_->setText(info.gameRunning ? QStringLiteral("JEU EN COURS…") : playLabel());
+        stateHtml = (QStringLiteral("<b style='color:") + hex("success") + TR("'>● Prêt à jouer</b> — décompilé et vérifié"));
+        primary_->setText(info.gameRunning ? TR("JEU EN COURS…") : playLabel());
         action_ = Action::Play;
         break;
     case ProjectState::Decompiling:
-        stateHtml = (QStringLiteral("<b style='color:") + hex("warning") + QStringLiteral("'>● Décompilation interrompue</b> — le travail déjà fait est conservé"));
-        primary_->setText(QStringLiteral("REPRENDRE LA DÉCOMPILATION"));
+        stateHtml = (QStringLiteral("<b style='color:") + hex("warning") + TR("'>● Décompilation interrompue</b> — le travail déjà fait est conservé"));
+        primary_->setText(TR("REPRENDRE LA DÉCOMPILATION"));
         action_ = Action::Decompile;
         break;
     case ProjectState::Failed:
-        stateHtml = (QStringLiteral("<b style='color:") + hex("danger") + QStringLiteral("'>● Échec de la dernière décompilation</b> — voir logs/decompile.log"));
-        primary_->setText(QStringLiteral("RÉESSAYER LA DÉCOMPILATION"));
+        stateHtml = (QStringLiteral("<b style='color:") + hex("danger") + TR("'>● Échec de la dernière décompilation</b> — voir logs/decompile.log"));
+        primary_->setText(TR("RÉESSAYER LA DÉCOMPILATION"));
         action_ = Action::Decompile;
         break;
     case ProjectState::Registered:
-        stateHtml = (QStringLiteral("<b style='color:") + hex("info") + QStringLiteral("'>● ISO vérifiée</b> — pas encore décompilée"));
-        primary_->setText(QStringLiteral("DÉCOMPILER"));
+        stateHtml = (QStringLiteral("<b style='color:") + hex("info") + TR("'>● ISO vérifiée</b> — pas encore décompilée"));
+        primary_->setText(TR("DÉCOMPILER"));
         action_ = Action::Decompile;
         break;
     }
     if (!info.modifiedSources.isEmpty())
-        notice += QStringLiteral("✎ %1 fichier(s) source modifié(s) depuis la traduction : seuls ceux-là seront recompilés au lancement.<br>")
+        notice += TR("✎ %1 fichier(s) source modifié(s) depuis la traduction : seuls ceux-là seront recompilés au lancement.<br>")
                       .arg(info.modifiedSources.size());
-    if (!info.lastRun.isEmpty()) notice += QStringLiteral("Dernière partie : %1<br>").arg(info.lastRun.toHtmlEscaped());
+    if (!info.lastRun.isEmpty()) notice += TR("Dernière partie : %1<br>").arg(info.lastRun.toHtmlEscaped());
     if (!info.lastRunWarning.isEmpty())
         notice += (QStringLiteral("<span style='color:") + hex("warning") + QStringLiteral("'>%1</span><br>")).arg(info.lastRunWarning.toHtmlEscaped());
     if (!info.isoPresent) {
-        notice += QStringLiteral("<span style='color:") + hex("danger") + QStringLiteral("'>ISO introuvable à son emplacement : rebranchez son disque ou "
+        notice += QStringLiteral("<span style='color:") + hex("danger") + TR("'>ISO introuvable à son emplacement : rebranchez son disque ou "
                                  "ajoutez-la à nouveau (le projet sera retrouvé grâce à son empreinte).</span><br>");
         primary_->setEnabled(false);
     }

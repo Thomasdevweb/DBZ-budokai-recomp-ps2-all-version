@@ -1,6 +1,7 @@
 // FR : Tests de l'interface (plateforme offscreen) : enchaînement des pages, texte jamais coupé, raccourci secret, navigation manette.
 // Captures d'écran : DBZL_UI_SHOTS=<dossier> enregistre chaque page à chaque taille.
 #include "core/GameManager.hpp"
+#include "core/Lang.hpp"
 #include "core/SettingsManager.hpp"
 #include "core/AssetManager.hpp"
 #include "core/Toolchain.hpp"
@@ -132,6 +133,7 @@ private Q_SLOTS:
     void emptyLibrary();
     void pagesWithProjects();
     void settingsVersionSwitch();
+    void languages();
     void realIsoPlay();
 
 private:
@@ -579,6 +581,81 @@ void UiTests::realIsoPlay() {
 }
 
 // DEC-128: Settings > Jeux lists the versions and sends the one chosen
+// DEC-213: every page in every language, no text cut, at the smallest sizes
+void UiTests::languages() {
+    const DataLayout layout(tmp_.path() + QStringLiteral("/lang"));
+    QVERIFY(layout.ensure(nullptr));
+    const QString iso = tmp_.path() + QStringLiteral("/lang.iso");
+    {
+        QFile o(iso);
+        QVERIFY(o.open(QIODevice::WriteOnly));
+        o.write(QByteArray(4096, '\0'));
+    }
+    {
+        GameManager gm(layout);
+        QVERIFY(gm.load());
+        DiscReport r = fakeReport(iso, QStringLiteral("SLPS-25174"), QStringLiteral("Dragon Ball Z"), 'd');
+        r.region = QStringLiteral("Japon");
+        const RegisterResult a = gm.registerDisc(r);
+        QVERIFY2(a.project, qPrintable(a.error));
+        QVERIFY(gm.setState(a.project->id, ProjectState::Decompiled));
+    }
+    const QStringList codes = languageCodes();
+    QCOMPARE(codes.size(), languageNames().size());
+    for (const QString& code : codes) {
+        setLanguage(code);
+        QCOMPARE(language(), code);
+        QCOMPARE(translated(QStringLiteral("JOUER")) == QStringLiteral("JOUER"), code == QStringLiteral("fr"));
+        ui::AppContext ctx(layout);
+        ctx.siteUrl = QStringLiteral("http://127.0.0.1:9"); // nobody answers there: the account page, and no exchange with the real site
+        QVERIFY(ctx.games.load());
+        ui::MainWindow w(ctx, nullptr, nullptr);
+        w.show();
+        settle();
+        auto* stack = w.findChild<QStackedWidget*>();
+        const auto check = [&](const QString& name) {
+            for (const QSize& s : {QSize(893, 451), QSize(800, 560), QSize(1280, 800)}) {
+                w.setMinimumSize(0, 0);
+                w.resize(s);
+                settle();
+                QCOMPARE(w.size(), s);
+                const QStringList clipped = clippedTexts(&w);
+                if (s.width() == 1280) shoot(&w, QStringLiteral("lang-%1-%2").arg(code, name));
+                QVERIFY2(clipped.isEmpty(), qPrintable(QStringLiteral("%1 %2 @ %3 :\n").arg(code, name).arg(s.width()) + clipped.join(QLatin1Char('\n'))));
+            }
+        };
+        int i = 0;
+        for (QPushButton* b : w.findChildren<QPushButton*>(QStringLiteral("nav"))) {
+            if (!b->isCheckable()) continue;
+            b->click();
+            settle();
+            check(QStringLiteral("page%1").arg(i++));
+        }
+        QCOMPARE(i, 6);
+        auto* settings = w.findChild<ui::SettingsPage*>();
+        w.showSettings();
+        auto* categories = settings->findChild<QListWidget*>(QStringLiteral("categories"));
+        for (int c = 0; c < categories->count(); ++c) {
+            categories->setCurrentRow(c);
+            check(QStringLiteral("settings%1").arg(c));
+        }
+        Q_EMIT w.findChild<ui::HomePage*>()->coverClicked();
+        settle();
+        QCOMPARE(stack->currentWidget(), w.findChild<ui::GamePage*>());
+        check(QStringLiteral("game"));
+        auto* isoPage = w.findChild<ui::IsoPage*>();
+        isoPage->setReport(fakeReport(iso, QStringLiteral("SLPS-25174"), QStringLiteral("Dragon Ball Z"), 'e'), {}, true, {});
+        stack->setCurrentWidget(isoPage);
+        check(QStringLiteral("iso"));
+        auto* progress = w.findChild<ui::ProgressPage*>();
+        progress->start(QStringLiteral("Dragon Ball Z"), false);
+        stack->setCurrentWidget(progress);
+        check(QStringLiteral("progress"));
+        if (QTest::currentTestFailed()) break;
+    }
+    setLanguage(QStringLiteral("fr"));
+}
+
 void UiTests::settingsVersionSwitch() {
     SettingsManager sm(tmp_.filePath(QStringLiteral("versions-settings.json")));
     QVERIFY(sm.load());

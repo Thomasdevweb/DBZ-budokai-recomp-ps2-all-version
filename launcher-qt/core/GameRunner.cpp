@@ -1,6 +1,8 @@
 // FR : Préparation du lancement du jeu (repris de game_launch dans launcher/ps2_launcher.c).
 #include "core/GameRunner.hpp"
 
+#include "core/Lang.hpp"
+
 #include "core/Device.hpp"
 #include "core/Quality.hpp"
 
@@ -32,11 +34,11 @@ GameRunner::GameRunner(DataLayout layout, Toolchain tools, GameCatalog catalog)
 LaunchPlan GameRunner::plan(const Project& project) const {
     LaunchPlan p;
     if (project.state != ProjectState::Decompiled) {
-        p.error = QStringLiteral("Ce projet n'est pas décompilé : cliquez sur DÉCOMPILER d'abord.");
+        p.error = TR("Ce projet n'est pas décompilé : cliquez sur DÉCOMPILER d'abord.");
         return p;
     }
     if (!QFileInfo::exists(project.isoPath)) {
-        p.error = QStringLiteral("ISO introuvable : %1").arg(project.isoPath);
+        p.error = TR("ISO introuvable : %1").arg(project.isoPath);
         return p;
     }
     QString lib = project.dir + QStringLiteral("/build/") + gameLibName();
@@ -44,7 +46,7 @@ LaunchPlan GameRunner::plan(const Project& project) const {
     QString report = project.dir + QStringLiteral("/source/recomp.json");
     for (const QString& f : {lib, image, report}) {
         if (!QFileInfo(f).isFile()) {
-            p.error = QStringLiteral("Fichier du jeu manquant : %1. Relancez DÉCOMPILER pour le reconstruire.").arg(f);
+            p.error = TR("Fichier du jeu manquant : %1. Relancez DÉCOMPILER pour le reconstruire.").arg(f);
             return p;
         }
     }
@@ -80,7 +82,7 @@ LaunchPlan GameRunner::plan(const Project& project) const {
     }
     char entry[9] = {0};
     if (!lc_report_entry(readSmall(report).constData(), entry)) {
-        p.error = QStringLiteral("Rapport de traduction illisible : %1").arg(report);
+        p.error = TR("Rapport de traduction illisible : %1").arg(report);
         return p;
     }
     QDir().mkpath(save);
@@ -170,6 +172,21 @@ void GameRunner::applyDiagnostics(LaunchPlan& plan, const QString& mode) {
     plan.environment.insert(QStringLiteral("PS2_DEBUG_DIR"), QFileInfo(plan.logFile).absolutePath() + QStringLiteral("/diagnostic"));
 }
 
+std::optional<Project> GameRunner::japaneseOf(const Project& project, const QList<Project>& all) {
+    if (GameCatalog::regionCode(project.serial) != QStringLiteral("eu") || project.gameId.isEmpty()) return std::nullopt;
+    for (const Project& o : all)
+        if (o.gameId == project.gameId && o.platformId == project.platformId && GameCatalog::regionCode(o.serial) == QStringLiteral("jp") &&
+            o.state == ProjectState::Decompiled && QFileInfo(o.isoPath).isFile())
+            return o;
+    return std::nullopt;
+}
+
+void GameRunner::applyOpening(LaunchPlan& plan, const Project& project, const QList<Project>& all, bool on) {
+    const QString key = QStringLiteral("PS2_RUNNER_OPENING");
+    if (!on || plan.environment.contains(key)) return;
+    if (const auto jp = japaneseOf(project, all)) plan.environment.insert(key, jp->isoPath);
+}
+
 QString GameRunner::lastRun(const QString& projectDir, QString* warning) {
     warning->clear();
     QFile f(projectDir + QStringLiteral("/logs/game.log"));
@@ -178,12 +195,12 @@ QString GameRunner::lastRun(const QString& projectDir, QString* warning) {
     const QByteArray head = f.read(64 * 1024); // written at the start of the game
     if (!lc_run_status(head.constData(), &s)) return {};
     if (s.warning == LC_RUN_SOFTWARE)
-        *warning = QStringLiteral("La carte graphique n'est pas utilisée : le jeu sera lent. Mettez à jour son pilote.");
+        *warning = TR("La carte graphique n'est pas utilisée : le jeu sera lent. Mettez à jour son pilote.");
     else if (s.warning == LC_RUN_FALLBACK)
-        *warning = QStringLiteral("%1 ne fonctionne pas sur ce PC : %2 est utilisé à la place.").arg(QString::fromUtf8(s.asked), QString::fromUtf8(s.renderer));
+        *warning = TR("%1 ne fonctionne pas sur ce PC : %2 est utilisé à la place.").arg(translated(QString::fromUtf8(s.asked)), translated(QString::fromUtf8(s.renderer)));
     const QString device = QString::fromUtf8(s.device);
-    return QStringLiteral("%1%2, profil %3").arg(QString::fromUtf8(s.renderer), device.isEmpty() ? QString() : QStringLiteral(" · ") + device,
-                                                 QString::fromUtf8(s.profile));
+    return TR("%1%2, profil %3").arg(translated(QString::fromUtf8(s.renderer)), device.isEmpty() ? QString() : QStringLiteral(" · ") + device,
+                                                 translated(QString::fromUtf8(s.profile)));
 }
 
 } // namespace dbzl

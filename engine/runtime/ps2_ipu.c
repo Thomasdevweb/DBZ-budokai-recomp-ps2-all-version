@@ -559,7 +559,11 @@ int ps2_ipu_load(Ps2Ctx* c, Ps2Hw* hw, uint32_t phys, uint32_t size, uint64_t* v
     uint64_t r;
     switch (phys & ~4u) {
     case PS2_IPU_CMD: r = u->data | (u->busy ? (uint64_t)BUSY << 32 : 0); break;
-    case PS2_IPU_TOP: r = avail(u) >= 32 && !u->busy ? peek(u) : (uint64_t)BUSY << 32; break;
+    case PS2_IPU_TOP:
+        /* BUSY with fewer than 32 bits held, but those bits are there: sceMpeg keeps them,
+         * 32 - (BP & 31) of them. Given as 0, they look like the end of a slice (DEC-212). */
+        r = peek(u) | (avail(u) >= 32 && !u->busy ? 0 : (uint64_t)BUSY << 32);
+        break;
     case PS2_IPU_CTRL:
         r = u->ctrl | (uint32_t)(u->in_qw - fp) | (uint32_t)(u->out_qw < 8 ? u->out_qw : 8) << 4 | (u->busy ? BUSY : 0);
         break;

@@ -1,6 +1,8 @@
 // FR : Ce que le lanceur demande à Android (DEC-203).
 #include "core/AndroidHost.hpp"
 
+#include "core/Lang.hpp"
+
 #include "formats/ps2_zip.h"
 #include "launcher_core.h"
 
@@ -75,7 +77,7 @@ bool extractToolchain(const QString& dir, QString* error) {
     if (!bad.isEmpty()) return fail(QStringLiteral("copie des outils impossible : %1 (mémoire du téléphone pleine ?)").arg(bad));
     if (files == 0) return fail(QStringLiteral("pas de chaîne de compilation dans l'APK"));
     QSaveFile s(stamp);
-    if (!s.open(QIODevice::WriteOnly) || s.write(want) != want.size() || !s.commit()) return fail(QStringLiteral("écriture impossible : %1").arg(stamp));
+    if (!s.open(QIODevice::WriteOnly) || s.write(want) != want.size() || !s.commit()) return fail(TR("écriture impossible : %1").arg(stamp));
     return true;
 }
 
@@ -126,7 +128,7 @@ bool callActivity(const char* method, const char* signature, QString* error, con
         else act.callMethod<void>(method, signature);
     }
     if (act.isValid() && !QJniEnvironment().checkAndClearExceptions()) return true;
-    if (error) *error = QStringLiteral("Android a refusé d'ouvrir l'écran du jeu");
+    if (error) *error = TR("Android a refusé d'ouvrir l'écran du jeu");
     return false;
 }
 } // namespace

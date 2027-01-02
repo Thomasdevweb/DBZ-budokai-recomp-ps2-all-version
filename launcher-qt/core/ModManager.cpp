@@ -1,6 +1,8 @@
 // FR : Gestion des mods du launcher Qt : lecture par l'analyseur du jeu, import, ordre, conflits, restauration (DEC-101, DEC-104).
 #include "core/ModManager.hpp"
 
+#include "core/Lang.hpp"
+
 #include "formats/ps2_zip.h"
 #include "graphics/ps2_texpack.h"
 #include "runtime/ps2_mods.h"
@@ -63,7 +65,7 @@ void openAll(const QString& dir, const QByteArray& state, ModSet* out, QStringLi
     out->v.reserve(PS2_MODS_MAX);
     for (const QString& nm : names) {
         if (out->v.size() >= PS2_MODS_MAX) {
-            if (log) log->append(QStringLiteral("Plus de %1 mods : les suivants sont ignorés (limite du jeu).").arg(PS2_MODS_MAX));
+            if (log) log->append(TR("Plus de %1 mods : les suivants sont ignorés (limite du jeu).").arg(PS2_MODS_MAX));
             break;
         }
         if (nm.startsWith(QLatin1Char('.'))) continue;
@@ -74,13 +76,13 @@ void openAll(const QString& dir, const QByteArray& state, ModSet* out, QStringLi
         char err[300];
         const QByteArray root = QFile::encodeName(fi.filePath()), name = nm.toUtf8();
         if (!ps2_mod_open(&m, root.constData(), name.constData(), zipped ? 1 : 0, err, sizeof err)) {
-            if (err[0] && log) log->append(QStringLiteral("%1 : %2 (ignoré)").arg(nm, QString::fromUtf8(err)));
+            if (err[0] && log) log->append(TR("%1 : %2 (ignoré)").arg(nm, QString::fromUtf8(err)));
             continue;
         }
         bool dup = false;
         for (const Ps2Mod& o : out->v) dup |= std::strcmp(o.id, m.id) == 0;
         if (dup) {
-            if (log) log->append(QStringLiteral("%1 : l'identifiant « %2 » est déjà utilisé par un autre mod (ignoré)").arg(nm, QString::fromUtf8(m.id)));
+            if (log) log->append(TR("%1 : l'identifiant « %2 » est déjà utilisé par un autre mod (ignoré)").arg(nm, QString::fromUtf8(m.id)));
             ps2_mod_free(&m);
             continue;
         }
@@ -222,7 +224,7 @@ bool ModManager::writeState(const QList<ModInfo>& mods, QString* err) const {
         std::memset(&m[static_cast<size_t>(i)], 0, sizeof(Ps2Mod));
         const QByteArray id = mods[i].id.toUtf8();
         if (id.isEmpty() || id.size() > PS2_MOD_ID_MAX) {
-            if (err) *err = QStringLiteral("Identifiant de mod invalide : %1").arg(mods[i].id);
+            if (err) *err = TR("Identifiant de mod invalide : %1").arg(mods[i].id);
             return false;
         }
         std::memcpy(m[static_cast<size_t>(i)].id, id.constData(), static_cast<size_t>(id.size()));
@@ -231,13 +233,13 @@ bool ModManager::writeState(const QList<ModInfo>& mods, QString* err) const {
     QByteArray buf(static_cast<qsizetype>(mods.size()) * (PS2_MOD_ID_MAX + 8) + 256, '\0');
     const size_t n = ps2_mods_state_write(m.data(), static_cast<uint32_t>(m.size()), buf.data(), static_cast<size_t>(buf.size()));
     if (!n) {
-        if (err) *err = QStringLiteral("État des mods trop long.");
+        if (err) *err = TR("État des mods trop long.");
         return false;
     }
     QDir().mkpath(root_);
     QSaveFile f(statePath_);
     if (!f.open(QIODevice::WriteOnly) || f.write(buf.constData(), static_cast<qint64>(n)) != static_cast<qint64>(n) || !f.commit()) {
-        if (err) *err = QStringLiteral("Écriture impossible : %1").arg(statePath_);
+        if (err) *err = TR("Écriture impossible : %1").arg(statePath_);
         return false;
     }
     return true;
@@ -252,7 +254,7 @@ bool ModManager::setEnabled(const QString& id, bool on, QString* err) const {
             found = true;
         }
     if (!found) {
-        if (err) *err = QStringLiteral("Mod introuvable : %1").arg(id);
+        if (err) *err = TR("Mod introuvable : %1").arg(id);
         return false;
     }
     return writeState(l, err);
@@ -264,7 +266,7 @@ bool ModManager::move(const QString& id, int delta, QString* err) const {
     for (int k = 0; k < l.size(); ++k)
         if (l[k].id == id) i = k;
     if (i < 0) {
-        if (err) *err = QStringLiteral("Mod introuvable : %1").arg(id);
+        if (err) *err = TR("Mod introuvable : %1").arg(id);
         return false;
     }
     const int j = std::clamp(i + delta, 0, static_cast<int>(l.size()) - 1);
@@ -289,26 +291,26 @@ ModCompat ModManager::compatibility(const ModInfo& m, const QString& serial, con
         if (text) *text = s;
     };
     if (m.game.isEmpty()) {
-        say(m.legacyPack ? QStringLiteral("Pack de textures sans version : chargé par toutes les versions ; une texture ne change que si la version affiche la même image (non vérifié).")
-                         : QStringLiteral("Le mod ne précise pas sa version : chargé par toutes les versions (non vérifié)."));
+        say(m.legacyPack ? TR("Pack de textures sans version : chargé par toutes les versions ; une texture ne change que si la version affiche la même image (non vérifié).")
+                         : TR("Le mod ne précise pas sa version : chargé par toutes les versions (non vérifié)."));
         return ModCompat::Unspecified;
     }
     const auto v = catalog.find(m.game);
     if (!serial.isEmpty() && m.game == serial) { // the game compares the same way (strcmp, ps2_runner.c)
-        say(v ? QStringLiteral("Fait pour cette version : %1, %2 (%3).").arg(v->title, v->region, m.game)
-              : QStringLiteral("Fait pour cette version (%1).").arg(m.game));
+        say(v ? TR("Fait pour cette version : %1, %2 (%3).").arg(v->title, v->region, m.game)
+              : TR("Fait pour cette version (%1).").arg(m.game));
         return ModCompat::Compatible;
     }
     if (v && v->serial != m.game) { // the catalogue's lookup is looser than the game's strcmp
-        say(QStringLiteral("Version écrite « %1 » : le jeu compare exactement et ignore ce mod (attendu « %2 »).").arg(m.game, v->serial));
+        say(TR("Version écrite « %1 » : le jeu compare exactement et ignore ce mod (attendu « %2 »).").arg(m.game, v->serial));
         return ModCompat::UnknownGame;
     }
     if (v) {
-        say(QStringLiteral("Fait pour %1, %2 (%3) : ignoré par %4.")
-                .arg(v->title, v->region, m.game, serial.isEmpty() ? QStringLiteral("les autres versions") : serial));
+        say(TR("Fait pour %1, %2 (%3) : ignoré par %4.")
+                .arg(v->title, v->region, m.game, serial.isEmpty() ? TR("les autres versions") : serial));
         return ModCompat::OtherVersion;
     }
-    say(QStringLiteral("Version inconnue « %1 » : le jeu ignore ce mod.").arg(m.game));
+    say(TR("Version inconnue « %1 » : le jeu ignore ce mod.").arg(m.game));
     return ModCompat::UnknownGame;
 }
 
@@ -330,7 +332,7 @@ ModAnalysis ModManager::analyse(const ProgressFn& progress, const std::atomic_bo
         QString err;
         tex[i] = textureNames(*on[i], &err);
         if (tex[i].isEmpty() && (on[i]->legacy_pack || on[i]->textures[0]))
-            a.notes.append(QStringLiteral("%1 : aucune texture lisible (%2)").arg(idOf(on[i]), err));
+            a.notes.append(TR("%1 : aucune texture lisible (%2)").arg(idOf(on[i]), err));
         if (progress) progress(static_cast<qint64>(i) + 1, total);
     }
     for (size_t i = 0; i < on.size(); ++i)
@@ -345,7 +347,7 @@ ModAnalysis ModManager::analyse(const ProgressFn& progress, const std::atomic_bo
             c.mods = {idOf(on[i]), idOf(on[j])};
             c.winner = c.mods.first();
             c.count = static_cast<int>(shared.size());
-            c.what = QStringLiteral("%1 texture(s) en commun (%2%3)")
+            c.what = TR("%1 texture(s) en commun (%2%3)")
                          .arg(shared.size())
                          .arg(shared.mid(0, 3).join(QStringLiteral(", ")), shared.size() > 3 ? QStringLiteral(", …") : QString());
             a.conflicts.append(c);
@@ -376,10 +378,10 @@ ModAnalysis ModManager::analyse(const ProgressFn& progress, const std::atomic_bo
         c.winner = c.mods.first();
         c.count = 1;
         c.critical = unreadable || digests.size() > 1;
-        c.what = QStringLiteral("%1 entrée %2 %3")
+        c.what = TR("%1 entrée %2 %3")
                      .arg(key.first)
                      .arg(key.second)
-                     .arg(c.critical ? QStringLiteral("remplacée par des contenus différents") : QStringLiteral("remplacée par le même contenu"));
+                     .arg(c.critical ? TR("remplacée par des contenus différents") : TR("remplacée par le même contenu"));
         a.conflicts.append(c);
     }
 
@@ -408,8 +410,8 @@ ModAnalysis ModManager::analyse(const ProgressFn& progress, const std::atomic_bo
                 c.winner = c.mods.first();
                 c.count = 1;
                 c.critical = !same;
-                c.what = same ? QStringLiteral("même valeur écrite : %1").arg(patchText(ph))
-                              : QStringLiteral("mémoire commune : %1 contre %2").arg(patchText(ph), patchText(pl));
+                c.what = same ? TR("même valeur écrite : %1").arg(patchText(ph))
+                              : TR("mémoire commune : %1 contre %2").arg(patchText(ph), patchText(pl));
                 a.conflicts.append(c);
             }
     }
@@ -421,19 +423,19 @@ ModImportResult ModManager::importFolder(const QString& folder, const ProgressFn
     ModImportResult r;
     const QFileInfo src(folder);
     if (!src.isDir()) {
-        r.error = QStringLiteral("Ce n'est pas un dossier : %1").arg(folder);
+        r.error = TR("Ce n'est pas un dossier : %1").arg(folder);
         return r;
     }
     if (inside(folder, modsDir_)) {
-        r.error = QStringLiteral("Ce dossier est déjà dans le dossier des mods.");
+        r.error = TR("Ce dossier est déjà dans le dossier des mods.");
         return r;
     }
     Ps2Mod m;
     char err[300];
     const QByteArray root = QFile::encodeName(src.absoluteFilePath()), nm = src.fileName().toUtf8();
     if (!ps2_mod_open(&m, root.constData(), nm.constData(), 0, err, sizeof err)) {
-        r.error = err[0] ? QStringLiteral("Mod refusé : %1").arg(QString::fromUtf8(err))
-                         : QStringLiteral("Ce dossier n'est pas un mod : pas de mod.json à sa racine.");
+        r.error = err[0] ? TR("Mod refusé : %1").arg(QString::fromUtf8(err))
+                         : TR("Ce dossier n'est pas un mod : pas de mod.json à sa racine.");
         return r;
     }
     r.id = QString::fromUtf8(m.id);
@@ -441,25 +443,25 @@ ModImportResult ModManager::importFolder(const QString& folder, const ProgressFn
     // the files the manifest names must be there (the game would skip them)
     for (uint32_t k = 0; k < m.files; ++k)
         if (!QFileInfo(src.absoluteFilePath() + QLatin1Char('/') + QString::fromUtf8(m.file[k].file)).isFile())
-            r.warnings.append(QStringLiteral("Fichier absent du mod : %1 (entrée %2 non remplacée)").arg(QString::fromUtf8(m.file[k].file)).arg(m.file[k].entry));
+            r.warnings.append(TR("Fichier absent du mod : %1 (entrée %2 non remplacée)").arg(QString::fromUtf8(m.file[k].file)).arg(m.file[k].entry));
     if (m.textures[0] && !QFileInfo(src.absoluteFilePath() + QLatin1Char('/') + QString::fromUtf8(m.textures)).isDir())
-        r.warnings.append(QStringLiteral("Dossier de textures absent : %1").arg(QString::fromUtf8(m.textures)));
+        r.warnings.append(TR("Dossier de textures absent : %1").arg(QString::fromUtf8(m.textures)));
     ps2_mod_free(&m);
     for (const ModInfo& o : scan())
         if (o.id == r.id) {
-            r.error = QStringLiteral("Un mod avec l'identifiant « %1 » est déjà installé (%2). Retirez-le d'abord.").arg(r.id, o.fileName);
+            r.error = TR("Un mod avec l'identifiant « %1 » est déjà installé (%2). Retirez-le d'abord.").arg(r.id, o.fileName);
             return r;
         }
     const QString dest = modsDir_ + QLatin1Char('/') + r.id;
     if (QFileInfo::exists(dest)) {
-        r.error = QStringLiteral("%1 existe déjà dans le dossier des mods : rien n'est écrasé.").arg(r.id);
+        r.error = TR("%1 existe déjà dans le dossier des mods : rien n'est écrasé.").arg(r.id);
         return r;
     }
     // copied into a hidden folder (ignored by the game), renamed when complete
     const QString tmp = modsDir_ + QStringLiteral("/.import-") + r.id;
     QDir(tmp).removeRecursively(); // a hidden leftover of an interrupted import of ours
     if (!QDir().mkpath(tmp)) {
-        r.error = QStringLiteral("Création impossible : %1").arg(tmp);
+        r.error = TR("Création impossible : %1").arg(tmp);
         return r;
     }
     QStringList files;
@@ -478,7 +480,7 @@ ModImportResult ModManager::importFolder(const QString& folder, const ProgressFn
     for (int i = 0; i < files.size(); ++i) {
         if (cancel && cancel->load()) {
             QDir(tmp).removeRecursively();
-            r.error = QStringLiteral("Import annulé : rien n'a été ajouté.");
+            r.error = TR("Import annulé : rien n'a été ajouté.");
             return r;
         }
         const QString rel = sdir.relativeFilePath(files[i]);
@@ -490,17 +492,17 @@ ModImportResult ModManager::importFolder(const QString& folder, const ProgressFn
         QDir().mkpath(QFileInfo(out).absolutePath());
         if (!QFile::copy(files[i], out)) {
             QDir(tmp).removeRecursively();
-            r.error = QStringLiteral("Copie impossible : %1").arg(rel);
+            r.error = TR("Copie impossible : %1").arg(rel);
             return r;
         }
         if (progress) progress(i + 1, files.size());
     }
     if (!QDir().rename(tmp, dest)) {
         QDir(tmp).removeRecursively();
-        r.error = QStringLiteral("Impossible de placer le mod dans %1").arg(dest);
+        r.error = TR("Impossible de placer le mod dans %1").arg(dest);
         return r;
     }
-    if (skipped) r.warnings.append(QStringLiteral("%1 lien(s) symbolique(s) non copié(s).").arg(skipped));
+    if (skipped) r.warnings.append(TR("%1 lien(s) symbolique(s) non copié(s).").arg(skipped));
     r.dest = dest;
     QString e;
     if (!setEnabled(r.id, true, &e)) r.warnings.append(e);
@@ -513,19 +515,19 @@ ModImportResult ModManager::importArchive(const QString& zipPath, const Progress
     const QFileInfo src(zipPath);
     const QString name = src.fileName();
     if (!src.isFile()) {
-        r.error = QStringLiteral("Fichier introuvable : %1").arg(zipPath);
+        r.error = TR("Fichier introuvable : %1").arg(zipPath);
         return r;
     }
     // the game only lists .zip files of the mods folder: the copy needs that name
     if (!isZipName(name) || !safeFileName(name)) {
-        r.error = QStringLiteral("Nom de fichier refusé (un nom en .zip sans caractère réservé est attendu) : %1").arg(name);
+        r.error = TR("Nom de fichier refusé (un nom en .zip sans caractère réservé est attendu) : %1").arg(name);
         return r;
     }
     // the content decides, not the name: a readable .zip directory first
     Ps2Zip z;
     const QByteArray path = QFile::encodeName(src.absoluteFilePath());
     if (!ps2_zip_open_file(&z, path.constData())) {
-        r.error = QStringLiteral("Ce fichier n'est pas une archive .zip lisible.");
+        r.error = TR("Ce fichier n'est pas une archive .zip lisible.");
         return r;
     }
     QSet<QString> entries;
@@ -536,37 +538,37 @@ ModImportResult ModManager::importArchive(const QString& zipPath, const Progress
     char err[300];
     const QByteArray nm = name.toUtf8();
     if (!ps2_mod_open(&m, path.constData(), nm.constData(), 1, err, sizeof err)) {
-        r.error = QStringLiteral("Mod refusé : %1").arg(QString::fromUtf8(err));
+        r.error = TR("Mod refusé : %1").arg(QString::fromUtf8(err));
         return r;
     }
     r.id = QString::fromUtf8(m.id);
     r.name = QString::fromUtf8(m.name);
     for (uint32_t k = 0; k < m.files; ++k)
         if (!entries.contains(QString::fromUtf8(m.file[k].file)))
-            r.warnings.append(QStringLiteral("Fichier absent de l'archive : %1 (entrée %2 non remplacée)").arg(QString::fromUtf8(m.file[k].file)).arg(m.file[k].entry));
+            r.warnings.append(TR("Fichier absent de l'archive : %1 (entrée %2 non remplacée)").arg(QString::fromUtf8(m.file[k].file)).arg(m.file[k].entry));
     QString terr;
     const int textures = static_cast<int>(textureNames(m, &terr).size());
     const bool legacy = m.legacy_pack;
     ps2_mod_free(&m);
     if (legacy && textures == 0) {
-        r.error = QStringLiteral("Ce .zip n'est pas un mod (pas de mod.json) et ne contient aucune texture du jeu. Noms attendus : ceux de l'export "
+        r.error = TR("Ce .zip n'est pas un mod (pas de mod.json) et ne contient aucune texture du jeu. Noms attendus : ceux de l'export "
                                  "(16 chiffres hexadécimaux) ou de DBZ Studio (eNNNN_0x…_tNNN.png), ou un textures.txt.");
         return r;
     }
-    if (legacy) r.warnings.append(QStringLiteral("Pack de textures (sans mod.json) : %1 texture(s).").arg(textures));
+    if (legacy) r.warnings.append(TR("Pack de textures (sans mod.json) : %1 texture(s).").arg(textures));
     for (const ModInfo& o : scan())
         if (o.id == r.id) {
-            r.error = QStringLiteral("Un mod avec l'identifiant « %1 » est déjà installé (%2). Retirez-le d'abord.").arg(r.id, o.fileName);
+            r.error = TR("Un mod avec l'identifiant « %1 » est déjà installé (%2). Retirez-le d'abord.").arg(r.id, o.fileName);
             return r;
         }
     QDir().mkpath(modsDir_);
     const QString dest = modsDir_ + QLatin1Char('/') + name;
     if (QFileInfo::exists(dest)) {
-        r.error = QStringLiteral("%1 existe déjà dans le dossier des mods : rien n'est écrasé.").arg(name);
+        r.error = TR("%1 existe déjà dans le dossier des mods : rien n'est écrasé.").arg(name);
         return r;
     }
     if (cancel && cancel->load()) {
-        r.error = QStringLiteral("Import annulé : rien n'a été ajouté.");
+        r.error = TR("Import annulé : rien n'a été ajouté.");
         return r;
     }
     if (hardLink(src.absoluteFilePath(), dest)) {
@@ -576,7 +578,7 @@ ModImportResult ModManager::importArchive(const QString& zipPath, const Progress
         QFile::remove(tmp);
         if (!QFile::copy(src.absoluteFilePath(), tmp) || !QFile::rename(tmp, dest)) {
             QFile::remove(tmp);
-            r.error = QStringLiteral("Copie impossible vers %1").arg(dest);
+            r.error = TR("Copie impossible vers %1").arg(dest);
             return r;
         }
     }
@@ -593,17 +595,17 @@ bool ModManager::removeArchive(const QString& id, QString* err) const {
     for (int i = 0; i < l.size(); ++i) {
         if (l[i].id != id) continue;
         if (!l[i].zipped || !inside(l[i].root, modsDir_)) {
-            if (err) *err = QStringLiteral("Ce mod est un dossier : le lanceur ne le supprime pas. Désactivez-le, ou supprimez vous-même %1").arg(l[i].root);
+            if (err) *err = TR("Ce mod est un dossier : le lanceur ne le supprime pas. Désactivez-le, ou supprimez vous-même %1").arg(l[i].root);
             return false;
         }
         if (!QFile::remove(l[i].root)) {
-            if (err) *err = QStringLiteral("Suppression impossible : %1").arg(l[i].root);
+            if (err) *err = TR("Suppression impossible : %1").arg(l[i].root);
             return false;
         }
         l.removeAt(i);
         return writeState(l, err);
     }
-    if (err) *err = QStringLiteral("Mod introuvable : %1").arg(id);
+    if (err) *err = TR("Mod introuvable : %1").arg(id);
     return false;
 }
 
@@ -617,13 +619,13 @@ ModRestoreResult ModManager::restore(const QList<Project>& projects, bool verify
         QDir().mkpath(backups_);
         const QString b = backups_ + QStringLiteral("/mods.ini.") + QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
         if (!QFile::copy(statePath_, b)) {
-            r.error = QStringLiteral("Copie de sauvegarde impossible : %1. Rien n'a été changé.").arg(b);
+            r.error = TR("Copie de sauvegarde impossible : %1. Rien n'a été changé.").arg(b);
             return r;
         }
         r.backup = b;
-        r.report.append(QStringLiteral("Copie de l'ancien mods.ini : %1").arg(b));
+        r.report.append(TR("Copie de l'ancien mods.ini : %1").arg(b));
     } else {
-        r.report.append(QStringLiteral("Pas de mods.ini : aucun mod n'avait été activé par un lanceur."));
+        r.report.append(TR("Pas de mods.ini : aucun mod n'avait été activé par un lanceur."));
     }
     // 2. every mod off, order kept
     for (ModInfo& m : l) {
@@ -635,15 +637,15 @@ ModRestoreResult ModManager::restore(const QList<Project>& projects, bool verify
         r.error = err;
         return r;
     }
-    r.report.append(QStringLiteral("%1 mod(s) désactivé(s) sur %2 ; les mods restent dans %3 (rien n'est supprimé).").arg(r.disabled).arg(r.mods).arg(modsDir_));
+    r.report.append(TR("%1 mod(s) désactivé(s) sur %2 ; les mods restent dans %3 (rien n'est supprimé).").arg(r.disabled).arg(r.mods).arg(modsDir_));
     // 3. read back as the game reads it
     {
         const QList<ModInfo> back = scan();
         r.stateVerified = std::none_of(back.begin(), back.end(), [](const ModInfo& m) { return m.enabled; });
     }
-    r.report.append(r.stateVerified ? QStringLiteral("Vérifié : relu comme le jeu le lit, aucun mod n'est actif.")
-                                    : QStringLiteral("⚠ Relecture : un mod est encore actif (mods.ini non pris en compte ?)."));
-    r.report.append(QStringLiteral("Les mods n'agissent qu'en mémoire au lancement du jeu (couche de lecture du disque, textures, valeurs) : "
+    r.report.append(r.stateVerified ? TR("Vérifié : relu comme le jeu le lit, aucun mod n'est actif.")
+                                    : TR("⚠ Relecture : un mod est encore actif (mods.ini non pris en compte ?)."));
+    r.report.append(TR("Les mods n'agissent qu'en mémoire au lancement du jeu (couche de lecture du disque, textures, valeurs) : "
                                    "l'ISO n'est jamais écrite."));
     // 4. the ISOs compared with the hash recorded when they were added
     if (verifyIsos) {
@@ -664,21 +666,21 @@ ModRestoreResult ModManager::restore(const QList<Project>& projects, bool verify
             }, cancel);
             base += QFileInfo(p.isoPath).size();
             if (h.status == HashResult::Status::Cancelled) {
-                r.report.append(QStringLiteral("Vérification des ISO annulée."));
+                r.report.append(TR("Vérification des ISO annulée."));
                 break;
             }
             if (h.status != HashResult::Status::Ok) r.isoUnchecked.append(label + QStringLiteral(" (%1)").arg(h.error));
             else if (h.sha256.compare(p.sha256, Qt::CaseInsensitive) == 0) r.isoOk.append(label);
             else r.isoChanged.append(label);
         }
-        r.report.append(QStringLiteral("ISO identiques à leur ajout (SHA-256) : %1 ; différentes : %2 ; absentes : %3 ; non vérifiées : %4.")
+        r.report.append(TR("ISO identiques à leur ajout (SHA-256) : %1 ; différentes : %2 ; absentes : %3 ; non vérifiées : %4.")
                             .arg(r.isoOk.size())
                             .arg(r.isoChanged.size())
                             .arg(r.isoMissing.size())
                             .arg(r.isoUnchecked.size()));
     }
     r.ok = r.stateVerified;
-    if (!r.ok) r.error = QStringLiteral("La relecture de mods.ini montre encore un mod actif.");
+    if (!r.ok) r.error = TR("La relecture de mods.ini montre encore un mod actif.");
     return r;
 }
 

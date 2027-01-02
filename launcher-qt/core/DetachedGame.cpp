@@ -1,6 +1,8 @@
 // FR : Jeu lancé indépendamment du lanceur (DEC-143).
 #include "core/DetachedGame.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -51,7 +53,7 @@ bool DetachedGame::start(const LaunchPlan& plan, const QString& workingDir, QStr
     {
         QFile f(log_);
         if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            if (error) *error = QStringLiteral("journal du jeu impossible à créer : %1 (%2)").arg(log_, f.errorString());
+            if (error) *error = TR("journal du jeu impossible à créer : %1 (%2)").arg(log_, f.errorString());
             state_ = State::Exited;
             return false;
         }
@@ -90,7 +92,7 @@ bool DetachedGame::start(const LaunchPlan& plan, const QString& workingDir, QStr
 #endif
     qint64 pid = 0;
     if (!p.startDetached(&pid) || pid <= 0) {
-        if (error) *error = QStringLiteral("impossible de démarrer %1 (%2)").arg(plan.program, p.errorString());
+        if (error) *error = TR("impossible de démarrer %1 (%2)").arg(plan.program, p.errorString());
         state_ = State::Exited;
         return false;
     }

@@ -105,6 +105,41 @@ class CoreTests : public QObject {
 private Q_SLOTS:
     void deviceFit();
     void quality();
+    // DEC-212: the Japanese opening needs the Japanese version of the same game, prepared, its disc still there
+    void japaneseOpening() {
+        QTemporaryDir tmp;
+        const QString iso = tmp.path() + QStringLiteral("/jp.iso");
+        QFile f(iso);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.close();
+        auto project = [&](const char* serial, const char* game, ProjectState state) {
+            Project p;
+            p.serial = QLatin1String(serial);
+            p.gameId = QLatin1String(game);
+            p.platformId = QStringLiteral("ps2");
+            p.isoPath = iso;
+            p.state = state;
+            return p;
+        };
+        const Project eu = project("SLES-51839", "budokai2", ProjectState::Decompiled);
+        Project jp = project("SLPS-25330", "budokai2", ProjectState::Decompiled);
+        const QString key = QStringLiteral("PS2_RUNNER_OPENING");
+        auto opening = [&](const Project& of, const QList<Project>& all, bool on) {
+            LaunchPlan plan;
+            GameRunner::applyOpening(plan, of, all, on);
+            return plan.environment.value(key);
+        };
+        QCOMPARE(opening(eu, {eu, jp}, true), iso);
+        QCOMPARE(opening(eu, {eu, jp}, false), QString());
+        QCOMPARE(opening(eu, {eu}, true), QString());
+        QCOMPARE(opening(jp, {eu, jp}, true), QString());
+        QCOMPARE(opening(eu, {eu, project("SLPS-25460", "budokai3", ProjectState::Decompiled)}, true), QString());
+        jp.state = ProjectState::Registered;
+        QCOMPARE(opening(eu, {eu, jp}, true), QString());
+        jp.state = ProjectState::Decompiled;
+        jp.isoPath += QStringLiteral(".gone");
+        QCOMPARE(opening(eu, {eu, jp}, true), QString());
+    }
     // DEC-194
     void trophies() {
         const TrophyManager m = TrophyManager::builtin();
@@ -373,7 +408,7 @@ private Q_SLOTS:
         QTemporaryDir dir;
         SettingsManager s(dir.filePath(QStringLiteral("settings.json")));
         QVERIFY(s.load());
-        QCOMPARE(s.stringValue(QStringLiteral("general/language")), QStringLiteral("fr"));
+        QCOMPARE(s.stringValue(QStringLiteral("general/language")), QStringLiteral("auto"));
         QCOMPARE(s.boolValue(QStringLiteral("games/copyIsoIntoWorkspace")), false);
         QVERIFY(!s.setValue(QStringLiteral("performance/threads"), QStringLiteral("eight"))); // wrong type
         QVERIFY(!s.setValue(QStringLiteral("nope/key"), 1));
@@ -414,7 +449,7 @@ private Q_SLOTS:
         QString err;
         QVERIFY(!s.load(&err));
         QVERIFY(!err.isEmpty());
-        QCOMPARE(s.stringValue(QStringLiteral("general/language")), QStringLiteral("fr"));
+        QCOMPARE(s.stringValue(QStringLiteral("general/language")), QStringLiteral("auto"));
         QFile g(path);
         QVERIFY(g.open(QIODevice::ReadOnly));
         QCOMPARE(g.readAll(), QByteArray("{ damaged"));

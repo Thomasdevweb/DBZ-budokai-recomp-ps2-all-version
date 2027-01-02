@@ -42,6 +42,16 @@ void ps2_host_input_sample(Ps2HostInput* in, Ps2HostState* out);
 void ps2_host_input_rumble(Ps2HostInput* in, uint16_t low, uint16_t high);
 /* Name of the active gamepad (the last one used), or NULL. */
 const char* ps2_host_input_gamepad(const Ps2HostInput* in);
+/* Family of the active gamepad, from SDL's type, its maker and the letters
+ * SDL gives its buttons: which pictures of buttons to show (DEC-211). */
+enum {
+    PS2_PAD_NONE, PS2_PAD_XBOX360, PS2_PAD_XBOX, PS2_PAD_PS4, PS2_PAD_PS5, PS2_PAD_SWITCH, PS2_PAD_ABXY, PS2_PAD_GENERIC,
+    PS2_PAD_CROSSES /* PlayStation 3, adapters of PlayStation 2 pads */
+};
+int ps2_host_input_family(const Ps2HostInput* in);
+/* Letter or digit of a key of Ps2HostState on the player's keyboard (AZERTY,
+ * QWERTZ...), 0 if it has none. */
+char ps2_host_input_key_letter(int key);
 /* Gamepads open; mappings read from the PS2_RUNNER_PAD_DB files. */
 int ps2_host_input_count(const Ps2HostInput* in);
 int ps2_host_input_db_mappings(const Ps2HostInput* in);

@@ -97,6 +97,7 @@ typedef struct Ps2HsynVoice {
     uint8_t base;               /* sample +0xb: note of the recorded pitch */
     uint16_t bend_dn, bend_up;  /* split +6 / +8: bend range down / up (1/128 semitone) */
     uint32_t k;                 /* v +0x3c: sample rate factor */
+    uint8_t aux;                /* DEC-215: also in the second output (the tag given by pick), 0: no */
 } Ps2HsynVoice;
 
 /* MIDI channel of the MIDI port (0x760: 0x38 bytes) */
@@ -133,6 +134,7 @@ typedef struct Ps2Hsyn {
     int32_t ring[PS2_HSYN_RING][2][2];
     int32_t wet[PS2_HSYN_RING][2][2]; /* reverb input of the same frames */
     Ps2HsynReverb rev[2];
+    int32_t aux[PS2_HSYN_RING]; /* DEC-215: the voices chosen, mono, same frames */
     uint64_t rendered;          /* frames rendered so far */
     uint8_t started;
     uint8_t mono;               /* sceHSyn_SetOutputMode: 1 = mono (byte 0xf0c0, 0 at init = stereo) */
@@ -170,6 +172,20 @@ void ps2_hsyn_sound_off(Ps2Hsyn* h, uint32_t port, uint64_t frame);
 /* Adds frames [end - n, end) to lr (stereo, n frames), core c scaled by
  * gain[2 * c + side] (Q15, the core's master volume). */
 void ps2_hsyn_mix(Ps2Hsyn* h, uint64_t end, int16_t* lr, uint32_t n, const int32_t* gain);
+/* FR : seconde sortie (haut-parleur de la manette) : voix choisies a leur depart (DEC-215). */
+/* DEC-215: a second output, mono, of chosen voices (the normal one is not
+ * changed). pick: called at each note-on of an SE port, returns the tag of
+ * the voice (0: not chosen); it may call ps2_hsyn_aux_tag. out: the sound of
+ * each ps2_hsyn_mix, the same frames. NULL: none. */
+typedef struct Ps2HsynAux {
+    void* user;
+    int (*pick)(void* user, struct Ps2Hsyn* h, uint32_t port, uint32_t d1);
+    void (*out)(void* user, const int16_t* mono, uint32_t n);
+} Ps2HsynAux;
+void ps2_hsyn_aux(const Ps2HsynAux* a);
+/* the sounding voices of a port (-1: all) whose tag is `was` and for which
+ * want(d1) is not 0 (NULL: all) get the tag `tag` */
+void ps2_hsyn_aux_tag(struct Ps2Hsyn* h, int port, int was, int tag, int (*want)(uint32_t d1));
 /* Renders the voices up to output frame `frame` (nothing if already there). */
 void ps2_hsyn_render_to(Ps2Hsyn* h, uint64_t frame);
 /* SPU2 ADPCM block (16 bytes) -> 28 samples; old / older: filter history */

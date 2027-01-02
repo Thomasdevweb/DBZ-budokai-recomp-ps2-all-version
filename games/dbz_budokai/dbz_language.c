@@ -15,12 +15,13 @@ typedef struct BuildL {
     int base;
 } BuildL;
 static const BuildL builds[] = {
-    {"Budokai 1, PAL", 0x004eceecu, 0x005e6a08u, 0},
+    {"Budokai 1, PAL", 0x004eceecu, 0x004cfb3cu, 0},
     {"Budokai 2, PAL", 0x003a4b98u, 0x00694068u, 0},
     {"Budokai 3, PAL", 0x008ad6bcu, 0x004e3e1cu, 2},
     {"Budokai 3 Collector's Edition, PAL", 0x008660bcu, 0x0042cef0u, 2},
 };
 static const char* const codes[DBZ_LANG_COUNT] = {"en", "fr", "de", "it", "es"};
+static const char names1[DBZ_LANG_COUNT][5] = {"en.a", "fr.a", "ge.a", "it.a", "sp.a"};
 
 enum { OFF, WAIT, MOVE, CONFIRM, FADE, PLAY };
 #define PAD_DOWN 0x0040u /* PS2_DS2_DOWN */
@@ -30,7 +31,7 @@ enum { OFF, WAIT, MOVE, CONFIRM, FADE, PLAY };
  * the player's choice once it has stayed STEADY */
 enum { STEP = 10, HELD = 4, LIMIT = 900, FADED = 100, STEADY = 120 };
 
-static const BuildL* B;
+static const BuildL *B, *version_of;
 static int want, kept = -1, moves, seen, before;
 static unsigned t, since;
 static _Atomic int step;
@@ -94,6 +95,7 @@ int dbz_language_install(const char* version, const char* dir, const char* count
     before = -1;
     for (size_t i = 0; version && i < sizeof builds / sizeof builds[0]; ++i)
         if (!strcmp(builds[i].name, version)) B = &builds[i];
+    version_of = B;
     if (!B) return 0;
     const char* e = getenv("DBZ_LANGUAGE");
     if (e && !strcmp(e, "ask")) { B = NULL; return 0; }
@@ -119,6 +121,22 @@ int dbz_language_install(const char* version, const char* dir, const char* count
     return 1;
 }
 
+/* FR : langue du jeu ; dans Budokai 1 elle est lue dans les noms des fichiers de texte (ISSUE-168). */
+/* The language of the game, -1 unknown. Budokai 1 writes it into the names
+ * of its text files ("..._fr.a..."); while that place holds something else
+ * (a screen's code is being loaded) the last one read is kept. */
+static int language_of(const Ps2Ctx* c) {
+    static int last = -1;
+    if (!version_of) return -1;
+    const uint8_t* p = c->ram + version_of->chosen;
+    if (version_of == &builds[0]) {
+        for (int i = 0; i < DBZ_LANG_COUNT; ++i) if (!memcmp(p, names1[i], 4)) last = i;
+        return last;
+    }
+    const int l = (int)*p - version_of->base;
+    return l >= 0 && l < DBZ_LANG_COUNT ? l : -1;
+}
+int dbz_language_shown(const Ps2Ctx* c) { return language_of(c); }
 int dbz_language_busy(void) { const int s = step; return s != OFF && s != PLAY; }
 uint16_t dbz_language_buttons(void) { return held; }
 
@@ -127,7 +145,7 @@ void dbz_language_vblank(const Ps2Ctx* c) {
     ++t;
     ++since;
     if (step == PLAY) {
-        const int now = (int)c->ram[B->chosen] - B->base;
+        const int now = language_of(c);
         if (now != before) {
             before = now;
             since = 0;

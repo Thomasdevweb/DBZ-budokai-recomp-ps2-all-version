@@ -1,6 +1,8 @@
 // FR : Sondes de plateformes (PS2 active ; PS1, PS3, GameCube/Wii, Xbox : détection seulement).
 #include "core/PlatformDetector.hpp"
 
+#include "core/Lang.hpp"
+
 #include "formats/system_cnf.hpp"
 
 #include <QRegularExpression>
@@ -50,7 +52,7 @@ public:
         const auto boot = sc.boot_path.empty() ? std::nullopt : iso->find(sc.boot_path);
         if (!boot || boot->is_directory || boot->size < 52) {
             m.confidence = Confidence::Possible;
-            m.evidence = QStringLiteral("SYSTEM.CNF avec BOOT2, mais l'exécutable %1 est absent : disque incomplet ou endommagé")
+            m.evidence = TR("SYSTEM.CNF avec BOOT2, mais l'exécutable %1 est absent : disque incomplet ou endommagé")
                              .arg(QString::fromStdString(sc.boot_path));
             return m;
         }
@@ -59,18 +61,18 @@ public:
             iso->open(*boot).read_at(0, h);
         } catch (const std::exception&) {
             m.confidence = Confidence::Possible;
-            m.evidence = QStringLiteral("exécutable de démarrage illisible");
+            m.evidence = TR("exécutable de démarrage illisible");
             return m;
         }
         const bool elf = std::memcmp(h.data(), "\x7f" "ELF", 4) == 0 && h[4] == 1 /* 32-bit */ && h[5] == 1 /* LE */;
         const unsigned machine = unsigned(h[18]) | (unsigned(h[19]) << 8);
         if (!elf || machine != 8 /* EM_MIPS */) {
             m.confidence = Confidence::Possible;
-            m.evidence = QStringLiteral("SYSTEM.CNF avec BOOT2, mais l'exécutable n'est pas un ELF MIPS");
+            m.evidence = TR("SYSTEM.CNF avec BOOT2, mais l'exécutable n'est pas un ELF MIPS");
             return m;
         }
         m.confidence = Confidence::Certain;
-        m.evidence = QStringLiteral("SYSTEM.CNF (BOOT2 = %1), exécutable ELF MIPS R5900 présent")
+        m.evidence = TR("SYSTEM.CNF (BOOT2 = %1), exécutable ELF MIPS R5900 présent")
                          .arg(QString::fromStdString(sc.boot2));
         return m;
     }
@@ -97,11 +99,11 @@ public:
             }
             if (boot && !boot2) {
                 m.confidence = Confidence::Certain;
-                m.evidence = QStringLiteral("SYSTEM.CNF avec BOOT (et non BOOT2)");
+                m.evidence = TR("SYSTEM.CNF avec BOOT (et non BOOT2)");
             }
         } else if (iso->find("/PSX.EXE")) {
             m.confidence = Confidence::Possible;
-            m.evidence = QStringLiteral("PSX.EXE à la racine");
+            m.evidence = TR("PSX.EXE à la racine");
         }
         return m;
     }
@@ -147,7 +149,7 @@ public:
         };
         if (be32(0x1C) == 0xC2339F3Du) {
             m.confidence = Confidence::Certain;
-            m.evidence = QStringLiteral("en-tête de disque GameCube (0xC2339F3D à 0x1C), code jeu %1")
+            m.evidence = TR("en-tête de disque GameCube (0xC2339F3D à 0x1C), code jeu %1")
                              .arg(QString::fromLatin1(reinterpret_cast<const char*>(h.data()), 6));
             // DEC-139: the game code is the catalogue's serial for a GameCube disc
             if (const auto& g = disc.gameCube()) {
@@ -160,7 +162,7 @@ public:
             m.id = QStringLiteral("wii");
             m.name = QStringLiteral("Wii");
             m.confidence = Confidence::Certain;
-            m.evidence = QStringLiteral("en-tête de disque Wii (0x5D1C9EA3 à 0x18)");
+            m.evidence = TR("en-tête de disque Wii (0x5D1C9EA3 à 0x18)");
         }
         return m;
     }
@@ -179,7 +181,7 @@ public:
             if (!disc.readRaw(partition + 0x10000ull, b)) continue;
             if (std::memcmp(b.data(), kMagic, 20) == 0) {
                 m.confidence = Confidence::Certain;
-                m.evidence = QStringLiteral("système de fichiers XDVDFS (MICROSOFT*XBOX*MEDIA à 0x%1)")
+                m.evidence = TR("système de fichiers XDVDFS (MICROSOFT*XBOX*MEDIA à 0x%1)")
                                  .arg(partition + 0x10000ull, 0, 16);
                 return m;
             }
@@ -217,18 +219,18 @@ DetectionResult PlatformDetector::detect(const DiscImage& disc) const {
     }
     if (!r.best) {
         r.message = disc.format() == ContainerFormat::Unknown
-                        ? QStringLiteral("Aucune signature de disque reconnue : ce fichier n'est pas une image de disque prise en charge.")
-                        : QStringLiteral("Système de fichiers lu, mais aucune plateforme reconnue (pas de SYSTEM.CNF ni d'autre signature connue).");
+                        ? TR("Aucune signature de disque reconnue : ce fichier n'est pas une image de disque prise en charge.")
+                        : TR("Système de fichiers lu, mais aucune plateforme reconnue (pas de SYSTEM.CNF ni d'autre signature connue).");
     } else if (r.ambiguous) {
         r.best.reset();
-        r.message = QStringLiteral("Signatures de plusieurs plateformes trouvées : plateforme incertaine, aucune action proposée.");
+        r.message = TR("Signatures de plusieurs plateformes trouvées : plateforme incertaine, aucune action proposée.");
     } else if (r.best->confidence == Confidence::Possible) {
-        r.message = QStringLiteral("Plateforme probable : %1 (%2). Détection non certaine.").arg(r.best->name, r.best->evidence);
+        r.message = TR("Plateforme probable : %1 (%2). Détection non certaine.").arg(r.best->name, r.best->evidence);
     } else if (!r.best->enabled) {
-        r.message = QStringLiteral("Disque %1 reconnu (%2). Cette plateforme n'est pas encore prise en charge par le lanceur.")
+        r.message = TR("Disque %1 reconnu (%2). Cette plateforme n'est pas encore prise en charge par le lanceur.")
                         .arg(r.best->name, r.best->evidence);
     } else {
-        r.message = QStringLiteral("Disque %1 : %2.").arg(r.best->name, r.best->evidence);
+        r.message = TR("Disque %1 : %2.").arg(r.best->name, r.best->evidence);
     }
     return r;
 }

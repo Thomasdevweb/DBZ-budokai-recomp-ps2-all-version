@@ -4,7 +4,7 @@
  * "L1 : EXIT", then a question. The functions of these three screens (found
  * by listing what each screen calls) are wrapped: nothing is shown anywhere
  * else, and the menu behind gets no button while the question is asked. Budokai 1
- * Japan keeps its own EXIT entry (DEC-097) where it has it. */
+ * has an EXIT entry in its start menu instead (DEC-097, DEC-209). */
 #ifndef DBZ_EXIT_H
 #define DBZ_EXIT_H
 

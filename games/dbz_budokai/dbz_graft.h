@@ -105,6 +105,8 @@ void dbz_graft_vblank(Ps2Ctx* c);
 /* DEC-201: 1 while Budokai 1 Japan's title menu has its own EXIT entry
  * (DEC-097) */
 int dbz_graft_title_exit(void);
+/* DEC-209: 1 when the menu of this game gets its own EXIT entry (Budokai 1) */
+int dbz_graft_has_exit(void);
 
 /* DEC-110: 1 while a fight runs (its input function ran in the last 2
  * VBLANKs), 0 in the menus, the title and the story scenes, or when the

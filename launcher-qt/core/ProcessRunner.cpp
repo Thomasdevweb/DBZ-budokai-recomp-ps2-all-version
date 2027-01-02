@@ -1,6 +1,8 @@
 // FR : Processus externes en parallèle.
 #include "core/ProcessRunner.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QElapsedTimer>
 #include <QFile>
 #include <QProcess>
@@ -67,7 +69,7 @@ JobOutcome ProcessRunner::run(const std::vector<Job>& jobs, int parallel, const 
         if (cancel && cancel->load()) {
             killAll();
             out.cancelled = true;
-            out.error = QStringLiteral("annulé");
+            out.error = TR("annulé");
             logLine(QStringLiteral("-- annulé par l'utilisateur"));
             return out;
         }
@@ -106,7 +108,7 @@ JobOutcome ProcessRunner::run(const std::vector<Job>& jobs, int parallel, const 
             s.proc->start();
             s.timer.start();
             if (!s.proc->waitForStarted(30000)) {
-                out.error = QStringLiteral("%1 : impossible de démarrer %2 (%3)").arg(j.label, j.argv.value(0), s.proc->errorString());
+                out.error = TR("%1 : impossible de démarrer %2 (%3)").arg(j.label, j.argv.value(0), s.proc->errorString());
                 logLine(out.error);
                 killAll();
                 return out;
@@ -123,7 +125,7 @@ JobOutcome ProcessRunner::run(const std::vector<Job>& jobs, int parallel, const 
             }
             const Job& j = jobs[s.index];
             if (s.proc->exitStatus() != QProcess::NormalExit || s.proc->exitCode() != 0) {
-                out.error = QStringLiteral("%1 : échec (code %2)\n%3")
+                out.error = TR("%1 : échec (code %2)\n%3")
                                 .arg(j.label)
                                 .arg(s.proc->exitStatus() == QProcess::NormalExit ? s.proc->exitCode() : -1)
                                 .arg(QString::fromUtf8(s.tail).trimmed().right(1500));

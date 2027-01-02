@@ -1,6 +1,8 @@
 // FR : Jaquettes du joueur.
 #include "core/AssetManager.hpp"
 
+#include "core/Lang.hpp"
+
 #include "core/GameCatalog.hpp"
 
 #include <QDateTime>
@@ -75,11 +77,11 @@ QString AssetManager::bannerFor(const QString& gameId) const {
 bool AssetManager::setCover(const Project& p, const QString& image, QString* error) {
     const QString type = sniff(image);
     if (type.isEmpty()) {
-        if (error) *error = QStringLiteral("%1 n'est pas une image PNG, JPEG ou WebP").arg(image);
+        if (error) *error = TR("%1 n'est pas une image PNG, JPEG ou WebP").arg(image);
         return false;
     }
     if (!QDir().mkpath(layout_.covers())) {
-        if (error) *error = QStringLiteral("impossible de créer %1").arg(layout_.covers());
+        if (error) *error = TR("impossible de créer %1").arg(layout_.covers());
         return false;
     }
     // the version's previous cover(s) go to Backups/
@@ -90,13 +92,13 @@ bool AssetManager::setCover(const Project& p, const QString& image, QString* err
         const QString keep = layout_.backups() + QStringLiteral("/covers/") + p.serial + QLatin1Char('-') +
                              QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss")) + QLatin1Char('.') + ext;
         if (!QFile::rename(old, keep)) {
-            if (error) *error = QStringLiteral("impossible de mettre de côté %1").arg(old);
+            if (error) *error = TR("impossible de mettre de côté %1").arg(old);
             return false;
         }
     }
     const QString dest = layout_.covers() + QLatin1Char('/') + p.serial + QLatin1Char('.') + type;
     if (!QFile::copy(image, dest)) {
-        if (error) *error = QStringLiteral("copie impossible vers %1").arg(dest);
+        if (error) *error = TR("copie impossible vers %1").arg(dest);
         return false;
     }
     return true;

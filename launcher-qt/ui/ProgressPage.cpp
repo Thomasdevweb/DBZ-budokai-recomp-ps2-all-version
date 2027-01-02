@@ -1,6 +1,8 @@
 // FR : Page de progression : 7 étapes, barres globale et d'étape, détail, temps, vitesse, annulation.
 #include "ui/ProgressPage.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 #include "ui/Theme.hpp"
@@ -22,7 +24,7 @@ namespace dbzl::ui {
 namespace {
 QString duration(qint64 ms) {
     const qint64 s = ms / 1000;
-    return s >= 60 ? QStringLiteral("%1 min %2 s").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0')) : QStringLiteral("%1 s").arg(s);
+    return s >= 60 ? TR("%1 min %2 s").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0')) : QStringLiteral("%1 s").arg(s);
 }
 } // namespace
 
@@ -68,7 +70,7 @@ ProgressPage::ProgressPage(QWidget* parent) : QWidget(parent) {
     auto* cl = new QVBoxLayout(cur);
     cl->setContentsMargins(20, 16, 20, 16);
     cl->setSpacing(8);
-    auto* gl = new QLabel(QStringLiteral("Progression totale"));
+    auto* gl = new QLabel(TR("Progression totale"));
     gl->setObjectName(QStringLiteral("muted"));
     global_ = new GaugeBar;
     global_->setRange(0, 1000);
@@ -104,13 +106,13 @@ ProgressPage::ProgressPage(QWidget* parent) : QWidget(parent) {
     root->addWidget(warnings_);
 
     auto* buttons = new QHBoxLayout;
-    cancel_ = new SlantButton(QStringLiteral("Annuler"));
+    cancel_ = new SlantButton(TR("Annuler"));
     cancel_->setObjectName(QStringLiteral("danger"));
-    cont_ = new SlantButton(QStringLiteral("CONTINUER"));
+    cont_ = new SlantButton(TR("CONTINUER"));
     cont_->setObjectName(QStringLiteral("primary"));
-    retry_ = new SlantButton(QStringLiteral("Réessayer"));
-    log_ = new SlantButton(QStringLiteral("Ouvrir le journal"));
-    back_ = new SlantButton(QStringLiteral("Retour"));
+    retry_ = new SlantButton(TR("Réessayer"));
+    log_ = new SlantButton(TR("Ouvrir le journal"));
+    back_ = new SlantButton(TR("Retour"));
     buttons->addWidget(log_);
     buttons->addStretch(1);
     buttons->addWidget(cancel_);
@@ -131,9 +133,9 @@ void ProgressPage::start(const QString& gameTitle, bool rebuild) {
     rebuild_ = rebuild;
     running_ = true;
     current_ = 0;
-    title_->setText(rebuild ? QStringLiteral("Préparation du jeu") : QStringLiteral("Décompilation"));
-    subtitle_->setText(rebuild ? QStringLiteral("%1 — seules les unités modifiées sont recompilées.").arg(gameTitle)
-                               : QStringLiteral("%1 — l'ISO n'est jamais modifiée ; en cas d'interruption, le travail déjà fait est repris.").arg(gameTitle));
+    title_->setText(rebuild ? TR("Préparation du jeu") : TR("Décompilation"));
+    subtitle_->setText(rebuild ? TR("%1 — seules les unités modifiées sont recompilées.").arg(gameTitle)
+                               : TR("%1 — l'ISO n'est jamais modifiée ; en cas d'interruption, le travail déjà fait est repris.").arg(gameTitle));
     for (int i = 0; i < 7; ++i) {
         const bool used = !rebuild || i == 0 || i >= 5;
         stepIcons_[i]->setText(used ? (QStringLiteral("<span style='color:") + hex("muted") + QStringLiteral("'>○</span>")) : (QStringLiteral("<span style='color:") + hex("muted") + QStringLiteral("'>–</span>")));
@@ -141,7 +143,7 @@ void ProgressPage::start(const QString& gameTitle, bool rebuild) {
     }
     global_->setValue(0);
     step_->setValue(0);
-    stepTitle_->setText(QStringLiteral("Démarrage…"));
+    stepTitle_->setText(TR("Démarrage…"));
     detail_->setFullText({});
     stats_->clear();
     result_->hide();
@@ -164,25 +166,25 @@ void ProgressPage::setProgress(const PipelineProgress& p) {
                                        : (QStringLiteral("<span style='color:") + hex("accent") + QStringLiteral(";font-weight:900'>●</span>")));
     current_ = idx;
     global_->setValue(int(p.globalFraction * 1000.0));
-    global_->setFormat(QStringLiteral("%1 %").arg(QLocale(QLocale::French).toString(p.globalFraction * 100.0, 'f', 1)));
+    global_->setFormat(QStringLiteral("%1 %").arg(languageLocale().toString(p.globalFraction * 100.0, 'f', 1)));
     step_->setValue(int(p.stepFraction * 1000.0));
-    stepTitle_->setText(QStringLiteral("<b>Étape %1/%2 — %3</b>%4")
+    stepTitle_->setText(TR("<b>Étape %1/%2 — %3</b>%4")
                             .arg(p.step)
                             .arg(p.stepCount)
-                            .arg(p.stepTitle.toHtmlEscaped(), p.skipped ? QStringLiteral(" (déjà faite)") : QString()));
+                            .arg(p.stepTitle.toHtmlEscaped(), p.skipped ? TR(" (déjà faite)") : QString()));
     detail_->setFullText(p.detail);
     QStringList s;
-    s << QStringLiteral("Temps écoulé : %1").arg(duration(p.elapsedMs));
-    if (p.itemsTotal > 0) s << QStringLiteral("%1 / %2 %3").arg(p.itemsDone).arg(p.itemsTotal).arg(p.step == 6 ? QStringLiteral("unités") : QStringLiteral("fichiers"));
+    s << TR("Temps écoulé : %1").arg(duration(p.elapsedMs));
+    if (p.itemsTotal > 0) s << QStringLiteral("%1 / %2 %3").arg(p.itemsDone).arg(p.itemsTotal).arg(p.step == 6 ? TR("unités") : TR("fichiers"));
     if (p.bytesTotal > 0) s << QStringLiteral("%1 / %2").arg(humanSize(p.bytesDone), humanSize(p.bytesTotal));
     if (p.bytesPerSecond > 0) s << QStringLiteral("%1/s").arg(humanSize(qint64(p.bytesPerSecond)));
-    if (p.warnings > 0) s << (QStringLiteral("<span style='color:") + hex("warning") + QStringLiteral("'>%1 avertissement(s)</span>")).arg(p.warnings);
+    if (p.warnings > 0) s << (QStringLiteral("<span style='color:") + hex("warning") + TR("'>%1 avertissement(s)</span>")).arg(p.warnings);
     stats_->setText(s.join(QStringLiteral("  ·  ")));
 }
 
 void ProgressPage::setCancelling() {
     cancel_->setEnabled(false);
-    stepTitle_->setText(QStringLiteral("<b>Annulation…</b> (les processus en cours sont arrêtés, le travail terminé est conservé)"));
+    stepTitle_->setText(TR("<b>Annulation…</b> (les processus en cours sont arrêtés, le travail terminé est conservé)"));
 }
 
 void ProgressPage::setFinished(const PipelineResult& r, const QString& logPath) {
@@ -202,19 +204,19 @@ void ProgressPage::setFinished(const PipelineResult& r, const QString& logPath) 
     const QString msg = r.message.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>"));
     switch (r.status) {
     case PipelineResult::Status::Succeeded:
-        html = (QStringLiteral("<b style='color:") + hex("success") + QStringLiteral("'>Terminé.</b> %1")).arg(msg);
+        html = (QStringLiteral("<b style='color:") + hex("success") + TR("'>Terminé.</b> %1")).arg(msg);
         if (r.unitsCompiled + r.unitsReused > 0)
-            html += QStringLiteral("<br>%1 unité(s) compilée(s), %2 réutilisée(s).").arg(r.unitsCompiled).arg(r.unitsReused);
+            html += TR("<br>%1 unité(s) compilée(s), %2 réutilisée(s).").arg(r.unitsCompiled).arg(r.unitsReused);
         break;
     case PipelineResult::Status::Cancelled:
-        html = (QStringLiteral("<b style='color:") + hex("warning") + QStringLiteral("'>Annulé.</b> %1<br>Le travail terminé est conservé : la prochaine décompilation reprendra là où elle s'est arrêtée.")).arg(msg);
+        html = (QStringLiteral("<b style='color:") + hex("warning") + TR("'>Annulé.</b> %1<br>Le travail terminé est conservé : la prochaine décompilation reprendra là où elle s'est arrêtée.")).arg(msg);
         break;
     case PipelineResult::Status::Failed:
-        html = (QStringLiteral("<b style='color:") + hex("danger") + QStringLiteral("'>Échec.</b> %1<br><span style='color:") + hex("muted") + QStringLiteral("'>Journal : %2</span>")).arg(msg, logPath.toHtmlEscaped());
+        html = (QStringLiteral("<b style='color:") + hex("danger") + TR("'>Échec.</b> %1<br><span style='color:") + hex("muted") + TR("'>Journal : %2</span>")).arg(msg, logPath.toHtmlEscaped());
         break;
     }
     if (!r.modifiedSources.isEmpty())
-        html += QStringLiteral("<br>✎ Sources modifiées conservées : %1").arg(r.modifiedSources.join(QStringLiteral(", ")).toHtmlEscaped());
+        html += TR("<br>✎ Sources modifiées conservées : %1").arg(r.modifiedSources.join(QStringLiteral(", ")).toHtmlEscaped());
     // a path has no space to be cut at: it made the page wider than a phone
     result_->setText(html.replace(QRegularExpression(QStringLiteral("(?<!<)/")), QStringLiteral("/\u200B")));
     result_->show();
@@ -225,7 +227,7 @@ void ProgressPage::setFinished(const PipelineResult& r, const QString& logPath) 
     }
     // a successful rebuild launches the game directly: no button needed
     cont_->setVisible(ok && !rebuild_);
-    cont_->setText(QStringLiteral("CONTINUER"));
+    cont_->setText(TR("CONTINUER"));
     retry_->setVisible(!ok);
     back_->setVisible(!ok || rebuild_);
     if (cont_->isVisible()) cont_->setFocus();

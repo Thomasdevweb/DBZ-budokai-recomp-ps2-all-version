@@ -4,7 +4,7 @@ set(CMAKE_AUTORCC ON)
 
 # SHA-256 (SHA-NI): the system's own on Windows (DEC-192), OpenSSL elsewhere
 if(WIN32)
-  set(DBZL_CRYPTO bcrypt)
+  set(DBZL_CRYPTO bcrypt crypt32) # crypt32: the site's key kept for this Windows account (DEC-217)
 elseif(ANDROID)
   set(DBZL_CRYPTO "") # DEC-203: the processor's instructions (Sha256Stream.cpp)
 else()
@@ -20,6 +20,7 @@ add_library(dbzlauncher_core STATIC
   core/SettingsManager.cpp
   core/Device.cpp
   core/Quality.cpp
+  core/Lang.cpp
   core/GameCatalog.cpp
   core/DiscImage.cpp
   core/PlatformDetector.cpp
@@ -37,6 +38,7 @@ add_library(dbzlauncher_core STATIC
   core/ModManager.cpp
   core/TrophyManager.cpp
   core/UpdateManager.cpp
+  core/SiteAccount.cpp
   ${CMAKE_SOURCE_DIR}/launcher/launcher_core.c
   resources/core.qrc
 )
@@ -89,6 +91,8 @@ add_library(dbzlauncher_ui STATIC
   ui/ModsPage.cpp
   ui/TrophyPage.cpp
   ui/UpdateBar.cpp
+  ui/SiteClient.cpp
+  ui/AccountPage.cpp
   ui/PathChooser.cpp
   ui/SecretShortcut.cpp
   ui/GamepadNavigator.cpp
@@ -132,5 +136,10 @@ add_test(NAME launcher-qt-ui COMMAND dbzlauncher-ui-tests)
 add_executable(dbzlauncher-mods-ui-tests tests/test_mods_ui.cpp)
 target_link_libraries(dbzlauncher-mods-ui-tests PRIVATE dbzlauncher_ui Qt6::Test)
 add_test(NAME launcher-qt-mods-ui COMMAND dbzlauncher-mods-ui-tests)
+# account, mods and trophies of the site, against a small local server (DEC-217)
+add_executable(dbzlauncher-site-tests tests/test_site.cpp)
+target_link_libraries(dbzlauncher-site-tests PRIVATE dbzlauncher_ui ps2packformats Qt6::Network Qt6::Test)
+add_test(NAME launcher-qt-site COMMAND dbzlauncher-site-tests)
+set_tests_properties(launcher-qt-site PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 set_tests_properties(launcher-qt-ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 set_tests_properties(launcher-qt-mods-ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

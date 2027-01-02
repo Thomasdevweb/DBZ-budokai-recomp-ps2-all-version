@@ -61,6 +61,9 @@ void applyTheme(QApplication& app, const QString& theme, const QString& userQss)
         bool ok = true;
         for (const char* f : {"Kanit-Regular", "Kanit-SemiBold", "Kanit-BoldItalic", "Saiyan-Sans"})
             ok = QFontDatabase::addApplicationFont(QStringLiteral(":/dbzl/style/fonts/%1.ttf").arg(QLatin1String(f))) >= 0 && ok;
+        // letters these fonts do not have (DEC-213): the system's modern Japanese fonts first
+        for (const char* f : {"Kanit", "Saiyan Sans"})
+            QFont::insertSubstitutions(QLatin1String(f), {QStringLiteral("Yu Gothic UI"), QStringLiteral("Meiryo UI"), QStringLiteral("Noto Sans CJK JP"), QStringLiteral("Noto Sans JP")});
         return ok;
     }();
     if (!fonts) Logger::instance().warning(QStringLiteral("theme"), QStringLiteral("police du lanceur illisible, police du système utilisée"));

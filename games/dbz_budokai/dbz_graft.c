@@ -126,6 +126,13 @@ static const Range usa_ranges[] = {
     {0x00268200u, 0x0026826cu, 0x8d129f1383dad861ull}, {0x002082e0u, 0x00208320u, 0x22eba71dac918695ull},
     {0x001525c0u, 0x00152600u, 0x444a9fc952bbf877ull}, {0x001523f0u, 0x00152430u, 0xfcce09fec2409d0bull},
     {0x0019c300u, 0x0019c740u, 0x1f51515ac603dffbull},
+    /* the title menu (DEC-209) */
+    {0x0021fca0u, 0x0021fd18u, 0xc6a751b7c9a26cbcull},
+    {0x0021fde0u, 0x002203d0u, 0x01e0dd378c66c608ull},
+    {0x002203d0u, 0x00220850u, 0x8d4f3b789855ce8eull},
+    {0x00220a00u, 0x00220b90u, 0x07f0531f63e2aab8ull},
+    {0x002213c0u, 0x002215a0u, 0x70d600ada22e06d9ull},
+    {0x001534e0u, 0x00153630u, 0x05c63c3e774c9a22ull},
 };
 static const Range eur_ranges[] = {
     {0x00202dc0u, 0x00203350u, 0x380d05109ff31d8full}, {0x0020d800u, 0x0020dc00u, 0x376a5aded1e42f14ull},
@@ -134,6 +141,13 @@ static const Range eur_ranges[] = {
     {0x0026bcd0u, 0x0026bd3cu, 0xe8f82017683eaaf9ull}, {0x0020a320u, 0x0020a360u, 0x2c6e6e88cbeb1028ull},
     {0x00152860u, 0x001528a0u, 0x7e3e03c5954c4ab3ull}, {0x00152690u, 0x001526d0u, 0x96220b4f856e9c27ull},
     {0x0019c630u, 0x0019ca70u, 0x56253a45388720a6ull},
+    /* the title menu (DEC-209) */
+    {0x00221d80u, 0x00221df8u, 0x6839a846c9510a23ull},
+    {0x00221ec0u, 0x002224b0u, 0xebb68302c9be5c26ull},
+    {0x002224b0u, 0x00222930u, 0x6a8fab81c0a5bcafull},
+    {0x00222ae0u, 0x00222c70u, 0xd456b34e69041938ull},
+    {0x002234a0u, 0x00223680u, 0x47dfea7d4d8ee032ull},
+    {0x00153780u, 0x001538d0u, 0xf038ee2317e8060cull},
 };
 #define N_RANGES(r) (sizeof r / sizeof r[0])
 /* fighter blocks: JAP found by comparing memory during a fight; US and PAL
@@ -1158,86 +1172,229 @@ static void screen_menu(Ps2Ctx* c) {
  * soon as the game shows its own third entry. Circle on EXIT closes the
  * game like the window's close button (the card is written as the game
  * saves, nothing is pending). */
-#define F_TITLE_SETUP 0x0021fe90u /* task function: creates the title's sprites, then 0x220480 */
-#define F_TITLE_MENU 0x00220480u  /* task function: the title menu */
+/* DEC-209: the title's code has the same instructions in the three editions,
+ * its data and file the same layout. Addresses in the comments: JAP. */
+typedef struct TitleAt {
+    uint32_t setup, menu, moved, item_disp, item_ctrl; /* task functions */
+    uint32_t obj_create, obj_offset;
+    uint32_t data;  /* the title's pointers, from that of its file */
+    uint32_t names; /* "# DISP #", then "# CTRL #" */
+} TitleAt;
+static const TitleAt title_at[3] = { /* as builds[] */
+    {0x0021fe90u, 0x00220480u, 0x00221470u, 0x00222040u, 0x00221e20u, 0x001535d0u, 0x00155200u, 0x005ea454u, 0x0035d700u},
+    {0x0021fde0u, 0x002203d0u, 0x002213c0u, 0x00221f90u, 0x00221d70u, 0x001534e0u, 0x00155110u, 0x005e8854u, 0x0035bc00u},
+    {0x00221ec0u, 0x002224b0u, 0x002234a0u, 0x00224080u, 0x00223e60u, 0x00153780u, 0x001553b0u, 0x005ec4d4u, 0x0035f760u},
+};
+#define TITLE_AT (title_at[B - builds])
+#define F_TITLE_SETUP (TITLE_AT.setup) /* creates the title's sprites, then the menu */
+#define F_TITLE_MENU (TITLE_AT.menu)   /* the title menu */
 #define T_TIMER 0x38u             /* task + 0x38: frames before the setup */
 #define T_CURSOR 0x3cu
 #define T_COUNT 0x40u
-#define TITLE_ITEMS 0x005ea464u   /* #AMT of the entries (11 textures) */
-#define TITLE_HELP 0x005ea46cu    /* #AMT of the descriptions (5 textures) */
+#define TITLE_ITEMS (TITLE_AT.data + 0x10u)   /* #AMT of the entries (11 textures) */
+#define TITLE_HELP (TITLE_AT.data + 0x18u)    /* #AMT of the descriptions (5 textures) */
 #define EXIT_ITEM 2
 
+#define PATCH_MAX 0x2800u /* 8 bits, 24 lines of up to 424 pixels */
 typedef struct Patch {
-    uint32_t list; /* where the archive's address is */
-    unsigned count, tex, w, h;
-    const char* text;
+    unsigned count, tex, w; /* w 0: any width, it follows the language */
     float cap, r; /* capital height, stroke radius (pixels) */
-    int x;        /* left of the text; < 0: centred in the texture */
-    uint8_t orig[0xcc0];
+    uint8_t orig[PATCH_MAX];
     int saved;
 } Patch;
 static Patch patches[2] = {
-    {TITLE_ITEMS, 11, EXIT_ITEM, 144, 24, "EXIT", 15.0f, 1.35f, -1, {0}, 0},
-    {TITLE_HELP, 5, EXIT_ITEM, 272, 24, "EXIT THE GAME", 13.0f, 1.1f, -1, {0}, 0},
+    {11, EXIT_ITEM, 144, 15.0f, 1.2f, {0}, 0}, /* the entry */
+    {5, EXIT_ITEM, 0, 13.0f, 1.05f, {0}, 0},   /* its description */
 };
+/* DEC-209: {entry, description} in the game's language: the five of the
+ * PAL edition in its order, then Japanese (1 and 2: the signs of "end",
+ * 3 to 5: "game"). The Latin entries have no letter below the line: the
+ * fourth entry's picture is only 20 lines high. */
+static const char* const exit_words[6][2] = {
+    {"Exit", "Exit the game"},   {"Quitter", "Quitter le jeu"},    {"Beenden", "Spiel beenden"},
+    {"Esci", "Esci dal gioco"},  {"Salir", "Salir del juego"},     {"\001\002", "\003\004\005\001\002"},
+};
+static const char* exit_word(Ps2Ctx* c, int i) {
+    if (B->region == DBZ_REGION_JAP) return exit_words[5][i];
+    /* the language shown: the width of the first description is its own */
+    static const uint16_t width[5] = {360, 400, 440, 456, 472};
+    const uint32_t at = rd32(c, TITLE_HELP), e = at < PS2_RAM_SIZE - 0x100u ? at + rd32(c, at + 0x20) : 0;
+    for (int l = 1; l < 5 && e && e < PS2_RAM_SIZE - 0x40u; ++l)
+        if (rd16(c, e + 0x10) == width[l]) return exit_words[l][i];
+    return exit_words[0][i];
+}
 static int title_exit; /* the title shows EXIT */
 static void (*host_quit)(void* user);
 static void* host_quit_user;
 
-static int patch_tex(Ps2Ctx* c, const Patch* p, Tex* t) {
-    uint32_t base = rd32(c, p->list);
+/* the archive whose address is at list; its texture of 4 or 8 bits (one
+ * description of the PAL edition in German) */
+static uint32_t patch_list(int i) { return i ? TITLE_HELP : TITLE_ITEMS; }
+typedef struct TitleTex {
+    Tex t;
+    int bits;
+    uint32_t size;
+} TitleTex;
+static int patch_tex(Ps2Ctx* c, int i, TitleTex* o) {
+    const Patch* p = &patches[i];
+    Tex* t = &o->t;
+    uint32_t base = rd32(c, patch_list(i));
     if (base >= PS2_RAM_SIZE - 0x100u || memcmp(mem(c, base), "#AMT", 4) != 0 || rd32(c, base + 0x10) != p->count) return 0;
     uint32_t e = base + rd32(c, base + 0x20 + 4 * p->tex);
-    if (e >= PS2_RAM_SIZE - 0x40u || rd32(c, e + 8) != 0x14 || rd32(c, e + 0x28) != 0x40) return 0;
+    if (e >= PS2_RAM_SIZE - 0x40u) return 0;
+    const uint32_t psm = rd32(c, e + 8), pal = rd32(c, e + 0x28);
+    if (!(psm == 0x14 && pal == 0x40) && !(psm == 0x13 && pal == 0x400 && !p->w)) return 0;
+    o->bits = psm == 0x14 ? 4 : 8;
     t->w = rd16(c, e + 0x10);
     t->h = rd16(c, e + 0x12);
     t->data = base + rd32(c, e + 0x14) + 0x20u;
     t->clut = base + rd32(c, e + 0x24) + 0x20u;
-    return t->w == p->w && t->h == p->h && rd32(c, e + 0x18) == t->w * t->h / 2 && t->data < PS2_RAM_SIZE - t->w * t->h / 2;
+    o->size = t->w * t->h * (uint32_t)o->bits / 8u;
+    return (!p->w || t->w == p->w) && t->w >= 64 && t->h == 24 && rd32(c, e + 0x18) == o->size && o->size <= PATCH_MAX &&
+           t->data < PS2_RAM_SIZE - o->size && t->clut < PS2_RAM_SIZE - pal;
 }
 
-/* letter widths in the 18-row box of letter_hit */
-static float letter_w(char ch) { return ch == 'I' ? 5.0f : ch == ' ' ? 7.0f : ch == 'M' ? 14.0f : 13.0f; }
-
-static void write_text(Ps2Ctx* c, const Patch* p, const Tex* t) {
-    const float k = 14.8f / p->cap; /* box units per pixel */
-    const float top = ((float)t->h - p->cap) / 2.0f;
-    float x0 = (float)p->x;
-    if (p->x < 0) { /* the text's width: letters and the gaps between them */
-        float tw = 0.0f;
-        for (const char* ch = p->text; *ch; ++ch) tw += letter_w(*ch) / k + (ch[1] ? p->cap * 0.22f : 0.0f);
-        x0 = ((float)t->w - tw) / 2.0f;
+/* DEC-209: the small letters and the few Japanese signs of the title menu,
+ * in the same 18-row box as letter_hit (capitals from 1.6 to 16.4, small
+ * letters from 6.6), round-ended strokes as the menu's own font. Original
+ * drawing. */
+static float letter_w(char ch) {
+    switch (ch) {
+    case 1: case 2: case 3: case 4: case 5: return 17.0f;
+    case ' ': return 6.0f;
+    case 'I': case 'i': case 'l': return 4.8f;
+    case 'j': return 6.0f;
+    case 'r': case 't': return 9.0f;
+    case 's': case 'c': case 'x': return 11.4f;
+    case 'a': return 12.0f;
+    case 'm': return 18.0f;
+    case 'Q': return 13.8f;
+    default: return 12.8f;
     }
+}
+static int title_letter(char ch, float x, float y, float r) {
+#define P_(a) poly_hit(x, y, a, (int)(sizeof a / sizeof a[0]), r)
+#define BOWL(cx) arc_hit(x, y, cx, 11.5f, 4.2f, 4.9f, 0.0f, 360.0f, r)
+#define ARCH(cx) arc_hit(x, y, cx, 10.6f, 4.0f, 4.0f, 180.0f, 360.0f, r)
+    static const Pt stem[] = {{2.4f, 6.6f}, {2.4f, 16.4f}}, tall[] = {{2.4f, 1.6f}, {2.4f, 16.4f}};
+    static const Pt dot[] = {{2.4f, 2.2f}, {2.4f, 2.4f}}, leg[] = {{10.4f, 10.6f}, {10.4f, 16.4f}};
+    static const Pt right[] = {{10.4f, 6.6f}, {10.4f, 16.4f}}, right_tall[] = {{10.4f, 1.6f}, {10.4f, 16.4f}};
+    static const Pt a_[] = {{2.8f, 7.6f}, {4.4f, 6.8f}, {6.4f, 6.6f}, {8.4f, 7.2f}, {9.5f, 9.0f}, {9.6f, 16.4f}};
+    static const Pt e_bar[] = {{2.0f, 11.5f}, {10.4f, 11.5f}};
+    static const Pt g_[] = {{10.4f, 6.6f}, {10.4f, 17.6f}, {9.4f, 19.8f}, {7.0f, 20.6f}, {3.6f, 20.2f}};
+    static const Pt j_[] = {{3.6f, 6.6f}, {3.6f, 18.4f}, {2.6f, 20.2f}, {0.8f, 20.6f}}, j_dot[] = {{3.6f, 2.2f}, {3.6f, 2.4f}};
+    static const Pt p_[] = {{2.4f, 6.6f}, {2.4f, 21.0f}};
+    static const Pt s_[] = {{9.2f, 8.2f}, {7.8f, 6.9f}, {5.8f, 6.6f}, {3.6f, 7.0f}, {2.6f, 8.6f}, {3.4f, 10.4f},
+                            {5.8f, 11.4f}, {8.4f, 12.4f}, {9.4f, 14.2f}, {8.4f, 15.9f}, {5.8f, 16.4f}, {3.6f, 16.0f}, {2.2f, 14.6f}};
+    static const Pt t_[] = {{4.2f, 2.8f}, {4.2f, 14.4f}, {5.0f, 16.0f}, {7.6f, 16.4f}}, t_bar[] = {{1.4f, 6.6f}, {7.6f, 6.6f}};
+    static const Pt x_a[] = {{2.0f, 6.6f}, {9.6f, 16.4f}}, x_b[] = {{9.6f, 6.6f}, {2.0f, 16.4f}};
+    static const Pt q_[] = {{7.8f, 12.6f}, {11.6f, 17.2f}};
+    /* owari: thread and winter */
+    static const Pt k1[] = {{5.4f, 1.4f}, {2.4f, 5.2f}, {5.4f, 7.2f}}, k2[] = {{8.0f, 4.2f}, {2.2f, 10.2f}, {8.2f, 9.6f}};
+    static const Pt k3[] = {{5.4f, 10.2f}, {5.4f, 17.0f}}, k4[] = {{2.8f, 12.4f}, {1.8f, 15.4f}}, k5[] = {{7.6f, 12.2f}, {8.2f, 14.6f}};
+    static const Pt k6[] = {{11.8f, 1.2f}, {9.4f, 6.0f}}, k7[] = {{11.4f, 3.6f}, {16.2f, 3.6f}, {13.6f, 8.2f}, {9.8f, 11.0f}};
+    static const Pt k8[] = {{11.2f, 5.6f}, {16.6f, 10.6f}}, k9[] = {{12.4f, 11.4f}, {14.6f, 12.9f}}, k10[] = {{11.2f, 14.4f}, {14.6f, 16.8f}};
+    static const Pt l1[] = {{3.0f, 2.6f}, {14.0f, 2.6f}, {9.0f, 7.4f}, {9.0f, 15.0f}, {7.8f, 16.6f}, {5.4f, 16.0f}};
+    /* game */
+    static const Pt ge1[] = {{5.2f, 2.4f}, {2.2f, 8.4f}}, ge2[] = {{4.2f, 5.4f}, {13.4f, 5.4f}}, ge3[] = {{9.4f, 5.4f}, {8.6f, 11.4f}, {5.2f, 16.6f}};
+    static const Pt ge4[] = {{12.8f, 1.2f}, {13.8f, 3.0f}}, ge5[] = {{15.4f, 0.8f}, {16.4f, 2.6f}}, bar[] = {{2.2f, 9.4f}, {14.8f, 9.4f}};
+    static const Pt mu1[] = {{8.0f, 2.2f}, {3.2f, 15.0f}, {12.8f, 14.2f}}, mu2[] = {{10.4f, 10.0f}, {14.4f, 16.6f}};
+    switch (ch) {
+    case 'a': return P_(a_) || arc_hit(x, y, 5.9f, 13.3f, 3.8f, 3.1f, 0.0f, 360.0f, r);
+    case 'b': return P_(tall) || BOWL(6.6f);
+    case 'c': return arc_hit(x, y, 6.6f, 11.5f, 4.2f, 4.9f, -45.0f, -315.0f, r);
+    case 'd': return P_(right_tall) || BOWL(6.2f);
+    case 'e': return arc_hit(x, y, 6.2f, 11.5f, 4.2f, 4.9f, 0.0f, -318.0f, r) || P_(e_bar);
+    case 'g': return P_(g_) || BOWL(6.2f);
+    case 'h': return P_(tall) || ARCH(6.4f) || P_(leg);
+    case 'i': return P_(stem) || P_(dot);
+    case 'j': return P_(j_) || P_(j_dot);
+    case 'l': return P_(tall);
+    case 'm': return P_(stem) || arc_hit(x, y, 5.8f, 10.0f, 3.4f, 3.4f, 180.0f, 360.0f, r) || arc_hit(x, y, 12.6f, 10.0f, 3.4f, 3.4f, 180.0f, 360.0f, r) ||
+                     (y > 10.0f && (fabsf(x - 9.2f) <= r || fabsf(x - 16.0f) <= r) && y <= 16.4f + r);
+    case 'n': return P_(stem) || ARCH(6.4f) || P_(leg);
+    case 'o': return BOWL(6.4f);
+    case 'p': return P_(p_) || BOWL(6.6f);
+    case 'r': return P_(stem) || arc_hit(x, y, 6.6f, 10.8f, 4.2f, 4.2f, 180.0f, 290.0f, r);
+    case 's': return P_(s_);
+    case 't': return P_(t_) || P_(t_bar);
+    case 'u': return P_(right) || arc_hit(x, y, 6.4f, 12.4f, 4.0f, 4.0f, 0.0f, 180.0f, r) || (x >= 2.4f - r && x <= 2.4f + r && y >= 6.6f - r && y <= 12.4f);
+    case 'x': return P_(x_a) || P_(x_b);
+    case 'Q': return letter_hit('O', x, y, r) || P_(q_);
+    case 1: r *= 0.62f; return P_(k1) || P_(k2) || P_(k3) || P_(k4) || P_(k5) || P_(k6) || P_(k7) || P_(k8) || P_(k9) || P_(k10);
+    case 2: r *= 0.8f; return P_(l1);
+    case 3: r *= 0.8f; return P_(ge1) || P_(ge2) || P_(ge3) || P_(ge4) || P_(ge5);
+    case 4: r *= 0.8f; return P_(bar);
+    case 5: r *= 0.8f; return P_(mu1) || P_(mu2);
+    default: return letter_hit(ch, x, y, r);
+    }
+#undef P_
+#undef BOWL
+#undef ARCH
+}
+
+/* palette index of each coverage 0 .. 15: itself in 4 bits; in 8 bits the
+ * colour of the nearest opacity, dark as the text for the full one */
+static void levels(Ps2Ctx* c, const TitleTex* x, uint8_t to[16]) {
+    for (int v = 0; v < 16; ++v) to[v] = (uint8_t)v;
+    if (x->bits == 4) return;
+    for (int v = 0; v < 16; ++v) {
+        int best = 1 << 30;
+        for (int i = 0; i < 256; ++i) {
+            const uint8_t* q = mem(c, x->t.clut + 4u * (uint32_t)((i & ~0x18) | (i & 8) << 1 | (i & 16) >> 1));
+            const int a = q[3] - v * 128 / 15, d = a * a * 16 + (v ? q[0] + q[1] + q[2] : 0);
+            if (d < best) { best = d; to[v] = (uint8_t)i; }
+        }
+    }
+}
+
+/* text written in a texture: at left pixels from its left, or centred
+ * (left < 0), narrowed when it is too wide */
+static void write_text(Ps2Ctx* c, const Patch* p, const TitleTex* o, const char* text, float left0) {
+    const Tex* t = &o->t;
+    uint8_t to[16];
+    levels(c, o, to);
+    const float k = 14.8f / p->cap; /* box units per pixel */
+    const float gap = p->cap * 0.05f, top = ((float)t->h - p->cap) / 2.0f;
+    float tw = 0.0f;
+    for (const char* ch = text; *ch; ++ch) tw += letter_w(*ch) / k + gap;
+    const float room = (float)t->w - 8.0f, sx = tw > room ? room / tw : 1.0f;
+    const float x0 = left0 >= 0.0f ? left0 : ((float)t->w - tw * sx) / 2.0f;
     for (uint32_t y = 0; y < t->h; ++y)
         for (uint32_t x = 0; x < t->w; ++x) {
             int hits = 0;
             for (int sy = 0; sy < 4; ++sy)
-                for (int sx = 0; sx < 4; ++sx) {
-                    float fx = (float)x + ((float)sx + 0.5f) / 4.0f, fy = (float)y + ((float)sy + 0.5f) / 4.0f;
-                    float left = x0;
-                    for (const char* ch = p->text; *ch; ++ch) {
-                        float w = letter_w(*ch) / k;
+                for (int s = 0; s < 4; ++s) {
+                    const float fx = ((float)x + ((float)s + 0.5f) / 4.0f - x0) / sx, fy = (float)y + ((float)sy + 0.5f) / 4.0f;
+                    float left = 0.0f;
+                    for (const char* ch = text; *ch; ++ch) {
+                        const float w = letter_w(*ch) / k;
                         if (*ch != ' ' && fx >= left - 2.0f && fx < left + w + 2.0f &&
-                            letter_hit(*ch, (fx - left) * k, (fy - top) * k + 1.6f, p->r * k)) {
+                            title_letter(*ch, (fx - left) * k, (fy - top) * k + 1.6f, p->r * k)) {
                             ++hits;
                             break;
                         }
-                        left += w + p->cap * 0.22f;
+                        left += w + gap;
                     }
                 }
-            put_px(c, t, y * t->w + x, (unsigned)(hits * 15 + 8) / 16);
+            const uint8_t v = to[(hits * 15 + 8) / 16];
+            if (o->bits == 4) put_px(c, t, y * t->w + x, v);
+            else *mem(c, t->data + y * t->w + x) = v;
         }
 }
+/* the entries of the Latin editions start on the left, as the game's own */
+static float entry_left(void) { return B->region == DBZ_REGION_JAP ? -1.0f : 2.6f; }
 
 /* texture i of patches: EXIT written (on) or its original pixels back; 0
  * when the archive is not the analysed one */
 static int exit_texture(Ps2Ctx* c, int i, int on) {
-    static uint8_t mine[2][0xcc0];
+    static uint8_t mine[2][PATCH_MAX];
     static int have_mine[2];
     Patch* p = &patches[i];
-    Tex t;
-    if (!patch_tex(c, p, &t)) return 0;
-    size_t n = t.w * t.h / 2;
+    TitleTex o;
+    if (!patch_tex(c, i, &o)) return 0;
+    const Tex t = o.t;
+    const size_t n = o.size;
     if (on) {
         /* the archives are loaded again with the title: save each time the
          * pixels are not the ones written here */
@@ -1245,7 +1402,7 @@ static int exit_texture(Ps2Ctx* c, int i, int on) {
             memcpy(p->orig, mem(c, t.data), n);
             p->saved = 1;
         }
-        write_text(c, p, &t);
+        write_text(c, p, &o, exit_word(c, i), i ? -1.0f : entry_left());
         memcpy(mine[i], mem(c, t.data), n);
         have_mine[i] = 1;
     } else if (p->saved && have_mine[i] && memcmp(mem(c, t.data), mine[i], n) == 0) {
@@ -1256,9 +1413,9 @@ static int exit_texture(Ps2Ctx* c, int i, int on) {
 
 /* 1: the two textures now say EXIT (0: left as they are) */
 static int exit_textures(Ps2Ctx* c, int on) {
-    Tex t;
+    TitleTex t;
     for (int i = 0; i < 2; ++i)
-        if (!patch_tex(c, &patches[i], &t)) return 0;
+        if (!patch_tex(c, i, &t)) return 0;
     for (int i = 0; i < 2; ++i) (void)exit_texture(c, i, on);
     return 1;
 }
@@ -1284,7 +1441,7 @@ static int exit_textures(Ps2Ctx* c, int on) {
  * ended (task + 0x1c = -1, as 0x153720 does; no destructor) when the game
  * ends コンティニュー's. */
 static uint32_t title_ama; /* the title's file in memory (its !AMA) */
-#define TITLE_AMA_PTR 0x005ea454u
+#define TITLE_AMA_PTR (TITLE_AT.data)
 #define AMA_TITLE title_ama
 #define AMT_OFF 0x2840u
 #define PAD_LO_OFF 0x7f060u /* end of the last texture */
@@ -1314,13 +1471,13 @@ static uint32_t title_ama; /* the title's file in memory (its !AMA) */
 _Static_assert(X_FRB_END_OFF <= X_PUAR_OFF && (X_PUAR_OFF - 0x10u) % 0x40u == 0, "Puar's entry after the others, aligned");
 _Static_assert(PAD_LO_OFF + X_IMAGE_SIZE <= PAD_HI_OFF, "the fourth entry fits in the padding");
 #define X_INDEX 11u
-#define F_OBJ_CREATE 0x001535d0u /* (task fn, destructor, id, 2, 0x20000, name) */
-#define F_OBJ_OFFSET 0x00155200u /* (dst, position, origin): the bar's place */
-#define F_TITLE_MOVED 0x00221470u /* task function: end of a cursor move */
-#define F_ITEM_DISP 0x00222040u
-#define F_ITEM_CTRL 0x00221e20u
-#define SLOT(i) (0x005ea480u + 4u * (i))
-#define HELP_OBJ 0x005ea4b8u
+#define F_OBJ_CREATE (TITLE_AT.obj_create) /* (task fn, destructor, id, 2, 0x20000, name) */
+#define F_OBJ_OFFSET (TITLE_AT.obj_offset) /* (dst, position, origin): the bar's place */
+#define F_TITLE_MOVED (TITLE_AT.moved) /* task function: end of a cursor move */
+#define F_ITEM_DISP (TITLE_AT.item_disp)
+#define F_ITEM_CTRL (TITLE_AT.item_ctrl)
+#define SLOT(i) (TITLE_AT.data + 0x2cu + 4u * (i))
+#define HELP_OBJ (TITLE_AT.data + 0x64u)
 
 static struct {
     uint32_t a, b, follow, follow_fn; /* our two tasks; コンティニュー's # CTRL # and its function */
@@ -1362,9 +1519,8 @@ static int item4_data(Ps2Ctx* c) {
     wr32(c, X_DMA + 0xc, 0x50000000u | (X_SIZE / 16u + 1u));
     wr32(c, X_DMA + 0x10, (rd32(c, hdr + 0x10) & ~0x7fffu) | (X_SIZE / 16u));
     /* pixels */
-    Patch p = patches[0];
-    Tex t = {X_TEX, 0, 144, X_H};
-    write_text(c, &p, &t);
+    const TitleTex t = {{X_TEX, 0, 144, X_H}, 4, X_SIZE};
+    write_text(c, &patches[0], &t, exit_word(c, 0), entry_left());
     /* #AMT header: コンティニュー's, index 11, own pixels, same palette */
     memcpy(mem(c, X_AMT), mem(c, e2), 0x30);
     wr32(c, X_AMT, X_INDEX);
@@ -1400,7 +1556,7 @@ static uint32_t f2u(int32_t i) { return u32f((float)i); }
 
 /* the two tasks of the fourth entry, as 0x220104 .. 0x220334 make an entry */
 static int item4_create(Ps2Ctx* c) {
-    const int32_t sd[6] = {(int32_t)F_ITEM_DISP, 0, 0x8600 + 9, 2, 0x20000, 0x0035d700};
+    const int32_t sd[6] = {(int32_t)F_ITEM_DISP, 0, 0x8600 + 9, 2, 0x20000, (int32_t)TITLE_AT.names};
     uint32_t a = ps2_guest_call(c, F_OBJ_CREATE, F_OBJ_CREATE, 6, sd);
     if (!a || a >= PS2_RAM_SIZE - 0x100u) return 0;
     wr32(c, a + 0x30, rd32(c, TITLE_ITEMS));
@@ -1416,7 +1572,7 @@ static int item4_create(Ps2Ctx* c) {
     wr32(c, a + 0x48, X_FRB);
     wr32(c, a + 0x4c, 0);
     wr32(c, a + 0x50, f2u((int32_t)rd32(c, X_AMA + 0x24)));
-    const int32_t sc[6] = {(int32_t)F_ITEM_CTRL, 0, 0x8500 + 9, 2, 0x20000, 0x0035d710};
+    const int32_t sc[6] = {(int32_t)F_ITEM_CTRL, 0, 0x8500 + 9, 2, 0x20000, (int32_t)(TITLE_AT.names + 0x10u)};
     uint32_t b = ps2_guest_call(c, F_OBJ_CREATE, F_OBJ_CREATE, 6, sc);
     if (!b || b >= PS2_RAM_SIZE - 0x100u) {
         wr32(c, a + 0x1c, 0xffffffffu);
@@ -1483,6 +1639,7 @@ static void title_setup(Ps2Ctx* c) {
 }
 
 int dbz_graft_title_exit(void) { return title_exit != 0; }
+int dbz_graft_has_exit(void) { return table && host_quit; }
 
 /* the end of a cursor move: on the fourth entry, the bar and the
  * description of EXIT */
@@ -1508,7 +1665,7 @@ static void title_menu(Ps2Ctx* c) {
     uint32_t at = title_exit == 2 ? 3u : EXIT_ITEM;
     if (title_exit && rd32(c, task + T_CURSOR) == at && rd32(c, task + T_COUNT) == at + 1) {
         unsigned edge = (rd16(c, PAD_EDGE_A) | rd16(c, PAD_EDGE_B)) & 0xffffu;
-        if ((edge & BTN_CIRCLE) && !(edge & BTN_CROSS)) {
+        if ((edge & BTN_OK) && !(edge & BTN_BACK)) {
             fprintf(stderr, "dbz graft: EXIT chosen on the title menu (DEC-097)\n");
             host_quit(host_quit_user); /* does not return */
             return;
@@ -1669,6 +1826,9 @@ int dbz_page_aspect(void) {
     return 0;
 }
 int dbz_page_stroke(char ch, float x, float y, float r) { return drawn_hit(ch, x, y, 0, r); }
+int dbz_page_title_letter(char ch, float x, float y, float r) { return title_letter(ch, x, y, r); }
+float dbz_page_title_width(char ch) { return letter_w(ch); }
+const char* dbz_page_exit_word(int lang, int i) { return exit_words[lang < 0 || lang > 5 ? 0 : lang][i != 0]; }
 int dbz_page_stroke_width(char ch) {
     if (ch == 'M') return 14;
     if (ch == 'X') return 13;
@@ -1684,35 +1844,24 @@ int dbz_graft_install(Ps2Ctx* c, const DbzHost* h) {
     if (!b) return dbz23_install(c, h); /* DEC-193: Budokai 2 and 3 */
     const Build* was = B;
     B = b;
-    /* the title menu's EXIT (DEC-097): JAP only (US and PAL title code not
-     * matched, DEC-129) */
-    const int jap = b->region == DBZ_REGION_JAP;
-    const Ps2Override all[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu},
-                                      {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu},
-                                      {F_TITLE_MOVED, title_moved}, {F_FIGHT_INPUT, fight_input}};
-    Ps2Override ov[O_COUNT];
-    int idx[O_COUNT], n = 0;
-    for (int i = 0; i < O_COUNT; ++i)
-        if (jap || (i != O_TITLE_SETUP && i != O_TITLE_MENU && i != O_TITLE_MOVED)) {
-            idx[n] = i;
-            ov[n++] = all[i];
-        }
+    const Ps2Override ov[O_COUNT] = {{F_SCREEN_SETUP, screen_setup}, {F_SCREEN_MENU, screen_menu},
+                                     {F_TITLE_SETUP, title_setup}, {F_TITLE_MENU, title_menu},
+                                     {F_TITLE_MOVED, title_moved}, {F_FIGHT_INPUT, fight_input}};
     Ps2Fn got[O_COUNT] = {0};
-    Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, (size_t)n, got);
+    Ps2FuncEntry* t = ps2_override_table(c->funcs, c->func_count, ov, O_COUNT, got);
     int ok = t != NULL;
-    for (int k = 0; ok && k < n; ++k) ok = got[k] != NULL;
+    for (int k = 0; ok && k < O_COUNT; ++k) ok = got[k] != NULL;
     if (!ok) {
         free(t);
         B = was;
         return 0;
     }
-    for (int i = 0; i < O_COUNT; ++i) orig[i] = NULL;
-    for (int k = 0; k < n; ++k) orig[idx[k]] = got[k];
+    memcpy(orig, got, sizeof orig);
     free(table);
     table = t;
     c->funcs = t;
     have_host = h && h->get && h->set;
-    host_quit = h && jap ? h->quit : NULL;
+    host_quit = h ? h->quit : NULL;
     host_quit_user = h ? h->user : NULL;
     if (have_host) {
         host = *h;

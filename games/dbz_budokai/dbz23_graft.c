@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "dbz_graft_page.h"
+#include "dbz_language.h"
 #include "runtime/ps2_runtime.h"
 
 typedef struct Letter23 {
@@ -69,6 +70,15 @@ typedef struct Build23 {
        time it has been on; the colours of the lines */
     struct { uint32_t arc, bubble, title, bar, ctl, tab, line, time, colour; } st;
     uint32_t f_arc, f_push, f_pop, f_move, f_anim, f_shape, f_say;
+    /* the start menu (DEC-209): its code; Budokai 2: the function that draws
+       a line, its three lines, cursor, message and label archive; Budokai 3:
+       the functions that leave the menu, and inside its state the cursor,
+       the number of lines, the flags, the time, the fade, the bubble and the
+       step of the voice */
+    Range23 t_code;
+    uint32_t t_fn[3], t_items;
+    int32_t t_cursor, t_msg, t_labels;
+    struct { uint32_t cursor, count, flags, time, fade, bubble, voice; } t3;
 } Build23;
 
 static const Build23 builds23[] = {
@@ -319,6 +329,7 @@ static float near_ink(const Line* o, int x, int y, float r, float soft) {
 }
 
 /* the coloured line into a 4-bit picture PIC_W wide, its baseline at `base` */
+static float outline_more; /* DEC-209: the start menu's labels have a thicker outline */
 static void colour_line(const Line* o, const Look* k, uint8_t* px, int h, int x0, int base, float cap) {
     const int b2 = B->game == 2;
     for (int y = 0; y < LINE_H; ++y) {
@@ -328,8 +339,8 @@ static void colour_line(const Line* o, const Look* k, uint8_t* px, int h, int x0
         g = g < 0 ? 0 : g > 15 ? 15 : g;
         for (int x = 0; x < (int)o->w + 4 && x0 + x < PIC_W; ++x) {
             const float f = o->cov[y][x];
-            const float d = b2 ? near_ink(o, x, y, 1.6f, 2.0f) : near_ink(o, x, y, 1.0f, 1.2f);
-            const float l = b2 ? 0.0f : near_ink(o, x, y, 2.3f, 1.4f);
+            const float d = b2 ? near_ink(o, x, y, 1.6f, 2.0f) : near_ink(o, x, y, 1.0f + outline_more, 1.2f);
+            const float l = b2 ? 0.0f : near_ink(o, x, y, 2.3f + 1.4f * outline_more, 1.4f);
             if (d <= 0.02f && l <= 0.02f) continue;
             /* light, then dark, then the letter */
             float a = l, col[3] = {255.0f * l, 254.0f * l, 232.0f * l};
@@ -381,42 +392,51 @@ static void block(Ps2Ctx* c, uint32_t at, uint32_t size) {
     wr32(c, at + 20, 0x08000000u);
 }
 static uint32_t our_arc(void) { return OUR_MEM + (uint32_t)copy_used * OUR_COPY; }
-static void write_archive(Ps2Ctx* c) {
-    copy_used ^= 1;
-    const uint32_t a = our_arc();
+typedef struct Pic23 {
+    int h;
+    const uint8_t *px, *pal;
+} Pic23;
+/* an archive of n pictures PIC_W wide at a */
+static void put_archive(Ps2Ctx* c, uint32_t a, const Pic23* p, int n) {
     uint32_t at = 0x100;
     wr32(c, a, B->game == 2 ? 0x544d4121u : 0x544d4123u);
     wr32(c, a + 4, 0x20);
     wr32(c, a + 8, 0);
     wr32(c, a + 12, 1);
-    wr32(c, a + 16, T_COUNT);
+    wr32(c, a + 16, (uint32_t)n);
     wr32(c, a + 20, 0x20);
     wr32(c, a + 24, 0);
     wr32(c, a + 28, 0);
-    for (int i = 0; i < T_COUNT; ++i) {
-        const uint32_t e = a + 0x30 + 0x30 * (uint32_t)i, size = (uint32_t)(PIC_W * tex_h[i] / 2);
+    for (int i = 0; i < n; ++i) {
+        const uint32_t e = a + 0x30 + 0x30 * (uint32_t)i, size = (uint32_t)(PIC_W * p[i].h / 2);
         wr32(c, a + 0x20 + 4 * (uint32_t)i, e - a);
         wr32(c, e, ++picture_id); /* the game keeps uploaded pictures by this number */
         wr32(c, e + 4, 0x21);
         wr32(c, e + 8, 0x14);
         wr16(c, e + 12, 8);
-        wr16(c, e + 14, tex_h[i] == 256 ? 8 : 5);
+        wr16(c, e + 14, p[i].h > 64 ? 8 : p[i].h > 32 ? 6 : 5);
         wr16(c, e + 16, PIC_W);
-        wr16(c, e + 18, (uint16_t)tex_h[i]);
+        wr16(c, e + 18, (uint16_t)p[i].h);
         wr32(c, e + 20, at);
         wr32(c, e + 24, size);
         wr32(c, e + 28, 1);
         wr32(c, e + 32, 0);
         block(c, a + at, size);
-        memcpy(mem(c, a + at + 0x20), pixels[i], size);
+        memcpy(mem(c, a + at + 0x20), p[i].px, size);
         at += 0x20 + size;
         wr32(c, e + 36, at);
         wr32(c, e + 40, 0x40);
         wr32(c, e + 44, 0xffb8);
         block(c, a + at, 0x40);
-        memcpy(mem(c, a + at + 0x20), looks[i == T_VALUES].pal, 0x40);
+        memcpy(mem(c, a + at + 0x20), p[i].pal, 0x40);
         at += 0x60;
     }
+}
+static void write_archive(Ps2Ctx* c) {
+    Pic23 p[T_COUNT];
+    for (int i = 0; i < T_COUNT; ++i) p[i] = (Pic23){tex_h[i], pixels[i], looks[i == T_VALUES].pal};
+    copy_used ^= 1;
+    put_archive(c, our_arc(), p, T_COUNT);
 }
 
 static Line scratch_line;
@@ -607,9 +627,8 @@ static void ctl2(Ps2Ctx* c) {
 }
 
 /* a part of one of our pictures, centred at (x, y) or from its left */
-static void sprite2(Ps2Ctx* c, int tex, int row, float x, float y, float w, float light_, float alpha) {
+static void part2(Ps2Ctx* c, int tex, float v, float h, float x, float y, float w, float light_, float alpha) {
     const uint32_t s = OUR_SCRATCH;
-    const float h = row < 0 ? 32.0f : (float)PITCH, v = row < 0 ? 0.0f : (float)(row * PITCH);
     wrf(c, s, 0.0f); wrf(c, s + 4, -floorf(h / 2)); wrf(c, s + 8, w - 1); wrf(c, s + 12, h - floorf(h / 2) - 1);
     wr32(c, s + 0x40, 0); wrf(c, s + 0x44, 1.0f); wrf(c, s + 0x48, 1.0f); wr32(c, s + 0x4c, 0);
     wrf(c, s + 0x50, x); wrf(c, s + 0x54, y); wrf(c, s + 0x58, 1000.0f); wrf(c, s + 0x5c, 1.0f);
@@ -620,6 +639,9 @@ static void sprite2(Ps2Ctx* c, int tex, int row, float x, float y, float w, floa
     wr32(c, gp(c, B->b2_z), 0);
     const uint32_t node = call(c, B->f_node, 4, (int32_t)s, 0, (int32_t)(s + 0x40), (int32_t)(s + 0x80));
     if (node >= 0x100000u && node < PS2_RAM_SIZE - 0x60u) wr16(c, node + 0x18, (uint16_t)tex);
+}
+static void sprite2(Ps2Ctx* c, int tex, int row, float x, float y, float w, float light_, float alpha) {
+    part2(c, tex, row < 0 ? 0.0f : (float)(row * PITCH), row < 0 ? 32.0f : (float)PITCH, x, y, w, light_, alpha);
 }
 
 /* the chosen line hops like the game's (its animation 0x88) */
@@ -717,20 +739,23 @@ enum { NODES3 = 2 * DBZ_PAGE_ROWS + 1 };
 static int nodes3;
 /* One picture of ours in the game's list, sorted and drawn with its own at the
    end of the frame (drawn at once, it would come before the background). */
-static void sprite3(Ps2Ctx* c, int tex, int row, float x, float y, float w, uint32_t colour) {
+static void part3(Ps2Ctx* c, uint32_t arc, int tex, float v, float h, float x, float y, float w, uint32_t colour, float depth) {
     const uint32_t count = gp(c, B->b3_count), list = rd32(c, gp(c, B->b3_list)), n = rd32(c, count);
-    const float h = row < 0 ? 32.0f : (float)PITCH, v = row < 0 ? 0.0f : (float)(row * PITCH);
     if (nodes3 >= NODES3 || n >= 1024 || list < 0x100000u || list >= PS2_RAM_SIZE - 0x2000u) return;
     const uint32_t node = OUR_SCRATCH + 0x200 + 0x60 * (uint32_t)nodes3++;
     memset(mem(c, node), 0, 0x60);
     wr32(c, node + 4, 1); wr32(c, node + 8, 1); wr32(c, node + 12, 3);
-    wr32(c, node + 0x10, our_arc()); wr32(c, node + 0x18, (uint32_t)tex);
+    wr32(c, node + 0x10, arc); wr32(c, node + 0x18, (uint32_t)tex);
     wrf(c, node + 0x20, x); wrf(c, node + 0x24, y); wrf(c, node + 0x2c, 1.0f);
     wrf(c, node + 0x34, -floorf(h / 2)); wrf(c, node + 0x38, w); wrf(c, node + 0x3c, h - floorf(h / 2));
     wrf(c, node + 0x44, v); wrf(c, node + 0x48, w); wrf(c, node + 0x4c, v + h);
     memcpy(mem(c, node + 0x50), mem(c, colour), 16);
-    wr32(c, list + 8 * n, node); wrf(c, list + 8 * n + 4, 0.0f); /* depth of the game's texts */
+    wr32(c, list + 8 * n, node); wrf(c, list + 8 * n + 4, depth);
     wr32(c, count, n + 1);
+}
+static void sprite3(Ps2Ctx* c, int tex, int row, float x, float y, float w, uint32_t colour) {
+    /* 0: the depth of the game's texts */
+    part3(c, our_arc(), tex, row < 0 ? 0.0f : (float)(row * PITCH), row < 0 ? 32.0f : (float)PITCH, x, y, w, colour, 0.0f);
 }
 
 static void draw3(Ps2Ctx* c) {
@@ -792,6 +817,282 @@ static void flip2(Ps2Ctx* c) {
     *on = was;
 }
 
+/* ---- DEC-209: an EXIT entry in the start menu
+ * The menu keeps its own lines and its own code; ours is one more line below
+ * them, drawn in the colours of the label above it, with its sentence in the
+ * bubble. While it is the chosen one, the game's function runs without
+ * buttons. With "Continue" shown, the lines are brought closer together. */
+#define TITLE_MEM 0x01f44000u
+#define TITLE_END 0x01f48000u
+enum { TT_ENTRY, TT_HELP, TT_COUNT, TT_H = 40, TT_HELP_H = 32 };
+static int title_ok, title_on, title_n, title_mem; /* title_mem as mem_ok */
+static uint32_t title_arc_, title_lang = 99;
+static unsigned title_tick;
+static float title_help;
+static Ps2Fn orig_title[3];
+
+static float title_line(Line* o, const char* s, float cap, float r, float sx) {
+    const float k = cap / (14.8f + 2.0f * r), kx = k * sx;
+    memset(o, 0, sizeof *o);
+    float x = 4.0f;
+    for (; *s; ++s) {
+        const float bw = dbz_page_title_width(*s);
+        if (*s != ' ')
+            for (int y = 0; y < LINE_H; ++y)
+                for (int i = -2; i < (int)(bw * kx) + 3; ++i) {
+                    int hits = 0;
+                    for (int a = 0; a < 16; ++a)
+                        hits += dbz_page_title_letter(*s, ((float)((int)x + i) + ((float)(a & 3) + 0.5f) / 4.0f - x) / kx,
+                                                      ((float)(y - UP) + ((float)(a >> 2) + 0.5f) / 4.0f) / k + 16.4f + r, r);
+                    const int dx = (int)x + i;
+                    if (dx >= 0 && dx < 2 * PIC_W) o->cov[y][dx] = fminf(1.0f, o->cov[y][dx] + (float)hits / 16.0f);
+                }
+        x += bw * kx + (r > 1.3f ? 0.11f : 0.07f) * cap * sx;
+        if (x >= 2 * PIC_W - 32) break;
+    }
+    return o->w = x;
+}
+
+static int title_ready(Ps2Ctx* c, uint32_t arc) {
+    const uint32_t lang = B->region == DBZ_REGION_JAP ? 5u : (uint32_t)(dbz_language_shown(c) < 0 ? 0 : dbz_language_shown(c));
+    if (title_arc_ == arc && title_lang == lang) return title_mem > 0;
+    if (!title_mem) {
+        title_mem = 1;
+        for (uint32_t a = TITLE_MEM; a < TITLE_END; a += 4)
+            if (rd32(c, a)) title_mem = -1;
+        for (uint32_t a = OUR_SCRATCH; a < OUR_END && !mem_ok; a += 4)
+            if (rd32(c, a)) title_mem = -1;
+        if (title_mem < 0) fprintf(stderr, "dbz graft: memory for EXIT in use, start menu left as the game's\n");
+    }
+    const int b2 = B->game == 2;
+    const Letter23 like = b2 ? (Letter23){'N', 1, 0, 1, 31, 20} : (Letter23){'N', 41, 0, 1, 32, 22};
+    static Look look;
+    if (title_mem < 0 || !look_of(c, arc, &like, &look)) return 0;
+    static uint8_t px[TT_COUNT][PIC_W * TT_H / 2], ink_pal[64];
+    const float cap = 20.0f, r = b2 ? 1.55f : 1.6f, sx = b2 ? 1.4f : 1.14f;
+    const char* const word = dbz_page_exit_word((int)lang, 0);
+    clear(px[TT_ENTRY], sizeof px[0], &look);
+    float w = title_line(&scratch_line, word, cap, r, sx);
+    if (w > 200.0f) w = title_line(&scratch_line, word, cap, r, sx * 196.0f / w);
+    outline_more = 1.0f;
+    colour_line(&scratch_line, &look, px[TT_ENTRY], TT_H, (int)((float)PIC_W - w) / 2, b2 ? 31 : 30, cap);
+    outline_more = 0.0f;
+    /* the sentence: dark on the bubble, 16 steps of opacity */
+    for (int i = 0; i < 16; ++i) {
+        ink_pal[4 * i] = ink_pal[4 * i + 1] = ink_pal[4 * i + 2] = 0x14;
+        ink_pal[4 * i + 3] = (uint8_t)(i * 128 / 15);
+    }
+    memset(px[TT_HELP], 0, sizeof px[0]);
+    w = title_line(&scratch_line, dbz_page_exit_word((int)lang, 1), b2 ? 13.0f : 15.0f, b2 ? 1.05f : 1.2f, b2 ? 0.86f : 0.95f);
+    const int x0 = (int)((float)PIC_W - w) / 2;
+    for (int y = 0; y < LINE_H; ++y)
+        for (int x = 0; x < (int)w + 4; ++x)
+            if (x0 + x >= 0 && x0 + x < PIC_W)
+                px[TT_HELP][(y * PIC_W + x0 + x) / 2] |= (uint8_t)((int)(scratch_line.cov[y][x] * 15.0f + 0.5f) << (4 * ((x0 + x) & 1)));
+    const Pic23 p[TT_COUNT] = {{TT_H, px[TT_ENTRY], look.pal}, {TT_HELP_H, px[TT_HELP], ink_pal}};
+    put_archive(c, TITLE_MEM, p, TT_COUNT);
+    title_arc_ = arc;
+    title_lang = lang;
+    fprintf(stderr, "dbz graft: EXIT in the start menu of Budokai %d, language %u (DEC-209)\n", B->game, lang);
+    return 1;
+}
+
+/* the game's function with no button pressed */
+static void title_mute(Ps2Ctx* c, Ps2Fn fn) {
+    uint16_t was[6];
+    for (int i = 0; i < 6; ++i) {
+        const uint32_t a = i < 2 ? B->pad_edge[i] : B->pad_rep[i - 2];
+        was[i] = rd16(c, a);
+        wr16(c, a, 0);
+    }
+    fn(c);
+    for (int i = 0; i < 6; ++i) wr16(c, i < 2 ? B->pad_edge[i] : B->pad_rep[i - 2], was[i]);
+}
+/* 1 when the move leaves the game's lines for ours */
+static int title_enter(Ps2Ctx* c, int cursor) {
+    const unsigned r = repeats(c);
+    if (edges(c) & (B->ok | B->back)) return 0;
+    return (r & B_UP) ? cursor == 0 : (r & B_DOWN) ? cursor == title_n - 1 : 0;
+}
+
+/* Budokai 2: the lines are objects that draw themselves, at the place their
+ * label node gives (11 and 12: the second and the third) */
+static uint32_t title_item(Ps2Ctx* c, int i) { return rd32(c, B->t_items + 4 * (uint32_t)i); }
+static void title_state(Ps2Ctx* c, int i, int st, int anim) { call(c, B->f_state, 3, (int32_t)title_item(c, i), st, anim, 0); }
+static void title_message(Ps2Ctx* c, int id) { call(c, B->f_help, 2, (int32_t)rd32(c, gp(c, B->t_msg)), id, 0, 0); }
+static uint32_t node2(Ps2Ctx* c, uint32_t obj, uint32_t i) { /* the first place of node i */
+    const uint32_t spr = rd32(c, obj + 0x4c);
+    if (spr < 0x100000u || spr >= PS2_RAM_SIZE - 0x2000u) return 0;
+    const uint32_t p = rd32(c, spr + 0x10 + 64 * i + 0x34);
+    return p >= 0x100000u && p < PS2_RAM_SIZE - 0x40u ? p : 0;
+}
+static int title2(Ps2Ctx* c, Ps2Fn fn) {
+    const uint32_t task = (uint32_t)c->gpr[4][0], st = rd32(c, task + 0x30);
+    if (st == 0) {
+        title_on = title_ok = 0;
+        title_help = 0.0f;
+        fn(c);
+    }
+    title_n = (int)rd32(c, task + 0x34);
+    const uint32_t a = title_item(c, 0), labels2 = rd32(c, gp(c, B->t_labels));
+    title_ok = a && (title_n == 2 || title_n == 3) && title_ready(c, labels2);
+    if (title_ok) {
+        const uint32_t second = node2(c, a, 11), last = node2(c, a, 12);
+        const float pitch = title_n == 3 ? 38.0f : 48.0f;
+        if (second && last) {
+            wrf(c, second + 0x14, 108.0f + pitch);
+            wrf(c, last + 0x14, 108.0f + 2.0f * pitch);
+        }
+    }
+    if (st == 0) return 1;
+    uint8_t* const cursor = mem(c, gp(c, B->t_cursor));
+    if (title_ok && st == 2) {
+        const unsigned e = edges(c), r = repeats(c);
+        if (title_on) {
+            if (e & B->ok) return 2;
+            if (e & B->back) {
+                c->gpr[4][0] = (uint64_t)(int64_t)(int32_t)task;
+                fn(c);
+                title_state(c, (int8_t)*cursor, 5, 7); /* leaves as the lines not chosen */
+            } else if (r & (B_UP | B_DOWN)) {
+                *cursor = (r & B_UP) ? (uint8_t)(title_n - 1) : 0;
+                title_on = 0;
+                title_state(c, *cursor, 7, 9);
+                title_message(c, *cursor);
+                sound(c, 2);
+            }
+            return 1;
+        }
+        if (title_enter(c, (int8_t)*cursor)) {
+            title_state(c, (int8_t)*cursor, 6, 8);
+            title_message(c, -1);
+            title_on = 1;
+            title_tick = 0;
+            sound(c, 2);
+            return 1;
+        }
+    }
+    c->gpr[4][0] = (uint64_t)(int64_t)(int32_t)task;
+    fn(c);
+    return 1;
+}
+static void title_item2(Ps2Ctx* c) {
+    const uint32_t obj = (uint32_t)c->gpr[4][0];
+    orig_title[0](c);
+    if (!title_ok || obj != title_item(c, 0) || !rd32(c, obj + 0x30) || rd32(c, obj + 0x48) != title_arc_) return;
+    const uint32_t an = rd32(c, obj + 0x3c);
+    const float t = f32(rd32(c, obj + 0x34));
+    float alpha = an == 3 ? t / 20.0f : an == 6 || an == 7 ? 1.0f - t / 10.0f : 1.0f;
+    alpha = fmaxf(0.0f, fminf(1.0f, alpha));
+    ++title_tick;
+    title_help = fmaxf(0.0f, fminf(1.0f, title_help + (title_on ? 0.1f : -0.2f)));
+    call(c, B->f_bind, 2, (int32_t)TITLE_MEM, 0x2000, 0, 0);
+    const float y = 108.0f + (title_n == 3 ? 3.0f * 38.0f : 2.0f * 48.0f);
+    if (alpha > 0.0f) {
+        const float p = (float)(title_tick % 20u);
+        part2(c, TT_ENTRY, 0.0f, TT_H, 192.0f, y + (title_on ? -0.3f * (p < 10.0f ? p : 20.0f - p) : 0.0f), PIC_W, title_on ? 1.0f : 0.5f, alpha);
+        if (title_help > 0.0f) part2(c, TT_HELP, 0.0f, TT_HELP_H, 400.0f - PIC_W / 2, 320.0f, PIC_W, 1.0f, title_help * alpha);
+    }
+}
+
+/* Budokai 3: one function draws the whole menu; a line's place is in its
+ * animation (0x3f .. 0x41 with "Continue", 0x6e and 0x6f without) */
+static uint32_t title_place(Ps2Ctx* c, uint32_t anim) {
+    if (anim < 0x100000u || anim >= PS2_RAM_SIZE - 0x200u) return 0;
+    const uint32_t k = rd32(c, anim + 4);
+    const uint32_t p = k >= 0x100000u && k < PS2_RAM_SIZE - 0x40u ? rd32(c, k + 0x1c) : 0;
+    return p >= 0x100000u && p < PS2_RAM_SIZE - 0x40u && f32(rd32(c, p)) == 394.0f ? p : 0;
+}
+static void title_draw3(Ps2Ctx* c, uint32_t s, Ps2Fn fn, int mute) {
+    const uint32_t a0 = (uint32_t)c->gpr[4][0], list = rd32(c, rd32(c, s) + 0x1c);
+    const uint32_t first = title_n == 2 ? 0x6e : 0x3f, slot = list + 4 * (first + (uint32_t)title_n), was = rd32(c, slot);
+    const float top = title_n == 2 ? 152.0f : 142.0f, pitch = title_n == 2 ? 51.0f : 44.0f, y = top + pitch * (float)title_n;
+    for (uint32_t i = 0; i < (uint32_t)title_n; ++i) {
+        const uint32_t p = title_place(c, rd32(c, list + 4 * (first + i)));
+        if (p) wrf(c, p + 4, top + pitch * (float)i);
+    }
+    title_help = fmaxf(0.0f, fminf(1.0f, title_help + (title_on ? 0.1f : -0.2f)));
+    const float fade = f32(rd32(c, s + B->t3.fade)), in = f32(rd32(c, s + B->t3.time)) / 20.0f;
+    const float alpha = fmaxf(0.0f, fminf(1.0f, fade)) * fmaxf(0.0f, fminf(1.0f, in));
+    nodes3 = 0;
+    if ((rd16(c, s + B->t3.flags) & 0x100u) && alpha > 0.0f) {
+        const uint32_t v = OUR_SCRATCH + 0x140;
+        for (uint32_t i = 0; i < 3; ++i) { wrf(c, v + 4 * i, title_on ? 1.0f : 0.5f); wrf(c, v + 16 + 4 * i, 1.0f); }
+        wrf(c, v + 12, alpha);
+        wrf(c, v + 28, alpha * title_help);
+        part3(c, TITLE_MEM, TT_ENTRY, 0.0f, TT_H, 394.0f - PIC_W / 2, y, PIC_W, v, 500.0f);
+        if (title_help > 0.0f) part3(c, TITLE_MEM, TT_HELP, 0.0f, TT_HELP_H, 384.0f - PIC_W / 2, 379.0f, PIC_W, v + 16, 0.0f);
+    }
+    /* the bar and Giru follow the cursor: on our line, a copy of the third
+       animation, moved, answers for it (that place of the list is read once,
+       when the object at 0x28 is made) */
+    const uint32_t from = rd32(c, list + 4 * 0x41), to = OUR_SCRATCH + 0xc00;
+    const int moved = title_on && title_place(c, from) && (title_n == 2 || rd32(c, s + 0x28));
+    uint8_t* const cursor = mem(c, s + B->t3.cursor);
+    if (moved) {
+        memcpy(mem(c, to), mem(c, from), 0xd0);
+        for (uint32_t i = 0; i < 0xd0; i += 4) {
+            const uint32_t x = rd32(c, to + i);
+            if (x >= from && x < from + 0xd0) wr32(c, to + i, x - from + to);
+        }
+        wrf(c, title_place(c, to) + 4, y);
+        wr32(c, slot, to);
+        *cursor = (uint8_t)title_n;
+    }
+    c->gpr[4][0] = (uint64_t)(int64_t)(int32_t)a0;
+    if (mute) title_mute(c, fn);
+    else fn(c);
+    if (moved) {
+        wr32(c, slot, was);
+        if (*cursor == title_n) *cursor = (uint8_t)(title_n - 1);
+    }
+}
+static int title3(Ps2Ctx* c, Ps2Fn fn) {
+    const uint32_t s = rd32(c, (uint32_t)c->gpr[4][0] + 0x34);
+    if (s < 0x100000u || s >= PS2_RAM_SIZE - 0x100u) return 0;
+    static uint32_t shown;
+    uint8_t* const cursor = mem(c, s + B->t3.cursor);
+    title_n = *mem(c, s + B->t3.count);
+    if (shown != s || f32(rd32(c, s + B->t3.time)) < 1.0f) title_on = 0; /* the menu opens */
+    shown = s;
+    title_ok = (title_n == 2 || title_n == 3) && title_ready(c, rd32(c, s + 4));
+    if (!title_ok) return 0;
+    const unsigned e = edges(c), r = repeats(c);
+    const uint32_t a0 = (uint32_t)c->gpr[4][0], bubble = rd32(c, s + B->t3.bubble);
+    if (title_on && (e & B->ok)) return 2;
+    if (title_on && (e & B->back)) {
+        title_draw3(c, s, fn, 0);
+        return 1;
+    }
+    if (title_on && (r & (B_UP | B_DOWN))) {
+        title_on = 0;
+        *cursor = (r & B_UP) ? 0 : (uint8_t)(title_n - 1); /* one move away */
+        title_draw3(c, s, fn, 0);
+        return 1;
+    }
+    if (!title_on && title_enter(c, *cursor)) {
+        title_on = 1;
+        if (bubble >= 0x100000u && bubble < PS2_RAM_SIZE - 0x80u) wr32(c, bubble + 0x3c, 0xffffffffu);
+        *mem(c, s + B->t3.voice) = 3; /* nothing more to say */
+        sound(c, 2);
+        c->gpr[4][0] = (uint64_t)(int64_t)(int32_t)a0;
+    }
+    title_draw3(c, s, fn, title_on);
+    return 1;
+}
+static void title_leave(Ps2Ctx* c, Ps2Fn fn) {
+    const uint32_t s = rd32(c, (uint32_t)c->gpr[4][0] + 0x34);
+    if (title_ok && s >= 0x100000u && s < PS2_RAM_SIZE - 0x100u && rd32(c, s + 4) == title_arc_) title_draw3(c, s, fn, 0);
+    else fn(c);
+}
+static void title_wait3(Ps2Ctx* c) { title_leave(c, orig_title[0]); }
+static void title_fade3(Ps2Ctx* c) { title_leave(c, orig_title[1]); }
+static void title_ask3(Ps2Ctx* c) { title_leave(c, orig_title[2]); }
+
+static int title_installed;
+int dbz23_has_title(void) { return title_installed; }
+int dbz23_title(Ps2Ctx* c, Ps2Fn fn) { return B->game == 2 ? title2(c, fn) : title3(c, fn); }
+
 /* ---- install */
 static void ctl(Ps2Ctx* c) { B->game == 2 ? ctl2(c) : ctl3(c); }
 static void draw(Ps2Ctx* c) { B->game == 2 ? draw2(c) : draw3(c); }
@@ -841,6 +1142,24 @@ int dbz23_install(Ps2Ctx* c, const DbzHost* h) {
     table = t;
     c->funcs = t;
     B = b;
+    title_installed = 0;
+    title_lang = 99;
+    title_mem = 0;
+    if (b->t_code.hi && fnv(c->ram + b->t_code.lo, b->t_code.hi - b->t_code.lo) == b->t_code.fnv) {
+        const Ps2Override tv[3] = {{b->t_fn[0], b->game == 2 ? title_item2 : title_wait3}, {b->t_fn[1], title_fade3}, {b->t_fn[2], title_ask3}};
+        const size_t m = b->game == 2 ? 1 : 3;
+        Ps2Fn g2[3] = {0};
+        t = ps2_override_table(c->funcs, c->func_count, tv, m, g2);
+        if (t && g2[0] && (m == 1 || (g2[1] && g2[2]))) {
+            memcpy(orig_title, g2, sizeof orig_title);
+            free(table);
+            table = t;
+            c->funcs = t;
+            title_installed = 1;
+        } else {
+            free(t);
+        }
+    }
     dbz_page_host(h);
     fprintf(stderr, "dbz graft: %s: graphics page in Options > Screen, wide 3D scenes (DEC-193)%s\n", b->name, b->game == 2 && n > 2 ? ", steady picture (DEC-200)" : "");
     return 1;

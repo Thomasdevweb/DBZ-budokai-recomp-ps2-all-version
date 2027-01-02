@@ -1,6 +1,8 @@
 // FR : Installation d'une version dans son dossier, sauvegardes et réglages par version (DEC-128).
 #include "core/VersionInstall.hpp"
 
+#include "core/Lang.hpp"
+
 #include "core/JsonFile.hpp"
 #include "core/Toolchain.hpp"
 
@@ -32,11 +34,11 @@ bool sameFile(const QFileInfo& src, const QFileInfo& dst) {
 bool copyOver(const QString& src, const QString& dst, QString* error) {
     const QString part = dst + QStringLiteral(".part");
     if (QFileInfo::exists(part) && !QFile::remove(part)) {
-        *error = QStringLiteral("Impossible de retirer %1").arg(part);
+        *error = TR("Impossible de retirer %1").arg(part);
         return false;
     }
     if (!QFile::copy(src, part)) {
-        *error = QStringLiteral("Copie impossible : %1 -> %2").arg(src, part);
+        *error = TR("Copie impossible : %1 -> %2").arg(src, part);
         return false;
     }
     QFile f(part);
@@ -47,11 +49,11 @@ bool copyOver(const QString& src, const QString& dst, QString* error) {
     // QFile::rename does not replace an existing file (Windows): the old copy goes first
     if (QFileInfo::exists(dst) && !QFile::remove(dst)) {
         QFile::remove(part);
-        *error = QStringLiteral("Fichier installé verrouillé (jeu encore ouvert ?) : %1").arg(dst);
+        *error = TR("Fichier installé verrouillé (jeu encore ouvert ?) : %1").arg(dst);
         return false;
     }
     if (!QFile::rename(part, dst)) {
-        *error = QStringLiteral("Renommage impossible : %1 -> %2").arg(part, dst);
+        *error = TR("Renommage impossible : %1 -> %2").arg(part, dst);
         return false;
     }
     return true;
@@ -62,11 +64,11 @@ bool copyOver(const QString& src, const QString& dst, QString* error) {
 InstallResult installVersion(const Project& project, const VersionPaths& paths) {
     InstallResult r;
     if (paths.install.isEmpty()) {
-        r.error = QStringLiteral("Dossier de version invalide.");
+        r.error = TR("Dossier de version invalide.");
         return r;
     }
     if (!QDir().mkpath(paths.install)) {
-        r.error = QStringLiteral("Impossible de créer %1").arg(paths.install);
+        r.error = TR("Impossible de créer %1").arg(paths.install);
         return r;
     }
     const QString lib = gameLibName();
@@ -78,7 +80,7 @@ InstallResult installVersion(const Project& project, const VersionPaths& paths) 
     for (const auto& f : files) {
         const QFileInfo src(f.from);
         if (!src.isFile()) {
-            r.error = QStringLiteral("Fichier du jeu manquant : %1. Relancez DÉCOMPILER pour le reconstruire.").arg(f.from);
+            r.error = TR("Fichier du jeu manquant : %1. Relancez DÉCOMPILER pour le reconstruire.").arg(f.from);
             return r;
         }
         const QString dst = paths.install + QLatin1Char('/') + f.name;
@@ -105,7 +107,7 @@ int prepareVersionData(const DataLayout& layout, const VersionPaths& paths, bool
     QString dummy;
     if (!error) error = &dummy;
     if (paths.save.isEmpty() || !QDir().mkpath(paths.save) || !QDir().mkpath(paths.config)) {
-        *error = QStringLiteral("Impossible de créer les dossiers de la version : %1, %2").arg(paths.save, paths.config);
+        *error = TR("Impossible de créer les dossiers de la version : %1, %2").arg(paths.save, paths.config);
         return -1;
     }
     if (!legacy) return 0;
@@ -115,7 +117,7 @@ int prepareVersionData(const DataLayout& layout, const VersionPaths& paths, bool
     if (QDir(paths.save).entryList(QDir::Files | QDir::Hidden).isEmpty()) {
         for (const QFileInfo& fi : oldSave.entryInfoList(QDir::Files | QDir::Hidden)) {
             if (!QFile::copy(fi.filePath(), paths.save + QLatin1Char('/') + fi.fileName())) {
-                *error = QStringLiteral("Copie de la sauvegarde impossible : %1").arg(fi.filePath());
+                *error = TR("Copie de la sauvegarde impossible : %1").arg(fi.filePath());
                 return -1;
             }
             ++copied;
@@ -124,7 +126,7 @@ int prepareVersionData(const DataLayout& layout, const VersionPaths& paths, bool
     const QString oldDisplay = layout.root() + QStringLiteral("/display.ini");
     if (QFileInfo::exists(oldDisplay) && !QFileInfo::exists(paths.display())) {
         if (!QFile::copy(oldDisplay, paths.display())) {
-            *error = QStringLiteral("Copie des réglages d'affichage impossible : %1").arg(oldDisplay);
+            *error = TR("Copie des réglages d'affichage impossible : %1").arg(oldDisplay);
             return -1;
         }
         ++copied;

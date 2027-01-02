@@ -1,6 +1,8 @@
 // FR : Navigation à la manette.
 #include "ui/GamepadNavigator.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QAbstractButton>
 #include <QAbstractItemView>
 #include <QAbstractSpinBox>
@@ -74,12 +76,12 @@ GamepadNavigator::~GamepadNavigator() {
 
 QString GamepadNavigator::status() const {
 #ifdef Q_OS_ANDROID
-    return QStringLiteral("manette : gérée par Android");
+    return TR("manette : gérée par Android");
 #elif defined(DBZL_HAVE_SDL3)
-    if (!available_) return QStringLiteral("manette : SDL indisponible");
-    return QStringLiteral("manettes connectées : %1").arg(pads_);
+    if (!available_) return TR("manette : SDL indisponible");
+    return TR("manettes connectées : %1").arg(pads_);
 #else
-    return QStringLiteral("manette : non compilée (SDL3 absent)");
+    return TR("manette : non compilée (SDL3 absent)");
 #endif
 }
 

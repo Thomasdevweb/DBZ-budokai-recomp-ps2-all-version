@@ -1,6 +1,8 @@
 // FR : Mises à jour du lanceur.
 #include "core/UpdateManager.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -39,11 +41,11 @@ bool put(const QString& from, const QString& to, const QString& keep, Moves& don
                 if (!put(from + QLatin1Char('/') + n, to + QLatin1Char('/') + n, keep + QLatin1Char('/') + n, done, error)) return false;
             return true;
         }
-        if (error) *error = QStringLiteral("impossible de remplacer %1 (fichier utilisé ou dossier protégé)").arg(to);
+        if (error) *error = TR("impossible de remplacer %1 (fichier utilisé ou dossier protégé)").arg(to);
         return false;
     }
     if (!move(from, to, done)) {
-        if (error) *error = QStringLiteral("impossible d'écrire %1").arg(to);
+        if (error) *error = TR("impossible d'écrire %1").arg(to);
         return false;
     }
     return true;
@@ -65,12 +67,12 @@ std::optional<ReleaseInfo> UpdateManager::newer(const QByteArray& json, const QS
     if (error) error->clear();
     const QJsonDocument doc = QJsonDocument::fromJson(json);
     if (!doc.isArray()) {
-        if (error) *error = QStringLiteral("réponse de GitHub illisible");
+        if (error) *error = TR("réponse de GitHub illisible");
         return std::nullopt;
     }
     const auto mine = parseVersion(current);
     if (!mine) {
-        if (error) *error = QStringLiteral("version de développement (%1) : pas de comparaison possible").arg(current);
+        if (error) *error = TR("version de développement (%1) : pas de comparaison possible").arg(current);
         return std::nullopt;
     }
     // releases of this owner only, whatever the project is called now
@@ -118,14 +120,14 @@ QString UpdateManager::unpack(const QString& zip, const ReleaseInfo& r, const QS
         return QString();
     };
     QFile f(zip);
-    if (!f.open(QIODevice::ReadOnly)) return fail(QStringLiteral("paquet téléchargé introuvable"));
-    if (r.size > 0 && f.size() != r.size) return fail(QStringLiteral("téléchargement incomplet"));
+    if (!f.open(QIODevice::ReadOnly)) return fail(TR("paquet téléchargé introuvable"));
+    if (r.size > 0 && f.size() != r.size) return fail(TR("téléchargement incomplet"));
     QCryptographicHash h(QCryptographicHash::Sha256);
     if (!h.addData(&f) || QString::fromLatin1(h.result().toHex()) != r.sha256)
-        return fail(QStringLiteral("l'empreinte SHA-256 du paquet ne correspond pas à celle publiée : il n'est pas installé"));
+        return fail(TR("l'empreinte SHA-256 du paquet ne correspond pas à celle publiée : il n'est pas installé"));
     f.close();
     QDir(workDir).removeRecursively(); // our own temporary folder
-    if (!QDir().mkpath(workDir)) return fail(QStringLiteral("impossible de créer %1").arg(workDir));
+    if (!QDir().mkpath(workDir)) return fail(TR("impossible de créer %1").arg(workDir));
 #ifdef Q_OS_WIN
     // Windows 10 and 11 have bsdtar, which reads .zip; it refuses names that leave the folder
     QProcess p;
@@ -133,12 +135,12 @@ QString UpdateManager::unpack(const QString& zip, const ReleaseInfo& r, const QS
     p.start(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\tar.exe"),
             {QStringLiteral("-xf"), QDir::toNativeSeparators(zip)});
     if (!p.waitForStarted() || !p.waitForFinished(600000) || p.exitStatus() != QProcess::NormalExit || p.exitCode() != 0)
-        return fail(QStringLiteral("le paquet n'a pas pu être décompressé"));
+        return fail(TR("le paquet n'a pas pu être décompressé"));
 #endif
     const QStringList top = QDir(workDir).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
     const QString dir = workDir + QLatin1Char('/') + top.value(0);
     if (top.size() != 1 || !QFileInfo(dir + QStringLiteral("/Opendbzdc.exe")).isFile() || !QFileInfo(dir + QStringLiteral("/bin/ps2-game.exe")).isFile())
-        return fail(QStringLiteral("contenu du paquet inattendu"));
+        return fail(TR("contenu du paquet inattendu"));
     return dir;
 }
 
@@ -149,7 +151,7 @@ bool UpdateManager::replace(const QString& newDir, const QString& appDir, const 
         if (put(newDir + QLatin1Char('/') + n, appDir + QLatin1Char('/') + n, backupDir + QLatin1Char('/') + n, done, error)) continue;
         bool back = true;
         for (auto it = done.crbegin(); it != done.crend(); ++it) back = QDir().rename(it->second, it->first) && back;
-        if (!back && error) *error += QStringLiteral(" ; une partie de l'ancienne version est restée dans %1").arg(backupDir);
+        if (!back && error) *error += TR(" ; une partie de l'ancienne version est restée dans %1").arg(backupDir);
         return false;
     }
     return true;

@@ -285,12 +285,25 @@ int ps2_hsyn_set_reverb(Ps2Hsyn* h, uint32_t core, uint32_t mode, uint16_t depth
     return 0;
 }
 
+static Ps2HsynAux aux;
+void ps2_hsyn_aux(const Ps2HsynAux* a) {
+    if (a) aux = *a;
+    else memset(&aux, 0, sizeof aux);
+}
+void ps2_hsyn_aux_tag(Ps2Hsyn* h, int port, int was, int tag, int (*want)(uint32_t d1)) {
+    for (int i = 0; i < PS2_HSYN_VOICES; ++i) {
+        Ps2HsynVoice* v = &h->v[i];
+        if (v->on && !v->midi && v->aux == was && (port < 0 || v->port == port) && (!want || want(v->d1))) v->aux = (uint8_t)tag;
+    }
+}
+
 void ps2_hsyn_render_to(Ps2Hsyn* h, uint64_t frame) {
     if (!h->started) { h->started = 1; h->rendered = frame; return; }
     if (frame <= h->rendered) return;
     uint64_t from = h->rendered, keep = frame > PS2_HSYN_RING ? frame - PS2_HSYN_RING : 0;
     for (uint64_t f = from > keep ? from : keep; f < frame; ++f) {
         memset(h->ring[f % PS2_HSYN_RING], 0, sizeof h->ring[0]);
+        h->aux[f % PS2_HSYN_RING] = 0;
         memset(h->wet[f % PS2_HSYN_RING], 0, sizeof h->wet[0]);
     }
     uint32_t sounding = 0;
@@ -311,6 +324,7 @@ void ps2_hsyn_render_to(Ps2Hsyn* h, uint64_t frame) {
                 int32_t* w = h->wet[f % PS2_HSYN_RING][v->core];
                 w[0] += (s * el) >> 15;
                 w[1] += (s * er) >> 15;
+                if (v->aux) h->aux[f % PS2_HSYN_RING] += (s * ((vl < 0 ? -vl : vl) + (vr < 0 ? -vr : vr))) >> 17; /* room for several at once */
             }
             env_step(v);
             v->counter += v->pitch;
@@ -340,6 +354,18 @@ void ps2_hsyn_mix(Ps2Hsyn* h, uint64_t end, int16_t* lr, uint32_t n, const int32
             lr[2 * i + s] = (int16_t)(x > 0x7fff ? 0x7fff : x < -0x8000 ? -0x8000 : x);
         }
         ++h->mixed_frames;
+    }
+    if (!aux.out) return;
+    int16_t mono[256];
+    for (uint32_t i = 0; i < n;) {
+        uint32_t k = 0;
+        for (; k < 256 && i < n; ++k, ++i) {
+            const uint64_t f = end - n + i;
+            const int lost = end < n || f + PS2_HSYN_RING < h->rendered || f >= h->rendered;
+            const int64_t x = lost ? 0 : (int64_t)h->aux[f % PS2_HSYN_RING] * (gain[0] > gain[2] ? gain[0] : gain[2]) >> 15;
+            mono[k] = (int16_t)(x > 0x7fff ? 0x7fff : x < -0x8000 ? -0x8000 : x);
+        }
+        aux.out(aux.user, mono, k);
     }
 }
 
@@ -475,6 +501,7 @@ static void note_on(Ps2Hsyn* h, uint32_t port, uint32_t ch, uint32_t d0, uint32_
     voice_volume(h, v);
     voice_start(h, v, b->bd + bd_off);
     ++h->note_ons;
+    if (aux.pick) v->aux = (uint8_t)aux.pick(aux.user, h, port, d1);
 }
 
 static void key_off(Ps2HsynVoice* v) {

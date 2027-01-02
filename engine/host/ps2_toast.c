@@ -243,7 +243,32 @@ void ps2_toast_panel(const char* const* lines, int n, int place) {
     atomic_store(&panel_no, no + 1);
 }
 
-static Pic toast_pic, panel_pic;
+/* the menu (DEC-214): the same two copies */
+enum { MENU_ROWS = 4 };
+typedef struct Menu { char title[96], foot[96], label[MENU_ROWS][64], value[MENU_ROWS][64]; int rows, cur; } Menu;
+static Menu menus[2];
+static _Atomic unsigned menu_no, menu_seen;
+void ps2_toast_menu(const char* title, const char* const* label, const char* const* value, int rows, int cur, const char* foot) {
+    const unsigned no = atomic_load(&menu_no);
+    Menu v;
+    memset(&v, 0, sizeof v);
+    if (title) {
+        snprintf(v.title, sizeof v.title, "%s", title);
+        if (foot) snprintf(v.foot, sizeof v.foot, "%s", foot);
+        v.rows = rows > MENU_ROWS ? MENU_ROWS : rows;
+        v.cur = cur;
+        for (int i = 0; i < v.rows; ++i) {
+            snprintf(v.label[i], sizeof v.label[i], "%s", label[i]);
+            snprintf(v.value[i], sizeof v.value[i], "%s", value[i]);
+        }
+    }
+    if (memcmp(&v, &menus[no & 1], sizeof v) == 0) return;
+    if (no && atomic_load(&menu_seen) != no) return; /* asked again at the next VBLANK */
+    menus[(no + 1) & 1] = v;
+    atomic_store(&menu_no, no + 1);
+}
+
+static Pic toast_pic, panel_pic, menu_pic;
 static int age = -1, toast_ok;
 static unsigned toast_w, toast_h, panel_w, panel_h, panel_drawn;
 static int toast_shape, panel_shape;
@@ -287,6 +312,50 @@ static int draw_panel(uint32_t w, uint32_t h, const Panel* b) {
         const float x = b->place ? (W - text(NULL, b->line[i], 0, 0, z, white)) / 2 : pad;
         (void)text(&panel_pic, b->line[i], x, top + step * (float)i + step * 0.5f + z * 0.36f, z, i || !b->place ? white : gold);
     }
+    return 1;
+}
+
+static int draw_menu(uint32_t w, uint32_t h, int s, const Menu* m) {
+    Pic* p = &menu_pic;
+    units(p, w, h, s);
+    const float size = 16.0f, step = 27.0f, pad = 20.0f, gap = 26.0f;
+    if (!m->rows) {
+        const float W = text(NULL, m->title, 0, 0, 13.0f, white) + 20.0f, H = 26.0f;
+        const uint32_t pw = (uint32_t)(W * p->ux), ph = (uint32_t)(H * p->uy);
+        if (!pw || !ph || pw > w || ph > h || !pic_size(p, pw, ph)) return 0;
+        panel(p);
+        (void)text(p, m->title, 10.0f, 17.8f, 13.0f, white);
+        return 1;
+    }
+    /* columns: labels, values between < and > */
+    float lw = 0, vw = 0;
+    for (int i = 0; i < m->rows; ++i) {
+        lw = fmaxf(lw, text(NULL, m->label[i], 0, 0, size, white));
+        vw = fmaxf(vw, text(NULL, m->value[i], 0, 0, size, white));
+    }
+    vw = fmaxf(vw + 36.0f, 210.0f);
+    float k = 1.0f, W = lw + gap + vw + 2 * pad;
+    const float room = (float)w / p->ux - 24.0f;
+    if (W > room) { k = room / W; W = room; }
+    const float H = (step * (float)m->rows + 34.0f + 30.0f) ;
+    const uint32_t pw = (uint32_t)(W * p->ux), ph = (uint32_t)(H * p->uy);
+    if (!pw || !ph || pw > w || ph > h || !pic_size(p, pw, ph)) return 0;
+    panel(p);
+    (void)text(p, m->title, (W - text(NULL, m->title, 0, 0, 17.0f, gold)) / 2, 25.0f, 17.0f, gold);
+    for (int i = 0; i < m->rows; ++i) {
+        const float y = 34.0f + step * (float)i + step * 0.5f + size * 0.36f, z = size * k, x = pad * k + (lw + gap) * k, r = vw * k;
+        const Rgb c = i == m->cur ? gold : white;
+        (void)text(p, m->label[i], pad * k, y, z, c);
+        (void)text(p, m->value[i], x + (r - text(NULL, m->value[i], 0, 0, z, c)) / 2, y, z, c);
+        if (i == m->cur) {
+            (void)text(p, "<", x, y, z, c);
+            (void)text(p, ">", x + r - text(NULL, ">", 0, 0, z, c), y, z, c);
+        }
+    }
+    float z = 11.5f;
+    const float fw = text(NULL, m->foot, 0, 0, z, white);
+    if (fw > W - 20.0f) z *= (W - 20.0f) / fw;
+    (void)text(p, m->foot, (W - text(NULL, m->foot, 0, 0, z, white)) / 2, H - 12.0f, z, white);
     return 1;
 }
 
@@ -345,6 +414,29 @@ int ps2_toast_overlay(void* user, int i, uint32_t w, uint32_t h, const uint32_t*
         r[3] = panel_pic.h;
         r[0] = place ? (w - r[2]) / 2 : (uint32_t)(14.0f * panel_pic.ux);
         r[1] = place ? (h - r[3]) / 2 : (uint32_t)(12.0f * panel_pic.uy);
+        return r[0] + r[2] <= w && r[1] + r[3] <= h;
+    }
+    if (i == 2) {
+        static unsigned drawn, mw, mh;
+        static int ms, ok;
+        const unsigned no = atomic_load(&menu_no);
+        const Menu* m = &menus[no & 1];
+        if (drawn != no || mw != w || mh != h || ms != s) {
+            drawn = no;
+            mw = w;
+            mh = h;
+            ms = s;
+            ok = m->title[0] ? draw_menu(w, h, s, m) : 0;
+        }
+        const int middle = m->rows > 0;
+        atomic_store(&menu_seen, no);
+        if (!ok) return 0;
+        *px = menu_pic.px;
+        *stride = menu_pic.w;
+        r[2] = menu_pic.w;
+        r[3] = menu_pic.h;
+        r[0] = middle ? (w - r[2]) / 2 : (uint32_t)(14.0f * menu_pic.ux);
+        r[1] = middle ? (h - r[3]) / 2 : (uint32_t)(12.0f * menu_pic.uy);
         return r[0] + r[2] <= w && r[1] + r[3] <= h;
     }
     return 0;

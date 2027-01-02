@@ -1,6 +1,8 @@
 // FR : Calcul de la meilleure qualité d'image et mesure en arrière-plan (DEC-208).
 #include "core/Quality.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -202,7 +204,7 @@ void QualityProbe::done(int code) {
     const MachineMeasure m = code == 0 ? MachineMeasure::parse(readAll(out_)) : MachineMeasure{};
     disturbed_ = m.disturbed();
     if (disturbed_) {
-        Q_EMIT finished(before, QStringLiteral("machine occupée, mesure refusée (%1 et %2 µs)").arg(m.lowUs).arg(m.highUs));
+        Q_EMIT finished(before, TR("machine occupée, mesure refusée (%1 et %2 µs)").arg(m.lowUs).arg(m.highUs));
         return;
     }
     const Quality now = code == 0 ? bestQuality(m, screen_,
@@ -214,12 +216,12 @@ void QualityProbe::done(int code) {
                                                 )
                                   : Quality{};
     if (!now.valid()) {
-        Q_EMIT finished(before, code == 77 ? QStringLiteral("aucune carte graphique utilisable") : QStringLiteral("mesure impossible (code %1)").arg(code));
+        Q_EMIT finished(before, code == 77 ? TR("aucune carte graphique utilisable") : TR("mesure impossible (code %1)").arg(code));
         return;
     }
     const Quality q = keepBest(before, now, asked_);
     const bool saved = saveQuality(root_, q);
-    Q_EMIT finished(q, saved ? QString() : QStringLiteral("écriture impossible : %1").arg(file(root_)));
+    Q_EMIT finished(q, saved ? QString() : TR("écriture impossible : %1").arg(file(root_)));
 }
 
 } // namespace dbzl

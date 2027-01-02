@@ -1,6 +1,8 @@
 // FR : Bandeau de mise à jour du lanceur.
 #include "ui/UpdateBar.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 
 #include "core/Logger.hpp"
@@ -47,9 +49,9 @@ UpdateBar::UpdateBar(QString version, QString appDir, QString temporaryDir, QStr
     text_->setWordWrap(true);
     progress_ = new GaugeBar;
     progress_->setMaximumWidth(220);
-    update_ = new SlantButton(QStringLiteral("Mettre à jour"));
-    page_ = new SlantButton(QStringLiteral("Voir la page"));
-    close_ = new SlantButton(QStringLiteral("Plus tard"));
+    update_ = new SlantButton(TR("Mettre à jour"));
+    page_ = new SlantButton(TR("Voir la page"));
+    close_ = new SlantButton(TR("Plus tard"));
     l->addWidget(text_, 1);
     l->addWidget(progress_);
     l->addWidget(update_);
@@ -88,7 +90,7 @@ void UpdateBar::say(const QString& text, bool update, bool progress) {
     progress_->setVisible(progress);
     update_->setVisible(update);
     page_->setVisible(!release_.pageUrl.isEmpty() && !progress);
-    close_->setText(progress ? QStringLiteral("Annuler") : release_.version.isEmpty() ? QStringLiteral("Fermer") : QStringLiteral("Plus tard"));
+    close_->setText(progress ? TR("Annuler") : release_.version.isEmpty() ? TR("Fermer") : TR("Plus tard"));
     close_->setVisible(true);
     show();
 }
@@ -103,7 +105,7 @@ void UpdateBar::check(bool told) {
     if (!net_) net_ = new QNetworkAccessManager(this);
     if (told) {
         release_ = {};
-        say(QStringLiteral("Recherche d'une nouvelle version…"), false);
+        say(TR("Recherche d'une nouvelle version…"), false);
     }
     reply_ = net_->get(request(UpdateManager::releasesUrl(), 15000));
     connect(reply_, &QNetworkReply::downloadProgress, reply_, [r = reply_](qint64 got, qint64) {
@@ -125,7 +127,7 @@ void UpdateBar::answer(const QByteArray& json, const QString& networkError, bool
                                                        : err.isEmpty() ? QStringLiteral("à jour (%1)").arg(version_) : err);
     release_ = r.value_or(ReleaseInfo{});
     if (r) {
-        say(QStringLiteral("<b>Opendbzdc %1</b> est disponible (vous avez %2).").arg(r->version, version_.toHtmlEscaped()),
+        say(TR("<b>Opendbzdc %1</b> est disponible (vous avez %2).").arg(r->version, version_.toHtmlEscaped()),
             r->installable() && UpdateManager::kind(appDir_) == UpdateManager::Kind::Portable);
         return;
     }
@@ -133,7 +135,7 @@ void UpdateBar::answer(const QByteArray& json, const QString& networkError, bool
         hide(); // no network, nothing new: the player is not disturbed
         return;
     }
-    say(err.isEmpty() ? QStringLiteral("Opendbzdc est à jour (%1).").arg(version_) : QStringLiteral("Vérification impossible : %1.").arg(err), false);
+    say(err.isEmpty() ? TR("Opendbzdc est à jour (%1).").arg(version_) : TR("Vérification impossible : %1.").arg(err), false);
 }
 
 void UpdateBar::act() {
@@ -154,12 +156,12 @@ void UpdateBar::download() {
         const QString m = file_->errorString();
         delete file_;
         file_ = nullptr;
-        say(QStringLiteral("Téléchargement impossible : %1.").arg(m), true);
+        say(TR("Téléchargement impossible : %1.").arg(m), true);
         return;
     }
     progress_->setRange(0, 1000);
     progress_->setValue(0);
-    say(QStringLiteral("Téléchargement d'Opendbzdc %1…").arg(release_.version), false, true);
+    say(TR("Téléchargement d'Opendbzdc %1…").arg(release_.version), false, true);
     close_->setFocus(Qt::OtherFocusReason);
     reply_ = net_->get(request(release_.assetUrl, 60000));
     connect(reply_, &QNetworkReply::readyRead, this, [this] {
@@ -179,7 +181,7 @@ void UpdateBar::download() {
         const QString err = r->error() != QNetworkReply::NoError ? r->errorString() : file_->flush() ? QString() : file_->errorString();
         if (!err.isEmpty()) {
             stop();
-            say(QStringLiteral("Téléchargement interrompu : %1.").arg(err), true);
+            say(TR("Téléchargement interrompu : %1.").arg(err), true);
             return;
         }
         delete file_; // closed, kept on disk
@@ -189,7 +191,7 @@ void UpdateBar::download() {
 }
 
 void UpdateBar::install(const QString& zip) {
-    say(QStringLiteral("Installation d'Opendbzdc %1… Ne fermez pas le lanceur.").arg(release_.version), false, true);
+    say(TR("Installation d'Opendbzdc %1… Ne fermez pas le lanceur.").arg(release_.version), false, true);
     progress_->setRange(0, 0);
     close_->hide();
     const QString work = temporaryDir_ + QStringLiteral("/update");
@@ -211,11 +213,11 @@ void UpdateBar::install(const QString& zip) {
         progress_->setRange(0, 1000);
         if (!error->isEmpty()) {
             Logger::instance().warning(QStringLiteral("update"), *error);
-            say(QStringLiteral("Mise à jour non faite : %1. La version actuelle est gardée.").arg(*error), true);
+            say(TR("Mise à jour non faite : %1. La version actuelle est gardée.").arg(*error), true);
             return;
         }
         Logger::instance().info(QStringLiteral("update"), QStringLiteral("%1 installée, ancienne version dans %2").arg(release_.version, backup));
-        say(QStringLiteral("Opendbzdc %1 est installé. Redémarrage…").arg(release_.version), false);
+        say(TR("Opendbzdc %1 est installé. Redémarrage…").arg(release_.version), false);
         Q_EMIT restartRequested(appDir_ + QStringLiteral("/Opendbzdc.exe"));
     });
     worker_->start();

@@ -28,6 +28,12 @@ int dbz_page_aspect(void);
  * the character (0: not one of them) */
 int dbz_page_stroke(char ch, float x, float y, float r);
 int dbz_page_stroke_width(char ch);
+/* DEC-209: the same for the letters of the EXIT entries (small letters, two
+ * Japanese words; letters below the line down to 21 + r), and the words:
+ * lang as DBZ_LANG_*, 5: Japanese; i 0: the entry, 1: its description */
+int dbz_page_title_letter(char ch, float x, float y, float r);
+float dbz_page_title_width(char ch);
+const char* dbz_page_exit_word(int lang, int i);
 
 /* ---- dbz23_graft.c: Budokai 2 and 3 */
 int dbz23_install(Ps2Ctx* c, const DbzHost* h);
@@ -36,5 +42,10 @@ int dbz23_region(void);
 void dbz23_vblank(Ps2Ctx* c);
 int dbz23_in_fight(void);
 uint64_t dbz23_fight_vblanks(void);
+/* DEC-209: the start menu (new game / load / continue), called in the place
+ * of its function `orig`, draws and drives an EXIT entry below its own. 0:
+ * nothing done, 1: done, 2: EXIT was chosen. */
+int dbz23_title(Ps2Ctx* c, Ps2Fn title_fn);
+int dbz23_has_title(void);
 
 #endif /* DBZ_GRAFT_PAGE_H */

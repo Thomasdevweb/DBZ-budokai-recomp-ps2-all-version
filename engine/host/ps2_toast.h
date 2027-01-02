@@ -22,6 +22,11 @@ void ps2_toast_trophy(const char* name, int grade);
  * left, 1: centre. From the game's thread only. */
 void ps2_toast_panel(const char* const* lines, int n, int place);
 
+/* DEC-214: a menu in the middle: a title, rows (a label and a value, the
+ * current one marked) and a line under them. rows 0: the title alone, top
+ * left. title NULL: removed. A panel of its own, over the two others. */
+void ps2_toast_menu(const char* title, const char* const* label, const char* const* value, int rows, int cur, const char* foot);
+
 /* Shape of the picture on the screen: 0: 4:3, 1: 16:9, 2: 16:10 (the
  * picture is stretched to it: the messages are drawn narrower). */
 void ps2_toast_aspect(int aspect);

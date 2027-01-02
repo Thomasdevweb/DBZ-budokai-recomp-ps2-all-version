@@ -205,6 +205,34 @@ void ps2_host_input_rumble(Ps2HostInput* in, uint16_t low, uint16_t high) {
 }
 
 const char* ps2_host_input_gamepad(const Ps2HostInput* in) { return in->active >= 0 ? SDL_GetGamepadName(in->pad[in->active]) : NULL; }
+int ps2_host_input_family(const Ps2HostInput* in) {
+    if (in->active < 0) return PS2_PAD_NONE;
+    SDL_Gamepad* g = in->pad[in->active];
+    for (int k = 0; k < in->nguessed; ++k) if (in->guessed[k] == SDL_GetGamepadID(g)) return PS2_PAD_GENERIC;
+    switch (SDL_GetGamepadType(g)) {
+        case SDL_GAMEPAD_TYPE_XBOX360: return PS2_PAD_XBOX360;
+        case SDL_GAMEPAD_TYPE_XBOXONE: return PS2_PAD_XBOX;
+        case SDL_GAMEPAD_TYPE_PS3: return PS2_PAD_CROSSES;
+        case SDL_GAMEPAD_TYPE_PS4: return PS2_PAD_PS4;
+        case SDL_GAMEPAD_TYPE_PS5: return PS2_PAD_PS5;
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return PS2_PAD_SWITCH;
+        default: break;
+    }
+    if (SDL_GetGamepadVendor(g) == 0x057e) return PS2_PAD_SWITCH; /* Nintendo: Switch 2 pads SDL has no type for */
+    switch (SDL_GetGamepadButtonLabel(g, SDL_GAMEPAD_BUTTON_SOUTH)) {
+        case SDL_GAMEPAD_BUTTON_LABEL_A: return PS2_PAD_ABXY;
+        case SDL_GAMEPAD_BUTTON_LABEL_B: return PS2_PAD_SWITCH;
+        case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return PS2_PAD_CROSSES;
+        default: return PS2_PAD_GENERIC;
+    }
+}
+char ps2_host_input_key_letter(int key) {
+    if (key >= SDL_SCANCODE_1 && key <= SDL_SCANCODE_0) return (char)(key == SDL_SCANCODE_0 ? '0' : '1' + key - SDL_SCANCODE_1);
+    const SDL_Keycode k = SDL_GetKeyFromScancode((SDL_Scancode)key, SDL_KMOD_NONE, false);
+    if (k >= 'a' && k <= 'z') return (char)(k - 'a' + 'A');
+    return key >= SDL_SCANCODE_A && key <= SDL_SCANCODE_Z ? (char)('A' + key - SDL_SCANCODE_A) : 0;
+}
 int ps2_host_input_count(const Ps2HostInput* in) {
     int n = 0;
     for (int i = 0; i < PADS; ++i) n += in->pad[i] != NULL;

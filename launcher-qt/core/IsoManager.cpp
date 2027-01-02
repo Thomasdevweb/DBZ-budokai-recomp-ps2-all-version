@@ -1,6 +1,8 @@
 // FR : Vérification d'une ISO.
 #include "core/IsoManager.hpp"
 
+#include "core/Lang.hpp"
+
 #include "core/JsonFile.hpp"
 #include "core/Logger.hpp"
 #include "core/PlatformDetector.hpp"
@@ -94,48 +96,48 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
     r.path = fi.exists() ? fi.canonicalFilePath() : fi.absoluteFilePath();
     r.fileName = fi.fileName();
     if (!fi.exists()) {
-        add("exists", QStringLiteral("Fichier présent"), CheckState::Failed, QStringLiteral("le fichier n'existe pas"));
-        return finish(Verdict::Invalid, QStringLiteral("Fichier introuvable."));
+        add("exists", TR("Fichier présent"), CheckState::Failed, TR("le fichier n'existe pas"));
+        return finish(Verdict::Invalid, TR("Fichier introuvable."));
     }
     if (!fi.isFile()) {
-        add("exists", QStringLiteral("Fichier présent"), CheckState::Failed, QStringLiteral("ce chemin n'est pas un fichier"));
-        return finish(Verdict::Invalid, QStringLiteral("Ce chemin n'est pas un fichier."));
+        add("exists", TR("Fichier présent"), CheckState::Failed, TR("ce chemin n'est pas un fichier"));
+        return finish(Verdict::Invalid, TR("Ce chemin n'est pas un fichier."));
     }
-    add("exists", QStringLiteral("Fichier présent"), CheckState::Passed, {});
+    add("exists", TR("Fichier présent"), CheckState::Passed, {});
     r.size = fi.size();
     r.modified = fi.lastModified();
     QString openError;
     std::unique_ptr<DiscImage> disc = fi.isReadable() ? DiscImage::open(r.path, &openError) : nullptr;
     if (!disc) {
-        add("readable", QStringLiteral("Lecture autorisée"), CheckState::Failed,
-            openError.isEmpty() ? QStringLiteral("permissions insuffisantes") : openError);
-        return finish(Verdict::Invalid, QStringLiteral("Le fichier ne peut pas être lu (permissions insuffisantes ?)."));
+        add("readable", TR("Lecture autorisée"), CheckState::Failed,
+            openError.isEmpty() ? TR("permissions insuffisantes") : openError);
+        return finish(Verdict::Invalid, TR("Le fichier ne peut pas être lu (permissions insuffisantes ?)."));
     }
-    add("readable", QStringLiteral("Lecture autorisée"), CheckState::Passed, {});
+    add("readable", TR("Lecture autorisée"), CheckState::Passed, {});
 
     // 3. container and file system
     r.container = disc->format();
     if (r.container == ContainerFormat::Unknown && disc->gameCube()) {
-        add("format", QStringLiteral("Format de l'image"), CheckState::Passed, QStringLiteral("disque GameCube (GCM)")); // DEC-139
+        add("format", TR("Format de l'image"), CheckState::Passed, TR("disque GameCube (GCM)")); // DEC-139
     } else if (r.container == ContainerFormat::Unknown) {
-        add("format", QStringLiteral("Format de l'image"), CheckState::Warning, containerName(r.container));
+        add("format", TR("Format de l'image"), CheckState::Warning, containerName(r.container));
     } else {
-        add("format", QStringLiteral("Format de l'image"), CheckState::Passed, containerName(r.container));
+        add("format", TR("Format de l'image"), CheckState::Passed, containerName(r.container));
         if (const ps2::IsoImage* iso = disc->iso()) {
             r.volumeId = QString::fromStdString(iso->volume().volume_id).trimmed();
             const std::uint64_t logicalSize = disc->logical()->size();
             if (logicalSize < iso->volume_bytes()) {
-                add("filesystem", QStringLiteral("Système de fichiers ISO 9660"), CheckState::Failed,
-                    QStringLiteral("image tronquée : %1 octets lus, le volume en déclare %2").arg(logicalSize).arg(iso->volume_bytes()));
-                return finish(Verdict::Invalid, QStringLiteral("Image incomplète ou endommagée (fichier plus court que le volume)."));
+                add("filesystem", TR("Système de fichiers ISO 9660"), CheckState::Failed,
+                    TR("image tronquée : %1 octets lus, le volume en déclare %2").arg(logicalSize).arg(iso->volume_bytes()));
+                return finish(Verdict::Invalid, TR("Image incomplète ou endommagée (fichier plus court que le volume)."));
             }
-            add("filesystem", QStringLiteral("Système de fichiers ISO 9660"), CheckState::Passed,
-                (r.volumeId.isEmpty() ? QString() : QStringLiteral("volume « %1 », ").arg(r.volumeId)) +
-                    QStringLiteral("%1 fichiers et dossiers").arg(iso->entries().size()));
+            add("filesystem", TR("Système de fichiers ISO 9660"), CheckState::Passed,
+                (r.volumeId.isEmpty() ? QString() : TR("volume « %1 », ").arg(r.volumeId)) +
+                    TR("%1 fichiers et dossiers").arg(iso->entries().size()));
         } else {
-            add("filesystem", QStringLiteral("Système de fichiers ISO 9660"), CheckState::Failed, disc->isoError());
+            add("filesystem", TR("Système de fichiers ISO 9660"), CheckState::Failed, disc->isoError());
             return finish(Verdict::Invalid,
-                          QStringLiteral("Image endommagée : système de fichiers illisible (%1).").arg(disc->isoError()));
+                          TR("Image endommagée : système de fichiers illisible (%1).").arg(disc->isoError()));
         }
     }
 
@@ -148,12 +150,12 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
     } else {
         const HashResult h = sha256File(r.path, progress, cancel);
         if (h.status == HashResult::Status::Cancelled) {
-            add("sha256", QStringLiteral("Empreinte SHA-256"), CheckState::Skipped, QStringLiteral("annulé"));
-            return finish(Verdict::Cancelled, QStringLiteral("Vérification annulée."));
+            add("sha256", TR("Empreinte SHA-256"), CheckState::Skipped, TR("annulé"));
+            return finish(Verdict::Cancelled, TR("Vérification annulée."));
         }
         if (h.status != HashResult::Status::Ok) {
-            add("sha256", QStringLiteral("Empreinte SHA-256"), CheckState::Failed, h.error);
-            return finish(Verdict::Invalid, QStringLiteral("Lecture complète impossible : %1").arg(h.error));
+            add("sha256", TR("Empreinte SHA-256"), CheckState::Failed, h.error);
+            return finish(Verdict::Invalid, TR("Lecture complète impossible : %1").arg(h.error));
         }
         r.sha256 = h.sha256;
         storeHash(r.path, r.size, mtimeMs, r.sha256);
@@ -164,8 +166,8 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
     const DetectionResult det = detector.detect(*disc);
     r.platformMessage = det.message;
     if (!det.best) {
-        add("sha256", QStringLiteral("Empreinte SHA-256"), CheckState::Passed, r.sha256);
-        add("platform", QStringLiteral("Plateforme"), CheckState::Failed, det.message);
+        add("sha256", TR("Empreinte SHA-256"), CheckState::Passed, r.sha256);
+        add("platform", TR("Plateforme"), CheckState::Failed, det.message);
         return finish(r.container == ContainerFormat::Unknown ? Verdict::Invalid : Verdict::Unsupported, det.message);
     }
     r.platformId = det.best->id;
@@ -191,19 +193,19 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
     }
     // DEC-139: other platforms tell their region themselves (GameCube header)
     if (r.region.isEmpty()) r.region = det.best->facts.value(QStringLiteral("region"));
-    add("sha256", QStringLiteral("Empreinte SHA-256"), CheckState::Passed,
-        r.sha256Known ? QStringLiteral("%1 (copie de référence connue)").arg(r.sha256)
-                      : QStringLiteral("%1 (copie non répertoriée)").arg(r.sha256));
-    add("platform", QStringLiteral("Plateforme"),
+    add("sha256", TR("Empreinte SHA-256"), CheckState::Passed,
+        r.sha256Known ? TR("%1 (copie de référence connue)").arg(r.sha256)
+                      : TR("%1 (copie non répertoriée)").arg(r.sha256));
+    add("platform", TR("Plateforme"),
         det.best->confidence == Confidence::Certain ? CheckState::Passed : CheckState::Warning, det.message);
-    add("serial", QStringLiteral("Serial et région"), r.serial.isEmpty() ? CheckState::Warning : CheckState::Passed,
-        r.serial.isEmpty() ? (r.platformId == QStringLiteral("ps2") ? QStringLiteral("serial introuvable dans SYSTEM.CNF")
-                                                                    : QStringLiteral("code du jeu introuvable"))
-                           : QStringLiteral("%1 — %2").arg(r.serial, r.region.isEmpty() ? QStringLiteral("région inconnue") : r.region));
+    add("serial", TR("Serial et région"), r.serial.isEmpty() ? CheckState::Warning : CheckState::Passed,
+        r.serial.isEmpty() ? (r.platformId == QStringLiteral("ps2") ? TR("serial introuvable dans SYSTEM.CNF")
+                                                                    : TR("code du jeu introuvable"))
+                           : QStringLiteral("%1 — %2").arg(r.serial, r.region.isEmpty() ? TR("région inconnue") : translated(r.region)));
 
     // 9. supported?
     if (det.best->confidence != Confidence::Certain) {
-        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, det.message);
+        add("support", TR("Prise en charge"), CheckState::Failed, det.message);
         return finish(Verdict::Invalid, det.message);
     }
     if (!r.platformEnabled) {
@@ -211,16 +213,16 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         // named, and shown not supported: only PS2 code is rebuilt
         const QString m = r.title.isEmpty()
                               ? det.message
-                              : QStringLiteral("%1 (%2, %3, %4) est reconnu, mais ce moteur ne reconstruit que des jeux PlayStation 2 : "
+                              : TR("%1 (%2, %3, %4) est reconnu, mais ce moteur ne reconstruit que des jeux PlayStation 2 : "
                                                "non pris en charge (DBZ Studio peut lire ses fichiers).")
-                                    .arg(r.title, r.platformName, r.region.isEmpty() ? QStringLiteral("région inconnue") : r.region, r.serial);
-        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
+                                    .arg(r.title, r.platformName, r.region.isEmpty() ? TR("région inconnue") : translated(r.region), r.serial);
+        add("support", TR("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }
     if (r.support == SupportLevel::Unknown) {
-        const QString m = QStringLiteral("Jeu PlayStation 2 %1 : il ne fait pas partie des jeux reconstruits par ce moteur.")
-                              .arg(r.serial.isEmpty() ? QStringLiteral("inconnu") : r.serial);
-        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
+        const QString m = TR("Jeu PlayStation 2 %1 : il ne fait pas partie des jeux reconstruits par ce moteur.")
+                              .arg(r.serial.isEmpty() ? TR("inconnu") : r.serial);
+        add("support", TR("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }
     if (r.support == SupportLevel::Recognized) {
@@ -228,37 +230,37 @@ DiscReport IsoManager::inspect(const QString& path, const ProgressFn& progress, 
         QStringList rebuilt;
         for (const CatalogVersion& v : catalog_.versions())
             if (GameCatalog::rebuilt(v.support) && (v.gameId == r.gameId || r.gameId.isEmpty())) rebuilt << v.serial;
-        const QString m = QStringLiteral("%1 (%2, %3) est reconnu, mais le moteur ne reconstruit pour l'instant que %4 : "
+        const QString m = TR("%1 (%2, %3) est reconnu, mais le moteur ne reconstruit pour l'instant que %4 : "
                                          "le code de cette version est différent et n'a jamais été traduit ni testé.")
-                              .arg(r.title, r.region, r.serial,
-                                   rebuilt.isEmpty() ? QStringLiteral("d'autres jeux") : QStringLiteral("les versions ") + rebuilt.join(QStringLiteral(", ")));
-        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
+                              .arg(r.title, translated(r.region), r.serial,
+                                   rebuilt.isEmpty() ? TR("d'autres jeux") : TR("les versions ") + rebuilt.join(QStringLiteral(", ")));
+        add("support", TR("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }
     if (r.container != ContainerFormat::Iso2048) {
-        const QString m = QStringLiteral("Format %1 reconnu, mais la reconstruction n'accepte pour l'instant que les ISO à "
+        const QString m = TR("Format %1 reconnu, mais la reconstruction n'accepte pour l'instant que les ISO à "
                                          "secteurs de 2048 octets (le runtime lit ce format seulement).")
                               .arg(containerName(r.container));
-        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
+        add("support", TR("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }
     // DEC-177: the right game, but not one of the verified dumps (modified, translated, badly copied)
     // FR : le bon jeu, mais pas une copie vérifiée : refusée, avec son empreinte
     if (!r.sha256Known) {
-        const QString m = QStringLiteral("%1 (%2, %3) est pris en charge, mais cette ISO n'est pas une copie vérifiée : elle est modifiée, "
+        const QString m = TR("%1 (%2, %3) est pris en charge, mais cette ISO n'est pas une copie vérifiée : elle est modifiée, "
                                          "traduite, abîmée ou jamais répertoriée. Refaites une copie de votre disque original. Empreinte SHA-256 : %4")
-                              .arg(r.title, r.region, r.serial, r.sha256);
-        add("support", QStringLiteral("Prise en charge"), CheckState::Failed, m);
+                              .arg(r.title, translated(r.region), r.serial, r.sha256);
+        add("support", TR("Prise en charge"), CheckState::Failed, m);
         return finish(Verdict::Unsupported, m);
     }
     if (r.support == SupportLevel::Experimental) { // DEC-191: offered, never presented as tested
-        add("support", QStringLiteral("Prise en charge"), CheckState::Warning, QStringLiteral("version expérimentale"));
-        return finish(Verdict::Ready, QStringLiteral("%1 (%2) : prêt pour la décompilation. Version expérimentale : essayée jusqu'aux combats, pas "
+        add("support", TR("Prise en charge"), CheckState::Warning, TR("version expérimentale"));
+        return finish(Verdict::Ready, TR("%1 (%2) : prêt pour la décompilation. Version expérimentale : essayée jusqu'aux combats, pas "
                                                      "sur tout le jeu. Un arrêt ou un défaut d'image ou de son est possible.")
-                                          .arg(r.title, r.region));
+                                          .arg(r.title, translated(r.region)));
     }
-    add("support", QStringLiteral("Prise en charge"), CheckState::Passed, QStringLiteral("version reconstruite par ce moteur"));
-    return finish(Verdict::Ready, QStringLiteral("%1 (%2) : prêt pour la décompilation.").arg(r.title, r.region));
+    add("support", TR("Prise en charge"), CheckState::Passed, TR("version reconstruite par ce moteur"));
+    return finish(Verdict::Ready, TR("%1 (%2) : prêt pour la décompilation.").arg(r.title, translated(r.region)));
 }
 
 } // namespace dbzl

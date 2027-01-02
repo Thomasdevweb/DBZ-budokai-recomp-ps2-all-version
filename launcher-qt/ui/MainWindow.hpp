@@ -24,6 +24,7 @@ class UiTests; // tests/test_ui.cpp drives the real flows
 
 namespace dbzl::ui {
 
+class AccountPage;
 class GamePage;
 class GamepadNavigator;
 class HomePage;
@@ -33,6 +34,7 @@ class ModsPage;
 class ProgressPage;
 class SecretShortcut;
 class SettingsPage;
+class SiteClient;
 class TrophyPage;
 class UpdateBar;
 
@@ -40,10 +42,13 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* secret, QWidget* parent = nullptr);
+    void showSettings();
+    static constexpr int kNewLanguage = 77; // exit code of the event loop: make the window again (DEC-213)
     void setStatus(const QString& text); // the running job, in the header
     ~MainWindow() override;
     // DEC-208: best picture of this machine, measured in the background
     void measureQuality(bool asked = false);
+    void startSite(); // DEC-217: mods and trophies of the connected account
     void checkUpdates(bool told); // DEC-195; told: also when nothing is new
 
 protected:
@@ -60,9 +65,11 @@ private:
     void showHome();
     void showGame();
     void showLibrary();
-    void showSettings();
     void showMods(); // DEC-136
     void showTrophies(); // DEC-194
+    void showAccount(); // DEC-217
+    void sendTrophies();
+    void showAccountName();
     void refreshAll();
     void refreshVersions();
     std::optional<Project> currentProject() const;
@@ -109,6 +116,7 @@ private:
     QPushButton* navSettings_;
     QPushButton* navMods_;
     QPushButton* navTrophies_;
+    QPushButton* navAccount_;
     QLabel* brand_;
     QLabel* logo_;
     QLayout* topLayout_;
@@ -126,6 +134,8 @@ private:
     void showQuality(const Quality& q);
     ModsPage* mods_;
     TrophyPage* trophies_;
+    SiteClient* site_;
+    AccountPage* account_;
 
     QString currentId_;
     QString selectedGameId_; // game highlighted in the JEUX column

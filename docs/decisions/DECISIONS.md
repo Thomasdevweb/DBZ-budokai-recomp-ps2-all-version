@@ -2861,3 +2861,67 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Machine occupée pendant la mesure :** une mesure où neuf fois plus de pixels ne coûtent presque rien de plus est refusée et refaite toutes les minutes, dix fois au plus (vu sur la RTX 5060 pendant une compilation : 448p trouvé au lieu de la 4K). Sinon la qualité déjà trouvée n'est pas baissée ; « Recalculer » (Paramètres, Performances) remplace toujours.
 - **Coût :** première ouverture sur téléphone environ 13 s en arrière-plan (programmes du GPU préparés et gardés pour le jeu).
 - **Limites :** ⚠ calage sur deux appareils seulement ; le processeur n'entre pas dans le calcul ; les packs de textures HD non plus.
+
+## DEC-209 — EXIT dans le menu de départ de Budokai 1, traduit
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (banc, appuis scriptés). Prolonge DEC-097, remplace le panneau de DEC-201 dans Budokai 1.
+- **Ce que voit le joueur :** sous « Nv Partie / Charger » (et « Continuer » après un retour du menu principal), une entrée du jeu lui-même : Exit, Quitter, Beenden, Esci, Salir ou 終了, avec sa description. Le panneau « L1 : EXIT » disparaît de Budokai 1.
+- **Méthode :** le code du titre a les mêmes instructions dans les trois éditions et son fichier la même disposition ; l'entrée japonaise de DEC-097 est reprise avec une table d'adresses par édition, contrôlée par empreinte. Petites lettres et signes japonais tracés par le projet, au trait du menu.
+- **Langue :** celle affichée, reconnue à la largeur de la première description ; l'octet de DEC-202 n'est pas encore rempli à cet écran.
+- **Essais :** sept éditions et langues ; quatre entrées en français et en allemand ; sortie en PAL et US ; nouvelle partie jusqu'à l'histoire ; combat japonais.
+- **Budokai 2 et 3 :** même entrée, traduite, dans leur menu de départ (même jour) ; le panneau « L1 : EXIT » y disparaît aussi.
+
+## DEC-210 — Textes du jeu : le PC à la place de la carte mémoire PS2
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (banc, appuis scriptés).
+- **Décision :** les images de texte qui parlent de la carte mémoire PS2 ou de la console sont redessinées au moment où le disque est lu, avec « PC » et « périphérique », dans les langues de chaque édition. L'ISO n'est pas modifiée, aucune image du jeu n'est livrée : `dbz_pctext.inc` ne contient que des places, des tailles et des phrases. `DBZ_PC_TEXT=0` rend les textes d'origine.
+
+## DEC-211 — Boutons de la manette branchée
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (banc ; vraie manette Xbox 360 reconnue).
+- **Décision :** les dessins de boutons des aides suivent la manette utilisée en dernier (Xbox 360, Xbox One / Series, DualShock 4, DualSense, Switch et Switch 2, Steam Deck, générique, clavier avec ses lettres, PlayStation 2 / 3) ; un changement se voit tout de suite. `DBZ_PAD_ICONS` : 0 dessins d'origine, 1 à 8 un type imposé.
+- **Limite :** sur la page de réglage de la manette, le dessin de la manette PS2 et les étiquettes posées autour (L1, △…) restent ceux du jeu (ISSUE-169).
+
+## DEC-212 — Versions européennes : 60 images/s, opening japonais, sans paroles
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (banc).
+- **60 Hz :** comme DEC-130 pour Budokai 1, des variantes de code remplacent les constantes à 50 Hz de Budokai 2, 3 et 3 Collector (`dbz_pal60_SLES-*.inc`, outil `tools/dbz23_pal60.py`) ; la simulation n'est pas accélérée. `PS2_RUNNER_PAL50=1` rend le 50 Hz. ⚠ Le jeu doit être préparé de nouveau par le lanceur.
+- **Opening japonais :** lu sur l'ISO japonaise du même jeu quand les deux versions sont préparées (`PS2_RUNNER_OPENING`), avec un interrupteur dans le lanceur (Paramètres, Jeux).
+- **Sous-titres :** compris comme les paroles affichées sur l'opening japonais de Budokai 1 ; elles ne sont plus dessinées dans la version européenne.
+- **Corrigé au passage :** IPU_TOP donnait une mauvaise position, les vidéos de Budokai 2 et 3 s'arrêtaient avant la fin (ISSUE-167).
+
+## DEC-213 — Lanceur en six langues
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé sous Windows (tests, lanceur réel en japonais puis en espagnol).
+- **Décision :** français, English, Deutsch, Italiano, Español, 日本語 ; au premier démarrage la langue du système, ensuite celle choisie dans Paramètres, changée sans redémarrer. Le texte français est la clé (`TR("…")`), les traductions sont dans `launcher-qt/resources/lang.tsv` ; un test refuse un texte sans traduction. Police du système pour le japonais.
+- **Limite :** ⚠ traductions faites par le projet, non relues par des personnes de langue maternelle.
+
+## DEC-214 — Panneau « Manette PC » dans les options des trois jeux
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (banc, huit éditions ; vraie Xbox 360 reconnue, panneau non conduit avec elle ⚠).
+- **Ce que voit le joueur :** Options > Manette, puis L1 : type de manette (Auto par défaut, avec le nom de celle trouvée, ou un des neuf types), techniques dans la manette (désactivé, 10 à 100 %), radar dans la manette (Budokai 3 seulement). Dans la langue du jeu ; celle du PC dans les éditions japonaises et américaine, l'anglais sur un PC en japonais.
+- **Méthode :** la fonction de cette page du jeu est enveloppée, contrôlée par empreinte ; le panneau n'existe donc que là. Le jeu ne reçoit aucun bouton pendant qu'il est ouvert. Réglages dans `pad-options.ini`, à côté de `display.ini`, communs aux trois jeux. L1 et non SELECT : SELECT sert déjà à cette page dans Budokai 2.
+
+## DEC-215 — Techniques dans le haut-parleur de la DualShock 4 et de la DualSense
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Implémenté ; signal testé, ⚠ **jamais entendu sur une vraie DualShock 4 ou DualSense** (aucune disponible).
+- **Quels sons :** dans les trois jeux le port 12 est la voix du joueur 1 et le 13 celle de l'adversaire ; les notes 40 et plus sont les techniques (Kaméhaméha : 50, 42, 43). Les effets du port 11 joués pendant la technique suivent, sauf ceux de tous les échanges de coups. L'adversaire n'est jamais envoyé.
+- **Méthode :** seconde sortie mono du synthétiseur (`ps2_hsyn_aux`), la sortie normale ne change pas. En USB ces manettes sont aussi des cartes son : `ps2_pad_speaker.c` ouvre celle qui porte le nom de la manette et lui demande son haut-parleur (formats de SDL et du pilote Linux ; les bits d'activation de la DualShock 4 viennent de notes publiques).
+- **Essais :** signal enregistré dans les trois jeux, du son pendant les techniques du joueur 1 et seulement là ; ouverture essayée avec une carte factice.
+- **Limites :** USB seulement ; en Bluetooth ces manettes ne sont pas des cartes son. Une seule manette, joueur 1.
+
+## DEC-216 — Radar des boules de cristal dans la manette (Budokai 3)
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Implémenté ; signal testé dans l'édition européenne (radar affiché en forçant le mode en mémoire), ⚠ haut-parleur réel non essayé, éditions japonaise et Collector d'après leur code.
+- **Décision :** dans Dragon Universe, le son du radar (toutes les 150 images) va aussi dans la manette. Quand le joueur appuie sur R1, le radar se coupe dans la manette et la recherche de ki y prend sa place (compris ainsi de la demande). Un seul réglage, activé par défaut, pour les deux.
+- **Le même son sert au choix du personnage :** il n'est envoyé que si le minuteur du cadran avance.
+
+## DEC-217 — Lanceur relié au compte du site (connexion, mods, trophées)
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé (serveur local factice ; vrai site pour la liste des mods et la demande de code) ; ⚠ acceptation d'un code avec un vrai compte non essayée.
+- **Connexion :** le bouton du haut ouvre la page Compte ; le lanceur demande un code au site, ouvre le navigateur, et reçoit une clé quand le joueur accepte. Il ne voit jamais le mot de passe. Clé gardée dans `Library/site.json`, protégée par Windows (DPAPI, compte Windows courant) ou lisible par son seul propriétaire sous Linux. L'appareil se présente par son système (« PC Windows 11 », « Steam Deck »), jamais par le nom de l'ordinateur.
+- **Mods :** la page Mods montre ceux du site (bouton Installer, sans compte aussi). Avec un compte, un mod activé sur le site s'installe au démarrage ou à l'ouverture de la page, et un choix fait dans le lanceur est noté sur le site : le côté qui a changé depuis le dernier accord l'emporte. Taille et SHA-256 vérifiés ; archive prise seulement à l'adresse du site ; un mod importé à la main n'est jamais remplacé ; si une nouvelle version est refusée, l'ancienne est remise.
+- **Trophées :** envoyés au démarrage, à la connexion et après une partie.
+- **Sauvegardes : en local seulement**, décision de l'utilisateur. Le site propose des sauvegardes en ligne, le lanceur ne les utilise pas ; un test vérifie qu'aucune demande ne les concerne.
+- **Découpage :** `core/SiteAccount` (sans réseau), `ui/SiteClient` (seul à parler au site), `ui/AccountPage`. Rien n'a été modifié sur le serveur.
+- **Limites :** Android n'a pas l'autorisation réseau (DEC-203) : le bouton ouvre le navigateur, comme avant. Clé lisible par un programme lancé sous le même compte Windows.

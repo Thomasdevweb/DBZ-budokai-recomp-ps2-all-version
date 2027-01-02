@@ -1,11 +1,14 @@
 // FR : Fenêtre principale du DBZ Launcher.
 #include "ui/MainWindow.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 
 #include "core/Device.hpp"
 #include "core/GameRunner.hpp"
 #include "core/Logger.hpp"
+#include "ui/AccountPage.hpp"
 #include "ui/GamePage.hpp"
 #include "ui/GamepadNavigator.hpp"
 #include "ui/HomePage.hpp"
@@ -15,6 +18,7 @@
 #include "ui/ProgressPage.hpp"
 #include "ui/SecretShortcut.hpp"
 #include "ui/SettingsPage.hpp"
+#include "ui/SiteClient.hpp"
 #include "ui/Theme.hpp"
 #include "ui/TrophyPage.hpp"
 #include "ui/UpdateBar.hpp"
@@ -54,7 +58,7 @@ namespace dbzl::ui {
 namespace {
 constexpr int kProgressIntervalMs = 100; // UI updates from workers, at most 10 per second
 
-bool confirm(QWidget* parent, const QString& title, const QString& text, const QString& yes, const QString& no = QStringLiteral("Annuler")) {
+bool confirm(QWidget* parent, const QString& title, const QString& text, const QString& yes, const QString& no = TR("Annuler")) {
     QMessageBox box(QMessageBox::Question, title, text, QMessageBox::NoButton, parent);
     QPushButton* y = box.addButton(yes, QMessageBox::AcceptRole);
     QPushButton* n = box.addButton(no, QMessageBox::RejectRole);
@@ -103,15 +107,13 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     brand_ = new QLabel;
     brand_->setObjectName(QStringLiteral("appTitle"));
     brand_->setText(QStringLiteral("Launcher"));
-    navHome_ = new SlantButton(QStringLiteral("Accueil"));
-    navLibrary_ = new SlantButton(QStringLiteral("Mes jeux"));
-    navSettings_ = new SlantButton(QStringLiteral("Paramètres"));
-    navMods_ = new SlantButton(QStringLiteral("Mods"));
-    navTrophies_ = new SlantButton(QStringLiteral("Trophées"));
-    auto* account = new SlantButton(QStringLiteral("Connexion"));
-    account->setObjectName(QStringLiteral("nav"));
-    account->setToolTip(QStringLiteral("Ouvrir la page de connexion du site dans le navigateur"));
-    for (QPushButton* b : {navHome_, navLibrary_, navTrophies_, navMods_, navSettings_}) {
+    navHome_ = new SlantButton(TR("Accueil"));
+    navLibrary_ = new SlantButton(TR("Mes jeux"));
+    navSettings_ = new SlantButton(TR("Paramètres"));
+    navMods_ = new SlantButton(TR("Mods"));
+    navTrophies_ = new SlantButton(TR("Trophées"));
+    navAccount_ = new SlantButton;
+    for (QPushButton* b : {navHome_, navLibrary_, navTrophies_, navMods_, navSettings_, navAccount_}) {
         b->setObjectName(QStringLiteral("nav"));
         b->setCheckable(true);
     }
@@ -129,11 +131,11 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     tl->addWidget(navTrophies_);
     tl->addWidget(navMods_);
     tl->addWidget(navSettings_);
-    tl->addWidget(account);
+    tl->addWidget(navAccount_);
     rl->addWidget(top);
     updateBar_ = new UpdateBar(QStringLiteral(DBZL_VERSION), QApplication::applicationDirPath(), ctx_.layout.temporary(), ctx_.layout.backups());
     updateBar_->setReady([this] {
-        return gameActive() || busy() ? QStringLiteral("Terminez la partie ou la décompilation en cours, puis relancez la mise à jour.") : QString();
+        return gameActive() || busy() ? TR("Terminez la partie ou la décompilation en cours, puis relancez la mise à jour.") : QString();
     });
     rl->addWidget(updateBar_);
 
@@ -146,7 +148,11 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     settings_ = new SettingsPage(ctx_.settings);
     mods_ = new ModsPage(ctx_);
     trophies_ = new TrophyPage(ctx_.assets, ctx_.catalog, ctx_.layout);
-    for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_, mods_, trophies_}) stack_->addWidget(w);
+    site_ = new SiteClient(ctx_.siteUrl, ctx_.account, this); // DEC-217
+    account_ = new AccountPage(*site_);
+    mods_->setSite(site_);
+    showAccountName();
+    for (QWidget* w : std::initializer_list<QWidget*>{home_, game_, iso_, progress_, library_, settings_, mods_, trophies_, account_}) stack_->addWidget(w);
     stack_->setMinimumHeight(200); // the tallest page does not stretch the others on a phone
     rl->addWidget(stack_, 1);
     setCentralWidget(root);
@@ -156,7 +162,13 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     connect(navLibrary_, &QPushButton::clicked, this, &MainWindow::showLibrary);
     connect(navSettings_, &QPushButton::clicked, this, &MainWindow::showSettings);
     connect(navMods_, &QPushButton::clicked, this, &MainWindow::showMods);
-    connect(account, &QPushButton::clicked, this, [] { QDesktopServices::openUrl(QUrl(QStringLiteral("https://opendbz.hunterz-assaderie.com/login/"))); });
+    connect(navAccount_, &QPushButton::clicked, this, &MainWindow::showAccount);
+    connect(account_, &AccountPage::back, this, &MainWindow::showHome);
+    connect(account_, &AccountPage::modsRequested, this, &MainWindow::showMods);
+    connect(site_, &SiteClient::accountChanged, this, [this] {
+        showAccountName();
+        sendTrophies();
+    });
     connect(navTrophies_, &QPushButton::clicked, this, &MainWindow::showTrophies);
     connect(trophies_, &TrophyPage::back, this, &MainWindow::showHome);
     connect(settings_, &SettingsPage::checkUpdatesRequested, this, [this] { checkUpdates(true); });
@@ -251,21 +263,21 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     probe_ = new QualityProbe(ctx_.tools.game(), ctx_.layout.root(), this); // DEC-208
     connect(probe_, &QualityProbe::finished, this, [this](const Quality& q, const QString& error) {
         Logger::instance().log(error.isEmpty() ? LogLevel::Info : LogLevel::Warning, QStringLiteral("quality"),
-                               error.isEmpty() ? QStringLiteral("%1, %2 lignes, images lourdes %3 ms").arg(q.gpu).arg(q.lines).arg(q.frameMs, 0, 'f', 1) : error);
+                               error.isEmpty() ? TR("%1, %2 lignes, images lourdes %3 ms").arg(q.gpu).arg(q.lines).arg(q.frameMs, 0, 'f', 1) : error);
         showQuality(q);
         if (probe_->disturbed() && ++probeTries_ < 10) QTimer::singleShot(60000, this, [this] { measureQuality(); });
     });
     connect(settings_, &SettingsPage::measureRequested, this, [this] { measureQuality(true); });
     showQuality(loadQuality(ctx_.layout.root()));
     connect(settings_, &SettingsPage::resetRequested, this, [this] {
-        if (!confirm(this, QStringLiteral("Réinitialiser"),
-                     QStringLiteral("Remettre tous les paramètres du lanceur à leur valeur par défaut ?\n"
+        if (!confirm(this, TR("Réinitialiser"),
+                     TR("Remettre tous les paramètres du lanceur à leur valeur par défaut ?\n"
                                     "Vos jeux, projets, sauvegardes et jaquettes ne sont pas touchés."),
-                     QStringLiteral("Réinitialiser")))
+                     TR("Réinitialiser")))
             return;
         ctx_.settings.resetToDefaults();
         QString err;
-        if (!ctx_.settings.save(&err)) info(this, QStringLiteral("Paramètres"), err, QMessageBox::Warning);
+        if (!ctx_.settings.save(&err)) info(this, TR("Paramètres"), err, QMessageBox::Warning);
         settings_->reload();
         applySettings();
         setAutostart(false, nullptr);
@@ -310,6 +322,7 @@ void MainWindow::showPage(QWidget* page) {
     navSettings_->setChecked(page == settings_);
     navMods_->setChecked(page == mods_);
     navTrophies_->setChecked(page == trophies_);
+    navAccount_->setChecked(page == account_);
     if (changed) fadeIn(page);
 }
 
@@ -346,6 +359,39 @@ void MainWindow::showTrophies() {
     trophies_->showGame(selectedGameId_);
     showPage(trophies_);
     trophies_->focusList();
+}
+
+// DEC-217: the launcher's account on the site
+void MainWindow::showAccount() {
+    if (!site_->available()) { // Android: the browser
+        navAccount_->setChecked(false);
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://opendbz.hunterz-assaderie.com/login/?lang=") + language()));
+        return;
+    }
+    account_->refresh();
+    showPage(account_);
+    account_->focusFirst();
+}
+
+void MainWindow::showAccountName() {
+    const QString name = ctx_.account.userName();
+    // a long name does not push the other buttons out of an 800 px window
+    navAccount_->setText(!ctx_.account.connected() ? TR("Connexion") : name.size() > 9 ? name.left(8) + QStringLiteral("…") : name);
+    navAccount_->setToolTip(ctx_.account.connected() ? TR("Connecté : %1").arg(name) : TR("Connecter le lanceur à votre compte du site"));
+}
+
+void MainWindow::startSite() {
+    if (!site_->available() || !ctx_.account.connected()) return;
+    mods_->reload(); // installs what was chosen on the site meanwhile
+    sendTrophies();
+}
+
+void MainWindow::sendTrophies() {
+    if (!ctx_.account.connected()) return;
+    const TrophyManager all = TrophyManager::builtin();
+    QHash<QString, QDateTime> earned;
+    for (const QString& g : all.games()) earned.insert(all.obtained(g, ctx_.catalog, ctx_.layout));
+    site_->sendTrophies(earned);
 }
 
 void MainWindow::showQuality(const Quality& q) {
@@ -439,9 +485,9 @@ void MainWindow::refreshVersions() {
     for (const Project& q : ctx_.games.projects()) {
         if (q.gameId != selectedGameId_) continue;
         const auto cv = ctx_.catalog.find(q.serial);
-        QString label = QStringLiteral("%1 — %2").arg(q.region.isEmpty() ? GameCatalog::regionFromSerial(q.serial) : q.region, q.serial);
+        QString label = QStringLiteral("%1 — %2").arg(translated(q.region.isEmpty() ? GameCatalog::regionFromSerial(q.serial) : q.region), q.serial);
         if (cv && !cv->folder.isEmpty()) label += QStringLiteral(" (%1)").arg(cv->folder);
-        if (q.state != ProjectState::Decompiled) label += QStringLiteral(" — à décompiler");
+        if (q.state != ProjectState::Decompiled) label += TR(" — à décompiler");
         vs << qMakePair(q.id, label);
     }
     settings_->setVersions(title, vs, currentId_);
@@ -486,54 +532,54 @@ void MainWindow::refreshAll() {
         const bool isoThere = QFileInfo::exists(hp->isoPath);
         const QString code = GameCatalog::regionCode(hp->serial).toUpper();
         d.title = hp->title + (hp->edition.isEmpty() ? QString() : QStringLiteral(" — ") + hp->edition);
-        d.serialLine = QStringLiteral("Serial : %1").arg(hp->serial);
-        d.regionLine = QStringLiteral("Région : %1%2").arg(hp->region, hp->localTitle.isEmpty() ? QString() : QStringLiteral(" · ") + hp->localTitle);
+        d.serialLine = TR("Serial : %1").arg(hp->serial);
+        d.regionLine = TR("Région : %1%2").arg(translated(hp->region), hp->localTitle.isEmpty() ? QString() : QStringLiteral(" · ") + hp->localTitle);
         d.regionBadge = code;
         // the cover belongs to the version its SHA-256 identified; without an image, its logo
         d.coverPath = ctx_.assets.coverFor(*hp);
         if (!d.coverPath.isEmpty()) d.bannerPath = d.logoPath.isEmpty() ? ctx_.assets.bannerFor(selectedGameId_) : d.logoPath;
         d.coverTitle = hp->title;
-        d.coverSubtitle = QStringLiteral("%1 · %2").arg(hp->region, hp->serial);
+        d.coverSubtitle = QStringLiteral("%1 · %2").arg(translated(hp->region), hp->serial);
         d.currentProjectId = hp->id;
         for (const Project& q : ps)
             if (q.gameId == selectedGameId_)
-                d.versions << qMakePair(q.id, QStringLiteral("%1 · %2 · %3").arg(q.region, q.serial, q.isoFileName));
+                d.versions << qMakePair(q.id, QStringLiteral("%1 · %2 · %3").arg(translated(q.region), q.serial, q.isoFileName));
         d.hash = QStringLiteral("SHA-256 %1").arg(hp->sha256);
         const bool blocked = busy() || gameActive() || !ctx_.toolsError.isEmpty();
         switch (hp->state) {
         case ProjectState::Decompiled:
             d.state = HomeDetail::State::Ok;
-            d.statusText = QStringLiteral("ISO vérifiée · prêt à jouer");
-            d.statusInfo = QStringLiteral("Jeu reconstruit en code natif (sans émulation). JOUER recompile seulement les sources modifiées.");
-            d.primaryText = gameActive() ? QStringLiteral("JEU EN COURS…") : playLabel();
+            d.statusText = TR("ISO vérifiée · prêt à jouer");
+            d.statusInfo = TR("Jeu reconstruit en code natif (sans émulation). JOUER recompile seulement les sources modifiées.");
+            d.primaryText = gameActive() ? TR("JEU EN COURS…") : playLabel();
             break;
         case ProjectState::Registered:
             d.state = HomeDetail::State::Warn;
-            d.statusText = QStringLiteral("ISO vérifiée · à décompiler");
-            d.statusInfo = QStringLiteral("La décompilation prépare le jeu une seule fois (quelques minutes).");
-            d.primaryText = QStringLiteral("DÉCOMPILER");
+            d.statusText = TR("ISO vérifiée · à décompiler");
+            d.statusInfo = TR("La décompilation prépare le jeu une seule fois (quelques minutes).");
+            d.primaryText = TR("DÉCOMPILER");
             break;
         case ProjectState::Decompiling:
             d.state = HomeDetail::State::Warn;
-            d.statusText = QStringLiteral("Décompilation interrompue");
-            d.statusInfo = QStringLiteral("Le travail déjà fait est conservé : elle reprendra où elle s'est arrêtée.");
-            d.primaryText = QStringLiteral("REPRENDRE");
+            d.statusText = TR("Décompilation interrompue");
+            d.statusInfo = TR("Le travail déjà fait est conservé : elle reprendra où elle s'est arrêtée.");
+            d.primaryText = TR("REPRENDRE");
             break;
         case ProjectState::Failed:
             d.state = HomeDetail::State::Bad;
-            d.statusText = QStringLiteral("Échec de la dernière décompilation");
-            d.statusInfo = QStringLiteral("Détails dans le journal du projet (menu du jeu > Ouvrir le dossier).");
-            d.primaryText = QStringLiteral("RÉESSAYER");
+            d.statusText = TR("Échec de la dernière décompilation");
+            d.statusInfo = TR("Détails dans le journal du projet (menu du jeu > Ouvrir le dossier).");
+            d.primaryText = TR("RÉESSAYER");
             break;
         }
         if (const auto cv = ctx_.catalog.find(hp->serial); cv && cv->support == SupportLevel::Experimental) { // DEC-191
-            d.statusText += QStringLiteral(" · EXPÉRIMENTAL");
-            d.statusInfo += QStringLiteral(" Version essayée jusqu'aux combats seulement : un arrêt ou un défaut est possible.");
+            d.statusText += TR(" · EXPÉRIMENTAL");
+            d.statusInfo += TR(" Version essayée jusqu'aux combats seulement : un arrêt ou un défaut est possible.");
         }
         if (!isoThere) {
             d.state = HomeDetail::State::Bad;
-            d.statusText = QStringLiteral("ISO introuvable");
-            d.statusInfo = QStringLiteral("Rebranchez le disque qui la contient, ou sélectionnez-la à nouveau (le projet est retrouvé grâce à son empreinte).");
+            d.statusText = TR("ISO introuvable");
+            d.statusInfo = TR("Rebranchez le disque qui la contient, ou sélectionnez-la à nouveau (le projet est retrouvé grâce à son empreinte).");
         }
         if (!ctx_.toolsError.isEmpty()) d.statusInfo = ctx_.toolsError;
         d.primaryEnabled = isoThere && !blocked;
@@ -544,15 +590,15 @@ void MainWindow::refreshAll() {
             if (v.gameId == selectedGameId_ && GameCatalog::rebuilt(v.support)) {
                 playable = true;
                 experimental = v.support == SupportLevel::Experimental;
-                d.serialLine = (experimental ? QStringLiteral("Version expérimentale : %1 (%2)") : QStringLiteral("Version prise en charge : %1 (%2)")).arg(v.serial, v.region);
+                d.serialLine = (experimental ? TR("Version expérimentale : %1 (%2)") : TR("Version prise en charge : %1 (%2)")).arg(v.serial, translated(v.region));
             }
         d.coverTitle = d.title;
-        d.coverSubtitle = QStringLiteral("Aucune ISO");
+        d.coverSubtitle = TR("Aucune ISO");
         d.state = playable ? HomeDetail::State::None : HomeDetail::State::Bad;
-        d.statusText = playable ? QStringLiteral("Aucune ISO sélectionnée") : QStringLiteral("Non pris en charge");
-        d.statusInfo = playable ? QStringLiteral("Sélectionnez l'ISO de votre jeu : elle est vérifiée (structure, serial, SHA-256) puis jamais modifiée.")
-                                : QStringLiteral("Ce jeu est reconnu mais n'est pas encore reconstruit par le moteur : il ne peut pas être lancé.");
-        d.primaryText = QStringLiteral("JOUER");
+        d.statusText = playable ? TR("Aucune ISO sélectionnée") : TR("Non pris en charge");
+        d.statusInfo = playable ? TR("Sélectionnez l'ISO de votre jeu : elle est vérifiée (structure, serial, SHA-256) puis jamais modifiée.")
+                                : TR("Ce jeu est reconnu mais n'est pas encore reconstruit par le moteur : il ne peut pas être lancé.");
+        d.primaryText = TR("JOUER");
         d.primaryEnabled = false;
     }
     d.selectIsoEnabled = !busy();
@@ -582,14 +628,14 @@ void MainWindow::refreshAll() {
 // ================================================================= ISO ==
 void MainWindow::chooseIso() {
     if (busy()) {
-        info(this, QStringLiteral("Opération en cours"), QStringLiteral("Attendez la fin de l'opération en cours (ou annulez-la) avant d'ajouter une ISO."));
+        info(this, TR("Opération en cours"), TR("Attendez la fin de l'opération en cours (ou annulez-la) avant d'ajouter une ISO."));
         return;
     }
     QString dir = lastIsoDir_;
     if (dir.isEmpty() || !QFileInfo(dir).isDir()) dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     // the filter only helps browsing; the format is identified from the content, never from the extension
-    const QString path = chooseFile(this, QStringLiteral("Choisir l'ISO de votre jeu"), dir,
-                                                      QStringLiteral("Images de disque (*.iso *.bin *.img);;Tous les fichiers (*)"));
+    const QString path = chooseFile(this, TR("Choisir l'ISO de votre jeu"), dir,
+                                                      TR("Images de disque (*.iso *.bin *.img);;Tous les fichiers (*)"));
     if (path.isEmpty()) return;
     lastIsoDir_ = QFileInfo(path).absolutePath();
     startInspect(path);
@@ -601,7 +647,7 @@ void MainWindow::startInspect(const QString& path) {
     jobClock_.start();
     iso_->startChecking(path);
     showPage(iso_);
-    setStatus(QStringLiteral("Vérification de l'ISO…"));
+    setStatus(TR("Vérification de l'ISO…"));
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("vérification de %1").arg(path));
 
     const GameCatalog catalog = ctx_.catalog;
@@ -662,7 +708,7 @@ void MainWindow::registerAndDecompile() {
     if (!lastReport_ || !lastReport_->canDecompile() || busy()) return;
     const RegisterResult reg = ctx_.games.registerDisc(*lastReport_);
     if (!reg.project) {
-        info(this, QStringLiteral("Ajout impossible"), reg.error, QMessageBox::Warning);
+        info(this, TR("Ajout impossible"), reg.error, QMessageBox::Warning);
         return;
     }
     selectProject(reg.project->id);
@@ -676,7 +722,7 @@ void MainWindow::startPipeline(const QString& projectId, bool rebuild) {
     const auto p = ctx_.games.find(projectId);
     if (!p) return;
     if (!ctx_.toolsError.isEmpty()) {
-        info(this, QStringLiteral("Outils manquants"), ctx_.toolsError, QMessageBox::Warning);
+        info(this, TR("Outils manquants"), ctx_.toolsError, QMessageBox::Warning);
         return;
     }
     // one heavy job at a time, also across launcher windows
@@ -684,8 +730,8 @@ void MainWindow::startPipeline(const QString& projectId, bool rebuild) {
     lock_->setStaleLockTime(0);
     if (!lock_->tryLock(0)) {
         lock_.reset();
-        info(this, QStringLiteral("Opération en cours"),
-             QStringLiteral("Une autre décompilation est en cours (dans une autre fenêtre du lanceur ?). Attendez qu'elle se termine."),
+        info(this, TR("Opération en cours"),
+             TR("Une autre décompilation est en cours (dans une autre fenêtre du lanceur ?). Attendez qu'elle se termine."),
              QMessageBox::Warning);
         return;
     }
@@ -694,7 +740,7 @@ void MainWindow::startPipeline(const QString& projectId, bool rebuild) {
     cancel_ = std::make_shared<std::atomic_bool>(false);
     progress_->start(p->title, rebuild);
     showPage(progress_);
-    setStatus(rebuild ? QStringLiteral("Préparation du jeu…") : QStringLiteral("Décompilation…"));
+    setStatus(rebuild ? TR("Préparation du jeu…") : TR("Décompilation…"));
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("%1 de %2").arg(rebuild ? QStringLiteral("reconstruction") : QStringLiteral("décompilation"), projectId));
     refreshAll();
 
@@ -745,7 +791,7 @@ void MainWindow::pipelineFinished(const QString& projectId, bool rebuild, const 
     refreshAll();
     const bool ok = r.status == PipelineResult::Status::Succeeded;
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("fin : %1").arg(r.message));
-    if (!rebuild) notify(ok ? QStringLiteral("Décompilation terminée : le jeu est prêt.") : r.message);
+    if (!rebuild) notify(ok ? TR("Décompilation terminée : le jeu est prêt.") : r.message);
     const bool launch = rebuild && ok && p && playAfterBuild_;
     playAfterBuild_ = false;
     if (launch) {
@@ -758,9 +804,9 @@ void MainWindow::pipelineFinished(const QString& projectId, bool rebuild, const 
 void MainWindow::requestCancel() {
     if (!busy() || !cancel_ || *cancel_) return;
     if (job_ != Job::Inspect &&
-        !confirm(this, QStringLiteral("Annuler"),
-                 QStringLiteral("Arrêter l'opération en cours ?\nLe travail déjà terminé est conservé et sera repris la prochaine fois."),
-                 QStringLiteral("Arrêter"), QStringLiteral("Continuer")))
+        !confirm(this, TR("Annuler"),
+                 TR("Arrêter l'opération en cours ?\nLe travail déjà terminé est conservé et sera repris la prochaine fois."),
+                 TR("Arrêter"), TR("Continuer")))
         return;
     *cancel_ = true;
     progress_->setCancelling();
@@ -780,8 +826,9 @@ void MainWindow::play() {
 void MainWindow::launchGame(const Project& p) {
     LaunchPlan plan = GameRunner(ctx_.layout, ctx_.tools).plan(p);
     GameRunner::applyDiagnostics(plan, ctx_.settings.stringValue(QStringLiteral("advanced/gameDiagnostics"))); // DEC-147
+    GameRunner::applyOpening(plan, p, ctx_.games.projects(), ctx_.settings.boolValue(QStringLiteral("games/japaneseOpening"))); // DEC-212
     if (!plan.ok()) {
-        info(this, QStringLiteral("Lancement impossible"), plan.error, QMessageBox::Warning);
+        info(this, TR("Lancement impossible"), plan.error, QMessageBox::Warning);
         return;
     }
 #ifdef Q_OS_ANDROID
@@ -810,7 +857,7 @@ void MainWindow::launchGame(const Project& p) {
         if (pad_) pad_->setPaused(false);
         setStatus({});
         refreshAll();
-        info(this, QStringLiteral("Lancement impossible"), QStringLiteral("Le jeu n'a pas pu démarrer : %1").arg(msg), QMessageBox::Warning);
+        info(this, TR("Lancement impossible"), TR("Le jeu n'a pas pu démarrer : %1").arg(msg), QMessageBox::Warning);
     });
     connect(gameProcess_, &QProcess::finished, this, [this, log = plan.logFile](int code, QProcess::ExitStatus st) {
         Logger::instance().info(QStringLiteral("ui"), QStringLiteral("jeu terminé (code %1)").arg(code));
@@ -819,12 +866,13 @@ void MainWindow::launchGame(const Project& p) {
         if (pad_) pad_->setPaused(false);
         setStatus({});
         refreshAll();
+        sendTrophies(); // won in this game
         raise();
         activateWindow();
         // ps2-game codes, as in the SDL launcher: 5 = the player closed the window (normal stop),
         // 7 = the memory card folder is in use by another running game (DEC-070)
         if (st == QProcess::NormalExit && code == 7) {
-            info(this, QStringLiteral("Le jeu est déjà lancé"), QStringLiteral("Une seule partie à la fois, pour protéger votre sauvegarde."));
+            info(this, TR("Le jeu est déjà lancé"), TR("Une seule partie à la fois, pour protéger votre sauvegarde."));
             return;
         }
         if (st == QProcess::CrashExit || (code != 0 && code != 5)) {
@@ -834,11 +882,11 @@ void MainWindow::launchGame(const Project& p) {
                 if (f.size() > 4000) f.seek(f.size() - 4000);
                 tail = QString::fromUtf8(f.readAll()).trimmed();
             }
-            QMessageBox box(QMessageBox::Warning, QStringLiteral("Le jeu s'est arrêté"),
-                            st == QProcess::CrashExit ? QStringLiteral("Le jeu s'est arrêté brutalement.")
-                                                      : QStringLiteral("Le jeu s'est terminé avec le code %1.").arg(code),
+            QMessageBox box(QMessageBox::Warning, TR("Le jeu s'est arrêté"),
+                            st == QProcess::CrashExit ? TR("Le jeu s'est arrêté brutalement.")
+                                                      : TR("Le jeu s'est terminé avec le code %1.").arg(code),
                             QMessageBox::Ok, this);
-            box.setInformativeText(QStringLiteral("Journal : %1").arg(log));
+            box.setInformativeText(TR("Journal : %1").arg(log));
             box.setDetailedText(tail);
             box.exec();
         }
@@ -846,7 +894,7 @@ void MainWindow::launchGame(const Project& p) {
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("lancement : %1 %2").arg(plan.program, plan.arguments.join(QLatin1Char(' '))));
     gameProcess_->start();
     if (pad_) pad_->setPaused(true); // the game owns the gamepad now
-    setStatus(QStringLiteral("● Jeu en cours"));
+    setStatus(TR("● Jeu en cours"));
     refreshAll();
 }
 
@@ -856,13 +904,13 @@ void MainWindow::launchDetached(const Project& p, const LaunchPlan& plan) {
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("lancement indépendant : %1 %2").arg(plan.program, plan.arguments.join(QLatin1Char(' '))));
     if (!g->start(plan, p.dir, &err)) {
         Logger::instance().warning(QStringLiteral("ui"), err);
-        info(this, QStringLiteral("Lancement impossible"), QStringLiteral("Le jeu n'a pas pu démarrer : %1").arg(err), QMessageBox::Warning);
+        info(this, TR("Lancement impossible"), TR("Le jeu n'a pas pu démarrer : %1").arg(err), QMessageBox::Warning);
         return;
     }
     startingGame_ = std::move(g);
     gameProjectId_ = p.id;
     if (pad_) pad_->setPaused(true); // the game owns the gamepad now
-    setStatus(QStringLiteral("● Démarrage du jeu…"));
+    setStatus(TR("● Démarrage du jeu…"));
     refreshAll();
     auto* timer = new QTimer(this);
     auto clock = std::make_shared<QElapsedTimer>();
@@ -897,15 +945,15 @@ void MainWindow::launchDetached(const Project& p, const LaunchPlan& plan) {
         activateWindow();
         // ps2-game codes (as in launchGame): 5 = window closed by the player, 7 = save folder used by another game
         if (code == 7) {
-            info(this, QStringLiteral("Le jeu est déjà lancé"), QStringLiteral("Une seule partie à la fois, pour protéger votre sauvegarde."));
+            info(this, TR("Le jeu est déjà lancé"), TR("Une seule partie à la fois, pour protéger votre sauvegarde."));
             return;
         }
         if (code == 0 || code == 5) return;
-        QMessageBox box(QMessageBox::Warning, QStringLiteral("Le jeu n'a pas démarré"),
-                        code < 0 ? QStringLiteral("Le jeu s'est arrêté pendant son démarrage.")
-                                 : QStringLiteral("Le jeu s'est arrêté pendant son démarrage (code %1).").arg(code),
+        QMessageBox box(QMessageBox::Warning, TR("Le jeu n'a pas démarré"),
+                        code < 0 ? TR("Le jeu s'est arrêté pendant son démarrage.")
+                                 : TR("Le jeu s'est arrêté pendant son démarrage (code %1).").arg(code),
                         QMessageBox::Retry | QMessageBox::Close, this);
-        box.setInformativeText(QStringLiteral("Journal : %1").arg(started->logFile()));
+        box.setInformativeText(TR("Journal : %1").arg(started->logFile()));
         box.setDetailedText(started->logTail());
         if (box.exec() == QMessageBox::Retry) launchGame(project);
     });
@@ -917,19 +965,19 @@ void MainWindow::removeProject(const QString& id) {
     const auto p = ctx_.games.find(id);
     if (!p || busy()) return;
     if (gameProcess_ && gameProjectId_ == id) {
-        info(this, QStringLiteral("Jeu en cours"), QStringLiteral("Fermez le jeu avant de retirer son projet."));
+        info(this, TR("Jeu en cours"), TR("Fermez le jeu avant de retirer son projet."));
         return;
     }
-    if (!confirm(this, QStringLiteral("Retirer le projet"),
-                 QStringLiteral("Retirer « %1 » (%2) de la bibliothèque ?\n\n"
+    if (!confirm(this, TR("Retirer le projet"),
+                 TR("Retirer « %1 » (%2) de la bibliothèque ?\n\n"
                                 "Rien n'est effacé : le dossier du projet (sources, modifications, compilation) est déplacé dans\n%3\n"
                                 "L'ISO elle-même n'est jamais touchée. Les sauvegardes du jeu sont conservées.")
                      .arg(p->title, p->serial, ctx_.layout.backups()),
-                 QStringLiteral("Retirer")))
+                 TR("Retirer")))
         return;
     QString err;
     if (!ctx_.games.removeProject(id, &err)) {
-        info(this, QStringLiteral("Retrait impossible"), err, QMessageBox::Warning);
+        info(this, TR("Retrait impossible"), err, QMessageBox::Warning);
         return;
     }
     modified_.remove(id);
@@ -940,13 +988,13 @@ void MainWindow::removeProject(const QString& id) {
 void MainWindow::changeCover() {
     const auto p = currentProject();
     if (!p) return;
-    const QString img = chooseFile(this, QStringLiteral("Choisir la jaquette"),
+    const QString img = chooseFile(this, TR("Choisir la jaquette"),
                                                      QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
-                                                     QStringLiteral("Images (*.png *.jpg *.jpeg *.webp);;Tous les fichiers (*)"));
+                                                     TR("Images (*.png *.jpg *.jpeg *.webp);;Tous les fichiers (*)"));
     if (img.isEmpty()) return;
     QString err;
     if (!ctx_.assets.setCover(*p, img, &err)) {
-        info(this, QStringLiteral("Jaquette"), err, QMessageBox::Warning);
+        info(this, TR("Jaquette"), err, QMessageBox::Warning);
         return;
     }
     refreshAll();
@@ -954,11 +1002,11 @@ void MainWindow::changeCover() {
 
 void MainWindow::openPath(const QString& path) {
     if (!QFileInfo::exists(path)) {
-        info(this, QStringLiteral("Dossier introuvable"), path, QMessageBox::Warning);
+        info(this, TR("Dossier introuvable"), path, QMessageBox::Warning);
         return;
     }
 #ifdef Q_OS_ANDROID
-    info(this, QStringLiteral("Dossier de l'application"), QStringLiteral("Ce dossier est réservé à l'application, Android ne l'ouvre pas :\n%1").arg(path));
+    info(this, TR("Dossier de l'application"), TR("Ce dossier est réservé à l'application, Android ne l'ouvre pas :\n%1").arg(path));
 #else
     QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 #endif
@@ -970,13 +1018,13 @@ void MainWindow::launchLegacy() {
 #ifdef Q_OS_ANDROID
     QString err;
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("combinaison secrète : ancien lanceur"));
-    if (!android::startLegacyLauncher(&err)) info(this, QStringLiteral("Ancien lanceur"), err, QMessageBox::Warning);
+    if (!android::startLegacyLauncher(&err)) info(this, TR("Ancien lanceur"), err, QMessageBox::Warning);
     return;
 #endif
     const QString exe = ctx_.tools.legacyLauncher();
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("combinaison secrète : ancien lanceur %1").arg(exe));
     if (exe.isEmpty() || !QFileInfo(exe).isExecutable()) {
-        info(this, QStringLiteral("Ancien lanceur"), QStringLiteral("L'ancien lanceur (ps2-launcher) n'est pas installé à côté de celui-ci."), QMessageBox::Warning);
+        info(this, TR("Ancien lanceur"), TR("L'ancien lanceur (ps2-launcher) n'est pas installé à côté de celui-ci."), QMessageBox::Warning);
         return;
     }
     qint64 pid = 0;
@@ -988,7 +1036,7 @@ void MainWindow::launchLegacy() {
     if (!env.contains(QStringLiteral("PS2_LAUNCHER_DATA"))) env.insert(QStringLiteral("PS2_LAUNCHER_DATA"), ctx_.layout.root());
     legacy.setProcessEnvironment(env);
     if (!legacy.startDetached(&pid))
-        info(this, QStringLiteral("Ancien lanceur"), QStringLiteral("Impossible de démarrer %1").arg(exe), QMessageBox::Warning);
+        info(this, TR("Ancien lanceur"), TR("Impossible de démarrer %1").arg(exe), QMessageBox::Warning);
 }
 
 // ============================================================ settings ==
@@ -996,8 +1044,8 @@ void MainWindow::settingChanged(const QString& key) {
     QString err;
     if (key == QStringLiteral("advanced/legacyLauncherShortcut") && secret_ &&
         !secret_->setChord(ctx_.settings.stringValue(key))) {
-        info(this, QStringLiteral("Raccourci secret"),
-             QStringLiteral("« %1 » n'est pas une combinaison valide (au moins deux touches, ex. Ctrl+Shift+Alt+D+B).").arg(ctx_.settings.stringValue(key)),
+        info(this, TR("Raccourci secret"),
+             TR("« %1 » n'est pas une combinaison valide (au moins deux touches, ex. Ctrl+Shift+Alt+D+B).").arg(ctx_.settings.stringValue(key)),
              QMessageBox::Warning);
         ctx_.settings.setValue(key, SettingsManager::defaults().value(QStringLiteral("advanced")).toObject().value(QStringLiteral("legacyLauncherShortcut")));
         secret_->setChord(ctx_.settings.stringValue(key));
@@ -1005,15 +1053,22 @@ void MainWindow::settingChanged(const QString& key) {
     }
     if (key == QStringLiteral("general/startWithSystem")) {
         if (!setAutostart(ctx_.settings.boolValue(key), &err)) {
-            info(this, QStringLiteral("Démarrage avec le système"), err, QMessageBox::Warning);
+            info(this, TR("Démarrage avec le système"), err, QMessageBox::Warning);
             ctx_.settings.setValue(key, false);
             settings_->reload();
         }
     }
     if (key == QStringLiteral("games/isoFolder")) lastIsoDir_ = ctx_.settings.stringValue(key);
+    if (key == QStringLiteral("general/language")) {
+        if (!ctx_.settings.save(&err)) info(this, TR("Paramètres"), err, QMessageBox::Warning);
+        // the windows are made again in the new language, unless something runs
+        if (busy() || gameProcess_) info(this, TR("Langue"), TR("La langue sera appliquée au prochain démarrage du lanceur."));
+        else if (languageFor(ctx_.settings.stringValue(key)) != language()) QTimer::singleShot(0, qApp, [] { QCoreApplication::exit(kNewLanguage); });
+        return;
+    }
     if (key == QStringLiteral("interface/scalePercent"))
-        info(this, QStringLiteral("Taille de l'interface"), QStringLiteral("La nouvelle taille sera appliquée au prochain démarrage du lanceur."));
-    if (!ctx_.settings.save(&err)) info(this, QStringLiteral("Paramètres"), err, QMessageBox::Warning);
+        info(this, TR("Taille de l'interface"), TR("La nouvelle taille sera appliquée au prochain démarrage du lanceur."));
+    if (!ctx_.settings.save(&err)) info(this, TR("Paramètres"), err, QMessageBox::Warning);
     applySettings();
     if (key == QStringLiteral("performance/cacheEnabled") || key.startsWith(QStringLiteral("advanced/")) || key.startsWith(QStringLiteral("performance/")))
         settings_->setDiagnostics(diagnostics());
@@ -1034,7 +1089,7 @@ bool MainWindow::setAutostart(bool on, QString* error) {
     else run.remove(QStringLiteral("DBZLauncher"));
     run.sync();
     if (run.status() != QSettings::NoError) {
-        if (error) *error = QStringLiteral("Impossible de modifier la clé de démarrage de l'utilisateur.");
+        if (error) *error = TR("Impossible de modifier la clé de démarrage de l'utilisateur.");
         return false;
     }
     return true;
@@ -1063,12 +1118,12 @@ bool MainWindow::setAutostart(bool on, QString* error) {
     QDir().mkpath(dir);
     QSaveFile f(file);
     if (!f.open(QIODevice::WriteOnly)) {
-        if (error) *error = QStringLiteral("Écriture impossible : %1").arg(file);
+        if (error) *error = TR("Écriture impossible : %1").arg(file);
         return false;
     }
     f.write(QStringLiteral("[Desktop Entry]\nType=Application\nName=Opendbzdc\nExec=%1\nTerminal=false\nX-DBZLauncher=true\n").arg(exec).toUtf8());
     if (!f.commit()) {
-        if (error) *error = QStringLiteral("Écriture impossible : %1").arg(file);
+        if (error) *error = TR("Écriture impossible : %1").arg(file);
         return false;
     }
     return true;
@@ -1077,33 +1132,33 @@ bool MainWindow::setAutostart(bool on, QString* error) {
 
 void MainWindow::clearCache() {
     if (busy()) {
-        info(this, QStringLiteral("Cache"), QStringLiteral("Attendez la fin de l'opération en cours."));
+        info(this, TR("Cache"), TR("Attendez la fin de l'opération en cours."));
         return;
     }
-    if (!confirm(this, QStringLiteral("Vider le cache"),
-                 QStringLiteral("Vider %1 ?\n\nIl ne contient que des données recalculables (empreintes des ISO, cache du compilateur). "
+    if (!confirm(this, TR("Vider le cache"),
+                 TR("Vider %1 ?\n\nIl ne contient que des données recalculables (empreintes des ISO, cache du compilateur). "
                                 "Vos projets, sources modifiées et sauvegardes ne sont pas touchés ; la prochaine vérification relira l'ISO en entier.")
                      .arg(ctx_.layout.cache()),
-                 QStringLiteral("Vider")))
+                 TR("Vider")))
         return;
     QDir d(ctx_.layout.cache());
     bool ok = d.removeRecursively();
     ok = QDir().mkpath(ctx_.layout.cache()) && ok;
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("cache vidé : %1").arg(ok ? QStringLiteral("ok") : QStringLiteral("partiellement")));
-    if (!ok) info(this, QStringLiteral("Cache"), QStringLiteral("Une partie du cache n'a pas pu être supprimée."), QMessageBox::Warning);
+    if (!ok) info(this, TR("Cache"), TR("Une partie du cache n'a pas pu être supprimée."), QMessageBox::Warning);
 }
 
 QString MainWindow::diagnostics() const {
     QStringList l;
-    l << QStringLiteral("version      %1 (Qt %2)").arg(QStringLiteral(DBZL_VERSION), QString::fromLatin1(qVersion()));
-    l << QStringLiteral("données      %1").arg(ctx_.layout.root());
-    l << QStringLiteral("outils       %1").arg(ctx_.tools.toolsDir.isEmpty() ? QStringLiteral("—") : ctx_.tools.toolsDir);
-    l << QStringLiteral("compilateur  %1").arg(ctx_.tools.compilerLabel.isEmpty() ? QStringLiteral("—") : ctx_.tools.compilerLabel);
-    l << QStringLiteral("processeur   %1").arg(ctx_.tools.cpu.isEmpty() ? QStringLiteral("—") : ctx_.tools.cpu);
-    l << QStringLiteral("compilations %1 en parallèle").arg(pipelineOptionsFrom(ctx_.settings).threads);
-    l << QStringLiteral("cache        %1").arg(ctx_.hashCache().isEmpty() ? QStringLiteral("désactivé") : ctx_.layout.cache());
-    l << (pad_ ? pad_->status() : QStringLiteral("manette : désactivée"));
-    l << QStringLiteral("ancien lanceur %1").arg(ctx_.tools.legacyLauncher().isEmpty() ? QStringLiteral("absent") : ctx_.tools.legacyLauncher());
+    l << TR("version      %1 (Qt %2)").arg(QStringLiteral(DBZL_VERSION), QString::fromLatin1(qVersion()));
+    l << TR("données      %1").arg(ctx_.layout.root());
+    l << TR("outils       %1").arg(ctx_.tools.toolsDir.isEmpty() ? QStringLiteral("—") : ctx_.tools.toolsDir);
+    l << TR("compilateur  %1").arg(ctx_.tools.compilerLabel.isEmpty() ? QStringLiteral("—") : ctx_.tools.compilerLabel);
+    l << TR("processeur   %1").arg(ctx_.tools.cpu.isEmpty() ? QStringLiteral("—") : ctx_.tools.cpu);
+    l << TR("compilations %1 en parallèle").arg(pipelineOptionsFrom(ctx_.settings).threads);
+    l << TR("cache        %1").arg(ctx_.hashCache().isEmpty() ? TR("désactivé") : ctx_.layout.cache());
+    l << (pad_ ? pad_->status() : TR("manette : désactivée"));
+    l << TR("ancien lanceur %1").arg(ctx_.tools.legacyLauncher().isEmpty() ? QStringLiteral("absent") : ctx_.tools.legacyLauncher());
     if (!ctx_.toolsError.isEmpty()) l << QStringLiteral("⚠ %1").arg(ctx_.toolsError);
     return l.join(QLatin1Char('\n'));
 }
@@ -1164,14 +1219,14 @@ void MainWindow::resizeEvent(QResizeEvent* e) {
 
 void MainWindow::closeEvent(QCloseEvent* e) {
     if (gameProcess_) {
-        info(this, QStringLiteral("Jeu en cours"), QStringLiteral("Le jeu est en cours d'exécution. Fermez-le avant de quitter le lanceur."));
+        info(this, TR("Jeu en cours"), TR("Le jeu est en cours d'exécution. Fermez-le avant de quitter le lanceur."));
         e->ignore();
         return;
     }
     if (busy() && job_ != Job::Inspect) {
-        if (!confirm(this, QStringLiteral("Quitter"),
-                     QStringLiteral("Une décompilation est en cours. Quitter l'arrête ; le travail déjà terminé est conservé et sera repris."),
-                     QStringLiteral("Arrêter et quitter"), QStringLiteral("Rester"))) {
+        if (!confirm(this, TR("Quitter"),
+                     TR("Une décompilation est en cours. Quitter l'arrête ; le travail déjà terminé est conservé et sera repris."),
+                     TR("Arrêter et quitter"), TR("Rester"))) {
             e->ignore();
             return;
         }

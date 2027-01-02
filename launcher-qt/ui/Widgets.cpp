@@ -1,6 +1,8 @@
 // FR : Jaquette animée, texte élidé, fondu.
 #include "ui/Widgets.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/Theme.hpp"
 
 #include <QEnterEvent>
@@ -28,7 +30,7 @@ CoverWidget::CoverWidget(QWidget* parent) : QWidget(parent) {
     QSizePolicy sp(QSizePolicy::Preferred, QSizePolicy::Preferred);
     sp.setHeightForWidth(true);
     setSizePolicy(sp);
-    setAccessibleName(QStringLiteral("Jaquette du jeu : ouvrir le menu"));
+    setAccessibleName(TR("Jaquette du jeu : ouvrir le menu"));
 }
 
 void CoverWidget::setCover(const QString& imagePath, const QString& title, const QString& subtitle, const QString& logoPath) {
@@ -167,7 +169,7 @@ void CoverWidget::paintEvent(QPaintEvent*) {
         if (!logo_.isNull()) { // the version's logo in the middle, never stretched
             const QSizeF s = QSizeF(logo_.size()).scaled(QSizeF(w * 0.88, h * 0.42), Qt::KeepAspectRatio);
             p.drawPixmap(QRectF(r.center().x() - s.width() / 2, r.top() + h * 0.45 - s.height() / 2, s.width(), s.height()), logo_, QRectF(logo_.rect()));
-        } else p.drawText(tr, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, title_.isEmpty() ? QStringLiteral("Ajoutez votre ISO") : title_);
+        } else p.drawText(tr, Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, title_.isEmpty() ? TR("Ajoutez votre ISO") : title_);
         QFont sf = font();
         sf.setPixelSize(std::max(10, int(w * 0.045)));
         p.setFont(sf);

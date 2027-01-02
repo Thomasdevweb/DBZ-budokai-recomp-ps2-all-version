@@ -1,6 +1,8 @@
 // FR : Page « Mes jeux ».
 #include "ui/LibraryPage.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 
@@ -62,8 +64,8 @@ LibraryPage::LibraryPage(QWidget* parent) : QWidget(parent) {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(40, 28, 40, 28);
     root->setSpacing(14);
-    auto* title = new PageTitle(QStringLiteral("Mes jeux"));
-    auto* sub = new QLabel(QStringLiteral("Chaque ISO a son propre projet. Retirer un projet le déplace dans les sauvegardes : rien n'est effacé."));
+    auto* title = new PageTitle(TR("Mes jeux"));
+    auto* sub = new QLabel(TR("Chaque ISO a son propre projet. Retirer un projet le déplace dans les sauvegardes : rien n'est effacé."));
     sub->setObjectName(QStringLiteral("muted"));
     sub->setWordWrap(true);
     root->addWidget(title);
@@ -74,7 +76,7 @@ LibraryPage::LibraryPage(QWidget* parent) : QWidget(parent) {
     list_->setSpacing(2);
     list_->setUniformItemSizes(true);
     list_->setWordWrap(true);
-    empty_ = new QLabel(QStringLiteral("Aucun jeu pour l'instant. Ajoutez l'ISO de votre jeu pour commencer."));
+    empty_ = new QLabel(TR("Aucun jeu pour l'instant. Ajoutez l'ISO de votre jeu pour commencer."));
     empty_->setObjectName(QStringLiteral("hint"));
     empty_->setAlignment(Qt::AlignCenter);
     empty_->setWordWrap(true);
@@ -82,14 +84,14 @@ LibraryPage::LibraryPage(QWidget* parent) : QWidget(parent) {
     root->addWidget(empty_, 1);
 
     auto* buttons = new QHBoxLayout;
-    open_ = new SlantButton(QStringLiteral("Ouvrir"));
+    open_ = new SlantButton(TR("Ouvrir"));
     open_->setObjectName(QStringLiteral("secondary"));
-    add_ = new SlantButton(QStringLiteral("AJOUTER UNE ISO"));
+    add_ = new SlantButton(TR("AJOUTER UNE ISO"));
     add_->setObjectName(QStringLiteral("secondary"));
-    folder_ = new SlantButton(QStringLiteral("Ouvrir le dossier"));
-    remove_ = new SlantButton(QStringLiteral("Retirer…"));
+    folder_ = new SlantButton(TR("Ouvrir le dossier"));
+    remove_ = new SlantButton(TR("Retirer…"));
     remove_->setObjectName(QStringLiteral("danger"));
-    back_ = new SlantButton(QStringLiteral("Retour"));
+    back_ = new SlantButton(TR("Retour"));
     buttons->addWidget(open_);
     buttons->addWidget(add_);
     buttons->addWidget(folder_);
@@ -120,9 +122,9 @@ void LibraryPage::setProjects(const QList<Project>& projects, const QHash<QStrin
     for (const Project& p : projects) {
         const bool isoThere = QFileInfo::exists(p.isoPath);
         const QString text = QStringLiteral("%1%2\n%3 · %4 · %5\n%6%7")
-                                 .arg(p.title, p.edition.isEmpty() ? QString() : QStringLiteral(" — ") + p.edition, p.region, p.serial,
+                                 .arg(p.title, p.edition.isEmpty() ? QString() : QStringLiteral(" — ") + p.edition, translated(p.region), p.serial,
                                       stateLabel(p.state), p.isoFileName,
-                                      isoThere ? QStringLiteral("  (%1)").arg(humanSize(p.isoSize)) : QStringLiteral("  — ISO introuvable"));
+                                      isoThere ? QStringLiteral("  (%1)").arg(humanSize(p.isoSize)) : TR("  — ISO introuvable"));
         auto* it = new QListWidgetItem(thumb(covers.value(p.id), logos.value(p.id), p.title), text);
         it->setData(Qt::UserRole, p.id);
         it->setToolTip(p.dir);

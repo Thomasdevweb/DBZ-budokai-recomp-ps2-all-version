@@ -3,6 +3,8 @@
 #include "core/Device.hpp"
 #include "core/Logger.hpp"
 #include "ui/AppContext.hpp"
+
+#include "core/Lang.hpp"
 #include "ui/GamepadNavigator.hpp"
 #include "ui/MainWindow.hpp"
 #include "ui/SecretShortcut.hpp"
@@ -127,6 +129,7 @@ int main(int argc, char** argv) {
     {
         SettingsManager early(layout.settingsFile());
         early.load();
+        setLanguage(languageFor(early.stringValue(QStringLiteral("general/language")))); // DEC-213
         // 100 % = what suits this screen (DEC-205); the setting enlarges or reduces it
         const int wanted = std::clamp(early.intValue(QStringLiteral("interface/scalePercent")), 50, 300);
         if (!qEnvironmentVariableIsSet("QT_SCALE_FACTOR")) {
@@ -152,7 +155,7 @@ int main(int argc, char** argv) {
     QApplication::setDesktopFileName(qEnvironmentVariable("FLATPAK_ID", QStringLiteral("dbz-launcher"))); // icon of the window
 
     if (!dataOk) {
-        QMessageBox::critical(nullptr, QStringLiteral("Opendbzdc"), QStringLiteral("Dossier de données inutilisable :\n%1").arg(err));
+        QMessageBox::critical(nullptr, QStringLiteral("Opendbzdc"), TR("Dossier de données inutilisable :\n%1").arg(err));
         return 1;
     }
     Logger::instance().open(layout.logs());
@@ -188,10 +191,15 @@ int main(int argc, char** argv) {
 #endif
     if (!ctx.toolsError.isEmpty()) Logger::instance().warning(QStringLiteral("tools"), ctx.toolsError);
 
+#ifndef Q_OS_ANDROID // DEC-203: the app has no network permission, the browser shows the site
+    ctx.siteUrl = QStringLiteral("https://opendbz.hunterz-assaderie.com");
+#endif
     ui::SecretShortcut secret;
     app.installEventFilter(&secret);
     ui::GamepadNavigator pad({ctx.tools.toolsDir + QStringLiteral("/gamecontrollerdb.txt"), layout.root() + QStringLiteral("/gamecontrollerdb.txt")});
 
+    bool first = true;
+    while (true) { // once more when another language is chosen (DEC-213)
     ui::MainWindow w(ctx, &pad, &secret);
 #ifdef Q_OS_ANDROID
     g_pad = &pad;
@@ -203,11 +211,17 @@ int main(int argc, char** argv) {
     else w.show();
 #endif
     QTimer::singleShot(500, &w, [&w] { w.measureQuality(); }); // DEC-208, once the window is drawn
-    if (ctx.settings.boolValue(QStringLiteral("general/checkUpdates"))) w.checkUpdates(false); // DEC-195
-    if (!libError.isEmpty())
-        QMessageBox::warning(&w, QStringLiteral("Bibliothèque"), libError);
-    if (!settingsError.isEmpty())
-        QMessageBox::warning(&w, QStringLiteral("Paramètres"),
-                             QStringLiteral("%1\nLes valeurs par défaut sont utilisées ; le fichier n'est pas remplacé tant que vous ne modifiez rien.").arg(settingsError));
-    return app.exec();
+    if (first && ctx.settings.boolValue(QStringLiteral("general/checkUpdates"))) w.checkUpdates(false); // DEC-195
+    if (first) w.startSite(); // DEC-217
+    if (first && !libError.isEmpty())
+        QMessageBox::warning(&w, TR("Bibliothèque"), libError);
+    if (first && !settingsError.isEmpty())
+        QMessageBox::warning(&w, TR("Paramètres"),
+                             TR("%1\nLes valeurs par défaut sont utilisées ; le fichier n'est pas remplacé tant que vous ne modifiez rien.").arg(settingsError));
+    if (!first) w.showSettings();
+    first = false;
+    const int code = app.exec();
+    if (code != ui::MainWindow::kNewLanguage) return code;
+    setLanguage(languageFor(ctx.settings.stringValue(QStringLiteral("general/language"))));
+    }
 }

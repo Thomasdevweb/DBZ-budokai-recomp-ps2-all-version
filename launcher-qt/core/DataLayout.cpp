@@ -1,6 +1,8 @@
 // FR : Emplacements des données du lanceur.
 #include "core/DataLayout.hpp"
 
+#include "core/Lang.hpp"
+
 #include <QDir>
 #include <QFileInfo>
 
@@ -37,7 +39,7 @@ QString DataLayout::lockFile() const { return library() + QStringLiteral("/.buil
 bool DataLayout::ensure(QString* error) const {
     for (const QString& d : {games(), covers(), cache(), backups(), temporary(), logs()}) {
         if (!QDir().mkpath(d)) {
-            if (error) *error = QStringLiteral("impossible de créer le dossier %1").arg(d);
+            if (error) *error = TR("impossible de créer le dossier %1").arg(d);
             return false;
         }
     }

@@ -20,7 +20,7 @@ QJsonObject section(std::initializer_list<std::pair<const char*, QJsonValue>> it
 
 QJsonObject SettingsManager::defaults() {
     QJsonObject d;
-    d.insert(QStringLiteral("general"), section({{"language", QStringLiteral("fr")},
+    d.insert(QStringLiteral("general"), section({{"language", QStringLiteral("auto")},
                                                  {"theme", QStringLiteral("dark")},
                                                  {"startWithSystem", false},
                                                  {"notifications", true},
@@ -29,6 +29,7 @@ QJsonObject SettingsManager::defaults() {
                                                {"copyIsoIntoWorkspace", false}, // DEC-093: ISO referenced by path + SHA-256
                                                {"verifyBeforePlay", true},
                                                {"closeLauncherOnPlay", true}, // DEC-143: the launcher quits once the game runs
+                                               {"japaneseOpening", true}, // DEC-212: in the European games, when both versions are decompiled
                                                {"reverifyExtracted", false}}));
     d.insert(QStringLiteral("performance"), section({{"threads", 0}, // 0 = automatic
                                                      {"memoryLimitMiB", 0}, // 0 = automatic

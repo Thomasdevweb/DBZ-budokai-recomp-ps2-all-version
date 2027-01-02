@@ -1,6 +1,8 @@
 // FR : Choix d'un fichier ou d'un dossier.
 #include "ui/PathChooser.hpp"
 
+#include "core/Lang.hpp"
+
 #include "ui/SiteWidgets.hpp"
 #include "ui/AppContext.hpp"
 #include "ui/Widgets.hpp"
@@ -38,13 +40,13 @@ public:
         list_ = new QListWidget;
         list_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
         auto* row = new QHBoxLayout;
-        all_ = new SlantButton(QStringLiteral("Tous les fichiers"));
+        all_ = new SlantButton(TR("Tous les fichiers"));
         all_->setCheckable(true);
         all_->setVisible(!folders_ && !patterns_.isEmpty());
-        auto* take = new SlantButton(QStringLiteral("CHOISIR CE DOSSIER"));
+        auto* take = new SlantButton(TR("CHOISIR CE DOSSIER"));
         take->setObjectName(QStringLiteral("primary"));
         take->setVisible(folders_);
-        auto* cancel = new SlantButton(QStringLiteral("Annuler"));
+        auto* cancel = new SlantButton(TR("Annuler"));
         row->addWidget(all_);
         row->addStretch(1);
         row->addWidget(cancel);
@@ -86,7 +88,7 @@ private:
         };
         const QDir d(dir_);
         const QString up = QFileInfo(dir_).path();
-        if (up != dir_ && QDir(up).isReadable()) add(QStringLiteral("↑   Dossier précédent"), up);
+        if (up != dir_ && QDir(up).isReadable()) add(TR("↑   Dossier précédent"), up);
         for (const QFileInfo& f : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase))
             add(QStringLiteral("▸   ") + f.fileName(), f.filePath());
         if (!folders_)
@@ -96,7 +98,7 @@ private:
         for (int i = 0; i < list_->count(); ++i)
             if (list_->item(i)->data(Qt::UserRole).toString() == from && from != up) row = i; // back from a folder: still on it
         list_->setCurrentRow(row);
-        if (list_->count() == 0) new QListWidgetItem(QStringLiteral("Dossier vide ou illisible"), list_);
+        if (list_->count() == 0) new QListWidgetItem(TR("Dossier vide ou illisible"), list_);
     }
     bool eventFilter(QObject* o, QEvent* e) override {
         if (o == list_ && e->type() == QEvent::KeyPress) {
