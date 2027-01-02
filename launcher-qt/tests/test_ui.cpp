@@ -594,11 +594,15 @@ void UiTests::languages() {
     {
         GameManager gm(layout);
         QVERIFY(gm.load());
-        DiscReport r = fakeReport(iso, QStringLiteral("SLPS-25174"), QStringLiteral("Dragon Ball Z"), 'd');
-        r.region = QStringLiteral("Japon");
+        DiscReport r = fakeReport(iso, QStringLiteral("SLES-51233"), QStringLiteral("Dragon Ball Z"), 'd');
+        r.region = QStringLiteral("Europe");
         const RegisterResult a = gm.registerDisc(r);
         QVERIFY2(a.project, qPrintable(a.error));
         QVERIFY(gm.setState(a.project->id, ProjectState::Decompiled));
+        // DEC-218: prepared by an older launcher, the page offers to do it again
+        QFile rep(a.project->dir + QStringLiteral("/source/recomp.json"));
+        QVERIFY(rep.open(QIODevice::WriteOnly));
+        rep.write("{\"code_variants\":[]}");
     }
     const QStringList codes = languageCodes();
     QCOMPARE(codes.size(), languageNames().size());
@@ -643,6 +647,9 @@ void UiTests::languages() {
         settle();
         QCOMPARE(stack->currentWidget(), w.findChild<ui::GamePage*>());
         check(QStringLiteral("game"));
+        bool redo = false;
+        for (QPushButton* b : w.findChild<ui::GamePage*>()->findChildren<QPushButton*>()) redo |= b->isVisible() && b->text() == translated(QStringLiteral("REFAIRE LA PRÉPARATION"));
+        QVERIFY(redo);
         auto* isoPage = w.findChild<ui::IsoPage*>();
         isoPage->setReport(fakeReport(iso, QStringLiteral("SLPS-25174"), QStringLiteral("Dragon Ball Z"), 'e'), {}, true, {});
         stack->setCurrentWidget(isoPage);
@@ -654,6 +661,29 @@ void UiTests::languages() {
         if (QTest::currentTestFailed()) break;
     }
     setLanguage(QStringLiteral("fr"));
+    // DEC-218: JOUER asks first; "Refaire" starts the whole preparation, which
+    // stops at the check of this false ISO (a mere start would keep the state)
+    ui::AppContext ctx(layout);
+    QVERIFY(ctx.games.load());
+    ui::MainWindow w(ctx, nullptr, nullptr);
+    w.show();
+    settle();
+    bool asked = false;
+    QTimer yes;
+    connect(&yes, &QTimer::timeout, this, [&] {
+        QWidget* m = QApplication::activeModalWidget();
+        if (!m) return;
+        for (QPushButton* b : m->findChildren<QPushButton*>())
+            if (b->text() == QStringLiteral("Refaire la préparation")) {
+                asked = true;
+                b->click();
+                return;
+            }
+    });
+    yes.start(50);
+    Q_EMIT w.findChild<ui::HomePage*>()->primaryClicked();
+    QVERIFY(asked);
+    QTRY_COMPARE_WITH_TIMEOUT(ctx.games.projects().first().state, ProjectState::Failed, 10000);
 }
 
 void UiTests::settingsVersionSwitch() {

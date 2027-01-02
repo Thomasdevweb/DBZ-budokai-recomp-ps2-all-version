@@ -18,6 +18,7 @@ class ElidedLabel;
 struct GamePageInfo {
     bool isoPresent = true;
     bool gameRunning = false;
+    bool outdated = false;      // DEC-218: translated by an older launcher, can be prepared again
     bool busy = false;          // a decompile / build job is running
     QString toolsError;         // tools missing: actions disabled, reason shown
     QStringList modifiedSources;
@@ -64,6 +65,7 @@ private:
     ElidedLabel* folder_;
     QLabel* platform_;
     QPushButton* primary_;
+    QPushButton* redo_;
     QPushButton* addIso_;
     QPushButton* cover2_;
     QPushButton* folderBtn_;

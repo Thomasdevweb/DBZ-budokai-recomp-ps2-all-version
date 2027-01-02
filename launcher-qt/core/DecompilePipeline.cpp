@@ -704,6 +704,18 @@ bool DecompilePipeline::runSteps(Ctx& c, int first, int last) {
     return true;
 }
 
+bool translationOutdated(const Project& project, const GameCatalog& catalog) {
+    const auto cv = catalog.find(project.serial);
+    if (!cv || cv->variants.isEmpty()) return false;
+    const auto report = readJsonObject(project.dir + QStringLiteral("/source/recomp.json"));
+    if (!report || !report->value(QStringLiteral("code_variants")).isArray()) return false;
+    QStringList has;
+    for (const QJsonValue& v : report->value(QStringLiteral("code_variants")).toArray()) has << v.toObject().value(QStringLiteral("name")).toString();
+    for (const QString& want : cv->variants)
+        if (!has.contains(want)) return true;
+    return false;
+}
+
 PipelineResult DecompilePipeline::execute(bool full, bool verifyIso, const ProgressFn& progress, const std::atomic_bool* cancel) {
     Ctx c;
     const auto pr = games_.find(id_);
@@ -739,6 +751,12 @@ PipelineResult DecompilePipeline::execute(bool full, bool verifyIso, const Progr
     bool ok = true;
     if (full) {
         games_.setState(pr->id, ProjectState::Decompiling, &err);
+        // saved with the next finished step; the old source/ goes to the backups
+        if (c.stepDone(4) && translationOutdated(*pr, GameCatalog::builtin())) {
+            QJsonObject steps = c.manifest.value(QStringLiteral("steps")).toObject();
+            steps.remove(QString::fromLatin1(kStepIds[4]));
+            c.manifest.insert(QStringLiteral("steps"), steps);
+        }
         ok = runSteps(c, 0, 6);
     } else {
         for (int i = opt_.copyDiscFiles ? 2 : 3; i <= 4 && ok; ++i)

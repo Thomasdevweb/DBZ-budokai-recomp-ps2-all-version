@@ -128,3 +128,4 @@ Ne pas passer à la phase suivante simplement parce que le code compile. Documen
 - 2027-01-02 : le lanceur mesure la machine et choisit la qualité de l'image (DEC-208), testé sous Windows. Reporté : essais sur téléphone (qualité automatique, Kamehameha à 720p).
 - 2027-01-02 : EXIT traduit dans le menu de départ des trois jeux, textes « PC », boutons de la manette branchée, versions européennes de Budokai 2 et 3 à 60 images/s avec l'opening japonais au choix, lanceur en six langues (DEC-209 à DEC-213) ; panneau « Manette PC », techniques et radar dans le haut-parleur de la DualShock 4 et de la DualSense (DEC-214 à DEC-216), jamais essayés sur ces manettes ⚠
 - 2027-01-02 : lanceur relié au site (connexion par code, mods, trophées ; sauvegardes en local seulement) (DEC-217)
+- 2027-01-02 : v0.0.105 publiée ; préparation ancienne signalée et refaite, chemin personnel absent du lanceur (DEC-218)

@@ -551,6 +551,8 @@ void MainWindow::refreshAll() {
             d.state = HomeDetail::State::Ok;
             d.statusText = TR("ISO vérifiée · prêt à jouer");
             d.statusInfo = TR("Jeu reconstruit en code natif (sans émulation). JOUER recompile seulement les sources modifiées.");
+            if (translationOutdated(*hp, ctx_.catalog))
+                d.statusInfo = TR("Jeu préparé avec une ancienne version : refaites la préparation pour jouer à 60 images/s.");
             d.primaryText = gameActive() ? TR("JEU EN COURS…") : playLabel();
             break;
         case ProjectState::Registered:
@@ -608,6 +610,7 @@ void MainWindow::refreshAll() {
         GamePageInfo gi;
         gi.isoPresent = QFileInfo::exists(p->isoPath);
         gi.gameRunning = gameActive();
+        gi.outdated = p->state == ProjectState::Decompiled && translationOutdated(*p, ctx_.catalog);
         gi.busy = busy();
         gi.toolsError = ctx_.toolsError;
         gi.modifiedSources = modified_.value(p->id);
@@ -817,6 +820,16 @@ void MainWindow::play() {
     const auto p = currentProject();
     if (!p || busy() || gameActive()) return;
     if (p->state != ProjectState::Decompiled) return;
+    if (translationOutdated(*p, ctx_.catalog) && !redoAsked_.contains(p->id) && QFileInfo::exists(p->isoPath) && ctx_.toolsError.isEmpty()) {
+        redoAsked_ << p->id;
+        if (confirm(this, TR("Préparation ancienne"),
+                    TR("Ce jeu a été préparé avec une ancienne version du lanceur : il tourne à 50 images/s au lieu de 60.\n\n"
+                       "Refaire la préparation prend quelques minutes. Vos sauvegardes sont conservées."),
+                    TR("Refaire la préparation"), TR("Jouer sans la refaire"))) {
+            startPipeline(p->id, false);
+            return;
+        }
+    }
     // incremental: verifies the ISO (if enabled), recompiles only edited sources, then launches
     playAfterBuild_ = true;
     startPipeline(p->id, true);

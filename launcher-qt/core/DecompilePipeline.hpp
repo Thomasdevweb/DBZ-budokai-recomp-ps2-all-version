@@ -81,6 +81,11 @@ class SettingsManager;
 // priority, cache, re-verification of extracted files on resume.
 PipelineOptions pipelineOptionsFrom(const SettingsManager& s);
 
+// DEC-218: the game was translated by an older launcher and lacks a code
+// variant of the catalogue (60 pictures per second in the European versions).
+// It still plays; decompile() translates it again.
+bool translationOutdated(const Project& project, const GameCatalog& catalog);
+
 class DecompilePipeline {
 public:
     using ProgressFn = std::function<void(const PipelineProgress&)>;

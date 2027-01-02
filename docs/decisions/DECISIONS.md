@@ -2925,3 +2925,10 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Sauvegardes : en local seulement**, décision de l'utilisateur. Le site propose des sauvegardes en ligne, le lanceur ne les utilise pas ; un test vérifie qu'aucune demande ne les concerne.
 - **Découpage :** `core/SiteAccount` (sans réseau), `ui/SiteClient` (seul à parler au site), `ui/AccountPage`. Rien n'a été modifié sur le serveur.
 - **Limites :** Android n'a pas l'autorisation réseau (DEC-203) : le bouton ouvre le navigateur, comme avant. Clé lisible par un programme lancé sous le même compte Windows.
+
+## DEC-218 — Préparation ancienne signalée, aucun chemin personnel dans le lanceur
+
+- **Date :** 2027-01-02, demandé par l'utilisateur. **Statut :** Testé sous Windows (sept séries de tests du lanceur ; copie d'un vrai Budokai 2 européen préparé par une ancienne version : refait en 1 min 40, 50 puis 60 images/s avec le même moteur).
+- **Préparation ancienne :** une traduction terminée n'était jamais refaite ; un Budokai 2 ou 3 européen préparé avant DEC-212 restait donc à 50 images/s. Le catalogue dit maintenant quelles variantes de code une version doit avoir (`variants`), et `translationOutdated` les cherche dans `recomp.json` : un jeu préparé avec la v0.0.105 n'est pas dérangé.
+- **Ce que voit le joueur :** une note sur l'accueil et sur la page du jeu, le bouton « Refaire la préparation », et la question au premier JOUER de chaque démarrage du lanceur. « Jouer sans la refaire » reste possible. DÉCOMPILER refait la traduction et la compilation, pas la copie du disque ; l'ancien dossier `source/` va dans les sauvegardes de la bibliothèque et les parties ne sont pas touchées.
+- **Chemin personnel :** le programme contenait le dossier des sources, donc le nom du compte Windows (v0.0.104 au moins ; retiré à la main de la v0.0.105). Un lanceur essayé depuis le dossier de construction le lit maintenant dans `dbzl-source.txt`, jamais livré, et `package_launcher_qt.py` refuse un programme qui contient ce chemin.

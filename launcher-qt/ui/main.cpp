@@ -176,9 +176,7 @@ int main(int argc, char** argv) {
     {
         const QString appDir = QApplication::applicationDirPath();
         QStringList dirs{appDir + QStringLiteral("/assets"), appDir + QStringLiteral("/../share/dbz-launcher/assets")};
-#ifdef DBZL_SOURCE_DIR
-        dirs << QStringLiteral(DBZL_SOURCE_DIR "/launcher-qt/assets"); // build tree
-#endif
+        if (const QString src = developmentSource(appDir); !src.isEmpty()) dirs << src + QStringLiteral("/launcher-qt/assets"); // build folder
 #ifdef Q_OS_ANDROID
         dirs = {QStringLiteral("assets:/launcher")}; // in the APK
 #endif

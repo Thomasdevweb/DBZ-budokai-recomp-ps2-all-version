@@ -43,7 +43,9 @@ add_library(dbzlauncher_core STATIC
   resources/core.qrc
 )
 target_include_directories(dbzlauncher_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} PRIVATE ${CMAKE_SOURCE_DIR}/launcher)
-target_compile_definitions(dbzlauncher_core PRIVATE DBZL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+# DEC-218: programs run from the build folder find the sources through this
+# file; the path of the developer's folder is never inside a program
+file(WRITE ${CMAKE_BINARY_DIR}/dbzl-source.txt "${CMAKE_SOURCE_DIR}\n")
 # launcher_core.c: paths are cut on purpose by snprintf (same as the SDL launcher)
 set_source_files_properties(${CMAKE_SOURCE_DIR}/launcher/launcher_core.c PROPERTIES COMPILE_OPTIONS
                             "$<$<C_COMPILER_ID:GNU>:-Wno-format-truncation>")
@@ -117,7 +119,6 @@ if(ANDROID)
 endif()
 add_executable(dbz-launcher WIN32 ui/main.cpp)
 target_link_libraries(dbz-launcher PRIVATE dbzlauncher_ui)
-target_compile_definitions(dbz-launcher PRIVATE DBZL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 set_target_properties(dbz-launcher PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 ps2_win_app(dbz-launcher) # UTF-8 code page: ps2mods and launcher_core open UTF-8 paths
 ps2_win_app(dbz-launcher-cli)

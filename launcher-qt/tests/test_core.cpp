@@ -8,6 +8,7 @@
 #include "core/GameManager.hpp"
 #include "core/GameRunner.hpp"
 #include "core/Toolchain.hpp"
+#include "core/DecompilePipeline.hpp"
 #include "core/VersionInstall.hpp"
 #include "core/AssetManager.hpp"
 #include "core/TrophyManager.hpp"
@@ -828,6 +829,26 @@ private Q_SLOTS:
     static QByteArray readAll(const QString& path) {
         QFile f(path);
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    }
+    void oldTranslationSeen() { // DEC-218
+        QTemporaryDir dir;
+        const GameCatalog cat = GameCatalog::builtin();
+        for (const char* s : {"SLES-51233", "SLES-51839", "SLES-52730", "SLES-53346"}) QCOMPARE(cat.find(QLatin1String(s))->variants, QStringList{QStringLiteral("pal60")});
+        QVERIFY(cat.find(QStringLiteral("SLPS-25330"))->variants.isEmpty());
+        const Project p = fakeProject(dir.path(), QStringLiteral("SLES-51839"), "lib");
+        const auto report = [&](const QByteArray& json) { writeFile(p.dir + QStringLiteral("/source"), QStringLiteral("recomp.json"), json); };
+        QVERIFY(!translationOutdated(p, cat)); // the report does not say: never a false alarm
+        report(R"({"code_variants":[]})");
+        QVERIFY(translationOutdated(p, cat));
+        report(R"({"code_variants":[{"name":"pal60","bit":1,"words":9}]})");
+        QVERIFY(!translationOutdated(p, cat));
+        const Project jp = fakeProject(dir.path(), QStringLiteral("SLPS-25330"), "lib");
+        writeFile(jp.dir + QStringLiteral("/source"), QStringLiteral("recomp.json"), R"({"code_variants":[]})");
+        QVERIFY(!translationOutdated(jp, cat)); // nothing to gain in this version
+        // the sources are found from a build folder only
+        QVERIFY(developmentSource(dir.path()).isEmpty());
+        writeFile(dir.path(), QStringLiteral("dbzl-source.txt"), "D:/src é\n");
+        QCOMPARE(developmentSource(dir.path()), QStringLiteral("D:/src é"));
     }
     void versionInstallCopiesOnlyChanges() {
         QTemporaryDir dir;

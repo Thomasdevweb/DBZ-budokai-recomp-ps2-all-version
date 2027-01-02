@@ -151,6 +151,7 @@ private:
     std::unique_ptr<DetachedGame> startingGame_; // DEC-143: started, window not open yet
     QString gameProjectId_;
     QString lastIsoDir_;
+    QStringList redoAsked_; // DEC-218: the question is put once per game and per start of the launcher
     bool playAfterBuild_ = false; // JOUER: launch once the incremental build succeeds
 };
 

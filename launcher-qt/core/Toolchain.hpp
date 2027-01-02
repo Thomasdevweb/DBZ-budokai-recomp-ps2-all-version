@@ -40,5 +40,8 @@ struct Toolchain {
 
 QString exeName(const QString& base); // + ".exe" on Windows
 QString gameLibName();                // game.so / game.dll
+// Source tree of a program started from its build folder (dbzl-source.txt
+// next to it, written by CMake); empty in a package.
+QString developmentSource(const QString& appDir);
 
 } // namespace dbzl

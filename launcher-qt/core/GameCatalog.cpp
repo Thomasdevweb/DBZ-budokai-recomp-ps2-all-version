@@ -60,6 +60,7 @@ std::optional<GameCatalog> GameCatalog::fromJson(const QByteArray& json, QString
         cv.verified = o.value(QStringLiteral("verified")).toBool();
         cv.folder = o.value(QStringLiteral("folder")).toString();
         cv.windowTitle = o.value(QStringLiteral("windowTitle")).toString();
+        for (const QJsonValue& n : o.value(QStringLiteral("variants")).toArray()) cv.variants << n.toString();
         cv.legacyData = o.value(QStringLiteral("legacyData")).toBool();
         if (!cv.folder.isEmpty() && !validFolder(cv.folder)) return fail(QStringLiteral("catalogue : dossier invalide pour %1").arg(cv.serial));
         for (const CatalogVersion& other : cat.versions_)

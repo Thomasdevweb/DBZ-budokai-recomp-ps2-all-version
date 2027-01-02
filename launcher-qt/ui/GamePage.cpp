@@ -85,10 +85,14 @@ GamePage::GamePage(QWidget* parent) : QWidget(parent) {
     primary_ = new SlantButton;
     primary_->setObjectName(QStringLiteral("primary"));
     primary_->setMinimumHeight(56);
+    redo_ = new SlantButton(TR("REFAIRE LA PRÉPARATION"));
+    redo_->setObjectName(QStringLiteral("secondary"));
+    redo_->hide();
     addIso_ = new SlantButton(TR("AJOUTER / REMPLACER VOTRE ISO"));
     addIso_->setObjectName(QStringLiteral("secondary"));
     right->addSpacing(6);
     right->addWidget(primary_);
+    right->addWidget(redo_);
     right->addWidget(addIso_);
 
     auto* tools = new QHBoxLayout;
@@ -112,6 +116,7 @@ GamePage::GamePage(QWidget* parent) : QWidget(parent) {
         if (action_ == Action::Play) Q_EMIT playRequested();
         else if (action_ == Action::Decompile) Q_EMIT decompileRequested();
     });
+    connect(redo_, &QPushButton::clicked, this, &GamePage::decompileRequested);
     connect(addIso_, &QPushButton::clicked, this, &GamePage::addIsoRequested);
     connect(cover2_, &QPushButton::clicked, this, &GamePage::changeCoverRequested);
     connect(folderBtn_, &QPushButton::clicked, this, &GamePage::openFolderRequested);
@@ -143,6 +148,10 @@ void GamePage::setProject(const Project& p, const QString& coverPath, const QStr
 
     QString stateHtml;
     QString notice;
+    const bool redo = info.outdated && p.state == ProjectState::Decompiled;
+    if (redo)
+        notice += (QStringLiteral("<span style='color:") + hex("warning") + QStringLiteral("'>%1</span><br>"))
+                      .arg(TR("Jeu préparé avec une ancienne version : refaites la préparation pour jouer à 60 images/s."));
     action_ = Action::None;
     primary_->setEnabled(true);
     switch (p.state) {
@@ -183,6 +192,8 @@ void GamePage::setProject(const Project& p, const QString& coverPath, const QStr
         primary_->setEnabled(false);
     }
     if (info.gameRunning || info.busy) primary_->setEnabled(false);
+    redo_->setVisible(redo);
+    redo_->setEnabled(primary_->isEnabled());
     addIso_->setEnabled(!info.busy);
     rebuild_->setVisible(info.developer && p.state == ProjectState::Decompiled);
     rebuild_->setEnabled(primary_->isEnabled());

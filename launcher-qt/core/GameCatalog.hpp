@@ -39,6 +39,7 @@ struct CatalogVersion {
     // shared layout. FR : dossier de la version (installation, sauvegardes, réglages).
     QString folder;
     QString windowTitle; // title of the game's window (PS2_RUNNER_TITLE); empty: the default
+    QStringList variants; // code variants today's translation adds (DEC-218): a game prepared without them is to be prepared again
     bool legacyData = false; // used the shared save/ and display.ini before DEC-128: copied once into its folders
 };
 

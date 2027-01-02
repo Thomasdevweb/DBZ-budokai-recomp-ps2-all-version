@@ -10,13 +10,10 @@
 #endif
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 
 #include <vector>
-
-#ifndef DBZL_SOURCE_DIR
-#define DBZL_SOURCE_DIR ""
-#endif
 
 namespace dbzl {
 
@@ -29,6 +26,11 @@ QString exeName(const QString& base) {
 }
 
 QString gameLibName() { return QString::fromLatin1(LC_GAMELIB); }
+
+QString developmentSource(const QString& appDir) {
+    QFile f(appDir + QStringLiteral("/dbzl-source.txt"));
+    return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.read(4096)).trimmed() : QString();
+}
 
 // the names of launcher_core.h: lib*.so on Android (DEC-109)
 QString Toolchain::recomp() const { return toolsDir + QStringLiteral("/" LC_TOOL_RECOMP); }
@@ -88,7 +90,10 @@ Toolchain Toolchain::locate(const QString& appDirIn, QString* error) {
         }
     }
     t.includeDir = t.appDir + QStringLiteral("/include");
-    if (!QFileInfo(t.includeDir).isDir()) t.includeDir = QStringLiteral(DBZL_SOURCE_DIR "/engine");
+    if (!QFileInfo(t.includeDir).isDir()) {
+        const QString src = developmentSource(t.appDir); // build folder
+        if (!src.isEmpty()) t.includeDir = src + QStringLiteral("/engine");
+    }
     if (!QFileInfo(t.includeDir + QStringLiteral("/runtime/ps2_runtime.h")).isFile()) {
         if (error) *error = TR("en-têtes du moteur introuvables : %1").arg(t.includeDir);
         return t;

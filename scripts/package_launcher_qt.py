@@ -83,6 +83,7 @@ def linux(args):
     exe = os.path.join(pkg, "dbz-launcher")
     shutil.copy(args.exe, exe)
     run(["strip", exe])
+    no_build_path(exe)
     with open(os.path.join(pkg, "qt.conf"), "w") as f:
         f.write("[Paths]\nPrefix = .\nPlugins = qt-plugins\n")
     plug = os.path.join(args.qt, "plugins")
@@ -125,6 +126,18 @@ def linux(args):
     print("highest glibc symbol needed:", ps.glibc_max(bins))
 
 
+def no_build_path(exe):
+    """DEC-218: the folder of the sources names the developer's account."""
+    data = open(exe, "rb").read().lower()
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not root.startswith(os.path.expanduser("~")):
+        return  # a build container: /src names nobody
+    for path in {root.lower(), root.lower().replace("\\", "/")}:
+        for enc in ("utf-8", "utf-16-le"):
+            if path.encode(enc) in data:
+                sys.exit("path of the build machine inside " + exe)
+
+
 def windows(args):
     pkg = args.pkg
     if not os.path.isfile(os.path.join(pkg, "bin", "ps2-game.exe")):
@@ -132,6 +145,7 @@ def windows(args):
     exe = os.path.join(pkg, "Opendbzdc.exe")
     shutil.copy(args.exe, exe)
     run([args.strip, "--strip-all", exe])
+    no_build_path(exe)
     plug = os.path.join(args.qt, "plugins")
     added = [exe]
     for d, only in (("platforms", "qwindows.dll"), ("imageformats", None), ("styles", None), ("tls", "qschannelbackend.dll")):  # tls: update check (DEC-195)
