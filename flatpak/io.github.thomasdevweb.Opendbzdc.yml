@@ -96,8 +96,10 @@ modules:
         -DPS2_VERSION_OVERRIDE="$(cat flatpak/version.txt 2>/dev/null || echo dev)"
       - >-
         cmake --build _build --parallel "${FLATPAK_BUILDER_N_JOBS}" --target
-        dbz-launcher ps2-launcher ps2-game ps2-recomp ps2-vurecomp dbzlauncher-core-tests dbz-trophies-tests
+        dbz-launcher ps2-launcher ps2-game ps2-recomp ps2-vurecomp dbzlauncher-core-tests dbz-trophies-tests dbzlauncher-ui-tests
       - ctest --test-dir _build -R "^launcher-qt-core$|^dbz-trophies$" --output-on-failure
+      # DEC-219: the launcher's own file list and the gamepad inside a window, on Linux
+      - QT_QPA_PLATFORM=offscreen _build/launcher-qt/dbzlauncher-ui-tests gamepadInsideItsWindow ownFileChooser
       - install -d /app/opendbzdc/bin /app/opendbzdc/include/runtime
       - install -m755 _build/dbz-launcher _build/ps2-launcher /app/opendbzdc/
       - install -m755 _build/ps2-game _build/ps2-recomp _build/ps2-vurecomp /app/opendbzdc/bin/

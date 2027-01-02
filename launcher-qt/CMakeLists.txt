@@ -132,6 +132,10 @@ endif()
 add_executable(dbzlauncher-ui-tests tests/test_ui.cpp)
 target_link_libraries(dbzlauncher-ui-tests PRIVATE dbzlauncher_ui Qt6::Test)
 target_compile_definitions(dbzlauncher-ui-tests PRIVATE DBZL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+if(SDL3_FOUND)
+  target_link_libraries(dbzlauncher-ui-tests PRIVATE SDL3::SDL3) # a virtual gamepad
+  target_compile_definitions(dbzlauncher-ui-tests PRIVATE DBZL_HAVE_SDL3)
+endif()
 add_test(NAME launcher-qt-ui COMMAND dbzlauncher-ui-tests)
 # Mods page (DEC-136): switches, order, conflicts, import, restore
 add_executable(dbzlauncher-mods-ui-tests tests/test_mods_ui.cpp)

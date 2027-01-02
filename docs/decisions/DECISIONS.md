@@ -2932,3 +2932,12 @@ Deux paires A/B de 5 400 VBLANK (`docs/performance/BENCHMARKS.md`) : 49,40 contr
 - **Préparation ancienne :** une traduction terminée n'était jamais refaite ; un Budokai 2 ou 3 européen préparé avant DEC-212 restait donc à 50 images/s. Le catalogue dit maintenant quelles variantes de code une version doit avoir (`variants`), et `translationOutdated` les cherche dans `recomp.json` : un jeu préparé avec la v0.0.105 n'est pas dérangé.
 - **Ce que voit le joueur :** une note sur l'accueil et sur la page du jeu, le bouton « Refaire la préparation », et la question au premier JOUER de chaque démarrage du lanceur. « Jouer sans la refaire » reste possible. DÉCOMPILER refait la traduction et la compilation, pas la copie du disque ; l'ancien dossier `source/` va dans les sauvegardes de la bibliothèque et les parties ne sont pas touchées.
 - **Chemin personnel :** le programme contenait le dossier des sources, donc le nom du compte Windows (v0.0.104 au moins ; retiré à la main de la v0.0.105). Un lanceur essayé depuis le dossier de construction le lit maintenant dans `dbzl-source.txt`, jamais livré, et `package_launcher_qt.py` refuse un programme qui contient ce chemin.
+
+## DEC-219 — Steam Deck : choix de l'ISO dans le lanceur, manette vivante, bouton pour quitter
+
+- **Date :** 2027-01-02, signalé par l'utilisateur (Steam Deck, version non précisée : bloqué au choix de l'ISO, aucune fenêtre, impossible de fermer). **Statut :** Testé sous Windows (tests automatiques) ; ⚠ pas encore essayé sous Linux ni sur un Steam Deck.
+- **Cause prouvée :** une fenêtre ouverte par le bouton A l'était pendant la lecture de la manette ; celle-ci restait alors muette jusqu'à la fermeture de la fenêtre. Un test avec une manette virtuelle échoue avec l'ancien code et passe avec le nouveau (les boutons sont traités après la lecture).
+- **Cause probable, non reproduite :** sous Linux la fenêtre de choix venait d'un autre programme (portail du système), que le mode Jeu peut ne jamais montrer ; le lanceur l'attendait sans fin.
+- **Décision :** sous Linux, la liste de fichiers du lanceur (celle d'Android, DEC-203) remplace celle du système, avec le dossier personnel et la carte SD ; plus aucune fenêtre de dialogue du système ; pages web et dossiers ouverts par `xdg-open`, lancé à part. Windows garde sa fenêtre de choix.
+- **Quitter :** croix en haut à droite, et B sur l'accueil, avec confirmation. B sur une autre page ramène à l'accueil.
+- **Contrôle sous Linux :** la construction du Flatpak lance maintenant les deux tests.

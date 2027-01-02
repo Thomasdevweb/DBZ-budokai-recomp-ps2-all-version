@@ -2,10 +2,10 @@
 #include "ui/AccountPage.hpp"
 
 #include "core/Lang.hpp"
+#include "ui/PathChooser.hpp"
 #include "ui/SiteClient.hpp"
 #include "ui/SiteWidgets.hpp"
 
-#include <QDesktopServices>
 #include <QHBoxLayout>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -108,14 +108,14 @@ AccountPage::AccountPage(SiteClient& site, QWidget* parent) : QWidget(parent), s
     bottom->addWidget(back);
     root->addLayout(bottom);
 
-    const auto browse = [this](const QString& path) { QDesktopServices::openUrl(QUrl(site_.site() + path + QStringLiteral("?lang=") + language())); };
+    const auto browse = [this](const QString& path) { openOutside(QUrl(site_.site() + path + QStringLiteral("?lang=") + language())); };
     connect(signIn_, &QPushButton::clicked, this, [this] {
         message_->setText(TR("Demande d'un code au site…"));
         signIn_->setEnabled(false);
         site_.signIn();
     });
     connect(create, &QPushButton::clicked, this, [browse] { browse(QStringLiteral("/signup/")); });
-    connect(open_, &QPushButton::clicked, this, [this] { QDesktopServices::openUrl(QUrl(link_.url)); });
+    connect(open_, &QPushButton::clicked, this, [this] { openOutside(QUrl(link_.url)); });
     connect(cancel, &QPushButton::clicked, &site_, &SiteClient::cancelSignIn);
     connect(mods_, &QPushButton::clicked, this, &AccountPage::modsRequested);
     connect(mine, &QPushButton::clicked, this, [browse] { browse(QStringLiteral("/account/")); });
@@ -129,7 +129,7 @@ AccountPage::AccountPage(SiteClient& site, QWidget* parent) : QWidget(parent), s
         message_->clear();
         apply();
         focusFirst();
-        QDesktopServices::openUrl(QUrl(k.url));
+        openOutside(QUrl(k.url));
     });
     connect(&site_, &SiteClient::signInEnded, this, [this](const QString& error) {
         link_ = {};

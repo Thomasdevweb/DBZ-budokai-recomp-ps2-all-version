@@ -7,6 +7,7 @@
 #include "ui/AppContext.hpp"
 #include "ui/Widgets.hpp"
 
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDir>
 #include <QFileDialog>
@@ -15,8 +16,10 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
+#include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QUrl>
 #include <QVBoxLayout>
 
 #ifdef Q_OS_ANDROID
@@ -89,6 +92,13 @@ private:
         const QDir d(dir_);
         const QString up = QFileInfo(dir_).path();
         if (up != dir_ && QDir(up).isReadable()) add(TR("↑   Dossier précédent"), up);
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+        // the personal folder and the SD card are one press away from each other
+        const QString home = QDir::cleanPath(QDir::homePath());
+        if (dir_ != home) add(TR("▸   Dossier personnel"), home);
+        for (const QString& m : {QStringLiteral("/run/media"), QStringLiteral("/media"), QStringLiteral("/mnt")})
+            if (dir_ == home && !QDir(m).entryList(QDir::Dirs | QDir::NoDotAndDotDot).isEmpty()) add(TR("▸   Carte SD et disques (%1)").arg(m), m);
+#endif
         for (const QFileInfo& f : d.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::IgnoreCase))
             add(QStringLiteral("▸   ") + f.fileName(), f.filePath());
         if (!folders_)
@@ -119,14 +129,27 @@ private:
     QPushButton* all_;
 };
 
-#ifdef Q_OS_ANDROID
+bool ownChooser() {
+#ifdef Q_OS_WIN
+    return qEnvironmentVariableIsSet("DBZL_OWN_CHOOSER"); // tests
+#else
+    return true;
+#endif
+}
+
 QString ask(QWidget* parent, const QString& title, const QString& dir, const QString& filter) {
+#ifdef Q_OS_ANDROID
     const QString start = dir.startsWith(android::storageDir()) && !dir.contains(QStringLiteral("/Android/data/")) && QFileInfo(dir).isDir() ? dir : android::storageDir();
     PathList d(parent, title, start, filter);
     d.setWindowState(Qt::WindowFullScreen);
+#else
+    PathList d(parent, title, dir, filter);
+    const QWidget* w = parent ? parent->window() : nullptr;
+    if (w && (w->isFullScreen() || w->isMaximized())) d.setWindowState(w->windowState() & (Qt::WindowFullScreen | Qt::WindowMaximized));
+    else d.resize(w ? w->size() * 4 / 5 : QSize(900, 600));
+#endif
     return d.exec() == QDialog::Accepted ? d.property("path").toString() : QString();
 }
-#endif
 } // namespace
 
 QDialog* makePathList(QWidget* parent, const QString& title, const QString& dir, const QString& filter) {
@@ -134,19 +157,18 @@ QDialog* makePathList(QWidget* parent, const QString& title, const QString& dir,
 }
 
 QString chooseFile(QWidget* parent, const QString& title, const QString& dir, const QString& filter) {
-#ifdef Q_OS_ANDROID
-    return ask(parent, title, dir, filter);
-#else
-    return QFileDialog::getOpenFileName(parent, title, dir, filter);
-#endif
+    return ownChooser() ? ask(parent, title, dir, filter) : QFileDialog::getOpenFileName(parent, title, dir, filter);
 }
 
 QString chooseFolder(QWidget* parent, const QString& title, const QString& dir) {
-#ifdef Q_OS_ANDROID
-    return ask(parent, title, dir, QString());
-#else
-    return QFileDialog::getExistingDirectory(parent, title, dir);
+    return ownChooser() ? ask(parent, title, dir, QString()) : QFileDialog::getExistingDirectory(parent, title, dir);
+}
+
+void openOutside(const QUrl& url) {
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    if (QProcess::startDetached(QStringLiteral("xdg-open"), {url.toString(QUrl::FullyEncoded)})) return;
 #endif
+    QDesktopServices::openUrl(url);
 }
 
 } // namespace dbzl::ui

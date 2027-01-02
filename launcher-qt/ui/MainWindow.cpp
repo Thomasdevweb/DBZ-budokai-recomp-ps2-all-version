@@ -27,7 +27,6 @@
 
 #include <QApplication>
 #include <QCloseEvent>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -132,6 +131,17 @@ MainWindow::MainWindow(AppContext& ctx, GamepadNavigator* pad, SecretShortcut* s
     tl->addWidget(navMods_);
     tl->addWidget(navSettings_);
     tl->addWidget(navAccount_);
+#ifndef Q_OS_ANDROID
+    // DEC-219: full screen on a Steam Deck, the window has no cross of its own
+    quit_ = new SlantButton(QStringLiteral("×")); // in the launcher's own font
+    quit_->setObjectName(QStringLiteral("nav"));
+    quit_->setStyleSheet(QStringLiteral("font-size: 22pt; padding: 0px 12px;"));
+    quit_->setMinimumWidth(1); // never holds the window wider than asked
+    quit_->setAccessibleName(TR("Quitter"));
+    quit_->setToolTip(TR("Quitter"));
+    tl->addWidget(quit_);
+    connect(quit_, &QPushButton::clicked, this, &MainWindow::askQuit);
+#endif
     rl->addWidget(top);
     updateBar_ = new UpdateBar(QStringLiteral(DBZL_VERSION), QApplication::applicationDirPath(), ctx_.layout.temporary(), ctx_.layout.backups());
     updateBar_->setReady([this] {
@@ -365,7 +375,7 @@ void MainWindow::showTrophies() {
 void MainWindow::showAccount() {
     if (!site_->available()) { // Android: the browser
         navAccount_->setChecked(false);
-        QDesktopServices::openUrl(QUrl(QStringLiteral("https://opendbz.hunterz-assaderie.com/login/?lang=") + language()));
+        openOutside(QUrl(QStringLiteral("https://opendbz.hunterz-assaderie.com/login/?lang=") + language()));
         return;
     }
     account_->refresh();
@@ -1021,7 +1031,7 @@ void MainWindow::openPath(const QString& path) {
 #ifdef Q_OS_ANDROID
     info(this, TR("Dossier de l'application"), TR("Ce dossier est réservé à l'application, Android ne l'ouvre pas :\n%1").arg(path));
 #else
-    QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    openOutside(QUrl::fromLocalFile(path));
 #endif
 }
 
@@ -1193,6 +1203,11 @@ void MainWindow::notify(const QString& message) {
     Logger::instance().info(QStringLiteral("ui"), QStringLiteral("notification : %1").arg(message));
 }
 
+void MainWindow::askQuit() {
+    // a game or a preparation under way: closeEvent asks its own question
+    if (gameProcess_ || (busy() && job_ != Job::Inspect) || confirm(this, TR("Quitter"), TR("Quitter le lanceur ?"), TR("Quitter"), TR("Rester"))) close();
+}
+
 void MainWindow::keyPressEvent(QKeyEvent* e) {
     if (e->key() == Qt::Key_F11) {
         isFullScreen() ? showNormal() : showFullScreen();
@@ -1205,6 +1220,12 @@ void MainWindow::keyPressEvent(QKeyEvent* e) {
         else close();
         return;
     }
+#else
+    if (e->key() == Qt::Key_Escape) { // B of the gamepad
+        if (stack_->currentWidget() != home_) showHome();
+        else askQuit();
+        return;
+    }
 #endif
     QMainWindow::keyPressEvent(e);
 }
@@ -1213,6 +1234,7 @@ void MainWindow::resizeEvent(QResizeEvent* e) {
     QMainWindow::resizeEvent(e);
     const bool low = height() < 540; // a phone: the header takes one line
     brand_->setVisible(width() >= 1000);
+    if (quit_) quit_->setVisible(width() >= 1000); // a narrower window is not full screen: it has its own cross
     setStatus(statusText_);
     topLayout_->setContentsMargins(12, low ? 2 : 8, 8, low ? 2 : 8);
     const qreal dpr = devicePixelRatioF();

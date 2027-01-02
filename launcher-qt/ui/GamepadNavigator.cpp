@@ -90,6 +90,10 @@ void GamepadNavigator::setPaused(bool paused) {
     heldDx_ = heldDy_ = 0;
 }
 
+// A button may open a window that waits for its answer. Done inside poll(), the
+// timer would stay busy until then, and the gamepad dead in that window (DEC-219).
+void GamepadNavigator::later(const std::function<void()>& what) { QMetaObject::invokeMethod(this, what, Qt::QueuedConnection); }
+
 void GamepadNavigator::poll() {
 #ifdef DBZL_HAVE_SDL3
     SDL_Event e;
@@ -108,10 +112,10 @@ void GamepadNavigator::poll() {
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
             if (!active) break;
             switch (e.gbutton.button) {
-            case SDL_GAMEPAD_BUTTON_SOUTH: press(A); break;
-            case SDL_GAMEPAD_BUTTON_EAST: press(B); break;
-            case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: press(LB); break;
-            case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: press(RB); break;
+            case SDL_GAMEPAD_BUTTON_SOUTH: later([this] { press(A); }); break;
+            case SDL_GAMEPAD_BUTTON_EAST: later([this] { press(B); }); break;
+            case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: later([this] { press(LB); }); break;
+            case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: later([this] { press(RB); }); break;
             default: break;
             }
             break;
@@ -161,10 +165,10 @@ void GamepadNavigator::hold(int dx, int dy) {
         heldDy_ = dy;
         heldSince_.start();
         lastRepeat_ = 0;
-        if (dx || dy) direction(dx, dy);
+        if (dx || dy) later([this, dx, dy] { direction(dx, dy); });
     } else if ((dx || dy) && heldSince_.elapsed() > 420 && heldSince_.elapsed() - lastRepeat_ > 110) {
         lastRepeat_ = heldSince_.elapsed();
-        direction(dx, dy);
+        later([this, dx, dy] { direction(dx, dy); });
     }
 }
 

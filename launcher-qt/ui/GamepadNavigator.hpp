@@ -7,6 +7,8 @@
 #include <QElapsedTimer>
 #include <QObject>
 
+#include <functional>
+
 class QTimer;
 class QWidget;
 
@@ -35,6 +37,7 @@ Q_SIGNALS:
 
 private:
     void poll();
+    void later(const std::function<void()>& what);
     void hold(int dx, int dy);
     void direction(int dx, int dy);
     void press(int button);

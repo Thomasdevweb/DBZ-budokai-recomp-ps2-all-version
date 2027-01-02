@@ -2,6 +2,7 @@
 #include "ui/UpdateBar.hpp"
 
 #include "core/Lang.hpp"
+#include "ui/PathChooser.hpp"
 
 #include "ui/SiteWidgets.hpp"
 
@@ -9,7 +10,6 @@
 
 #include <QApplication>
 #include <QDateTime>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
@@ -59,7 +59,7 @@ UpdateBar::UpdateBar(QString version, QString appDir, QString temporaryDir, QStr
     l->addWidget(close_);
     hide();
     connect(update_, &QPushButton::clicked, this, &UpdateBar::act);
-    connect(page_, &QPushButton::clicked, this, [this] { QDesktopServices::openUrl(QUrl(release_.pageUrl)); });
+    connect(page_, &QPushButton::clicked, this, [this] { openOutside(QUrl(release_.pageUrl)); });
     connect(close_, &QPushButton::clicked, this, [this] {
         stop();
         hide();
@@ -98,7 +98,7 @@ void UpdateBar::say(const QString& text, bool update, bool progress) {
 void UpdateBar::check(bool told) {
 #ifdef Q_OS_ANDROID
     // DEC-203: the app has no network permission; the phone's browser shows the page
-    if (told) QDesktopServices::openUrl(QUrl(UpdateManager::pageUrl()));
+    if (told) openOutside(QUrl(UpdateManager::pageUrl()));
     return;
 #endif
     if (reply_ || worker_) return;

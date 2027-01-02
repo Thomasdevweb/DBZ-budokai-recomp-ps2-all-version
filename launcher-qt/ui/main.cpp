@@ -138,8 +138,8 @@ int main(int argc, char** argv) {
         }
     }
 
-#ifdef Q_OS_ANDROID
-    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs); // the launcher's own look
+#ifndef Q_OS_WIN
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs); // the launcher's own look; on Linux, no window of another program (DEC-219)
 #endif
     QApplication app(argc, argv);
 #ifdef Q_OS_ANDROID

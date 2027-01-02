@@ -171,6 +171,7 @@
 | ISSUE-169 | Page de réglage de la manette : le dessin de la manette PS2 et ses étiquettes (L1, △…) ne suivent pas la manette branchée | Basse | images propres à cette page, absentes de la table de DEC-211 | Non commencé |
 | ISSUE-170 | Haut-parleur de la DualShock 4 et de la DualSense (DEC-215, DEC-216) jamais essayé sur une vraie manette | Haute | demande une de ces manettes en USB ; volume et chemin du son à régler à l'oreille | Ouvert |
 | ISSUE-171 | Budokai 2 et 3 européens préparés avant la v0.0.105 : restent à 50 images/s après la mise à jour | Moyenne | la v0.0.105 ne le signale pas (marche à suivre dans ses notes) ; le lanceur le propose depuis DEC-218 | Testé |
+| ISSUE-172 | Steam Deck : lanceur bloqué au choix de l'ISO, sans fenêtre, manette muette, impossible à fermer (jusqu'à la v0.0.106) | Haute | manette muette dans une fenêtre : prouvé et corrigé ; fenêtre du système jamais affichée : cause probable, remplacée (DEC-219) ; à confirmer sur un vrai Steam Deck | En développement |
 | ISSUE-150 | Tests Vulkan sur RTX 5060 : 7 échecs (`test_render.c` 1625, 1627, 1778 : mélange HD), 10 en mode tuiles ; déjà présents dans 67177c5 | Moyenne | 4 des 7 étaient des erreurs des tests (chemins différents comparés), corrigées ; les 3 autres : facteur du mélange réduit à 8 bits par la carte, corrigé par DEC-186 (0 échec) ; mode tuiles : ISSUE-157 | Testé |
 | RISK-008 | Identité de SLPS-25174 non vérifiée contre une base de référence | Faible | vérification Redump par l'utilisateur | Ouvert |
 

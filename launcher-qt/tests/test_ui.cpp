@@ -17,6 +17,7 @@
 #include "ui/ProgressPage.hpp"
 #include "ui/SecretShortcut.hpp"
 #include "ui/SettingsPage.hpp"
+#include "ui/PathChooser.hpp"
 #include "ui/TrophyPage.hpp"
 #include "ui/UpdateBar.hpp"
 #include "ui/Widgets.hpp"
@@ -30,7 +31,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
+#include <QKeyEvent>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -41,7 +44,13 @@
 #include <QRegularExpression>
 #include <QTimer>
 #include <QPointer>
+#include <QDialog>
+#include <memory>
 #include <QProcess>
+
+#ifdef DBZL_HAVE_SDL3
+#include <SDL3/SDL.h>
+#endif
 
 using namespace dbzl;
 
@@ -128,6 +137,8 @@ private Q_SLOTS:
     void secretChordParse();
     void secretChordTriggers();
     void gamepadDirectionalFocus();
+    void gamepadInsideItsWindow();
+    void ownFileChooser();
     void themeVariables();
     void regionalCover();
     void emptyLibrary();
@@ -230,6 +241,104 @@ void UiTests::gamepadDirectionalFocus() {
     QCOMPARE(QApplication::focusWidget(), b[1][0]);
     QVERIFY(!ui::GamepadNavigator::moveFocus(-1, 0)); // nothing further left
     QCOMPARE(QApplication::focusWidget(), b[1][0]);
+}
+
+// DEC-219: A opens a window that waits for its answer, B must still close it
+// (a virtual gamepad of SDL, the real path of the buttons)
+void UiTests::gamepadInsideItsWindow() {
+#ifdef DBZL_HAVE_SDL3
+    class Opener : public QWidget {
+    public:
+        int opened = 0, closed = 0;
+        void keyPressEvent(QKeyEvent* e) override {
+            if (e->key() != Qt::Key_Return) return;
+            QMessageBox box(QMessageBox::Question, QStringLiteral("t"), QStringLiteral("?"), QMessageBox::Yes | QMessageBox::Cancel, this);
+            ++opened;
+            box.exec();
+            ++closed;
+        }
+    };
+    ui::GamepadNavigator pad({});
+    if (!pad.available()) QSKIP("SDL indisponible");
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    QVERIFY2(id != 0, SDL_GetError());
+    SDL_Joystick* j = SDL_OpenJoystick(id);
+    QVERIFY(j);
+    Opener w;
+    w.setFocusPolicy(Qt::StrongFocus);
+    w.resize(400, 300);
+    w.show();
+    w.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    w.setFocus();
+    QTest::qWait(100); // the gamepad is seen
+    const auto press = [j](int button) {
+        SDL_SetJoystickVirtualButton(j, button, true);
+        QTest::qWait(60);
+        SDL_SetJoystickVirtualButton(j, button, false);
+        QTest::qWait(60);
+    };
+    bool byPad = false;
+    QTimer::singleShot(400, &w, [&] { // runs inside the window's own loop
+        press(SDL_GAMEPAD_BUTTON_EAST);
+        byPad = w.closed == 1 || !QApplication::activeModalWidget();
+        if (QWidget* m = QApplication::activeModalWidget()) m->close(); // the test ends in any case
+    });
+    press(SDL_GAMEPAD_BUTTON_SOUTH);
+    QTRY_COMPARE(w.closed, 1);
+    QCOMPARE(w.opened, 1);
+    QVERIFY(byPad);
+    SDL_CloseJoystick(j);
+    SDL_DetachVirtualJoystick(id);
+#else
+    QSKIP("SDL3 absent");
+#endif
+}
+
+// DEC-219: the launcher's own list, driven by keys alone, never the system's window
+void UiTests::ownFileChooser() {
+    qputenv("DBZL_OWN_CHOOSER", "1"); // always so on Linux
+    const QString root = tmp_.path() + QStringLiteral("/choose");
+    QVERIFY(QDir().mkpath(root + QStringLiteral("/Jeux é")));
+    for (const char* n : {"/Jeux é/jeu.iso", "/Jeux é/notes.txt"}) {
+        QFile f(root + QString::fromUtf8(n));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+    QWidget parent;
+    parent.resize(1280, 800);
+    parent.show();
+    QStringList seen;
+    const auto drive = [&](const std::function<void(QWidget*, QListWidget*)>& what) {
+        QTimer::singleShot(200, this, [&, what] {
+            QWidget* m = QApplication::activeModalWidget();
+            auto* list = m ? m->findChild<QListWidget*>() : nullptr;
+            if (!list) return;
+            what(m, list);
+        });
+    };
+    const auto go = [&](QListWidget* l, const QString& name) {
+        for (int i = 0; i < l->count(); ++i) {
+            seen << l->item(i)->text();
+            if (l->item(i)->text().contains(name)) l->setCurrentRow(i);
+        }
+        QTest::keyClick(l, Qt::Key_Return);
+    };
+    const QString filter = QStringLiteral("Images de disque (*.iso *.bin *.img);;Tous les fichiers (*)");
+    drive([&](QWidget*, QListWidget* l) {
+        go(l, QStringLiteral("Jeux é"));
+        go(l, QStringLiteral("jeu.iso"));
+    });
+    QCOMPARE(ui::chooseFile(&parent, QStringLiteral("Choisir"), root, filter), root + QStringLiteral("/Jeux é/jeu.iso"));
+    QVERIFY(seen.filter(QStringLiteral("notes.txt")).isEmpty());
+    drive([&](QWidget*, QListWidget* l) { QTest::keyClick(l, Qt::Key_Escape); });
+    QCOMPARE(ui::chooseFile(&parent, QStringLiteral("Choisir"), root, filter), QString());
+    qunsetenv("DBZL_OWN_CHOOSER");
 }
 
 // launcher.qss only uses variables both palettes define, and they resolve to colours
@@ -658,6 +767,17 @@ void UiTests::languages() {
         progress->start(QStringLiteral("Dragon Ball Z"), false);
         stack->setCurrentWidget(progress);
         check(QStringLiteral("progress"));
+        {
+            const std::unique_ptr<QDialog> d(ui::makePathList(&w, translated(QStringLiteral("Choisir l'ISO de votre jeu")), tmp_.path(), QStringLiteral("x (*.iso)")));
+            d->QWidget::show();
+            for (const QSize& s : {QSize(800, 560), QSize(1280, 800)}) {
+                d->resize(s);
+                settle();
+                const QStringList clipped = clippedTexts(d.get());
+                QVERIFY2(clipped.isEmpty(), qPrintable(clipped.join(QLatin1Char('\n'))));
+            }
+            shoot(d.get(), QStringLiteral("lang-%1-chooser").arg(code));
+        }
         if (QTest::currentTestFailed()) break;
     }
     setLanguage(QStringLiteral("fr"));
